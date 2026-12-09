@@ -41,6 +41,24 @@ Use the same command with `route_alternatives.json`,
 `route_degraded_fallback.json` or `route_disconnected_strict.json` to see
 alternatives and the connectivity options.
 
+### Location-allocation
+
+`requests/location_allocation/` has 40 demand points (`demand.csv`) and 9
+candidate sites (`candidates.geojson`) around the city of Groningen.
+
+```bash
+netweevil analyze location-allocation --dataset groningen_2026_05 \
+  --profile examples/profiles/car_north_nl_2026_05.yml \
+  --demand examples/requests/location_allocation/demand.csv \
+  --candidates examples/requests/location_allocation/candidates.geojson \
+  --mode car_north_nl_2026_05:1800 \
+  --problem p-median --facilities 4 \
+  --out .netweevil/runs/clinics.gpkg
+```
+
+The `api/location_allocation_*.json` files have the same points inline. See
+the guide "Location-allocation".
+
 ### OD pairs and matrices
 
 ```bash

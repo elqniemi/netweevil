@@ -97,6 +97,7 @@ nav:
           - Routing: guides/routing.md
           - Batch analysis: guides/batch-analysis.md
           - Service areas: guides/service-areas.md
+          - Location-allocation: guides/location-allocation.md
           - Request profiles: guides/request-profiles.md
           - Cost models: guides/cost-models.md
           - Snap constraints: guides/snap-constraints.md

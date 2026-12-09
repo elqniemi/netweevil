@@ -684,14 +684,38 @@ paths:
         `job_id`, and `GET /v1/workspace/jobs/{job_id}` has the same response
         body in its `result` when the job is done.
       parameters:
-        - $ref: '#/components/parameters/Format'
+        - name: format
+          in: query
+          description: |
+            Response format. `geojson` gives a GeoJSON `FeatureCollection`
+            with the content type `application/geo+json`. `csv` gives one
+            table with the content type `text/csv`; it cannot be used with
+            `async`. The value ignores case. Other values, or no value, give
+            the JSON envelope.
+          schema:
+            type: string
+            enum: [json, geojson, csv]
+            default: json
+        - name: table
+          in: query
+          description: |
+            One table of the solution, for `format=geojson` or `format=csv`:
+            `sites` (the chosen sites with their load), `allocation` (one
+            row for each allocated demand point; a line in GeoJSON),
+            `demand` (each demand point with its weight and service) or
+            `candidates` (each candidate site and if it was chosen). Without
+            `table`, GeoJSON has the chosen sites and the allocation lines
+            in one collection, and CSV has the allocation.
+          schema:
+            type: string
+            enum: [sites, allocation, demand, candidates]
         - name: scenario
           in: query
-          description: The scenario of the GeoJSON response and of the stored layer. Without it, the base problem.
+          description: The scenario of the GeoJSON or CSV response and of the stored layer. Without it, the base problem.
           schema: {type: string}
         - name: max_lines
           in: query
-          description: The largest number of allocation lines in a GeoJSON response.
+          description: The largest number of allocation lines in a GeoJSON response. The lines with the largest weight are kept.
           schema: {type: integer, minimum: 0, default: 50000}
       requestBody:
         required: true
@@ -736,6 +760,9 @@ paths:
             application/geo+json:
               schema:
                 $ref: '#/components/schemas/GeoJsonFeatureCollection'
+            text/csv:
+              schema:
+                type: string
         '400':
           $ref: '#/components/responses/BadRequest'
         '415':
@@ -5790,9 +5817,9 @@ components:
                   type: array
                   items:
                     type: object
-                    required: [id, lon, lat]
+                    required: [lon, lat]
                     properties:
-                      id: {type: string}
+                      id: {type: string, description: 'Default: the index of the point.'}
                       lon: {type: number}
                       lat: {type: number}
                       weight: {type: number, default: 1}
@@ -5821,6 +5848,22 @@ components:
                     properties:
                       segment: {type: string}
                       column: {type: string}
+            - type: object
+              required: [type, geojson]
+              properties:
+                type: {const: geojson}
+                geojson:
+                  $ref: '#/components/schemas/GeoJsonFeatureCollection'
+                columns:
+                  $ref: '#/components/schemas/LocationAllocationPointColumns'
+              description: 'Point features. The properties `id`, `weight` and `segment` are read; each other numeric property becomes a weight field.'
+            - type: object
+              required: [type, csv]
+              properties:
+                type: {const: csv}
+                csv: {type: string, description: 'The text of a CSV table with a header row. Positions come from a longitude and a latitude column, or from a `wkt`, `geometry` or `geom` column of WKT points.'}
+                columns:
+                  $ref: '#/components/schemas/LocationAllocationPointColumns'
         candidates:
           description: The candidate sites.
           oneOf:
@@ -5842,6 +5885,22 @@ components:
                 fixed_cost_column: {type: string}
                 attractiveness_column: {type: string}
             - type: object
+              required: [type, geojson]
+              properties:
+                type: {const: geojson}
+                geojson:
+                  $ref: '#/components/schemas/GeoJsonFeatureCollection'
+                columns:
+                  $ref: '#/components/schemas/LocationAllocationPointColumns'
+              description: 'Point features with the optional properties `id`, `role`, `capacity`, `fixed_cost` and `attractiveness`.'
+            - type: object
+              required: [type, csv]
+              properties:
+                type: {const: csv}
+                csv: {type: string, description: 'The text of a CSV table with a header row. Positions come from a longitude and a latitude column, or from a `wkt`, `geometry` or `geom` column of WKT points.'}
+                columns:
+                  $ref: '#/components/schemas/LocationAllocationPointColumns'
+            - type: object
               required: [type]
               properties:
                 type: {const: demand, description: 'Each demand location is a candidate.'}
@@ -5851,14 +5910,14 @@ components:
                 type: {const: grid}
                 spacing_m: {type: number, exclusiveMinimum: 0}
                 bbox: {type: array, items: {type: number}, minItems: 4, maxItems: 4, description: '`[west, south, east, north]`. Without `bbox` and `polygon`, the bounds of the demand.'}
-                polygon: {type: array, items: {type: array, items: {type: array, items: {type: number}}}, description: 'Polygon rings of `[lon, lat]` positions.'}
+                polygon: {type: array, items: {type: array, items: {type: number}, minItems: 2, maxItems: 2}, description: 'One ring of `[lon, lat]` positions. Only points in the ring are candidates.'}
             - type: object
               required: [type, resolution]
               properties:
                 type: {const: h3}
                 resolution: {type: integer, minimum: 0, maximum: 15}
                 bbox: {type: array, items: {type: number}, minItems: 4, maxItems: 4}
-                polygon: {type: array, items: {type: array, items: {type: array, items: {type: number}}}}
+                polygon: {type: array, items: {type: array, items: {type: number}, minItems: 2, maxItems: 2}}
         sites:
           type: array
           description: 'Sites added to the candidates, such as open facilities (`role: required`) and competitors (`role: competitor`).'
@@ -5908,19 +5967,22 @@ components:
                   impedance: {type: string, enum: [time, money, generalized], default: time}
                   fare:
                     type: object
-                    description: A reduced fare for each journey. `flat` plus `per_boarding` for each boarding. Feed fare rules are not applied here.
+                    additionalProperties: false
+                    description: A reduced fare for each journey that boards a vehicle. `flat` once plus `per_boarding` for each boarding. Use this or `fares`.
                     properties:
                       flat: {type: number, default: 0}
                       per_boarding: {type: number, default: 0}
+                  fares:
+                    allOf:
+                      - $ref: '#/components/schemas/TransitFareOptions'
+                    description: Price each journey with the fare rules of the feed or with a fare model, as `/v1/transit/route` does. The fare of a pair is the fare of its fastest journey. `optimize` and `street` are refused. Use this or `fare`.
                   value_of_time_per_hour: {type: number}
         direction:
           type: string
           enum: [to_facility, from_facility]
           default: to_facility
         combine:
-          type: object
-          description: 'How the modes make one impedance for each pair: `rule` (for example `{type: best}` or `{type: shares}`) and options for each mode in `modes` (`mode`, `time_weight`, `distance_weight`, `penalty_s`, `cutoff_s`, `max_distance_m`, `segments`, `excluded_segments`).'
-          additionalProperties: true
+          $ref: '#/components/schemas/LocationAllocationCombine'
         problem:
           $ref: '#/components/schemas/LocationAllocationProblem'
         scenarios:
@@ -5935,9 +5997,7 @@ components:
               problem:
                 $ref: '#/components/schemas/LocationAllocationProblem'
         options:
-          type: object
-          description: 'Solver options: `seed`, `restarts`, `bounds`, `bound_iterations`, `exact`, `exact_node_limit`.'
-          additionalProperties: true
+          $ref: '#/components/schemas/LocationAllocationSolveOptions'
         snap_max_distance_m: {type: number}
         output:
           type: object
@@ -5947,9 +6007,9 @@ components:
             demand_points: {type: boolean, default: false, description: 'Include the id and position of each demand point.'}
     LocationAllocationSite:
       type: object
-      required: [id, lon, lat]
+      required: [lon, lat]
       properties:
-        id: {type: string}
+        id: {type: string, description: 'Default: the index of the site.'}
         lon: {type: number}
         lat: {type: number}
         capacity: {type: number}
@@ -5958,26 +6018,440 @@ components:
         role: {type: string, enum: [candidate, required, competitor], default: candidate}
     LocationAllocationProblem:
       type: object
+      additionalProperties: false
       required: [objective]
       properties:
         objective:
-          type: object
-          required: [type]
-          description: 'The objective and its parameters. For example `{type: maximize_coverage, coverage: {type: impedance, max: 600}}` or `{type: minimize_facilities, target: {type: coverage, coverage: {...}, share: 0.9}}`.'
-          properties:
-            type:
-              type: string
-              enum: [minimize_impedance, maximize_coverage, maximize_attendance, minimize_max_impedance, maximize_market_share, minimize_cost, minimize_facilities]
-          additionalProperties: true
-        facilities: {type: integer, description: 'The number of sites to choose. This includes required sites.'}
-        budget: {type: number, description: 'A limit on the sum of `fixed_cost` of the chosen sites.'}
-        capacitated: {type: boolean, default: false}
+          $ref: '#/components/schemas/LocationAllocationObjective'
+        facilities:
+          type: integer
+          minimum: 0
+          description: The number of sites in the solution. This includes required sites. It is necessary, but not with a `budget` and not for `minimize_facilities`. For `minimize_cost` and `minimize_facilities` it is an upper limit.
+        budget: {type: number, description: 'A limit on the sum of `fixed_cost` of the chosen sites. Required sites cost nothing.'}
+        capacitated:
+          type: boolean
+          default: false
+          description: Obey the `capacity` of each site. A demand point can then be split between sites, or stay unserved. For `minimize_impedance`, `minimize_cost`, `maximize_coverage` without `levels` and `maximize_attendance`. Not with `equity`.
         require_coverage:
           type: array
-          description: Coverage rules that each demand point must meet.
-          items: {type: object, additionalProperties: true}
-        equity: {type: object, additionalProperties: true}
-        curve: {type: object, additionalProperties: true, description: 'Also solve each facility count in `{min, max}` and report the trade-off.'}
+          description: Coverage rules that each demand point must meet. For `minimize_impedance`, `minimize_cost`, `maximize_coverage` without `levels` and `maximize_attendance`. Not with `capacitated` or `equity`.
+          items:
+            $ref: '#/components/schemas/LocationAllocationCoverageRule'
+        equity:
+          $ref: '#/components/schemas/LocationAllocationEquity'
+        curve:
+          type: object
+          additionalProperties: false
+          required: [min, max]
+          description: Also solve each facility count from `min` to `max` and report the trade-off in `solution.curve`.
+          properties:
+            min: {type: integer, minimum: 0}
+            max: {type: integer, minimum: 0}
+    LocationAllocationObjective:
+      description: The objective and its parameters. `type` selects the problem.
+      oneOf:
+        - type: object
+          additionalProperties: false
+          required: [type]
+          description: 'p-median. Minimize the weighted impedance from each demand point to its nearest chosen site.'
+          properties:
+            type: {const: minimize_impedance}
+            transform:
+              $ref: '#/components/schemas/LocationAllocationImpedanceTransform'
+            unserved_impedance: {type: number, description: 'The impedance of demand that no chosen site reaches. Default: two times the largest impedance in the layers.'}
+        - type: object
+          additionalProperties: false
+          required: [type, coverage]
+          description: Maximal coverage. Maximize the demand weight that the chosen sites cover.
+          properties:
+            type: {const: maximize_coverage}
+            coverage:
+              $ref: '#/components/schemas/LocationAllocationCoverageRule'
+            levels:
+              type: array
+              items: {type: number}
+              description: 'Backup coverage. Item `k` is the credit for covering site number `k + 1`. `[0, 1]` counts demand that two sites cover. Default: `[1]`.'
+        - type: object
+          additionalProperties: false
+          required: [type, decay]
+          description: Maximize attendance. The weight of a demand point decreases with the impedance to its nearest chosen site.
+          properties:
+            type: {const: maximize_attendance}
+            decay:
+              $ref: '#/components/schemas/LocationAllocationDecay'
+        - type: object
+          additionalProperties: false
+          required: [type]
+          description: p-center. Minimize the largest impedance from a demand point to its nearest chosen site.
+          properties:
+            type: {const: minimize_max_impedance}
+            weighted: {type: boolean, default: false, description: 'Multiply the impedance of each point by its weight.'}
+        - type: object
+          additionalProperties: false
+          required: [type, decay]
+          description: 'Market share (Huff model). Demand divides between chosen sites and competitors in proportion to `attractiveness` times the decay of the impedance. Maximize the weight that the chosen sites capture.'
+          properties:
+            type: {const: maximize_market_share}
+            decay:
+              $ref: '#/components/schemas/LocationAllocationDecay'
+            outside_utility: {type: number, default: 0, description: 'The utility of no visit. It is added to each denominator.'}
+        - type: object
+          additionalProperties: false
+          required: [type]
+          description: 'Facility location with fixed costs. Minimize the sum of `fixed_cost` of the chosen sites plus `impedance_cost` for each unit of weighted impedance. Use `capacitated` on the problem for the capacitated variant.'
+          properties:
+            type: {const: minimize_cost}
+            impedance_cost: {type: number, default: 1}
+            transform:
+              $ref: '#/components/schemas/LocationAllocationImpedanceTransform'
+            unserved_impedance: {type: number}
+        - type: object
+          additionalProperties: false
+          required: [type, target]
+          description: Set covering and related problems. Find the smallest number of sites that reach a target.
+          properties:
+            type: {const: minimize_facilities}
+            target:
+              oneOf:
+                - type: object
+                  additionalProperties: false
+                  required: [type, coverage]
+                  properties:
+                    type: {const: coverage}
+                    coverage:
+                      $ref: '#/components/schemas/LocationAllocationCoverageRule'
+                    share: {type: number, minimum: 0, maximum: 1, default: 1, description: 'The part of the demand weight to cover. 1 is the set covering problem.'}
+                - type: object
+                  additionalProperties: false
+                  required: [type, max]
+                  properties:
+                    type: {const: mean_impedance}
+                    max: {type: number, description: 'The largest weighted mean impedance.'}
+                    unserved_impedance: {type: number}
+                - type: object
+                  additionalProperties: false
+                  required: [type, share, decay]
+                  properties:
+                    type: {const: market_share}
+                    share: {type: number, minimum: 0, maximum: 1}
+                    decay:
+                      $ref: '#/components/schemas/LocationAllocationDecay'
+                    outside_utility: {type: number, default: 0}
+    LocationAllocationCoverageRule:
+      description: The condition for a site to cover a demand point.
+      oneOf:
+        - type: object
+          additionalProperties: false
+          required: [type, max]
+          properties:
+            type: {const: impedance}
+            max: {type: number, description: 'The largest combined impedance.'}
+        - type: object
+          additionalProperties: false
+          required: [type, thresholds]
+          description: Limits on the travel time and distance of each mode. A mode that the segment of the point cannot use is ignored.
+          properties:
+            type: {const: modes}
+            require:
+              description: 'The number of listed modes that must be within their limit. Default: `{type: any}`.'
+              oneOf:
+                - type: object
+                  additionalProperties: false
+                  required: [type]
+                  properties:
+                    type: {enum: [any, all]}
+                - type: object
+                  additionalProperties: false
+                  required: [type, count]
+                  properties:
+                    type: {const: at_least}
+                    count: {type: integer, minimum: 1}
+            thresholds:
+              type: array
+              items:
+                type: object
+                additionalProperties: false
+                required: [mode]
+                properties:
+                  mode: {type: string, description: 'The `name` of a mode.'}
+                  max_time_s: {type: number}
+                  max_distance_m: {type: number}
+    LocationAllocationImpedanceTransform:
+      description: 'The cost of an impedance. Default: `{type: linear}`.'
+      oneOf:
+        - type: object
+          additionalProperties: false
+          required: [type]
+          properties:
+            type: {const: linear}
+        - type: object
+          additionalProperties: false
+          required: [type, exponent]
+          properties:
+            type: {const: power}
+            exponent: {type: number, description: 'The cost is the impedance to this power.'}
+        - type: object
+          additionalProperties: false
+          required: [type, rate]
+          properties:
+            type: {const: exponential}
+            rate: {type: number, description: 'The cost is `exp(rate * impedance)`.'}
+    LocationAllocationDecay:
+      description: The willingness to travel. It is 1 at impedance 0 and decreases to 0. Beyond a `cutoff` it is 0.
+      oneOf:
+        - type: object
+          additionalProperties: false
+          required: [type, cutoff]
+          properties:
+            type: {const: linear}
+            cutoff: {type: number, description: 'The value is `1 - impedance / cutoff`.'}
+        - type: object
+          additionalProperties: false
+          required: [type, rate]
+          properties:
+            type: {const: exponential}
+            rate: {type: number, description: 'The value is `exp(-rate * impedance)`.'}
+            cutoff: {type: number}
+        - type: object
+          additionalProperties: false
+          required: [type, exponent]
+          properties:
+            type: {const: power}
+            exponent: {type: number, description: 'The value is `(impedance / min_impedance) ^ -exponent`.'}
+            min_impedance: {type: number, default: 1, description: 'Below this impedance the value is 1.'}
+            cutoff: {type: number}
+        - type: object
+          additionalProperties: false
+          required: [type, sigma]
+          properties:
+            type: {const: gaussian}
+            sigma: {type: number, description: 'The value is `exp(-(impedance / sigma)^2 / 2)`.'}
+            cutoff: {type: number}
+        - type: object
+          additionalProperties: false
+          required: [type, cutoff]
+          properties:
+            type: {const: step}
+            cutoff: {type: number, description: 'The value is 1 up to the cutoff.'}
+    LocationAllocationEquity:
+      type: object
+      additionalProperties: false
+      description: 'Optimize for the worst group. The solver minimizes `(1 - blend) * overall mean + blend * mean of the worst group` of the objective for each unit of weight.'
+      properties:
+        groups:
+          type: string
+          enum: [segment, mode]
+          default: segment
+          description: '`segment` compares the demand segments. `mode` compares the mode classes of a `shares` combination.'
+        blend: {type: number, minimum: 0, maximum: 1, default: 1, description: '1 optimizes only the worst group. 0 is the objective without equity.'}
+    LocationAllocationCombine:
+      type: object
+      additionalProperties: false
+      description: How the mode layers make one impedance for each demand point and candidate.
+      properties:
+        rule:
+          description: 'Default: `{type: best}`.'
+          oneOf:
+            - type: object
+              additionalProperties: false
+              required: [type]
+              description: Each demand point uses its mode with the lowest generalized cost.
+              properties:
+                type: {const: best}
+            - type: object
+              additionalProperties: false
+              required: [type]
+              description: Fixed mode shares. Each demand point is divided into one class for each mode. A class travels only by its mode and gets its own site. Shares of modes that a segment cannot use are removed and the remaining shares are scaled to 1.
+              properties:
+                type: {const: shares}
+                shares:
+                  type: object
+                  additionalProperties: {type: number}
+                  description: The share of each mode, by mode name.
+                segment_shares:
+                  type: object
+                  additionalProperties:
+                    type: object
+                    additionalProperties: {type: number}
+                  description: The shares for a segment, by segment name and mode name. They replace `shares` for that segment.
+            - type: object
+              additionalProperties: false
+              required: [type, scale]
+              description: 'The logsum of a multinomial logit model: `-ln(sum(exp(-scale * cost))) / scale`, not less than 0. More usable modes give a lower impedance.'
+              properties:
+                type: {const: logsum}
+                scale: {type: number, exclusiveMinimum: 0, description: 'The sensitivity for each unit of generalized cost.'}
+        modes:
+          type: array
+          description: Options for a mode. A mode that is not in the list uses the defaults.
+          items:
+            type: object
+            additionalProperties: false
+            required: [mode]
+            description: 'The generalized cost of a pair is `time_weight * impedance + distance_weight * distance_m + penalty_s`.'
+            properties:
+              mode: {type: string, description: 'The `name` of a mode.'}
+              time_weight: {type: number, default: 1}
+              distance_weight: {type: number, default: 0, description: 'Generalized seconds for each metre. The layer must have distances (street modes).'}
+              penalty_s: {type: number, default: 0, description: 'A constant for each trip, such as parking time.'}
+              cutoff_s: {type: number, description: 'Pairs with a longer impedance cannot use the mode.'}
+              max_distance_m: {type: number, description: 'Pairs with a longer distance cannot use the mode.'}
+              segments: {type: array, items: {type: string}, description: 'Only these segments can use the mode. Without it, all segments.'}
+              excluded_segments: {type: array, items: {type: string}, description: 'These segments cannot use the mode.'}
+    LocationAllocationSolveOptions:
+      type: object
+      additionalProperties: false
+      properties:
+        seed: {type: integer, minimum: 0, default: 0, description: 'The seed of the random restarts. The same seed gives the same result for any number of threads.'}
+        restarts: {type: integer, minimum: 0, description: 'Random restarts after the first local optimum. Default: a number that depends on the problem size.'}
+        bounds: {type: boolean, default: true, description: 'Compute a bound on the optimum and report the gap.'}
+        bound_iterations: {type: integer, minimum: 0}
+        exact: {type: boolean, default: true, description: 'Solve small problems to a proven optimum.'}
+        exact_node_limit: {type: integer, minimum: 0}
+        threads: {type: integer, minimum: 1}
+        include_allocation: {type: boolean, default: true}
+        coverage_breaks: {type: array, items: {type: number}, description: 'The impedances of `summary.coverage_curve`. Default: ten equal steps up to the largest served impedance.'}
+    LocationAllocationSolution:
+      type: object
+      required: [status, objective, chosen, facilities, summary, allocation, curve, search]
+      properties:
+        status:
+          type: string
+          enum: [optimal, feasible, infeasible]
+          description: '`optimal` is a proven optimum. `feasible` is a local optimum; `objective.gap` is the largest possible distance from the optimum. `infeasible` means that a required coverage or a target cannot be met; the result is the best attempt.'
+        objective:
+          type: object
+          required: [name, sense, value, bound, gap]
+          properties:
+            name: {type: string, description: 'What `value` measures, for example `weighted_impedance`.'}
+            sense: {type: string, enum: [minimize, maximize]}
+            value: {type: number}
+            bound: {type: [number, 'null'], description: 'A proven limit on the optimum.'}
+            gap: {type: [number, 'null'], description: 'The relative difference between `value` and `bound`. 0 is optimal.'}
+        chosen:
+          type: array
+          items: {type: integer}
+          description: The indexes of the chosen candidates in ascending order. Required sites are included.
+        facilities:
+          type: array
+          items:
+            type: object
+            required: [candidate, id, required, weight, demand_count, capacity, utilization, mean_impedance, max_impedance, mode_weight]
+            properties:
+              candidate: {type: integer}
+              id: {type: [string, 'null']}
+              required: {type: boolean}
+              weight: {type: number, description: 'The demand weight allocated to the site.'}
+              demand_count: {type: integer, description: 'The number of allocation rows of the site.'}
+              capacity: {type: [number, 'null']}
+              utilization: {type: [number, 'null'], description: '`weight / capacity`.'}
+              mean_impedance: {type: [number, 'null']}
+              max_impedance: {type: [number, 'null']}
+              mode_weight: {type: array, items: {type: number}, description: 'The allocated weight for each mode, in the order of `mode_names`.'}
+        summary:
+          type: object
+          required: [total_weight, served_weight, unserved_weight, unreachable_weight, covered_weight, captured_weight, mean_impedance, max_impedance, percentiles, coverage_curve, mode_split, segments, gini, required_coverage_violations]
+          properties:
+            total_weight: {type: number}
+            served_weight: {type: number}
+            unserved_weight: {type: number, description: 'Weight that no chosen site reaches or has capacity for.'}
+            unreachable_weight: {type: number, description: 'Weight that no candidate reaches in the layers.'}
+            covered_weight: {type: [number, 'null']}
+            captured_weight: {type: [number, 'null']}
+            mean_impedance: {type: [number, 'null']}
+            max_impedance: {type: [number, 'null']}
+            percentiles:
+              type: array
+              items:
+                type: object
+                required: [percentile, impedance]
+                properties:
+                  percentile: {type: number}
+                  impedance: {type: number}
+            coverage_curve:
+              type: array
+              description: The share of the total weight served within each impedance.
+              items:
+                type: object
+                required: [impedance, share]
+                properties:
+                  impedance: {type: number}
+                  share: {type: number}
+            mode_split:
+              type: array
+              items:
+                type: object
+                required: [mode, weight, share, mean_time_s]
+                properties:
+                  mode: {type: string}
+                  weight: {type: number}
+                  share: {type: number}
+                  mean_time_s: {type: [number, 'null']}
+            segments:
+              type: array
+              items:
+                type: object
+                required: [segment, weight, served_weight, covered_weight, mean_impedance, max_impedance]
+                properties:
+                  segment: {type: [string, 'null']}
+                  weight: {type: number}
+                  served_weight: {type: number}
+                  covered_weight: {type: [number, 'null']}
+                  mean_impedance: {type: [number, 'null']}
+                  max_impedance: {type: [number, 'null']}
+            gini: {type: [number, 'null'], description: 'The Gini coefficient of the impedance over the served weight.'}
+            required_coverage_violations: {type: array, items: {type: number}, description: 'The demand weight that does not meet each `require_coverage` rule.'}
+        allocation:
+          type: array
+          description: One row for each demand point. With fixed shares, one row for each mode class. With capacities, one row for each part. Empty when not requested or too long.
+          items:
+            type: object
+            required: [demand, facility, mode, weight, impedance, time_s, distance_m]
+            properties:
+              demand: {type: integer, description: 'The index of the demand point.'}
+              facility: {type: [integer, 'null'], description: 'The candidate index of the site. `null` is unserved.'}
+              mode: {type: [integer, 'null'], description: 'An index into `mode_names`.'}
+              weight: {type: number}
+              impedance: {type: [number, 'null'], description: 'The combined impedance to the site.'}
+              time_s: {type: [number, 'null'], description: 'The impedance of `mode`.'}
+              distance_m: {type: [number, 'null']}
+              covered: {type: boolean, description: 'For coverage objectives.'}
+              captured: {type: number, description: 'The captured part of the weight, for market share objectives.'}
+        curve:
+          type: array
+          description: The trade-off for each facility count of `problem.curve`.
+          items:
+            type: object
+            required: [facilities, objective, bound, gap, chosen]
+            properties:
+              facilities: {type: integer}
+              objective: {type: number}
+              bound: {type: [number, 'null']}
+              gap: {type: [number, 'null']}
+              chosen: {type: array, items: {type: integer}}
+        search:
+          type: object
+          required: [starts, moves, bound_iterations, exact_nodes, solve_ms]
+          properties:
+            starts: {type: integer}
+            moves: {type: integer}
+            bound_iterations: {type: integer}
+            exact_nodes: {type: integer}
+            solve_ms: {type: number}
+    LocationAllocationPointColumns:
+      type: object
+      additionalProperties: false
+      description: 'The names of the columns (CSV) or properties (GeoJSON) that hold the attributes of a point. A name that is not given uses its default: `id`, `weight`, `segment`, `capacity`, `fixed_cost`, `attractiveness` and `role`.'
+      properties:
+        id: {type: string}
+        lon: {type: string, description: 'CSV only. Default: the first of `lon`, `lng`, `longitude`, `x`.'}
+        lat: {type: string, description: 'CSV only. Default: the first of `lat`, `latitude`, `y`.'}
+        weight: {type: string, description: 'The demand weight. When the name is given, each point must have a value.'}
+        segment: {type: string}
+        capacity: {type: string}
+        fixed_cost: {type: string}
+        attractiveness: {type: string}
+        role: {type: string}
     LocationAllocationResponse:
       type: object
       required: [dataset_id, result]
@@ -6009,6 +6483,20 @@ components:
                   pairs: {type: integer, description: 'The demand and candidate pairs within the cutoff.'}
                   unsnapped_demand: {type: integer}
                   unsnapped_candidates: {type: integer}
+                  search_bound: {type: number, description: 'Street mode with a cutoff. The bound on the objective of the main search.'}
+                  candidate_pairs: {type: integer, description: 'Street mode with a cutoff. The pairs that the travel-time pass could not rule out.'}
+                  candidate_ms: {type: number}
+                  explicit_pairs: {type: integer, description: 'The pairs that were routed one at a time.'}
+                  irregular_demand: {type: integer}
+                  irregular_candidates: {type: integer}
+                  snap_ms: {type: number}
+                  index_ms: {type: number}
+                  scan_ms: {type: number}
+                  explicit_ms: {type: number}
+                  stop_rows: {type: integer, description: 'Transit mode. The site and stop pairs of the stop-level searches.'}
+                  fare_source: {type: string, enum: [auto, gtfs_v1, gtfs_v2, custom], description: 'Transit mode with `fares`. The rules that priced the journeys.'}
+                  fare_currency: {type: string}
+                  unpriced_stop_rows: {type: integer, description: 'Transit mode with `fares`. The site and stop pairs that the rules could not price. Their fare is 0.'}
                   build_ms: {type: number}
                 additionalProperties: true
             sites:
@@ -6024,9 +6512,7 @@ components:
                   lat: {type: number}
                 additionalProperties: true
             solution:
-              type: object
-              description: 'The solver result: `status`, `objective`, `chosen` (candidate indexes), `facilities` (load of each site), `allocation` (one row for each demand point with `facility`, `mode`, `impedance`, `time_s`, `distance_m`), `summary` (coverage, percentiles, mode split, segments) and `curve`.'
-              additionalProperties: true
+              $ref: '#/components/schemas/LocationAllocationSolution'
             scenarios:
               type: array
               items:
@@ -6035,7 +6521,8 @@ components:
                 properties:
                   name: {type: string}
                   sites: {type: array, items: {type: object, additionalProperties: true}}
-                  solution: {type: object, additionalProperties: true}
+                  solution:
+                    $ref: '#/components/schemas/LocationAllocationSolution'
             demand:
               type: array
               items: {type: object, additionalProperties: true}

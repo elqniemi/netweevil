@@ -1,0 +1,140 @@
+{
+  "type": "FeatureCollection",
+  "features": [
+    {
+      "type": "Feature",
+      "properties": {
+        "id": "martini",
+        "fixed_cost": 4.0,
+        "capacity": 9000,
+        "role": "required"
+      },
+      "geometry": {
+        "type": "Point",
+        "coordinates": [
+          6.5759,
+          53.1936
+        ]
+      }
+    },
+    {
+      "type": "Feature",
+      "properties": {
+        "id": "umcg",
+        "fixed_cost": 0
+      },
+      "geometry": {
+        "type": "Point",
+        "coordinates": [
+          6.576,
+          53.2223
+        ]
+      }
+    },
+    {
+      "type": "Feature",
+      "properties": {
+        "id": "paddepoel",
+        "fixed_cost": 2.5,
+        "capacity": 6000
+      },
+      "geometry": {
+        "type": "Point",
+        "coordinates": [
+          6.544,
+          53.232
+        ]
+      }
+    },
+    {
+      "type": "Feature",
+      "properties": {
+        "id": "hoogkerk",
+        "fixed_cost": 2.0,
+        "capacity": 5000
+      },
+      "geometry": {
+        "type": "Point",
+        "coordinates": [
+          6.504,
+          53.215
+        ]
+      }
+    },
+    {
+      "type": "Feature",
+      "properties": {
+        "id": "beijum",
+        "fixed_cost": 2.0,
+        "capacity": 5000
+      },
+      "geometry": {
+        "type": "Point",
+        "coordinates": [
+          6.598,
+          53.246
+        ]
+      }
+    },
+    {
+      "type": "Feature",
+      "properties": {
+        "id": "haren",
+        "fixed_cost": 2.2,
+        "capacity": 6000
+      },
+      "geometry": {
+        "type": "Point",
+        "coordinates": [
+          6.605,
+          53.173
+        ]
+      }
+    },
+    {
+      "type": "Feature",
+      "properties": {
+        "id": "hoogezand",
+        "fixed_cost": 2.4,
+        "capacity": 8000
+      },
+      "geometry": {
+        "type": "Point",
+        "coordinates": [
+          6.756,
+          53.163
+        ]
+      }
+    },
+    {
+      "type": "Feature",
+      "properties": {
+        "id": "bedum",
+        "fixed_cost": 1.6,
+        "capacity": 3000
+      },
+      "geometry": {
+        "type": "Point",
+        "coordinates": [
+          6.603,
+          53.3
+        ]
+      }
+    },
+    {
+      "type": "Feature",
+      "properties": {
+        "id": "zuidlaren",
+        "fixed_cost": 1.8,
+        "capacity": 4000
+      },
+      "geometry": {
+        "type": "Point",
+        "coordinates": [
+          6.681,
+          53.095
+        ]
+      }
+    }
+  ]
+}
