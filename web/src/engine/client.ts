@@ -1,0 +1,523 @@
+/**
+ * The page's side of the engine: a small pool of workers.
+ *
+ * - The *writer* owns the stored state. It imports nothing itself but
+ *   activates datasets, compiles profiles and answers ordinary analyses.
+ * - *Readers* load the same dataset read-only. They run long analyses, so
+ *   cancelling one costs a reader and not the loaded dataset, and they take
+ *   shares of a batch so every core works on it. Readers are only started
+ *   while the memory budget has room for them.
+ * - A *job worker* does one import and is then ended, which is the only way
+ *   to give its peak memory back: a WebAssembly memory never shrinks.
+ *
+ * A worker that runs out of memory or stops on an error ends alone. Its
+ * requests fail with an `EngineFailure` that says which of the two it was;
+ * the pool starts a replacement and loads the dataset again.
+ */
+
+import { PAGE_BYTES, pagesFor, type MemoryBudget } from "./budget";
+import type { FatalKind, WorkerRequest, WorkerResponse, WorkerRole } from "./protocol";
+
+export interface Progress {
+  stage: string;
+  message: string;
+  percent: number | null;
+  memoryBytes: number;
+}
+
+export interface CallOptions {
+  onProgress?: (progress: Progress) => void;
+  signal?: AbortSignal;
+  /** Run on a reader when one can be had, so a cancel is cheap. */
+  heavy?: boolean;
+  contentType?: string;
+}
+
+export interface EngineReply<T = unknown> {
+  status: number;
+  data: T;
+  /** Size of the reply body. */
+  bytes: number;
+  /** Time inside the engine. */
+  engineMs: number;
+  /** Time the page waited, including the queue. */
+  totalMs: number;
+  hints: Record<string, string>;
+  contentType: string | null;
+  /** Raw reply, for results that are not JSON (GTFS archives, tiles). */
+  raw: ArrayBuffer;
+}
+
+/** The engine answered with an error status. */
+export class EngineError extends Error {
+  constructor(
+    message: string,
+    readonly status: number,
+    readonly body: unknown,
+  ) {
+    super(message);
+  }
+}
+
+/** A worker ended while the request ran. */
+export class EngineFailure extends Error {
+  constructor(
+    readonly kind: FatalKind | "cancelled",
+    message: string,
+    readonly memoryBytes: number,
+    readonly ceilingBytes: number,
+  ) {
+    super(message);
+  }
+}
+
+export interface Activation {
+  dataset_id: string;
+  default_profile: string;
+  profiles: string[];
+  transit_feeds: string[];
+}
+
+interface Pending {
+  resolve(message: Extract<WorkerResponse, { type: "reply" }>): void;
+  reject(error: Error): void;
+  onProgress?: (progress: Progress) => void;
+}
+
+type DistributiveOmit<T, K extends PropertyKey> = T extends unknown ? Omit<T, K> : never;
+type Outgoing = DistributiveOmit<Exclude<WorkerRequest, { type: "init" }>, "id">;
+
+let workerSequence = 0;
+
+class EngineWorker {
+  readonly id = `w${Date.now().toString(36)}${workerSequence++}`;
+  readonly worker: Worker;
+  readonly ready: Promise<string>;
+  memoryBytes = 0;
+  alive = true;
+  /** Requests sent and not yet answered. */
+  load = 0;
+  /** The dataset selection this worker has loaded, as JSON. */
+  loaded: string | null = null;
+  private pending = new Map<number, Pending>();
+  private nextId = 1;
+
+  constructor(
+    readonly role: WorkerRole,
+    module: WebAssembly.Module,
+    readonly ceilingBytes: number,
+    cleanUp: boolean,
+    private readonly onChange: () => void,
+  ) {
+    this.worker = new Worker(new URL("./worker.ts", import.meta.url), { type: "module", name: `netweevil-${role}` });
+    let settle: { resolve(version: string): void; reject(error: Error): void };
+    this.ready = new Promise<string>((resolve, reject) => {
+      settle = { resolve, reject };
+    });
+    // A failed start is reported to whoever waits; nobody may be waiting yet.
+    this.ready.catch(() => undefined);
+    this.worker.onmessage = (event: MessageEvent<WorkerResponse>) => {
+      const message = event.data;
+      if (message.type === "ready") {
+        this.memoryBytes = message.memoryBytes;
+        settle.resolve(message.version);
+      } else if (message.type === "reply") {
+        this.memoryBytes = message.memoryBytes;
+        const pending = this.pending.get(message.id);
+        this.pending.delete(message.id);
+        this.load = this.pending.size;
+        pending?.resolve(message);
+      } else if (message.type === "progress") {
+        this.memoryBytes = message.memoryBytes;
+        this.pending.get(message.id)?.onProgress?.(message);
+      } else {
+        this.memoryBytes = message.memoryBytes;
+        this.end(new EngineFailure(message.kind, message.message, message.memoryBytes, this.ceilingBytes));
+        settle.reject(new EngineFailure(message.kind, message.message, message.memoryBytes, this.ceilingBytes));
+      }
+      this.onChange();
+    };
+    this.worker.onerror = (event) => {
+      const failure = new EngineFailure("crash", event.message || "the engine worker stopped", this.memoryBytes, this.ceilingBytes);
+      this.end(failure);
+      settle.reject(failure);
+      this.onChange();
+    };
+    const init: WorkerRequest = { type: "init", workerId: this.id, role, module, maxPages: pagesFor(ceilingBytes), cleanUp };
+    this.worker.postMessage(init);
+  }
+
+  /** Ends the worker and fails whatever it was doing. */
+  end(reason: Error): void {
+    if (!this.alive) return;
+    this.alive = false;
+    this.worker.terminate();
+    for (const pending of this.pending.values()) pending.reject(reason);
+    this.pending.clear();
+    this.load = 0;
+    this.memoryBytes = 0;
+  }
+
+  send(message: Outgoing, onProgress?: (progress: Progress) => void, transfer: Transferable[] = []): Promise<Extract<WorkerResponse, { type: "reply" }>> {
+    if (!this.alive) return Promise.reject(new EngineFailure("crash", "the engine worker is not running", 0, this.ceilingBytes));
+    const id = this.nextId++;
+    return new Promise((resolve, reject) => {
+      this.pending.set(id, { resolve, reject, onProgress });
+      this.load = this.pending.size;
+      this.worker.postMessage({ ...message, id } as WorkerRequest, transfer);
+    });
+  }
+}
+
+export interface PoolStatus {
+  /** Bytes all live workers hold. */
+  usedBytes: number;
+  budgetBytes: number;
+  workers: { role: WorkerRole | "job"; memoryBytes: number; busy: boolean }[];
+  /** Whether the page is cross-origin isolated (finer memory readings). */
+  isolated: boolean;
+}
+
+const decoder = new TextDecoder();
+
+function decode<T>(message: Extract<WorkerResponse, { type: "reply" }>, started: number): EngineReply<T> {
+  const isJson = message.contentType?.includes("json") ?? false;
+  let data: unknown = null;
+  if (isJson && message.body.byteLength > 0) data = JSON.parse(decoder.decode(message.body));
+  const reply: EngineReply<T> = {
+    status: message.status,
+    data: data as T,
+    bytes: message.body.byteLength,
+    engineMs: message.engineMs,
+    totalMs: performance.now() - started,
+    hints: message.hints,
+    contentType: message.contentType,
+    raw: message.body,
+  };
+  if (message.status >= 400) {
+    const text = isJson ? ((data as { error?: string } | null)?.error ?? `engine error ${message.status}`) : decoder.decode(message.body) || `engine error ${message.status}`;
+    throw new EngineError(text, message.status, data);
+  }
+  return reply;
+}
+
+export class EngineClient {
+  private module: Promise<WebAssembly.Module>;
+  private writer: EngineWorker | null = null;
+  private readers: EngineWorker[] = [];
+  private jobs = new Set<EngineWorker>();
+  private activation: Activation | null = null;
+  private listeners = new Set<() => void>();
+  private uploads = new Map<string, Blob>();
+  private first = true;
+  version: string | null = null;
+
+  constructor(
+    wasmUrl: string,
+    public budget: MemoryBudget,
+  ) {
+    this.module = WebAssembly.compileStreaming(fetch(wasmUrl)).catch(async () => {
+      // Hosts that do not label .wasm files: compile from the bytes.
+      const response = await fetch(wasmUrl);
+      if (!response.ok) throw new Error(`could not load the engine (${response.status})`);
+      return WebAssembly.compile(await response.arrayBuffer());
+    });
+    this.module.catch(() => undefined);
+  }
+
+  subscribe(listener: () => void): () => void {
+    this.listeners.add(listener);
+    return () => this.listeners.delete(listener);
+  }
+
+  private changed = () => {
+    for (const listener of this.listeners) listener();
+  };
+
+  status(): PoolStatus {
+    const workers = [
+      ...(this.writer?.alive ? [{ role: "writer" as const, memoryBytes: this.writer.memoryBytes, busy: this.writer.load > 0 }] : []),
+      ...this.readers.filter((reader) => reader.alive).map((reader) => ({ role: "reader" as const, memoryBytes: reader.memoryBytes, busy: reader.load > 0 })),
+      ...[...this.jobs].filter((job) => job.alive).map((job) => ({ role: "job" as const, memoryBytes: job.memoryBytes, busy: true })),
+    ];
+    return {
+      usedBytes: workers.reduce((sum, worker) => sum + worker.memoryBytes, 0),
+      budgetBytes: this.budget.totalBytes,
+      workers,
+      isolated: globalThis.crossOriginIsolated === true,
+    };
+  }
+
+  /** Changes the budget. Live workers keep the ceiling they started with. */
+  setBudget(budget: MemoryBudget): void {
+    this.budget = budget;
+    this.changed();
+  }
+
+  private usedBytes(): number {
+    return this.status().usedBytes;
+  }
+
+  private async spawn(role: WorkerRole, ceilingBytes: number): Promise<EngineWorker> {
+    const module = await this.module;
+    const worker = new EngineWorker(role, module, ceilingBytes, this.first && role === "writer", this.changed);
+    this.first = false;
+    this.version = await worker.ready;
+    for (const [name, file] of this.uploads) await worker.send({ type: "mount", name, file });
+    return worker;
+  }
+
+  private writerStarting: Promise<EngineWorker> | null = null;
+
+  /** The live writer, started (and the dataset loaded again) when needed. */
+  private async getWriter(): Promise<EngineWorker> {
+    if (this.writer?.alive) return this.writer;
+    this.writerStarting ??= (async () => {
+      try {
+        const worker = await this.spawn("writer", Math.min(this.budget.workerBytes, Math.max(PAGE_BYTES * 256, this.budget.totalBytes - this.jobBytes())));
+        this.writer = worker;
+        if (this.activation) await this.activateOn(worker, this.activation).catch(() => undefined);
+        return worker;
+      } finally {
+        this.writerStarting = null;
+      }
+    })();
+    return this.writerStarting;
+  }
+
+  private jobBytes(): number {
+    let bytes = 0;
+    for (const job of this.jobs) if (job.alive) bytes += job.ceilingBytes;
+    return bytes;
+  }
+
+  private async activateOn(worker: EngineWorker, activation: Activation, onProgress?: (progress: Progress) => void): Promise<unknown> {
+    const key = JSON.stringify(activation);
+    const started = performance.now();
+    const reply = decode<{ job_id: string }>(await worker.send({ type: "call", method: "POST", path: "/v1/workspace/activate", body: key }, onProgress), started);
+    const job = decode<JobRecord>(await worker.send({ type: "call", method: "GET", path: `/v1/workspace/jobs/${reply.data.job_id}` }), started);
+    if (job.data.state !== "done") throw new EngineError(job.data.error ?? "loading the dataset failed", 500, job.data);
+    worker.loaded = key;
+    return job.data.result;
+  }
+
+  /** Loads a dataset with its profiles and feeds; later calls use it. */
+  async activate(activation: Activation, onProgress?: (progress: Progress) => void): Promise<unknown> {
+    this.dropReaders();
+    const writer = await this.getWriter();
+    const result = await this.activateOn(writer, activation, onProgress);
+    this.activation = activation;
+    this.changed();
+    return result;
+  }
+
+  currentActivation(): Activation | null {
+    return this.activation;
+  }
+
+  private dropReaders(): void {
+    for (const reader of this.readers) reader.end(new EngineFailure("cancelled", "the dataset changed", 0, 0));
+    this.readers = [];
+  }
+
+  /** How many readers the budget has room for beside the writer. */
+  readerCapacity(): number {
+    const writerBytes = this.writer?.memoryBytes ?? 0;
+    if (!this.activation || writerBytes === 0) return 0;
+    const free = this.budget.totalBytes - writerBytes - this.jobBytes();
+    // A reader holds what the writer holds, plus working room.
+    const each = writerBytes * 1.25;
+    const cores = Math.max(1, (navigator.hardwareConcurrency || 2) - 1);
+    return Math.max(0, Math.min(cores - 1, Math.floor(free / each)));
+  }
+
+  private readerStarting: Promise<EngineWorker | null> | null = null;
+
+  /** A reader with the dataset loaded, or null when memory has no room. */
+  private async getReader(grow: boolean): Promise<EngineWorker | null> {
+    this.readers = this.readers.filter((reader) => reader.alive);
+    const idle = this.readers.find((reader) => reader.load === 0 && reader.loaded);
+    if (idle) return idle;
+    if (!this.activation || (this.readers.length >= this.readerCapacity() && !(grow && this.readers.length === 0 && this.readerCapacity() > 0))) {
+      return this.readers.length ? this.readers.reduce((a, b) => (a.load <= b.load ? a : b)) : null;
+    }
+    if (this.readers.length >= this.readerCapacity()) return this.readers[0] ?? null;
+    this.readerStarting ??= (async () => {
+      try {
+        const writerBytes = this.writer?.memoryBytes ?? 0;
+        const ceiling = Math.min(this.budget.workerBytes, Math.max(writerBytes * 2, this.budget.totalBytes - writerBytes));
+        const reader = await this.spawn("reader", ceiling);
+        await this.activateOn(reader, this.activation!);
+        this.readers.push(reader);
+        this.changed();
+        return reader;
+      } catch {
+        return null;
+      } finally {
+        this.readerStarting = null;
+      }
+    })();
+    return this.readerStarting;
+  }
+
+  private async dispatch<T>(worker: EngineWorker, message: Outgoing, options: CallOptions, transfer: Transferable[] = []): Promise<EngineReply<T>> {
+    const started = performance.now();
+    const signal = options.signal;
+    if (signal?.aborted) throw new EngineFailure("cancelled", "cancelled", 0, 0);
+    const abort = () => {
+      // The engine cannot be interrupted; ending the worker is the cancel.
+      worker.end(new EngineFailure("cancelled", "cancelled", 0, 0));
+      this.changed();
+    };
+    signal?.addEventListener("abort", abort, { once: true });
+    try {
+      return decode<T>(await worker.send(message, options.onProgress, transfer), started);
+    } finally {
+      signal?.removeEventListener("abort", abort);
+    }
+  }
+
+  /** One API request: the paths and bodies of `docs/api/openapi.yaml`. */
+  async call<T = unknown>(method: string, path: string, body?: unknown, options: CallOptions = {}): Promise<EngineReply<T>> {
+    const worker = (options.heavy ? await this.getReader(true) : null) ?? (await this.getWriter());
+    const encoded = body === undefined ? undefined : body instanceof ArrayBuffer ? body : typeof body === "string" ? body : JSON.stringify(body);
+    return this.dispatch<T>(worker, { type: "call", method, path, body: encoded, contentType: options.contentType }, options);
+  }
+
+  /** An operation outside the HTTP API (`vrp`, `memory`). */
+  async op<T = unknown>(name: string, body: unknown, options: CallOptions = {}): Promise<EngineReply<T>> {
+    const worker = (options.heavy ? await this.getReader(true) : null) ?? (await this.getWriter());
+    return this.dispatch<T>(worker, { type: "op", name, body: JSON.stringify(body) }, options);
+  }
+
+  /** Runs the requests on every worker that has the dataset, in order of results. */
+  async callAll<T = unknown>(requests: { method: string; path: string; body: unknown }[], options: CallOptions = {}): Promise<EngineReply<T>[]> {
+    const writer = await this.getWriter();
+    const workers: EngineWorker[] = [writer];
+    if (requests.length > 1) {
+      const wanted = Math.min(requests.length - 1, this.readerCapacity());
+      for (let index = this.readers.filter((reader) => reader.alive).length; index < wanted; index++) {
+        if (!(await this.getReader(true))) break;
+      }
+      workers.push(...this.readers.filter((reader) => reader.alive && reader.loaded));
+    }
+    const results: EngineReply<T>[] = new Array(requests.length);
+    let next = 0;
+    let done = 0;
+    const run = async (worker: EngineWorker) => {
+      while (next < requests.length) {
+        const index = next++;
+        const request = requests[index];
+        const target = worker.alive ? worker : await this.getWriter();
+        results[index] = await this.dispatch<T>(target, { type: "call", method: request.method, path: request.path, body: JSON.stringify(request.body) }, { signal: options.signal });
+        done++;
+        options.onProgress?.({ stage: "Running", message: `${done} of ${requests.length}`, percent: (done / requests.length) * 100, memoryBytes: this.usedBytes() });
+      }
+    };
+    await Promise.all(workers.map(run));
+    return results;
+  }
+
+  /** A matrix written to a CSV file in storage chunk by chunk. */
+  async matrixToFile<T = unknown>(request: unknown, rowsPerChunk: number, fileName: string, options: CallOptions = {}): Promise<EngineReply<T>> {
+    const worker = (await this.getReader(true)) ?? (await this.getWriter());
+    return this.dispatch<T>(worker, { type: "matrix-stream", request, rowsPerChunk, fileName }, options);
+  }
+
+  /** Makes a file the user chose available to imports under `name`. */
+  async mount(name: string, file: Blob): Promise<void> {
+    this.uploads.set(name, file);
+    if (this.writer?.alive) await this.writer.send({ type: "mount", name, file });
+  }
+
+  async unmount(name: string): Promise<void> {
+    this.uploads.delete(name);
+    if (this.writer?.alive) await this.writer.send({ type: "unmount", name });
+  }
+
+  /**
+   * Runs work (an import) in a worker of its own and ends that worker
+   * afterwards. When the budget cannot hold the loaded dataset and the job
+   * at once, the dataset is unloaded for the duration and loaded again by
+   * the next call.
+   */
+  async isolated<T>(neededBytes: number, work: (session: JobSession) => Promise<T>): Promise<T> {
+    let unloaded = false;
+    if (this.usedBytes() + neededBytes > this.budget.totalBytes) {
+      this.dropReaders();
+      if (this.writer?.alive && this.writer.load === 0 && this.writer.memoryBytes + neededBytes > this.budget.totalBytes) {
+        this.writer.end(new EngineFailure("cancelled", "unloaded to make room for an import", 0, 0));
+        this.writer = null;
+        unloaded = true;
+      }
+    }
+    const ceiling = Math.min(this.budget.workerBytes, Math.max(PAGE_BYTES * 512, this.budget.totalBytes - this.usedBytes()));
+    const worker = await this.spawn("writer", ceiling);
+    this.jobs.add(worker);
+    this.changed();
+    const session: JobSession = {
+      ceilingBytes: ceiling,
+      unloadedDataset: unloaded,
+      memoryBytes: () => worker.memoryBytes,
+      call: (method, path, body, options = {}) =>
+        this.dispatch(worker, { type: "call", method, path, body: body === undefined ? undefined : JSON.stringify(body) }, options),
+      op: (name, body, options = {}) => this.dispatch(worker, { type: "op", name, body: JSON.stringify(body) }, options),
+      job: async (path, body, options = {}) => {
+        const started = await this.dispatch<{ job_id: string }>(worker, { type: "call", method: "POST", path, body: JSON.stringify(body) }, options);
+        const job = await this.dispatch<JobRecord>(worker, { type: "call", method: "GET", path: `/v1/workspace/jobs/${started.data.job_id}` }, {});
+        if (job.data.state !== "done") throw new EngineError(job.data.error ?? job.data.message ?? "the job failed", 500, job.data);
+        return job.data;
+      },
+    };
+    try {
+      return await work(session);
+    } finally {
+      worker.end(new EngineFailure("cancelled", "the job ended", 0, 0));
+      this.jobs.delete(worker);
+      if (this.writer?.alive) await this.writer.send({ type: "rescan" }).catch(() => undefined);
+      for (const reader of this.readers) if (reader.alive) void reader.send({ type: "rescan" }).catch(() => undefined);
+      this.changed();
+    }
+  }
+
+  /** Ends every worker; the next call starts fresh ones. */
+  restart(): void {
+    const reason = new EngineFailure("cancelled", "the engine was restarted", 0, 0);
+    this.writer?.end(reason);
+    this.writer = null;
+    this.dropReaders();
+    for (const job of this.jobs) job.end(reason);
+    this.jobs.clear();
+    this.changed();
+  }
+
+  /** Forgets the loaded dataset without ending the writer's storage role. */
+  unload(): void {
+    this.activation = null;
+    this.restart();
+  }
+}
+
+/** A worker that exists for one job. */
+export interface JobSession {
+  ceilingBytes: number;
+  /** Whether the loaded dataset was unloaded to make room. */
+  unloadedDataset: boolean;
+  memoryBytes(): number;
+  call<T = unknown>(method: string, path: string, body?: unknown, options?: CallOptions): Promise<EngineReply<T>>;
+  op<T = unknown>(name: string, body: unknown, options?: CallOptions): Promise<EngineReply<T>>;
+  /** Starts a workspace job and returns its record once it has finished. */
+  job(path: string, body: unknown, options?: CallOptions): Promise<JobRecord>;
+}
+
+export interface JobRecord {
+  job_id: string;
+  kind: string;
+  label: string;
+  state: "running" | "done" | "failed";
+  stage: string;
+  message: string;
+  percent?: number;
+  error?: string;
+  result?: Record<string, unknown>;
+}
