@@ -35,6 +35,19 @@ fn capacity_splits_routes() {
 }
 
 #[test]
+fn no_capacity_is_no_limit() {
+    let mut p = line(&[10.0, 20.0, 30.0], 1);
+    p.vehicle_types[0].capacity = Vec::new();
+    for client in &mut p.clients {
+        client.delivery = vec![5.0];
+    }
+    let s = run(&p);
+    assert!(s.feasible);
+    assert!(s.unassigned.is_empty());
+    assert_eq!(s.routes.len(), 1);
+}
+
+#[test]
 fn several_load_dimensions() {
     let mut p = line(&[10.0, 11.0, 12.0], 3);
     p.vehicle_types[0].capacity = vec![10.0, 3.0];

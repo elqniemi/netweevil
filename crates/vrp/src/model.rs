@@ -276,7 +276,8 @@ pub struct VehicleType {
     /// Number of vehicles of this type.
     #[serde(default = "default_one")]
     pub count: usize,
-    /// Capacity per load dimension. Missing dimensions are zero.
+    /// Capacity per load dimension. Missing dimensions are zero; an empty
+    /// list is no limit in any dimension.
     #[serde(default)]
     pub capacity: Vec<f64>,
     /// Depot index the route starts at. `null` starts at the first stop.
