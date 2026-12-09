@@ -85,6 +85,10 @@ pub struct TransitBundle {
     pub connections: Vec<TransitConnection>,
     pub transfer_rules: Vec<TransitTransferRule>,
     pub import_diagnostics: Vec<String>,
+    /// Fare data of the feed: agencies and zones, and the fare files when the
+    /// feed has them.
+    #[serde(default)]
+    pub fares: Option<crate::fare_model::TransitFares>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -323,7 +327,7 @@ pub struct TransitConnection {
     pub arrival_s: u32,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum TransitMode {
     Tram,
@@ -357,7 +361,9 @@ impl TransitMode {
     }
 }
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(
+    Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize,
+)]
 #[serde(rename_all = "snake_case")]
 pub enum AccessMode {
     #[default]
@@ -412,6 +418,10 @@ pub struct TransitRouteRequest {
     pub returns: TransitReturnOptions,
     #[serde(default)]
     pub alternatives: TransitAlternativeOptions,
+    /// Report the fare of every returned journey and, with `fares.optimize`,
+    /// trade time against money. Absent: no fare work at all.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fares: Option<crate::fare_model::TransitFareOptions>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -920,6 +930,9 @@ pub struct TransitRouteSummary {
     /// Time of the `indoor` legs; not part of `access_egress_time_s`.
     #[serde(default)]
     pub indoor_time_s: u32,
+    /// Present when the request has `fares`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fare: Option<crate::fare_model::TransitJourneyFare>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

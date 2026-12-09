@@ -885,6 +885,7 @@ fn merge_overlay(
     );
     connections.sort_by_key(|connection| connection.departure_s);
 
+    let (stop_count, route_count) = (stops.len(), routes.len());
     let mut import_diagnostics = base.import_diagnostics.clone();
     import_diagnostics.push(format!(
         "scenario overlay on feed '{}': {} added routes, {} added trips, {} removed base routes",
@@ -907,6 +908,12 @@ fn merge_overlay(
         connections,
         transfer_rules: base.transfer_rules.clone(),
         import_diagnostics,
+        // Base fares carry over; overlay stops and routes have no zone,
+        // area, agency or network, so base fare rules do not price them.
+        fares: base
+            .fares
+            .clone()
+            .map(|fares| fares.resized(stop_count, route_count)),
     })
 }
 

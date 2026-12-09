@@ -739,6 +739,7 @@ fn mini_station_step_free_transfer_feeds_door_to_door_transit_routing() {
                 ..Default::default()
             },
             alternatives: Default::default(),
+            fares: None,
         })
         .expect("door-to-door CSA route traverses the station transfer");
     assert_eq!(

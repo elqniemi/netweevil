@@ -218,6 +218,7 @@ fn routes_expose_the_exact_packed_transfer_path_in_both_directions() {
                     ..TransitReturnOptions::default()
                 },
                 alternatives: Default::default(),
+                fares: None,
             })
             .unwrap();
         assert_eq!(

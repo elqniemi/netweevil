@@ -8,6 +8,11 @@ use crate::bounds::{
     ArrivalEstimate, Reachability, ReverseWalks, TimetableShape, earliest_arrival_estimate,
     reachability, reverse_transfer_slots,
 };
+use crate::fare_engine::FareEngine;
+use crate::fare_model::{TransitFareOptions, TransitJourneyFare};
+use crate::fare_search::{
+    FareContext, FareIndex, annotate_result, journey_fare_of_legs, optimize_route,
+};
 use crate::fusion::index_transit_transfer_table;
 use crate::legs::{
     build_transit_route_stop_segments, build_transit_route_stops, coalesce_transit_legs,
@@ -98,6 +103,10 @@ pub struct PreparedTransitRouter {
     backward_timetable: OnceLock<Arc<BackwardTimetable>>,
     /// Built on the first route request.
     timetable_shape: OnceLock<TimetableShape>,
+    /// Built on the first request with fares.
+    fare_index: OnceLock<FareIndex>,
+    /// Fare rules compiled for the latest fare options seen.
+    fare_engine: Mutex<Option<(String, Arc<FareEngine>)>>,
 }
 
 impl PreparedTransitRouter {
@@ -113,6 +122,8 @@ impl PreparedTransitRouter {
             backward_indexes: Mutex::new(HashMap::new()),
             backward_timetable: OnceLock::new(),
             timetable_shape: OnceLock::new(),
+            fare_index: OnceLock::new(),
+            fare_engine: Mutex::new(None),
         }
     }
 
@@ -165,6 +176,8 @@ impl PreparedTransitRouter {
             backward_indexes: Mutex::new(HashMap::new()),
             backward_timetable: OnceLock::new(),
             timetable_shape: OnceLock::new(),
+            fare_index: OnceLock::new(),
+            fare_engine: Mutex::new(None),
         })
     }
 
@@ -258,6 +271,54 @@ impl PreparedTransitRouter {
         self.bundle.as_ref()
     }
 
+    /// Fare rules compiled for `options`. The search options in `optimize`
+    /// do not change them.
+    fn fare_engine_for(&self, options: &TransitFareOptions) -> Result<Arc<FareEngine>> {
+        let key = serde_json::to_string(&TransitFareOptions {
+            optimize: None,
+            ..options.clone()
+        })?;
+        let mut cache = self
+            .fare_engine
+            .lock()
+            .expect("transit fare engine cache is poisoned");
+        if let Some((known, engine)) = cache.as_ref()
+            && *known == key
+        {
+            return Ok(Arc::clone(engine));
+        }
+        let engine = Arc::new(FareEngine::compile(self.bundle.as_ref(), options)?);
+        *cache = Some((key, Arc::clone(&engine)));
+        Ok(engine)
+    }
+
+    fn fare_index(&self) -> &FareIndex {
+        self.fare_index
+            .get_or_init(|| FareIndex::build(self.bundle.as_ref(), &self.departures_by_stop))
+    }
+
+    /// The fare of a journey this router returned, given as its `legs`.
+    /// `modes` are the mode options of the request that produced them. Route
+    /// requests with `fares` already carry this in `summary.fare`.
+    pub fn journey_fare(
+        &self,
+        legs: &[TransitLeg],
+        modes: &TransitModeOptions,
+        options: &TransitFareOptions,
+    ) -> Result<TransitJourneyFare> {
+        let engine = self.fare_engine_for(options)?;
+        Ok(journey_fare_of_legs(
+            self.bundle.as_ref(),
+            &self.departures_by_stop,
+            &FareContext {
+                engine: &engine,
+                index: self.fare_index(),
+            },
+            modes,
+            legs,
+        ))
+    }
+
     pub fn execute_route(&self, request: &TransitRouteRequest) -> Result<TransitRouteResult> {
         self.execute_route_with_street_estimator(request, None)
     }
@@ -303,6 +364,15 @@ impl PreparedTransitRouter {
             Some(index) => runtime.with_backward_index(index),
             None => runtime,
         };
+        let fare_engine = request
+            .fares
+            .as_ref()
+            .map(|options| self.fare_engine_for(options))
+            .transpose()?;
+        let runtime = runtime.with_fares(fare_engine.as_deref().map(|engine| FareContext {
+            engine,
+            index: self.fare_index(),
+        }));
         execute_transit_route_with_runtime(&runtime, request)
     }
 
@@ -366,6 +436,21 @@ pub fn execute_transit_route(
         &request.modes,
         None,
     );
+    let fares = request
+        .fares
+        .as_ref()
+        .map(|options| -> Result<_> {
+            Ok((
+                FareEngine::compile(bundle, options)?,
+                FareIndex::build(bundle, &departures_by_stop),
+            ))
+        })
+        .transpose()?;
+    let runtime = runtime.with_fares(
+        fares
+            .as_ref()
+            .map(|(engine, index)| FareContext { engine, index }),
+    );
     execute_transit_route_with_runtime(&runtime, request)
 }
 
@@ -374,6 +459,16 @@ fn execute_transit_route_with_runtime(
     request: &TransitRouteRequest,
 ) -> Result<TransitRouteResult> {
     let mut result = search_transit_route_with_runtime(runtime, request)?;
+    if let Some(fares) = runtime.fares.as_ref() {
+        match request
+            .fares
+            .as_ref()
+            .and_then(|options| options.optimize.as_ref())
+        {
+            Some(optimize) => result = optimize_route(runtime, request, fares, optimize, result)?,
+            None => annotate_result(runtime, fares, request, &mut result),
+        }
+    }
     result
         .diagnostics
         .extend(runtime.bundle.import_diagnostics.iter().cloned());

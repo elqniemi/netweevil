@@ -8,6 +8,10 @@
 mod backward;
 mod bounds;
 pub mod editor;
+mod fare_engine;
+mod fare_import;
+mod fare_model;
+mod fare_search;
 mod fusion;
 mod gtfs;
 mod legs;
@@ -26,6 +30,13 @@ pub use editor::{
     ScenarioHeadwayWindow, ScenarioLine, ScenarioLineStop, ScenarioService, ScenarioStop,
     ScenarioSummary, TransitPatternStop, TransitRoutePattern, build_scenario_bundle,
     route_patterns, write_gtfs_zip,
+};
+pub use fare_model::{
+    FARE_NONE, TransitFareAttribute, TransitFareComponent, TransitFareComponentKind,
+    TransitFareLegRule, TransitFareModel, TransitFareObjective, TransitFareOptimization,
+    TransitFareOptions, TransitFareProduct, TransitFareRule, TransitFareSource,
+    TransitFareTimeframe, TransitFareTransferPolicy, TransitFareTransferRule, TransitFares,
+    TransitFaresV1, TransitFaresV2, TransitJourneyFare, TransitStreetCost, TransitZoneFare,
 };
 pub use fusion::{
     apply_transit_stop_bindings, build_packed_transit_transfer_table, build_transit_transfer_table,

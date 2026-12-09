@@ -337,6 +337,8 @@ pub(crate) struct TransitRuntime<'a> {
     /// Bound data for route searches; absent on one-off runtimes, which
     /// then search unbounded.
     pub(crate) search_bounds: Option<SearchBounds<'a>>,
+    /// Fare pricing for requests with `fares`.
+    pub(crate) fares: Option<crate::fare_search::FareContext<'a>>,
 }
 
 /// What a route search needs to bound itself (see `bounds`).
@@ -369,7 +371,13 @@ impl<'a> TransitRuntime<'a> {
             street_estimator,
             backward_index: None,
             search_bounds: None,
+            fares: None,
         }
+    }
+
+    pub(crate) fn with_fares(mut self, fares: Option<crate::fare_search::FareContext<'a>>) -> Self {
+        self.fares = fares;
+        self
     }
 
     pub(crate) fn with_search_bounds(mut self, bounds: SearchBounds<'a>) -> Self {

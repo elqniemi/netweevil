@@ -229,6 +229,8 @@ pub(crate) struct Reachability {
     latest_on_foot: Vec<u32>,
     /// Per stop, the latest departure of a useful connection, plus one.
     latest_departure: Vec<u32>,
+    /// Per stop, the latest alighting that still makes the deadline, plus one.
+    latest_alight: Vec<u32>,
 }
 
 impl Reachability {
@@ -248,6 +250,13 @@ impl Reachability {
     #[inline]
     pub(crate) fn on_foot_in_time(&self, stop_index: u32, time_s: u32) -> bool {
         time_s < self.latest_on_foot[stop_index as usize]
+    }
+
+    /// Whether a rider who alights at `stop_index` at `time_s` can still make
+    /// the deadline.
+    #[inline]
+    pub(crate) fn alight_in_time(&self, stop_index: u32, time_s: u32) -> bool {
+        time_s < self.latest_alight[stop_index as usize]
     }
 
     /// Whether a connection leaving `stop_index` at `departure_s` can be
@@ -343,6 +352,7 @@ pub(crate) fn reachability(
         useful,
         latest_on_foot,
         latest_departure,
+        latest_alight,
     })
 }
 
