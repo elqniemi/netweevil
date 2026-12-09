@@ -203,7 +203,7 @@ equal to the native values in all 40, to the last digit.
 
 Other figures from the same sessions: a 300 x 300 matrix written to a file
 took 2.6 to 2.7 s (90,000 cells, 5.5 MB of CSV); importing the Groningen GTFS
-feed (19.4 MB) for one service day took 3.4 s with a peak of 283 MB; a
+feed (19.4 MB) for one service day took 3.4 to 4.6 s with a peak of 283 MB; a
 transit route took 28 to 55 ms; vehicle routing for 20 stops ran for its
 5 s time limit. A simulation of 500 vehicles for 1,800 simulated seconds
 took 32 s when the vehicles were placed within the city and about 2 minutes
