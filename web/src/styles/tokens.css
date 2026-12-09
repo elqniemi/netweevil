@@ -1,0 +1,107 @@
+/*
+ * Design tokens: every colour, size, radius, shadow and duration the app
+ * uses is named here and nowhere else. The accent, the ink colour and the
+ * icon style are the console's (frontend/), so the two apps read as one
+ * product.
+ */
+
+:root {
+  /* Type. The system UI face: it is what the rest of the user's tools use. */
+  --font-ui: system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", "Noto Sans", Arial, sans-serif;
+  /* Only for ids, coordinates and code. */
+  --font-mono: ui-monospace, "SF Mono", "Cascadia Mono", "Roboto Mono", Menlo, Consolas, monospace;
+  --text-xs: 11px;
+  --text-sm: 12px;
+  --text-md: 13px;
+  --text-lg: 15px;
+  --text-xl: 20px;
+  --leading: 1.45;
+  --weight-normal: 400;
+  --weight-medium: 500;
+  --weight-strong: 600;
+
+  /* Spacing: a 4 px scale. */
+  --space-1: 4px;
+  --space-2: 8px;
+  --space-3: 12px;
+  --space-4: 16px;
+  --space-5: 24px;
+  --space-6: 32px;
+
+  /* Sizes of fixed parts. */
+  --control-height: 30px;
+  --control-height-small: 24px;
+  --topbar-height: 44px;
+  --sidebar-width: 348px;
+
+  /* Radius: controls, panels, dialogs. */
+  --radius-1: 4px;
+  --radius-2: 6px;
+  --radius-3: 10px;
+
+  /* Motion: state changes are quick, panels a little slower; both end softly. */
+  --motion-fast: 110ms;
+  --motion-panel: 180ms;
+  --ease: cubic-bezier(0.2, 0, 0, 1);
+
+  /* Light theme. */
+  --bg: #f4f6f7;
+  --surface: #ffffff;
+  --surface-2: #f1f3f5;
+  --surface-hover: #e9edf0;
+  --line: #dde2e6;
+  --line-strong: #c3cbd2;
+  --ink: #16232e;
+  --ink-2: #44525e;
+  --ink-3: #6b7a87;
+  --accent: #0e7c86;
+  --accent-hover: #0b6a73;
+  --accent-ink: #0a5f67;
+  --accent-weak: #e2f1f2;
+  --on-accent: #ffffff;
+  --danger: #b3261e;
+  --danger-weak: #fbecea;
+  --warn: #8a5a00;
+  --warn-weak: #fcf2d9;
+  --ok: #1d7a4f;
+  --focus: #0e7c86;
+  --scrim: rgb(22 35 46 / 0.32);
+  /* Elevation: only for what floats over the map. */
+  --shadow-1: 0 1px 2px rgb(22 35 46 / 0.1), 0 2px 8px rgb(22 35 46 / 0.1);
+  --shadow-2: 0 2px 4px rgb(22 35 46 / 0.1), 0 12px 32px rgb(22 35 46 / 0.2);
+  color-scheme: light;
+}
+
+:root[data-theme="dark"] {
+  --bg: #0f161b;
+  --surface: #161f26;
+  --surface-2: #1c2730;
+  --surface-hover: #24313b;
+  --line: #27343e;
+  --line-strong: #3a4a56;
+  --ink: #e6edf2;
+  --ink-2: #b1bec8;
+  --ink-3: #8494a0;
+  --accent: #3fb5bf;
+  --accent-hover: #5cc5ce;
+  --accent-ink: #7fd3da;
+  --accent-weak: #12363b;
+  --on-accent: #05252a;
+  --danger: #f08a80;
+  --danger-weak: #3a1c1a;
+  --warn: #e3b352;
+  --warn-weak: #33290f;
+  --ok: #5fc493;
+  --focus: #5cc5ce;
+  --scrim: rgb(0 0 0 / 0.5);
+  --shadow-1: 0 1px 2px rgb(0 0 0 / 0.4), 0 2px 8px rgb(0 0 0 / 0.35);
+  --shadow-2: 0 2px 4px rgb(0 0 0 / 0.4), 0 12px 32px rgb(0 0 0 / 0.5);
+  color-scheme: dark;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :root {
+    --motion-fast: 0ms;
+    --motion-panel: 0ms;
+  }
+}
