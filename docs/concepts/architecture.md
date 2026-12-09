@@ -26,7 +26,9 @@ the API give the same result for the same request.
 
 The diagram shows the direct dependencies in the `[dependencies]` section of
 each `Cargo.toml` file. An arrow points from a crate to a crate that it
-uses. Development dependencies are not shown.
+uses. Development dependencies are not shown. A test compares this diagram
+and the crate table with the `Cargo.toml` files, so a new dependency between
+crates needs a new arrow here.
 
 ```mermaid
 graph TD

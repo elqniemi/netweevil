@@ -5,10 +5,14 @@
 # Usage:
 #   scripts/gen_cli_reference.sh                 # builds target/debug/netweevil
 #   NETWEEVIL_BIN=/path/to/netweevil scripts/gen_cli_reference.sh
+#   NETWEEVIL_CLI_REFERENCE_OUT=/tmp/reference.md scripts/gen_cli_reference.sh
+#
+# The test `cli_reference_matches_the_binary` in
+# crates/cli/tests/repo_policy.rs fails when the committed page is stale.
 set -euo pipefail
 
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-out="${repo_root}/docs/cli/reference.md"
+out="${NETWEEVIL_CLI_REFERENCE_OUT:-${repo_root}/docs/cli/reference.md}"
 
 if [[ -z "${NETWEEVIL_BIN:-}" ]]; then
   cargo build --quiet --manifest-path "${repo_root}/Cargo.toml" -p netweevil-cli

@@ -13,8 +13,7 @@ hardware, before/after) for performance claims. -->
 
 ## Checklist
 
-- [ ] `cargo fmt --all` is clean
-- [ ] `cargo clippy --workspace --all-targets -- -D warnings` is clean
-- [ ] `cargo test --workspace` passes
-- [ ] README / `examples/` updated for user-facing CLI or API changes
+CI runs `scripts/check.sh`. These items need your judgment:
+
+- [ ] Docs and `examples/` updated for user-facing CLI or API changes
 - [ ] Routing changes preserve exactness (equivalence-tested against the exact engine where applicable)

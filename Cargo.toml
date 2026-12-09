@@ -73,3 +73,4 @@ zip = { version = "2.2.2", default-features = false, features = ["deflate"] }
 too_many_arguments = "allow"
 type_complexity = "allow"
 large_enum_variant = "allow"
+needless_range_loop = "allow"

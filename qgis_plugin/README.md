@@ -43,16 +43,16 @@ The user guide gives the paths for macOS, Windows and QGIS 4.
 
 ## Check
 
-A full QGIS runtime is not always available. Do these static checks:
+A full QGIS runtime is not always available. Run the static checks:
 
-1. Compile all modules:
+```bash
+scripts/check.sh python
+```
 
-   ```bash
-   python3 -m py_compile qgis_plugin/netweevil_qgis/*.py
-   ```
-
-2. Make the package with `scripts/package_qgis_plugin.sh`.
-3. When you change Qt code, load the plugin in QGIS 3 and in QGIS 4.
+The checks compile all modules, make the package, and fail when a module
+other than `compat.py` uses an API that differs between Qt 5 and Qt 6 or
+between QGIS 3 and QGIS 4. When you change Qt code, also load the plugin in
+QGIS 3 and in QGIS 4.
 
 ## Module layout
 
