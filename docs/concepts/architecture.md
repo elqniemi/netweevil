@@ -18,6 +18,9 @@ the API give the same result for the same request.
 | `crates/h3` | `netweevil-h3` | H3 cell layers: cell sets with mixed resolutions, point aggregation, coverage and network summaries. |
 | `crates/transit` | `netweevil-transit` | GTFS import, street access (walk, bicycle, car) and transit routing. |
 | `crates/simulate` | `netweevil-simulate` | Agent-based traffic simulation. |
+| `crates/facility` | `netweevil-facility` | The location-allocation solver: p-median, coverage, p-center, fixed-cost, attendance and market share problems on sparse cost matrices. It has no routing. |
+| `crates/siting` | `netweevil-siting` | Location-allocation on the engines: demand and candidate inputs, street and transit cost layers, mode combination, and tables for GeoJSON, CSV and GeoPackage. |
+| `crates/vrp` | `netweevil-vrp` | The vehicle routing solver. |
 | `crates/report` | `netweevil-report` | Report rendering and local exports. |
 | `crates/api` | `netweevil-api` | The Axum HTTP API and the embedded web console. |
 | `crates/cli` | `netweevil-cli` | The `netweevil` binary. |

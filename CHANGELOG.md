@@ -21,6 +21,24 @@ All notable changes to NetWeevil are in this file.
   total. The outputs are weighted point tables, cell tables, stored cell
   layer columns, and zones for cost models and simulation scenarios. See
   the guide "Demand data".
+- Location-allocation: `POST /v1/location-allocation` and `analyze
+  location-allocation` choose facility sites for weighted demand over street
+  and transit modes. The problems are p-median, maximal coverage, set
+  covering, p-center, fixed-cost facility location, attendance and market
+  share, with capacities, required sites, competitors, coverage
+  requirements, equity and scenarios. See the guide "Location-allocation".
+- Location-allocation reads and writes point tables. Demand and candidates
+  come from CSV (coordinates or WKT), GeoJSON or, on the CLI, GeoPackage.
+  The tables `sites`, `allocation`, `demand` and `candidates` of a solution
+  go to GeoJSON and CSV (`?format=geojson|csv&table=...`, `--table`,
+  `--write TABLE=FILE`) and to a GeoPackage (`--out result.gpkg`).
+- Transit modes of location-allocation can price each journey with fare
+  rules: `fares` takes the fare options of a transit route request (GTFS
+  Fares V2 or V1 of the feed, or a fare model). The money of a pair is the
+  fare of its fastest journey. The reduced `fare` (`flat`, `per_boarding`)
+  stays for feeds without fare data.
+- `scripts/clip_gtfs.py` clips a GTFS feed to a bounding box before the
+  import.
 - Approximate time-dependent routes, as an option. The request field
   `approximation: {"epsilon": 0.05}` (CLI: `--approximation-epsilon`) lets
   routes, OD pairs and matrix cells with `departure_time` use a
@@ -141,6 +159,9 @@ All notable changes to NetWeevil are in this file.
 
 ### Fixed
 
+- Location-allocation: a capacitated `minimize_cost` problem with an
+  `impedance_cost` other than 1 compared the capacities with scaled weights
+  and reported scaled loads. The capacities now apply to the demand weight.
 - Simulation: a vehicle larger than the storage of an edge can enter the
   edge when no vehicle is on it. Before, a fleet with a PCU above 1 (trucks
   and buses by default) stopped for the rest of the run at the first edge
@@ -149,6 +170,12 @@ All notable changes to NetWeevil are in this file.
 
 ### Changed
 
+- Sparse cost matrices with a travel-time limit find the candidate pairs
+  with a reach pass on the hierarchy instead of a full totals pass. On the
+  Groningen dataset, 100,000 demand points and 2,000 candidates by car with
+  a 900 s cutoff, the pass took 2.9 s instead of 12.7 s and the layer 18.8 s
+  instead of 29.3 s (medians of 3 runs on a loaded machine). The pairs of
+  a matrix do not change.
 - Route summaries of profiles with cost components total each component
   without a string copy per edge and component. The results do not change.
 - Simulation: point and zone demand no longer copy the weights for each

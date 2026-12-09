@@ -13,7 +13,9 @@ use axum::Json;
 use axum::extract::{Query, State};
 use axum::response::{IntoResponse, Response};
 use netweevil_h3::{CellLayer, CellLayerSummary, validate_layer_id};
-use netweevil_siting::{SitingHost, SitingOutcome, SitingRequest, SitingResult, StreetEngine};
+use netweevil_siting::{
+    FeatureTable, SitingHost, SitingOutcome, SitingRequest, SitingResult, StreetEngine, Table,
+};
 use netweevil_transit::PreparedTransitRouter;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -51,6 +53,59 @@ pub(crate) struct LocationAllocationQuery {
     scenario: Option<String>,
     /// Most allocation lines of a GeoJSON response.
     max_lines: Option<usize>,
+    /// One table of the solution instead of the whole result: `sites`,
+    /// `allocation`, `demand` or `candidates`, as GeoJSON or CSV.
+    table: Option<String>,
+}
+
+/// What the response body holds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Shape {
+    Json,
+    /// Chosen sites and allocation lines in one collection.
+    GeoJson,
+    GeoJsonTable(Table),
+    Csv(Table),
+}
+
+impl Shape {
+    fn of(query: &LocationAllocationQuery) -> Result<Self, ApiError> {
+        let table = query
+            .table
+            .as_deref()
+            .map(Table::parse)
+            .transpose()
+            .map_err(|error| ApiError::bad_request(format!("{error:#}")))?;
+        let format = query.format.as_deref().unwrap_or("json");
+        if format.eq_ignore_ascii_case("geojson") {
+            Ok(table.map_or(Self::GeoJson, Self::GeoJsonTable))
+        } else if format.eq_ignore_ascii_case("csv") {
+            Ok(Self::Csv(table.unwrap_or(Table::Allocation)))
+        } else if table.is_some() {
+            Err(ApiError::bad_request(
+                "table needs format=geojson or format=csv",
+            ))
+        } else {
+            Ok(Self::Json)
+        }
+    }
+}
+
+/// The heaviest `max_lines` lines of an allocation table.
+fn limit_lines(table: &mut FeatureTable, max_lines: usize) {
+    if table.name != Table::Allocation.name() || table.rows.len() <= max_lines {
+        return;
+    }
+    let weight = table
+        .columns
+        .iter()
+        .position(|(name, _)| *name == "weight")
+        .expect("allocation tables have a weight");
+    let of = |row: &(_, Vec<Value>)| row.1[weight].as_f64().unwrap_or(0.0);
+    table
+        .rows
+        .sort_by(|left, right| of(right).total_cmp(&of(left)));
+    table.rows.truncate(max_lines);
 }
 
 #[derive(Debug, Serialize)]
@@ -140,7 +195,12 @@ pub(crate) async fn location_allocation_handler(
     if let Some(layer_id) = &payload.store_layer {
         validate_layer_id(layer_id).map_err(crate::h3::bad_request)?;
     }
-    let geojson = crate::h3::wants_geojson(query.format.as_deref());
+    let shape = Shape::of(&query)?;
+    if payload.run_async && matches!(shape, Shape::Csv(_)) {
+        return Err(ApiError::bad_request(
+            "format=csv is not available with async; use format=geojson or JSON",
+        ));
+    }
     info!(
         endpoint = "location-allocation",
         modes = request.modes.len(),
@@ -161,22 +221,30 @@ pub(crate) async fn location_allocation_handler(
         scenario: query.scenario.clone(),
     };
     let max_lines = query.max_lines.unwrap_or(DEFAULT_GEOJSON_LINES);
-    let shape = move |outcome: SitingOutcome,
-                      stored_layer: Option<CellLayerSummary>|
+    let scenario = query.scenario.clone();
+    let json_body = move |outcome: SitingOutcome,
+                          stored_layer: Option<CellLayerSummary>|
           -> anyhow::Result<Value> {
-        if geojson {
-            let mut collection = outcome.geojson(query.scenario.as_deref(), max_lines)?;
-            collection["dataset_id"] = Value::String(dataset_id);
-            if let Some(stored) = stored_layer {
-                collection["stored_layer"] = serde_json::to_value(stored)?;
+        let mut collection = match shape {
+            Shape::Json | Shape::Csv(_) => {
+                return Ok(serde_json::to_value(LocationAllocationResponse {
+                    dataset_id,
+                    result: outcome.result,
+                    stored_layer,
+                })?);
             }
-            return Ok(collection);
+            Shape::GeoJson => outcome.geojson(scenario.as_deref(), max_lines)?,
+            Shape::GeoJsonTable(table) => {
+                let mut table = outcome.feature_table(table, scenario.as_deref())?;
+                limit_lines(&mut table, max_lines);
+                table.to_geojson()
+            }
+        };
+        collection["dataset_id"] = Value::String(dataset_id);
+        if let Some(stored) = stored_layer {
+            collection["stored_layer"] = serde_json::to_value(stored)?;
         }
-        Ok(serde_json::to_value(LocationAllocationResponse {
-            dataset_id,
-            result: outcome.result,
-            stored_layer,
-        })?)
+        Ok(collection)
     };
     if payload.run_async {
         let label = format!(
@@ -194,7 +262,7 @@ pub(crate) async fn location_allocation_handler(
             move |job| {
                 job.progress("Solve", "Building cost layers and solving", None);
                 let (outcome, stored) = execution.run()?;
-                shape(outcome, stored)
+                json_body(outcome, stored)
             },
         );
         return Ok(Json(crate::workspace::JobStarted { job_id }).into_response());
@@ -202,12 +270,31 @@ pub(crate) async fn location_allocation_handler(
     let (outcome, stored) = execute_on_routing_worker(runtime.as_ref(), move || execution.run())
         .await
         .map_err(|error| ApiError::bad_request(format!("{error:#}")))?;
-    let value =
-        shape(outcome, stored).map_err(|error| ApiError::bad_request(format!("{error:#}")))?;
-    if geojson {
-        geojson_response(value)
-    } else {
+    let bad_request = |error: anyhow::Error| ApiError::bad_request(format!("{error:#}"));
+    if let Shape::Csv(table) = shape {
+        let scenario = query.scenario.as_deref();
+        let csv = match table {
+            // One row per allocation entry, unserved demand included.
+            Table::Allocation => outcome.allocation_csv(scenario),
+            table => outcome
+                .feature_table(table, scenario)
+                .map(|table| table.to_csv()),
+        }
+        .map_err(bad_request)?;
+        return Ok((
+            [(
+                axum::http::header::CONTENT_TYPE,
+                axum::http::HeaderValue::from_static("text/csv; charset=utf-8"),
+            )],
+            csv,
+        )
+            .into_response());
+    }
+    let value = json_body(outcome, stored).map_err(bad_request)?;
+    if shape == Shape::Json {
         Ok(Json(value).into_response())
+    } else {
+        geojson_response(value)
     }
 }
 

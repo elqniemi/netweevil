@@ -4,7 +4,7 @@
 //! side): an arrive-by sweep when demand travels to the facility, a
 //! depart-after sweep otherwise. Each gives the travel time between the
 //! site and every stop within the cutoff, the walk or ride at the site's
-//! end included. The demand end is a straight-line access leg at the
+//! end included, and with fare rules the fare of that journey. The demand end is a straight-line access leg at the
 //! mode's speed, as the transit router estimates access without a street
 //! oracle: a pair's time is the best stop time plus the access leg.
 //!
@@ -15,9 +15,8 @@
 use anyhow::{Context, Result, bail, ensure};
 use netweevil_facility::CostMatrix;
 use netweevil_transit::{
-    AccessMode, PreparedTransitRouter, TransitCatchmentMode, TransitModeOptions, TransitPoint,
-    TransitQueryTime, TransitServiceAreaRequest, TransitServiceAreaReturnOptions,
-    TransitStreetAccessModel,
+    AccessMode, PreparedTransitRouter, TransitFareOptions, TransitModeOptions, TransitQueryTime,
+    TransitStopCostRequest, TransitStreetAccessModel,
 };
 use rayon::prelude::*;
 use rustc_hash::FxHashMap;
@@ -28,10 +27,6 @@ use time::{Duration, OffsetDateTime, PrimitiveDateTime};
 use crate::request::{Direction, Impedance, TimeWindow, TransitFare, WindowAggregate};
 use crate::resolve::ResolvedPoint;
 use crate::result::ModeReport;
-
-/// Candidate sites per service-area request; bounds the stop rows held as
-/// strings at once.
-const SITE_CHUNK: usize = 64;
 
 /// Most samples of a time window.
 const MAX_WINDOW_SAMPLES: usize = 24;
@@ -44,6 +39,7 @@ pub(crate) struct TransitMode<'a> {
     pub(crate) cutoff_s: f64,
     pub(crate) impedance: Impedance,
     pub(crate) fare: Option<TransitFare>,
+    pub(crate) fares: Option<&'a TransitFareOptions>,
     pub(crate) value_of_time_per_hour: Option<f64>,
 }
 
@@ -173,66 +169,64 @@ fn stop_access(
     }
 }
 
-/// `(stop, travel time, boardings)` per candidate for one deadline or
-/// departure.
+/// A stop within reach of a candidate site: `(stop, travel time,
+/// boardings, fare)`.
+type StopTime = (u32, u32, u8, f32);
+
+/// The stops of each candidate for one deadline or departure, and the
+/// number of them with a ride no fare rule priced.
 fn stop_times(
     router: &PreparedTransitRouter,
     candidates: &[ResolvedPoint],
     direction: Direction,
     mode: &TransitMode<'_>,
     datetime: String,
-    stop_index: &FxHashMap<&str, u32>,
-) -> Result<Vec<Vec<(u32, u32, u8)>>> {
-    let mut time = TransitQueryTime {
-        datetime,
-        arrive_by: direction == Direction::ToFacility,
-        search_window_s: 0,
-    };
-    time.search_window_s = mode
-        .search_window_s
-        .unwrap_or_else(|| (mode.cutoff_s.ceil() as u32).max(3600));
-    let mut lists = vec![Vec::new(); candidates.len()];
-    for (chunk_index, chunk) in candidates.chunks(SITE_CHUNK).enumerate() {
-        let base = chunk_index * SITE_CHUNK;
-        let request = TransitServiceAreaRequest {
-            analysis_id: "location-allocation".into(),
-            catchment_mode: TransitCatchmentMode::Stops,
-            origins: chunk
-                .iter()
-                .enumerate()
-                .map(|(index, point)| TransitPoint {
-                    id: (base + index).to_string(),
-                    lon: point.lon,
-                    lat: point.lat,
-                    site_id: None,
-                    level: None,
-                    poi: None,
-                    space: None,
-                    z: None,
-                })
-                .collect(),
-            time: time.clone(),
-            modes: mode.modes.clone(),
-            max_travel_time_s: mode.cutoff_s.floor() as u32,
-            returns: TransitServiceAreaReturnOptions {
-                include_stops: true,
-                include_stop_segments: false,
-                include_geometry: false,
-                max_stops: usize::MAX,
-                max_stop_segments: 0,
-                max_geometry_points: 0,
-            },
-        };
-        let result = router.execute_service_area(&request)?;
-        for stop in result.stops {
-            let site: usize = stop.origin_id.parse().context("service area origin id")?;
-            let index = *stop_index
-                .get(stop.stop_id.as_str())
-                .context("service area stop is not in the feed")?;
-            lists[site].push((index, stop.travel_time_s, stop.boarding_count));
-        }
+    report: &mut ModeReport,
+) -> Result<Vec<Vec<StopTime>>> {
+    let positions = candidates
+        .iter()
+        .map(|point| [point.lon, point.lat])
+        .collect::<Vec<_>>();
+    let costs = router.stop_costs(&TransitStopCostRequest {
+        points: &positions,
+        time: TransitQueryTime {
+            datetime,
+            arrive_by: direction == Direction::ToFacility,
+            search_window_s: mode
+                .search_window_s
+                .unwrap_or_else(|| (mode.cutoff_s.ceil() as u32).max(3600)),
+        },
+        modes: mode.modes,
+        max_travel_time_s: mode.cutoff_s.floor() as u32,
+        fares: mode.fares,
+    })?;
+    if mode.fares.is_some() {
+        report.fare_source = costs.fare_source;
+        report.fare_currency = costs.currency;
+        *report.unpriced_stop_rows.get_or_insert(0) += costs
+            .points
+            .iter()
+            .flatten()
+            .filter(|stop| !stop.priced)
+            .count();
     }
-    Ok(lists)
+    Ok(costs
+        .points
+        .into_iter()
+        .map(|stops| {
+            stops
+                .into_iter()
+                .map(|stop| {
+                    (
+                        stop.stop_index,
+                        stop.travel_time_s,
+                        stop.boardings,
+                        stop.fare,
+                    )
+                })
+                .collect()
+        })
+        .collect())
 }
 
 /// Demand-to-candidate costs of one transit mode.
@@ -258,8 +252,25 @@ pub(crate) fn transit_layer(
         }
         _ => 0.0,
     };
-    if matches!(mode.impedance, Impedance::Money | Impedance::Generalized) && mode.fare.is_none() {
-        bail!("a money or generalized impedance on a transit mode needs a fare");
+    ensure!(
+        mode.fare.is_none() || mode.fares.is_none(),
+        "give fare or fares, not both"
+    );
+    if matches!(mode.impedance, Impedance::Money | Impedance::Generalized)
+        && mode.fare.is_none()
+        && mode.fares.is_none()
+    {
+        bail!("a money or generalized impedance on a transit mode needs fare or fares");
+    }
+    if let Some(fares) = mode.fares {
+        ensure!(
+            fares.optimize.is_none(),
+            "fares.optimize is not supported here: each pair uses its fastest journey"
+        );
+        ensure!(
+            fares.street.is_empty(),
+            "fares.street is not supported here: only rides are priced"
+        );
     }
     let samples = match mode.window {
         None => vec![mode.datetime.to_string()],
@@ -303,15 +314,9 @@ pub(crate) fn transit_layer(
             .collect()
     };
     let access = stop_access(router, demand, &legs);
-    let stops = &router.bundle().stops;
-    let stop_index = stops
-        .iter()
-        .enumerate()
-        .map(|(index, stop)| (stop.stop_id.as_str(), index as u32))
-        .collect::<FxHashMap<_, _>>();
     let sample_lists = samples
         .into_iter()
-        .map(|datetime| stop_times(router, candidates, direction, mode, datetime, &stop_index))
+        .map(|datetime| stop_times(router, candidates, direction, mode, datetime, report))
         .collect::<Result<Vec<_>>>()?;
     report.stop_rows = Some(
         sample_lists
@@ -323,6 +328,7 @@ pub(crate) fn transit_layer(
     struct Scratch {
         best: Vec<u32>,
         boardings: Vec<u8>,
+        fare: Vec<f32>,
         sum: Vec<u64>,
         count: Vec<u16>,
         sample: Vec<u32>,
@@ -338,6 +344,7 @@ pub(crate) fn transit_layer(
             || Scratch {
                 best: vec![u32::MAX; demand.len()],
                 boardings: vec![0; demand.len()],
+                fare: vec![0.0; demand.len()],
                 sum: if mean {
                     vec![0; demand.len()]
                 } else {
@@ -358,7 +365,7 @@ pub(crate) fn transit_layer(
             },
             |scratch, candidate| {
                 for lists in &sample_lists {
-                    for &(stop, travel_s, boardings) in &lists[candidate] {
+                    for &(stop, travel_s, boardings, fare) in &lists[candidate] {
                         if boardings == 0 {
                             continue;
                         }
@@ -385,6 +392,7 @@ pub(crate) fn transit_layer(
                                 }
                                 scratch.best[point] = total;
                                 scratch.boardings[point] = boardings;
+                                scratch.fare[point] = fare;
                             }
                         }
                     }
@@ -408,7 +416,13 @@ pub(crate) fn transit_layer(
                         Some(scratch.best[at] as f32)
                     };
                     if let Some(seconds) = seconds {
-                        column.push((point, seconds, scratch.boardings[at]));
+                        // The fare of the fastest journey over the samples.
+                        let money = match (mode.fares, mode.fare) {
+                            (Some(_), _) => scratch.fare[at],
+                            (None, Some(fare)) => fare.of(scratch.boardings[at]) as f32,
+                            (None, None) => 0.0,
+                        };
+                        column.push((point, seconds, money));
                     }
                     scratch.best[at] = u32::MAX;
                     if mean {
@@ -438,10 +452,9 @@ pub(crate) fn transit_layer(
     let mut row_candidates = vec![0_u32; pairs];
     let mut time_s = vec![0_f32; pairs];
     for (candidate, column) in columns.iter().enumerate() {
-        for &(point, seconds, boardings) in column {
+        for &(point, seconds, money) in column {
             let slot = &mut next[point as usize];
             row_candidates[*slot] = candidate as u32;
-            let money = mode.fare.map_or(0.0, |fare| fare.of(boardings)) as f32;
             time_s[*slot] = match mode.impedance {
                 Impedance::Time | Impedance::Cost => seconds,
                 Impedance::Money => money,

@@ -20,6 +20,7 @@ mod router;
 mod runtime;
 mod service_area;
 mod stop_context;
+mod stop_costs;
 mod timetable_pack;
 mod timetable_time;
 mod transfer_pack;
@@ -64,6 +65,7 @@ pub use router::{PreparedTransitRouter, execute_transit_route};
 pub use runtime::StreetTimeEstimator;
 pub use service_area::execute_transit_service_area;
 pub use stop_context::{GtfsStopContext, read_gtfs_stop_context};
+pub use stop_costs::{TransitStopCost, TransitStopCostRequest, TransitStopCosts};
 pub use transfer_pack::{PackedTransitTransferTable, write_packed_transit_transfer_table};
 
 #[cfg(test)]

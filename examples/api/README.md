@@ -29,6 +29,11 @@ This folder contains request bodies for the NetWeevil HTTP API. The
 | `h3_surge.json` | `POST /v1/h3/surge` | none | none |
 | `dispatch.json` | `POST /v1/dispatch` | Groningen | `car_research_v1` |
 | `dispatch_cost_model.json` | `POST /v1/dispatch` | Groningen | `car_research_v1` |
+| `location_allocation_p_median.json` | `POST /v1/location-allocation` | Groningen | `car_north_nl_2026_05` |
+| `location_allocation_coverage.json` | `POST /v1/location-allocation` | Groningen | `pedestrian_north_nl_2026_05`, `cycling_north_nl_2026_05`, `car_north_nl_2026_05` |
+| `location_allocation_capacitated.json` | `POST /v1/location-allocation` | Groningen | `cycling_north_nl_2026_05`, `car_north_nl_2026_05` |
+| `location_allocation_equity.json` | `POST /v1/location-allocation` | Groningen | `cycling_north_nl_2026_05`, `car_north_nl_2026_05` |
+| `location_allocation_transit_fares.json` | `POST /v1/location-allocation` | Groningen and transit feed `ovapi_groningen` | `cycling_north_nl_2026_05` |
 | `height.json` | `POST /v1/height` | Hong Kong, imported with `--dem` | any |
 | `ile_de_france_route_car.json` | `POST /v1/route` | Île-de-France | default profile |
 | `ile_de_france_route_pedestrian.json` | `POST /v1/route` | Île-de-France | `pedestrian_research_v1` |

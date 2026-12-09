@@ -2,15 +2,15 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use netweevil_facility::{CostMatrix, SolveStatus};
+use netweevil_facility::{CostMatrix, SiteRole, SolveStatus};
 use netweevil_h3::{CellLayer, PaintOp, cell_at, parse_resolution};
 use netweevil_query::testing::{accelerated_engine, edge, metrics, topology};
 use netweevil_query::{
     CostMatrixRequest, LabeledPoint, PreparedRoutingEngine, RouteRequest, SnapOptions,
 };
 use netweevil_transit::{
-    PreparedTransitRouter, TransitImportOptions, TransitModeOptions, TransitPoint,
-    TransitQueryTime, TransitRouteRequest, import_gtfs,
+    PreparedTransitRouter, TransitFareOptions, TransitImportOptions, TransitModeOptions,
+    TransitPoint, TransitQueryTime, TransitRouteRequest, import_gtfs,
 };
 use serde_json::json;
 
@@ -739,12 +739,14 @@ fn run_rejects_inconsistent_requests() {
     assert_eq!(outcome.result.modes[0].cutoff_s, DEFAULT_CUTOFF_S);
 }
 
-fn gtfs_dir() -> PathBuf {
+/// The fixture feed; with `fares`, stops A and B are in zone `west`, C and
+/// D in zone `east`, and GTFS Fares V1 prices rides by their zones.
+fn gtfs_dir_with(fares: bool) -> PathBuf {
     let unique = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap()
         .as_nanos();
-    let dir = std::env::temp_dir().join(format!("netweevil-siting-gtfs-{unique}"));
+    let dir = std::env::temp_dir().join(format!("netweevil-siting-gtfs-{fares}-{unique}"));
     std::fs::create_dir_all(&dir).unwrap();
     let write = |name: &str, text: &str| std::fs::write(dir.join(name), text).unwrap();
     write(
@@ -752,10 +754,25 @@ fn gtfs_dir() -> PathBuf {
         "agency_id,agency_name,agency_url,agency_timezone\nA,Fixture,https://example.test,Europe/Amsterdam\n",
     );
     // Stops along latitude 53, 0.01 degrees (~670 m) apart.
-    write(
-        "stops.txt",
-        "stop_id,stop_name,stop_lat,stop_lon\nA,A,53.0,6.0\nB,B,53.0,6.01\nC,C,53.0,6.02\nD,D,53.0,6.03\n",
-    );
+    if fares {
+        write(
+            "stops.txt",
+            "stop_id,stop_name,stop_lat,stop_lon,zone_id\nA,A,53.0,6.0,west\nB,B,53.0,6.01,west\nC,C,53.0,6.02,east\nD,D,53.0,6.03,east\n",
+        );
+        write(
+            "fare_attributes.txt",
+            "fare_id,price,currency_type,payment_method,transfers\nlocal,1.50,EUR,0,0\ncross,2.75,EUR,0,0\n",
+        );
+        write(
+            "fare_rules.txt",
+            "fare_id,route_id,origin_id,destination_id\nlocal,R,west,west\nlocal,R,east,east\ncross,R,west,east\ncross,R,east,west\n",
+        );
+    } else {
+        write(
+            "stops.txt",
+            "stop_id,stop_name,stop_lat,stop_lon\nA,A,53.0,6.0\nB,B,53.0,6.01\nC,C,53.0,6.02\nD,D,53.0,6.03\n",
+        );
+    }
     write(
         "routes.txt",
         "route_id,route_short_name,route_long_name,route_type\nR,1,Line 1,3\n",
@@ -802,7 +819,11 @@ fn gtfs_dir() -> PathBuf {
 }
 
 fn transit_router() -> PreparedTransitRouter {
-    let dir = gtfs_dir();
+    transit_router_with(false)
+}
+
+fn transit_router_with(fares: bool) -> PreparedTransitRouter {
+    let dir = gtfs_dir_with(fares);
     let bundle = import_gtfs(
         &dir,
         TransitImportOptions {
@@ -879,6 +900,7 @@ fn transit_layer_matches_transit_routes() {
                 cutoff_s: 2400.0,
                 impedance: Impedance::Time,
                 fare: None,
+                fares: None,
                 value_of_time_per_hour: None,
             },
             &mut report,
@@ -961,6 +983,150 @@ fn transit_layer_matches_transit_routes() {
     }
 }
 
+/// With `fares`, the money of a pair is the fare the transit router
+/// reports for the same journey: under the feed's GTFS fare rules and
+/// under a fare model with a distance rate, in both directions.
+#[test]
+fn transit_layer_prices_journeys_with_fare_rules() {
+    let router = transit_router_with(true);
+    let modes = TransitModeOptions {
+        max_access_distance_m: 400.0,
+        max_egress_distance_m: 400.0,
+        ..TransitModeOptions::default()
+    };
+    let demand = vec![
+        along("near-a", 6.002),
+        along("near-b", 6.0085),
+        along("near-d", 6.031),
+    ];
+    let candidates = vec![along("site-c", 6.0205), along("site-a", 5.999)];
+    let datetime = "2026-05-11T08:30:00";
+    let feed_fares: TransitFareOptions =
+        serde_json::from_value(json!({"source": "gtfs_v1"})).unwrap();
+    let model_fares: TransitFareOptions = serde_json::from_value(json!({
+        "model": {"currency": "EUR", "boarding_fare": 1.0, "per_km": 0.5}
+    }))
+    .unwrap();
+    for fares in [&feed_fares, &model_fares] {
+        for direction in [Direction::ToFacility, Direction::FromFacility] {
+            let mut report = ModeReport::default();
+            let layer = transit::transit_layer(
+                &router,
+                &demand,
+                &candidates,
+                direction,
+                &transit::TransitMode {
+                    datetime,
+                    search_window_s: None,
+                    window: None,
+                    modes: &modes,
+                    cutoff_s: 2400.0,
+                    impedance: Impedance::Money,
+                    fare: None,
+                    fares: Some(fares),
+                    value_of_time_per_hour: None,
+                },
+                &mut report,
+            )
+            .unwrap();
+            assert_eq!(report.fare_currency.as_deref(), Some("EUR"));
+            assert_eq!(report.unpriced_stop_rows, Some(0));
+            let (offsets, listed, money, _) = sparse_rows(&layer);
+            let mut compared = 0;
+            let mut amounts = std::collections::BTreeSet::new();
+            for (row, point) in demand.iter().enumerate() {
+                for at in offsets[row]..offsets[row + 1] {
+                    let site = &candidates[listed[at] as usize];
+                    let (origin, destination) = match direction {
+                        Direction::ToFacility => (point, site),
+                        Direction::FromFacility => (site, point),
+                    };
+                    let route = router
+                        .execute_route(&TransitRouteRequest {
+                            route_id: "check".into(),
+                            origin: transit_point(origin),
+                            destination: transit_point(destination),
+                            time: TransitQueryTime {
+                                datetime: datetime.into(),
+                                arrive_by: direction == Direction::ToFacility,
+                                search_window_s: 3600,
+                            },
+                            modes: modes.clone(),
+                            returns: Default::default(),
+                            alternatives: Default::default(),
+                            fares: Some(fares.clone()),
+                        })
+                        .unwrap();
+                    let fare = route.summary.fare.as_ref().expect("the route is priced");
+                    assert!(
+                        (f64::from(money[at]) - fare.fare).abs() < 1e-3,
+                        "{} to {} {direction:?}: layer {}, route {}",
+                        origin.id,
+                        destination.id,
+                        money[at],
+                        fare.fare
+                    );
+                    amounts.insert((money[at] * 1000.0).round() as i64);
+                    compared += 1;
+                }
+            }
+            assert!(compared >= 3, "{direction:?} compared {compared}");
+            // Rides within a zone and across zones, or of different
+            // lengths, cost different amounts.
+            assert!(amounts.len() >= 2, "{amounts:?}");
+        }
+    }
+    // The feed's rules price the zones as the fare table says.
+    let layer = transit::transit_layer(
+        &router,
+        &demand[..1],
+        &candidates[..1],
+        Direction::ToFacility,
+        &transit::TransitMode {
+            datetime,
+            search_window_s: None,
+            window: None,
+            modes: &modes,
+            cutoff_s: 2400.0,
+            impedance: Impedance::Money,
+            fare: None,
+            fares: Some(&feed_fares),
+            value_of_time_per_hour: None,
+        },
+        &mut ModeReport::default(),
+    )
+    .unwrap();
+    assert_eq!(sparse_rows(&layer).2, [2.75]);
+    // Both fare forms at once, and searches by cost, are refused.
+    let refused = |fare: Option<TransitFare>, fares: serde_json::Value| {
+        let fares: TransitFareOptions = serde_json::from_value(fares).unwrap();
+        let error = transit::transit_layer(
+            &router,
+            &demand,
+            &candidates,
+            Direction::ToFacility,
+            &transit::TransitMode {
+                datetime,
+                search_window_s: None,
+                window: None,
+                modes: &modes,
+                cutoff_s: 2400.0,
+                impedance: Impedance::Money,
+                fare,
+                fares: Some(&fares),
+                value_of_time_per_hour: None,
+            },
+            &mut ModeReport::default(),
+        )
+        .unwrap_err();
+        format!("{error:#}")
+    };
+    assert!(refused(Some(TransitFare::default()), json!({})).contains("not both"));
+    assert!(
+        refused(None, json!({"optimize": {"objective": "cheapest"}})).contains("fares.optimize")
+    );
+}
+
 /// Fares enter the impedance, a time window takes the best or the mean
 /// over its samples, and transit combines with a street mode.
 #[test]
@@ -990,6 +1156,7 @@ fn transit_fares_windows_and_fusion() {
                     flat: 1.0,
                     per_boarding: 2.0,
                 }),
+                fares: None,
                 value_of_time_per_hour: Some(18.0),
             },
             &mut ModeReport::default(),
@@ -1053,4 +1220,139 @@ fn transit_fares_windows_and_fusion() {
         .expect("someone rides");
     assert_eq!(by_bus.demand, 0);
     assert_eq!(by_bus.facility, Some(0));
+}
+
+#[test]
+fn point_tables_read_csv_wkt_and_geojson() {
+    let columns = PointColumns {
+        weight: Some("people".into()),
+        ..PointColumns::default()
+    };
+    let csv = "\u{feff}id,x,y,people,segment,elderly,note\r\n\
+               a,6.5,53.2,4,\"car, mostly\",1,\"two\nlines\"\r\n\
+               b,6.6,53.3,2.5,,0,\r\n";
+    let demand = demand_from_rows(points_from_csv(csv, &columns).unwrap(), &columns).unwrap();
+    assert_eq!(demand.len(), 2);
+    assert_eq!(demand[0].id.as_deref(), Some("a"));
+    assert_eq!((demand[0].lon, demand[0].lat), (6.5, 53.2));
+    assert_eq!(demand[0].weight, 4.0);
+    assert_eq!(demand[0].segment.as_deref(), Some("car, mostly"));
+    assert_eq!(demand[0].fields.get("elderly"), Some(&1.0));
+    assert!(!demand[0].fields.contains_key("note"));
+    assert_eq!(demand[1].weight, 2.5);
+    assert_eq!(demand[1].segment, None);
+
+    // The layout QGIS writes: a WKT column and no coordinates.
+    let wkt =
+        "WKT,id,capacity,role\n\"POINT (6.5 53.2)\",w,10,required\n\"POINT Z (6.6 53.3 1)\",e,,\n";
+    let sites = sites_from_rows(
+        points_from_csv(wkt, &PointColumns::default()).unwrap(),
+        &PointColumns::default(),
+    )
+    .unwrap();
+    assert_eq!(sites[0].id.as_deref(), Some("w"));
+    assert_eq!(sites[0].capacity, Some(10.0));
+    assert_eq!(sites[0].role, SiteRole::Required);
+    assert_eq!((sites[1].lon, sites[1].lat), (6.6, 53.3));
+    assert_eq!(sites[1].capacity, None);
+    assert_eq!(sites[1].role, SiteRole::Candidate);
+
+    let geojson = serde_json::json!({"type": "FeatureCollection", "features": [
+        {"type": "Feature", "properties": {"id": 7, "weight": 3},
+         "geometry": {"type": "Point", "coordinates": [6.5, 53.2]}}
+    ]});
+    let demand = demand_from_rows(
+        points_from_geojson(&geojson).unwrap(),
+        &PointColumns::default(),
+    )
+    .unwrap();
+    assert_eq!(demand[0].id.as_deref(), Some("7"));
+    assert_eq!(demand[0].weight, 3.0);
+
+    // A named weight column has to hold a value; a table needs positions.
+    assert!(demand_from_rows(points_from_geojson(&geojson).unwrap(), &columns).is_err());
+    assert!(points_from_csv("id,weight\na,1\n", &PointColumns::default()).is_err());
+    assert!(points_from_csv("id,lon,lat\na,east,53\n", &PointColumns::default()).is_err());
+}
+
+#[test]
+fn outcome_tables_round_trip_through_csv_geojson_and_geopackage() {
+    let host = street_host();
+    let demand = [
+        at("d0", 0.0, 0.0),
+        at("d1", 1.0, 0.0),
+        at("d2", 5.0, 3.0),
+        at("d3", 5.0, 4.0),
+    ];
+    let outcome = run(
+        &host,
+        &request(serde_json::json!({
+            "demand": {"type": "points", "points": demand_json(&demand)},
+            "candidates": {"type": "points", "points": [
+                {"id": "west", "lon": at("w", 0.0, 0.0).lon, "lat": at("w", 0.0, 0.0).lat, "capacity": 9},
+                {"id": "east", "lon": at("e", 5.0, 3.0).lon, "lat": at("e", 5.0, 3.0).lat},
+                {"id": "far", "lon": at("f", 6.0, 6.0).lon, "lat": at("f", 6.0, 6.0).lat}
+            ]},
+            "modes": [{"type": "street", "name": "car", "cutoff_s": 3600}],
+            "problem": {"objective": {"type": "minimize_impedance"}, "facilities": 2}
+        })),
+    )
+    .unwrap();
+
+    let sites = outcome.feature_table(Table::Sites, None).unwrap();
+    let allocation = outcome.feature_table(Table::Allocation, None).unwrap();
+    let candidates = outcome.feature_table(Table::Candidates, None).unwrap();
+    let demand_table = outcome.feature_table(Table::Demand, None).unwrap();
+    assert_eq!(sites.rows.len(), 2);
+    assert_eq!(allocation.rows.len(), 4);
+    assert_eq!(candidates.rows.len(), 3);
+    assert_eq!(demand_table.rows.len(), 4);
+    assert!(outcome.feature_table(Table::Sites, Some("nope")).is_err());
+
+    let lines = allocation.to_geojson();
+    assert_eq!(lines["features"][0]["geometry"]["type"], "LineString");
+    assert_eq!(lines["features"][0]["properties"]["demand_id"], "d0");
+    assert_eq!(lines["features"][0]["properties"]["facility_id"], "west");
+    let csv = candidates.to_csv();
+    assert!(csv.starts_with("id,lon,lat,candidate,role,"), "{csv}");
+    assert_eq!(csv.lines().count(), 4);
+
+    // The candidates table is a candidate source again, from each format.
+    let columns = PointColumns::default();
+    let from_csv = sites_from_rows(points_from_csv(&csv, &columns).unwrap(), &columns).unwrap();
+    let from_geojson = sites_from_rows(
+        points_from_geojson(&candidates.to_geojson()).unwrap(),
+        &columns,
+    )
+    .unwrap();
+    let path = std::env::temp_dir().join(format!(
+        "netweevil-siting-{}-{}.gpkg",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    let written = outcome.write_geopackage(&path, None);
+    let from_package = points_from_geopackage(&path, Some("candidates"));
+    let demand_back = points_from_geopackage(&path, Some("demand"));
+    // Four feature tables, so a layer has to be named.
+    let unnamed = points_from_geopackage(&path, None);
+    let lines_as_points = points_from_geopackage(&path, Some("allocation"));
+    let _ = std::fs::remove_file(&path);
+    written.unwrap();
+    let from_package = sites_from_rows(from_package.unwrap(), &columns).unwrap();
+    for sites in [&from_csv, &from_geojson, &from_package] {
+        assert_eq!(sites.len(), 3);
+        assert_eq!(sites[0].id.as_deref(), Some("west"));
+        assert_eq!(sites[0].capacity, Some(9.0));
+        assert_eq!(sites[1].capacity, None);
+        assert!((sites[2].lon - at("f", 6.0, 6.0).lon).abs() < 1e-9);
+        assert!((sites[2].lat - at("f", 6.0, 6.0).lat).abs() < 1e-9);
+    }
+    let demand_back = demand_from_rows(demand_back.unwrap(), &columns).unwrap();
+    assert_eq!(demand_back.len(), 4);
+    assert_eq!(demand_back[2].id.as_deref(), Some("d2"));
+    assert!(unnamed.is_err());
+    assert!(lines_as_points.is_err());
 }

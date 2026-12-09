@@ -375,12 +375,6 @@ fn location_allocation_run_merges_flags_into_the_request_and_writes_every_format
             "street",
             "--profile",
             profile_path.to_str().unwrap(),
-            "--request",
-            request_path.to_str().unwrap(),
-            "--demand",
-            demand_path.to_str().unwrap(),
-            "--candidates",
-            candidates_path.to_str().unwrap(),
             "--mode",
             "car_research_v1:600",
             "--problem",
@@ -390,6 +384,18 @@ fn location_allocation_run_merges_flags_into_the_request_and_writes_every_format
             "--out",
             out.to_str().unwrap(),
         ];
+        // The exported demand table has no `elderly` field for the
+        // scenario of the request file.
+        if !extra.contains(&"--demand") {
+            args.extend([
+                "--request",
+                request_path.to_str().unwrap(),
+                "--demand",
+                demand_path.to_str().unwrap(),
+                "--candidates",
+                candidates_path.to_str().unwrap(),
+            ]);
+        }
         args.extend(extra);
         let AnalyzeCommand::LocationAllocation(args) = parse_analyze(&args) else {
             panic!("expected analyze location-allocation command");
@@ -401,6 +407,47 @@ fn location_allocation_run_merges_flags_into_the_request_and_writes_every_format
         let json = run("result.json", &[])?;
         let geojson = run("result.geojson", &["--scenario", "elderly"])?;
         let csv = run("result.csv", &["--direction", "from-facility"])?;
+        // Every table to a GeoPackage, one of them also to CSV; the
+        // GeoPackage then feeds the next run as demand and candidates.
+        let sites_csv = root.join("sites.csv");
+        let write = format!("sites={}", sites_csv.display());
+        let package = run("result.gpkg", &["--write", &write])?;
+        let demand_layer = format!("{}:demand", package.result_path.display());
+        let candidate_layer = format!("{}:candidates", package.result_path.display());
+        let again = run(
+            "again.geojson",
+            &[
+                "--demand",
+                &demand_layer,
+                "--candidates",
+                &candidate_layer,
+                "--table",
+                "candidates",
+            ],
+        )?;
+        let again = read_json(&again.result_path);
+        anyhow::ensure!(
+            std::fs::read_to_string(&sites_csv)?.starts_with("id,lon,lat,candidate,required,"),
+            "sites table"
+        );
+        let chosen = again["features"]
+            .as_array()
+            .map(|features| {
+                features
+                    .iter()
+                    .filter(|feature| feature["properties"]["chosen"] == true)
+                    .map(|feature| feature["properties"]["id"].clone())
+                    .collect::<Vec<_>>()
+            })
+            .unwrap_or_default();
+        anyhow::ensure!(
+            again["features"].as_array().map(Vec::len) == Some(2) && chosen == ["w"],
+            "candidates table of the GeoPackage run: {again}"
+        );
+        anyhow::ensure!(
+            run("result.json", &["--table", "sites"]).is_err(),
+            "a table of a .json result is refused"
+        );
         Ok((
             read_json(&json.result_path),
             read_json(&json.manifest_path),

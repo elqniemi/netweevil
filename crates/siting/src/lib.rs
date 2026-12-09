@@ -21,6 +21,7 @@
 //! and the API and CLI depend on it; a [`SitingHost`] gives it the engines
 //! and stored layers of whoever runs the request.
 
+mod interchange;
 mod request;
 mod resolve;
 mod result;
@@ -38,6 +39,7 @@ use netweevil_h3::CellLayer;
 use netweevil_query::PreparedRoutingEngine;
 use netweevil_transit::PreparedTransitRouter;
 
+pub use interchange::*;
 pub use netweevil_facility as facility;
 pub use request::*;
 pub use resolve::{Resolved, ResolvedPoint};
@@ -189,6 +191,7 @@ pub fn run(host: &dyn SitingHost, request: &SitingRequest) -> Result<SitingOutco
                 modes,
                 impedance,
                 fare,
+                fares,
                 value_of_time_per_hour,
                 ..
             } => {
@@ -210,6 +213,7 @@ pub fn run(host: &dyn SitingHost, request: &SitingRequest) -> Result<SitingOutco
                         cutoff_s,
                         impedance: *impedance,
                         fare: *fare,
+                        fares: fares.as_ref(),
                         value_of_time_per_hour: *value_of_time_per_hour,
                     },
                     &mut report,

@@ -320,11 +320,23 @@ impl PreparedRoutingEngine {
         const SAMPLE_COLUMNS: usize = 32;
         let limits = kernel.limits;
         let time_engine = self.travel_time_engine()?;
+        let sample = |sets: &[Vec<SnappedPoint>], count: usize| -> Vec<Vec<SnappedPoint>> {
+            let step = sets.len().div_ceil(count).max(1);
+            sets.iter().step_by(step).cloned().collect()
+        };
+        let sample_rows = sample(kernel.row_sets, SAMPLE_ROWS);
+        let sample_columns = sample(kernel.column_sets, SAMPLE_COLUMNS);
         // Hierarchy weights are rounded per arc.
         let slack = limits.max_time_s * 0.01 + 2.0;
-        let Some(lower) = sparse_many_to_many_totals(&SparseTotalsRequest {
+        // The argument needs the objective to be at most the time of its
+        // own paths; give up on a metric where a sample shows it is not.
+        // A quarter of the sample rows is enough to see that.
+        let check_rows = sample(&sample_rows, SAMPLE_ROWS / 4);
+        let Some(checked) = sparse_many_to_many_totals(&SparseTotalsRequest {
             metrics: time_engine.metrics.as_ref(),
             routing_graph: &time_engine.default_routing_graph,
+            row_sets: &check_rows,
+            column_sets: &sample_columns,
             component: None,
             limits: SparseLimits {
                 max_cost: limits.max_time_s + slack,
@@ -335,9 +347,7 @@ impl PreparedRoutingEngine {
         }) else {
             return Ok(None);
         };
-        // The argument needs the objective to be at most the time of its
-        // own paths; give up on a metric where it is not.
-        let is_lower_bound = lower.rows.par_iter().all(|cells| {
+        let is_lower_bound = checked.rows.par_iter().all(|cells| {
             cells
                 .iter()
                 .all(|(_, totals)| totals.cost <= totals.time_s * 1.001 + 0.5)
@@ -345,18 +355,20 @@ impl PreparedRoutingEngine {
         if !is_lower_bound {
             return Ok(None);
         }
-        let candidates = lower
-            .rows
-            .into_par_iter()
-            .map(|cells| cells.into_iter().map(|(column, _)| column).collect())
-            .collect::<Vec<Vec<u32>>>();
-
-        let sample = |sets: &[Vec<SnappedPoint>], count: usize| -> Vec<Vec<SnappedPoint>> {
-            let step = sets.len().div_ceil(count).max(1);
-            sets.iter().step_by(step).cloned().collect()
+        // Only which cells can be within the limit is needed here, not
+        // their totals: see `cells_within`.
+        let Some(candidates) = cells_within(&ReachRequest {
+            routing_graph: &time_engine.default_routing_graph,
+            semantics_graph: kernel.routing_graph,
+            snap_max_distance_m: kernel.snap_max_distance_m,
+            row_sets: kernel.row_sets,
+            column_sets: kernel.column_sets,
+            rows_are_origins: kernel.rows_are_origins,
+            max_cost: limits.max_time_s + slack,
+        }) else {
+            return Ok(None);
         };
-        let sample_rows = sample(kernel.row_sets, SAMPLE_ROWS);
-        let sample_columns = sample(kernel.column_sets, SAMPLE_COLUMNS);
+
         let sampled = sparse_many_to_many_totals(&SparseTotalsRequest {
             row_sets: &sample_rows,
             column_sets: &sample_columns,

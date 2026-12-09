@@ -1646,6 +1646,7 @@ dependencies = [
  "netweevil-query",
  "netweevil-transit",
  "rayon",
+ "rusqlite",
  "rustc-hash",
  "serde",
  "serde_json",

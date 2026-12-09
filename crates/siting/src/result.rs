@@ -6,6 +6,7 @@ use std::collections::BTreeMap;
 use anyhow::{Result, ensure};
 use netweevil_facility::{Solution, SolveStatus};
 use netweevil_h3::{CellIndex, CellLayer};
+use netweevil_transit::TransitFareSource;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -61,6 +62,16 @@ pub struct ModeReport {
     /// Stop times the transit searches returned.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stop_rows: Option<usize>,
+    /// Where the fares of a transit mode with `fares` came from, and
+    /// their currency.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fare_source: Option<TransitFareSource>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fare_currency: Option<String>,
+    /// Stop times whose journey has a ride that no fare rule prices; such
+    /// a ride counts as free.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unpriced_stop_rows: Option<usize>,
     pub build_ms: f64,
 }
 
@@ -139,7 +150,7 @@ fn status_name(status: SolveStatus) -> &'static str {
 }
 
 impl SitingOutcome {
-    fn solution_of(&self, scenario: Option<&str>) -> Result<&Solution> {
+    pub(crate) fn solution_of(&self, scenario: Option<&str>) -> Result<&Solution> {
         match scenario {
             None => Ok(&self.result.solution),
             Some(name) => self

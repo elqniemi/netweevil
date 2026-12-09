@@ -1604,16 +1604,16 @@ Options:
           Location-allocation request (.json, .yml or .yaml), as the `request` of `POST /v1/location-allocation` or the whole payload. The flags below replace parts of it
 
       --demand <DEMAND>
-          Demand points: CSV with `lon`, `lat` and optional `id`, `weight` and `segment` columns, or GeoJSON points with those properties. Other numeric columns become weight fields for scenarios
+          Demand points: CSV with `lon` and `lat` columns (or a `wkt` column of points) and optional `id`, `weight` and `segment` columns, GeoJSON points with those properties, or a GeoPackage point layer as `FILE.gpkg[:LAYER]`. Other numeric columns become weight fields for scenarios
 
       --demand-layer <DEMAND_LAYER>
           Demand from a stored cell layer
 
       --demand-column <DEMAND_COLUMN>
-          Weight column of `--demand-layer`
+          Weight column of `--demand-layer`, or of the `--demand` file in place of `weight`
 
       --candidates <CANDIDATES>
-          Candidate sites: CSV with `lon`, `lat` and optional `id`, `capacity`, `fixed_cost` and `attractiveness` columns, or GeoJSON points with those properties
+          Candidate sites: CSV, GeoJSON points or a GeoPackage point layer (`FILE.gpkg[:LAYER]`) with optional `id`, `role`, `capacity`, `fixed_cost` and `attractiveness` columns
 
       --candidates-layer <CANDIDATES_LAYER>
           Candidate sites from the cells of a stored layer
@@ -1662,7 +1662,19 @@ Options:
           Store the allocation as this cell layer. Needs demand from cells
 
       --out <OUT>
-          Result file. `.json` writes the full result, `.geojson` the chosen sites and allocation lines, `.csv` one allocation row per demand point. Omit it to write JSON to the runs directory
+          Result file. `.json` writes the full result, `.geojson` the chosen sites and allocation lines, `.csv` one allocation row per demand point, `.gpkg` the sites, allocation, demand and candidates layers. Omit it to write JSON to the runs directory
+
+      --table <TABLE>
+          The one table a `.geojson`, `.csv` or `.gpkg` `--out` holds
+
+          Possible values:
+          - sites:      Chosen sites with their load and catchment
+          - allocation: One line per demand point, to the site that serves it
+          - demand:     Demand points with their weight and service
+          - candidates: Every candidate site and whether it was chosen
+
+      --write <TABLE=FILE>
+          Another result file as `TABLE=FILE`, where TABLE is `sites`, `allocation`, `demand` or `candidates` and FILE ends in `.geojson`, `.csv` or `.gpkg`. Repeat it
 
   -h, --help
           Print help (see a summary with '-h')
