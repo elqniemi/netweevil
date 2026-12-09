@@ -747,3 +747,63 @@ fn vrp_run_reads_and_writes_every_format() {
     assert!(bad_extension);
     assert!(bad_objective.contains("cost_model"), "{bad_objective}");
 }
+
+#[test]
+fn vrp_fixture_example_runs() {
+    let root = std::env::temp_dir().join(format!(
+        "netweevil-cli-vrp-example-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    let paths = WorkspacePaths::discover(&root).expect("workspace");
+    publish_street_dataset(&paths, "street");
+    let profile_path = repository().join("examples/profiles/car_research_v1.yml");
+    crate::profile::profile_compile(&paths, "street", &profile_path).expect("profile compiles");
+    let request_path = repository().join("examples/requests/vrp_fixture.json");
+    let AnalyzeCommand::Vrp(args) = parse_analyze(&[
+        "vrp",
+        "--dataset",
+        "street",
+        "--profile",
+        profile_path.to_str().unwrap(),
+        "--request",
+        request_path.to_str().unwrap(),
+    ]) else {
+        panic!("expected analyze vrp command");
+    };
+    let outcome = vrp::run_vrp_analysis(&paths, &args);
+    let _ = std::fs::remove_dir_all(&root);
+    let (outcome, stored) = outcome.expect("the example runs");
+    let plan = &outcome.result.plan;
+    assert!(plan.feasible);
+    assert_eq!(plan.routes.len(), 2);
+    assert_eq!(plan.summary.unassigned, 0);
+    // Without --out the result goes to the runs directory as JSON.
+    assert!(
+        stored
+            .result_path
+            .to_string_lossy()
+            .ends_with("-result.json")
+    );
+
+    // The larger examples parse as requests, and the fleet file as a fleet.
+    for name in ["requests/vrp_groningen.json", "api/vrp.json"] {
+        let mut value: serde_json::Value = serde_json::from_str(
+            &std::fs::read_to_string(repository().join("examples").join(name)).unwrap(),
+        )
+        .unwrap();
+        if let Some(inner) = value.get_mut("request") {
+            value = inner.take();
+        }
+        serde_json::from_value::<netweevil_fleetplan::VrpRequest>(value)
+            .unwrap_or_else(|error| panic!("{name}: {error}"));
+    }
+    let fleet =
+        vrp::read_fleet(&repository().join("examples/requests/vrp_fleet_groningen.json")).unwrap();
+    serde_json::from_value::<netweevil_fleetplan::Fleet>(fleet).expect("fleet file");
+    let vroom = std::fs::read_to_string(repository().join("examples/api/vrp_vroom.json")).unwrap();
+    netweevil_fleetplan::vrp::io::vroom::parse_vroom(&vroom).expect("VROOM example");
+}

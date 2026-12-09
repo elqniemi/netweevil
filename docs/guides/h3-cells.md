@@ -303,6 +303,9 @@ netweevil h3 dispatch --dataset groningen \
   --request examples/requests/dispatch_groningen.json
 ```
 
+`--fleet FILE` takes the `vehicles` from a fleet file instead of the
+request. [Vehicle routing](vehicle-routing.md) reads the same file.
+
 The request lists `vehicles` and `requests`:
 
 ```json

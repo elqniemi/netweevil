@@ -370,20 +370,19 @@ pub(crate) fn resolve(
     let mut groups: Vec<ClientGroup> = Vec::new();
     for job in &request.jobs {
         let what = format!("job '{}'", job.id);
-        let group = match &job.group {
-            Some(name) => Some(match groups.iter().position(|group| group.name == *name) {
-                Some(index) => index,
-                None => {
+        let group = job.group.as_ref().map(|name| {
+            groups
+                .iter()
+                .position(|group| group.name == *name)
+                .unwrap_or_else(|| {
                     groups.push(ClientGroup {
                         name: name.clone(),
                         clients: Vec::new(),
                         required: false,
                     });
                     groups.len() - 1
-                }
-            }),
-            None => None,
-        };
+                })
+        });
         if let Some(group) = group {
             groups[group].clients.push(clients.len());
             groups[group].required |= job.required;

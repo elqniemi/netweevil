@@ -132,6 +132,10 @@ pub(crate) fn build(
         }
         let mut matrix = cost_matrix(&street.engine, &resolved.points, snap, model.as_ref())
             .with_context(|| what.clone())?;
+        if request.objective.minimize != Minimize::Cost {
+            // Only the `cost` objective reads the routing objective.
+            matrix.cost = Vec::new();
+        }
         // A leg's money includes the start fee of its origin; a route
         // pays it once, at its start.
         let start_fees = match &model {

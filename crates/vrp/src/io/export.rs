@@ -34,7 +34,7 @@ fn number_stop(problem: &VrpProblem, number: usize) -> Result<Option<Stop>> {
         index < 2 * problem.shipments.len(),
         "stop number {number} is out of range"
     );
-    Ok(Some(if index % 2 == 0 {
+    Ok(Some(if index.is_multiple_of(2) {
         Stop::Pickup(index / 2)
     } else {
         Stop::Delivery(index / 2)

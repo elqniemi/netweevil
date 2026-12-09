@@ -23,6 +23,8 @@ The main production surfaces are:
 - `crates/h3`: H3 cell layers: mixed-resolution cell sets, point aggregation, coverage, network summaries. Cells resolve at import or setup time only.
 - `crates/transit`: GTFS import and street-access (walk/bicycle/car) plus transit routing.
 - `crates/simulate`: agent-based traffic simulation.
+- `crates/vrp`: vehicle routing solver over given matrices, and its interchange formats (VRPLIB, Solomon, VROOM JSON, GeoJSON, CSV).
+- `crates/fleetplan`: vehicle routing bound to the routing engines: per-profile matrices, jobs from points and cell layers, `POST /v1/vrp` and `analyze vrp` call it.
 - `crates/api`: HTTP handlers, the router, and the OpenAPI document server (`docs/api/openapi.yaml` must match the router; a test checks it).
 - `crates/cli`: the `netweevil` command and its subcommands.
 - `frontend/`: the React web console, embedded into the executable at build time.

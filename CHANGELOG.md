@@ -6,6 +6,31 @@ All notable changes to NetWeevil are in this file.
 
 ### Added
 
+- Vehicle routing on the street network. `POST /v1/vrp` and
+  `netweevil analyze vrp` assign jobs and shipments to a fleet and order the
+  stops of each route. The service builds travel time, distance and money
+  matrices for each street profile and cost model of the fleet.
+  `objective.minimize` is `time`, `distance`, `money`, `generalized` or
+  `cost`. Routes report stop times, loads, distance, duration and money;
+  unassigned jobs have a reason; `output.geometry` adds the paths. Jobs can
+  come from H3 cell layers (`job_layers`), and the plan can be stored as a
+  cell layer. With `departure_time`, the API uses the traffic at that
+  instant. `"async": true` runs the request as a job. See the guide
+  "Vehicle routing".
+- Vehicle routing interchange formats. Input: NetWeevil requests, VROOM
+  problems, VRPLIB/TSPLIB instances and Solomon instances
+  (`--input-format`). Output: JSON, VROOM solutions, GeoJSON, CSV of stops
+  and CVRPLIB solutions (`--output-format`, `?format=`).
+  `analyze vrp --export-problem` writes the solved problem as a VRPLIB or
+  Solomon instance.
+- A fleet file with depots, vehicle types and vehicles.
+  `analyze vrp --fleet` and `h3 dispatch --fleet` read the same file.
+- The multi-trip search of the vehicle routing solver moves reloads along
+  a route, changes their depot, moves and swaps whole trips, and exchanges
+  route tails of routes with reloads.
+- `scripts/benchmark_vrp_pyvrp.py` compares the vehicle routing solver with
+  PyVRP on standard instances at equal wall time.
+
 - Approximate time-dependent routes, as an option. The request field
   `approximation: {"epsilon": 0.05}` (CLI: `--approximation-epsilon`) lets
   routes, OD pairs and matrix cells with `departure_time` use a

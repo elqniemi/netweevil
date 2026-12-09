@@ -43,7 +43,12 @@ pub(super) fn expand_profiles(
         let dist = expand(&profile.distances.values);
         let base_dur = expand(&profile.durations.values);
         let mut slices = Vec::new();
-        let mut dur = base_dur.clone();
+        // Without slices the base durations are the durations: no copy.
+        let (mut dur, base_dur) = if profile.time_slices.is_empty() {
+            (base_dur, Vec::new())
+        } else {
+            (base_dur.clone(), base_dur)
+        };
         for slice in &profile.time_slices {
             let values = match (&slice.durations, slice.duration_factor) {
                 (Some(matrix), _) => expand(&matrix.values),
@@ -76,11 +81,7 @@ pub(super) fn expand_profiles(
         profiles.push(ProfileData {
             dist,
             dur,
-            base_dur: if slices.is_empty() {
-                Vec::new()
-            } else {
-                base_dur
-            },
+            base_dur,
             slices,
         });
     }
