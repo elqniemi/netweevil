@@ -74,6 +74,35 @@ export function fmtValue(key: string, value: unknown, context?: TransitTimeConte
   return String(value);
 }
 
+/** Labels for response fields whose generic label would read poorly. */
+const FIELD_LABELS: Record<string, string> = {
+  total_distance_m: "Distance",
+  total_travel_time_s: "Travel time",
+  total_generalized_cost: "Generalized cost",
+  fallback_used: "Fallback used",
+  wall_time_ms: "Computing time",
+  swap_ms: "Update time",
+};
+
+/**
+ * A readable label for a response field: `network_travel_time_s` becomes
+ * "Network travel time". The `_m` and `_s` suffixes are dropped because
+ * `fmtValue` prints those values with their unit; other units are spelled out.
+ */
+export function fieldLabel(key: string): string {
+  const known = FIELD_LABELS[key];
+  if (known) return known;
+  const text = key
+    .replace(/_(m|s)$/, "")
+    .replace(/_ms$/, " (ms)")
+    .replace(/_kph$/, " (km/h)")
+    .replace(/_mps$/, " (m/s)")
+    .replace(/_m2$/, " (m²)")
+    .replace(/[_.-]+/g, " ")
+    .trim();
+  return text.charAt(0).toUpperCase() + text.slice(1);
+}
+
 export function percentile(values: number[], p: number): number {
   if (!values.length) return NaN;
   const sorted = values.slice().sort((a, b) => a - b);

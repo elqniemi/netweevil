@@ -80,7 +80,7 @@ export function SimulationPanel({ service }: Props) {
           <div className="json-editor">
             <textarea value={previewText} spellCheck={false} rows={14} onChange={(e) => setState((prev) => ({ raw: { ...prev.raw, simulation: e.target.value } }))} aria-label="Scenario JSON" />
             <div className="json-editor-actions">
-              {raw !== null ? <span className="pill pill-warn">edited by hand</span> : <span className="muted">Full scenario schema: fleets, zones, traffic model, output.</span>}
+              {raw !== null && <span className="pill pill-warn">Edited</span>}
               <span className="spacer" />
               <button type="button" className="btn btn-ghost btn-small" onClick={() => setState((prev) => ({ raw: { ...prev.raw, simulation: null } }))}>
                 Reset
@@ -92,9 +92,9 @@ export function SimulationPanel({ service }: Props) {
       <div className="sim-list">
         <div className="points-head">
           <span className="section-title">Simulations</span>
-          <span className="muted">{list.data?.length ?? 0} in this API process</span>
+          <span className="muted">{list.data?.length ?? 0}</span>
         </div>
-        {list.data?.length === 0 && <p className="muted">None yet. Start one above; it runs in the API process and streams frames here.</p>}
+        {list.data?.length === 0 && <p className="muted">None yet.</p>}
         {list.data?.map((sim) => (
           <button
             key={sim.simulation_id}
@@ -248,7 +248,7 @@ function SimulationDetail({ simulationId }: { simulationId: string }) {
   const addZoneFromMap = async () => {
     const corners = getState().points.zone ?? [];
     if (corners.length < 3) {
-      setControlError("Place at least 3 zone corners on the map first (Zone corners slot).");
+      setControlError("Place at least 3 zone corners on the map first, under Zone corners.");
       return;
     }
     setZoneBusy(true);
@@ -282,31 +282,31 @@ function SimulationDetail({ simulationId }: { simulationId: string }) {
           </div>
           <dl className="kv kv-figures kv-compact">
             <div>
-              <dt>sim time</dt>
+              <dt>Simulated time</dt>
               <dd>
                 {fmtDuration(status.sim_time_s)} / {fmtDuration(status.duration_s)}
               </dd>
             </div>
             <div>
-              <dt>agents</dt>
+              <dt>Agents</dt>
               <dd>
                 {fmtNumber(status.agents_active)} active · {fmtNumber(status.agents_arrived)} arrived · {fmtNumber(status.agents_pending)} pending
                 {status.agents_failed ? ` · ${fmtNumber(status.agents_failed)} failed` : ""}
               </dd>
             </div>
             <div>
-              <dt>wall time</dt>
+              <dt>Computing time</dt>
               <dd>{fmtMs(status.wall_time_ms)}</dd>
             </div>
             <div>
-              <dt>frames</dt>
+              <dt>Frames</dt>
               <dd>
                 {frameCount} loaded of {status.frames_available} (every {status.frame_interval_s} s)
               </dd>
             </div>
             {status.message && (
               <div>
-                <dt>message</dt>
+                <dt>Message</dt>
                 <dd>{status.message}</dd>
               </div>
             )}
@@ -344,7 +344,7 @@ function SimulationDetail({ simulationId }: { simulationId: string }) {
         )}
         {active && (
           <>
-            <input type="number" step={0.1} min={0.05} max={3} value={speedFactor} onChange={(e) => setSpeedFactor(Number(e.target.value))} aria-label="Global speed factor" title="Global speed factor (weather)" />
+            <input type="number" step={0.1} min={0.05} max={3} value={speedFactor} onChange={(e) => setSpeedFactor(Number(e.target.value))} aria-label="Speed factor for all roads" title="Speed factor for all roads, for example for weather" />
             <button type="button" className="btn btn-small" onClick={() => control({ set_global_speed_factor: { factor: speedFactor } })}>
               Set speed factor
             </button>
@@ -370,20 +370,20 @@ function SimulationDetail({ simulationId }: { simulationId: string }) {
           onChange={(e) => setState((prev) => ({ simulation: { ...prev.simulation, frameIndex: Number(e.target.value), playing: false } }))}
           aria-label="Frame"
         />
-        <span className="muted">{frame ? `${fmtDuration(frame.t)} · ${fmtNumber(frame.active_total)} active` : "no frames yet"}</span>
+        <span className="muted">{frame ? `${fmtDuration(frame.t)} · ${fmtNumber(frame.active_total)} active` : "No frames yet"}</span>
       </div>
       <div className="sim-options">
         <label className="field-inline">
-          <span>fps</span>
+          <span>Frames per second</span>
           <input type="number" min={1} max={30} value={fps} onChange={(e) => setFps(Number(e.target.value))} />
         </label>
         <label className="field-inline">
-          <span>agents/frame</span>
+          <span>Agents per frame</span>
           <input type="number" min={100} max={50000} step={500} value={maxAgents} onChange={(e) => setMaxAgents(Number(e.target.value))} />
         </label>
         <label className="field-check">
           <input type="checkbox" checked={showEdges} onChange={(e) => setState((prev) => ({ simulation: { ...prev.simulation, showEdges: e.target.checked } }))} />
-          <span>congestion overlay</span>
+          <span>Congestion</span>
         </label>
         <button type="button" className="btn btn-ghost btn-small" onClick={() => requestFit()}>
           Zoom to

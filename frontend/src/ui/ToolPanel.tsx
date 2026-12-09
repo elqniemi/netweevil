@@ -29,7 +29,8 @@ import {
   type RouteInput,
   type ToolId,
 } from "../state/store";
-import { TOOL_BY_ID, fieldDefaults, type Field, type SlotDef, type ToolDef } from "../tools/registry";
+import { TOOL_BY_ID, fieldDefaults, requestPath, type Field, type SlotDef, type ToolDef } from "../tools/registry";
+import { Icon } from "./icons";
 import { SimulationPanel } from "./SimulationPanel";
 import { TrafficBadge, TrafficPanel } from "./TrafficPanel";
 import { formatClock, parseClock, stopLetter } from "../tools/clock";
@@ -50,9 +51,8 @@ export function ToolPanel({ service }: Props) {
       <div className="tool-head">
         <div className="tool-title-row">
           <h1>{tool.label}</h1>
-          <code className="endpoint">{tool.method} {tool.path}</code>
-          <button type="button" className="icon-btn tool-collapse" onClick={() => setState({ settingsOpen: !open })} title={open ? "Minimise settings" : "Show settings"} aria-label={open ? "Minimise settings" : "Show settings"}>
-            {open ? "–" : "+"}
+          <button type="button" className="icon-btn tool-collapse" onClick={() => setState({ settingsOpen: !open })} title={open ? "Hide settings" : "Show settings"} aria-label={open ? "Hide settings" : "Show settings"} aria-expanded={open}>
+            <Icon name={open ? "chevron-up" : "chevron-down"} />
           </button>
         </div>
         {open && <p className="tool-desc">{tool.description}</p>}
@@ -98,7 +98,7 @@ function ProfilePicker({ tool, service }: { tool: ToolDef; service: ServiceInfo 
                 {p.profile_id} ({p.mode})
               </option>
             ))}
-            {!service && <option value="">loading…</option>}
+            {!service && <option value="">Loading…</option>}
           </select>
           <small className="muted">{service?.loaded_profiles.find((p) => p.profile_id === active)?.label}</small>
           <WalkingProfileHint profile={active} service={service} />
@@ -113,15 +113,15 @@ function ProfilePicker({ tool, service }: { tool: ToolDef; service: ServiceInfo 
                 {f.feed_id}
               </option>
             ))}
-            {service && service.loaded_transit_feeds.length === 0 && <option value="">no feed loaded</option>}
+            {service && service.loaded_transit_feeds.length === 0 && <option value="">No feed loaded</option>}
           </select>
         </label>
       )}
       {showEngine && (
         <label className="field">
-          <span>Engine</span>
+          <span>Turn restrictions</span>
           <select value={engineMode} onChange={(e) => setFormValue(tool.id, "engine_mode", e.target.value)}>
-            <option value="auto">auto (all restrictions)</option>
+            <option value="auto">all restrictions</option>
             <option value="ignore_multi_edge_restrictions">ignore multi-edge restrictions</option>
           </select>
         </label>
@@ -218,8 +218,8 @@ function RoutesEditor({ tool }: { tool: ToolDef }) {
     <div className="points routes">
       <div className="points-head">
         <span className="section-title">{multi ? `${routes.length} routes` : "Start and end"}</span>
-        <button type="button" className="btn btn-ghost btn-small" onClick={() => addRoute()} title="Add another route">
-          + Add
+        <button type="button" className="btn btn-ghost btn-small" onClick={() => addRoute()}>
+          Add route
         </button>
         {(placed > 0 || multi) && (
           <button type="button" className="btn btn-ghost btn-small" onClick={clearRoutes}>
@@ -233,16 +233,16 @@ function RoutesEditor({ tool }: { tool: ToolDef }) {
           const color = multi ? routeColor(index) : PALETTE.crimson;
           return (
             <li key={route.id} className={`route-row${isActive ? " is-active" : ""}`}>
-              <button type="button" className="route-swatch" style={{ background: color }} onClick={() => setActiveRoute(index)} title="Make this the active route">
+              <button type="button" className="route-swatch" style={{ background: color }} onClick={() => setActiveRoute(index)} title="Make this the active route" aria-label={`Route ${index + 1}`} aria-pressed={isActive}>
                 {multi ? index + 1 : ""}
               </button>
               <EndButton label="A" point={route.origin} active={isActive && activeEnd === "origin"} onClick={() => setActiveRoute(index, "origin")} />
               <EndButton label="B" point={route.destination} active={isActive && activeEnd === "destination"} onClick={() => setActiveRoute(index, "destination")} />
-              <button type="button" className="icon-btn" onClick={() => swapRoute(index)} title="Swap start and end" disabled={!route.origin && !route.destination}>
-                ⇄
+              <button type="button" className="icon-btn" onClick={() => swapRoute(index)} title="Swap start and end" aria-label="Swap start and end" disabled={!route.origin && !route.destination}>
+                <Icon name="swap" />
               </button>
               <button type="button" className="icon-btn" onClick={() => removeRoute(index)} aria-label="Remove route" title="Remove route">
-                ×
+                <Icon name="close" />
               </button>
             </li>
           );
@@ -266,8 +266,8 @@ function RoutesEditor({ tool }: { tool: ToolDef }) {
                 <option value="break">break</option>
                 <option value="through">through</option>
               </select>
-              <button type="button" className="icon-btn" onClick={() => removeVia(activeRoute, v)} aria-label="Remove via">
-                ×
+              <button type="button" className="icon-btn" onClick={() => removeVia(activeRoute, v)} aria-label="Remove via" title="Remove via">
+                <Icon name="close" />
               </button>
             </li>
           ))}
@@ -316,7 +316,7 @@ function PointsEditor({ tool }: { tool: ToolDef }) {
   return (
     <div className="points">
       <div className="points-head">
-        <span className="section-title">Map points</span>
+        <span className="section-title">Points</span>
         {total > 0 && (
           <button type="button" className="btn btn-ghost btn-small" onClick={() => clearSlots(tool.slots.map((s) => s.id))}>
             Clear
@@ -377,7 +377,7 @@ function SlotRow({ tool, slot, points, active, viewport }: { tool: ToolDef; slot
 
   return (
     <div className={`slot${active ? " is-active" : ""}`}>
-      <button type="button" className="slot-head" onClick={() => setState((prev) => ({ activeSlot: { ...prev.activeSlot, [tool.id]: slot.id } }))} title="Map clicks add to this slot">
+      <button type="button" className="slot-head" onClick={() => setState((prev) => ({ activeSlot: { ...prev.activeSlot, [tool.id]: slot.id } }))} title="Map clicks add points here" aria-pressed={active}>
         <span className="slot-swatch" style={{ background: color }} />
         <span className="slot-label">{slot.label}</span>
         <span className="slot-count">{points.length}</span>
@@ -414,8 +414,8 @@ function SlotRow({ tool, slot, points, active, viewport }: { tool: ToolDef; slot
                   {slot.weighted && (
                     <input type="number" className="point-weight" step={0.5} min={0} value={p.weight ?? 1} onChange={(e) => updatePoint(slot.id, index, { weight: Number(e.target.value) })} aria-label="Weight" title="Demand weight" />
                   )}
-                  <button type="button" className="icon-btn" onClick={() => removePoint(slot.id, index)} aria-label="Remove point">
-                    ×
+                  <button type="button" className="icon-btn" onClick={() => removePoint(slot.id, index)} aria-label="Remove point" title="Remove point">
+                    <Icon name="close" />
                   </button>
                   {slot.timed && <StopTiming slot={slot.id} index={index} point={p} />}
                   {slot.ways && (
@@ -619,7 +619,6 @@ function RunBar({ tool, service }: { tool: ToolDef; service: ServiceInfo | null 
   const first = plan.requests[0]?.body ?? null;
   const previewText = raw ?? (first ? JSON.stringify(first, null, 2) : "");
   const count = plan.requests.length;
-  const liveOn = live && !!tool.live;
 
   const run = () => {
     void runTool(tool.id, { fit: true });
@@ -640,10 +639,9 @@ function RunBar({ tool, service }: { tool: ToolDef; service: ServiceInfo | null 
           {running ? "Running…" : count > 1 ? `Run ${count} routes` : (tool.runLabel ?? `Run ${tool.label.toLowerCase()}`)}
         </button>
         {tool.live && (
-          <label className={`live-toggle${liveOn ? " is-on" : ""}`} title="Re-run automatically while markers are dragged or options change">
+          <label className="field-check live-toggle" title="Run again whenever a marker moves or an option changes">
             <input type="checkbox" checked={live} onChange={(e) => setState({ live: e.target.checked })} />
-            <span className="live-dot" />
-            Live
+            <span>Run on change</span>
           </label>
         )}
         {tool.supportsGeojson && (
@@ -656,17 +654,18 @@ function RunBar({ tool, service }: { tool: ToolDef; service: ServiceInfo | null 
             </button>
           </div>
         )}
-        <button type="button" className={`btn btn-ghost btn-small${showJson ? " is-active" : ""}`} onClick={() => setShowJson((v) => !v)}>
+        <button type="button" className={`btn btn-ghost btn-small${showJson ? " is-active" : ""}`} onClick={() => setShowJson((v) => !v)} aria-expanded={showJson}>
           Request
         </button>
       </div>
       {raw !== null && <div className="request-override-notice" role="status">
-        <span>Custom request JSON is active. Form changes will not change the submitted request.</span>
-        <button type="button" className="btn btn-small" onClick={() => setState((prev) => ({ raw: { ...prev.raw, [tool.id]: null } }))}>Use form</button>
+        <span>The request JSON was edited, so form changes are ignored.</span>
+        <button type="button" className="btn btn-small" onClick={() => setState((prev) => ({ raw: { ...prev.raw, [tool.id]: null } }))}>Use the form</button>
       </div>}
       {plan.error && <div className="hint-text">{plan.error}</div>}
       {showJson && (
         <div className="json-editor">
+          <code className="endpoint">{tool.method} {requestPath(tool, format)}</code>
           <textarea
             value={previewText}
             spellCheck={false}
@@ -675,11 +674,7 @@ function RunBar({ tool, service }: { tool: ToolDef; service: ServiceInfo | null 
             aria-label="Request JSON"
           />
           <div className="json-editor-actions">
-            {raw !== null ? (
-              <span className="pill pill-warn">edited by hand</span>
-            ) : (
-              <span className="muted">{count > 1 ? `first of ${count} requests` : ""}</span>
-            )}
+            <span className="muted">{count > 1 ? `First of ${count} requests` : ""}</span>
             <span className="spacer" />
             <button type="button" className="btn btn-ghost btn-small" onClick={() => copy("json")}>
               {copied === "json" ? "Copied" : "Copy JSON"}

@@ -4,11 +4,12 @@ import { downloadJson, downloadText, timestampSlug, toCsv } from "../geo/export"
 import { benchmark } from "../state/run";
 import { setState, useStore } from "../state/store";
 import { fmtBytes, fmtMs, percentile } from "./format";
+import { Icon } from "./icons";
 
 /**
- * Bottom-right performance readout: the last request at a glance, a sparkline
- * of recent wall times, and an expandable log with per-endpoint percentiles,
- * a repeat benchmark, and CSV/JSON export.
+ * Bottom-right request timings: the last request on one line once there is
+ * one, and an expandable log with recent wall times, per-endpoint
+ * percentiles, a repeat benchmark, and CSV/JSON export.
  */
 export function PerfHud() {
   const timings = useStore((s) => s.timings);
@@ -82,54 +83,58 @@ export function PerfHud() {
     downloadText(`netweevil_timings_${timestampSlug()}.csv`, toCsv({ columns: Object.keys(rows[0] ?? { id: 0 }), rows }), "text/csv");
   };
 
+  // Nothing to show until the first request; a quiet one-line readout after.
+  if (!last) return null;
+
   return (
-    <aside className={`hud${open ? " is-open" : ""}`} aria-label="Performance">
-      <button type="button" className="hud-strip" onClick={() => setState({ hudOpen: !open })} aria-expanded={open}>
-        <Sparkline values={timings.slice(-40).map((t) => (t.ok ? t.totalMs : -1))} />
-        {last ? (
-          <span className="hud-last">
-            <span className={`hud-status ${last.ok ? "ok" : "err"}`}>{last.status || "–"}</span>
-            <span className="hud-path">{last.tool}</span>
-            <strong>{fmtMs(last.totalMs)}</strong>
-            <span className="muted">{fmtBytes(last.responseBytes)}</span>
-            {last.featureCount !== null && <span className="muted">{last.featureCount} feat.</span>}
-          </span>
-        ) : (
-          <span className="hud-last muted">No requests yet</span>
-        )}
-        <span className="hud-count muted">{timings.length}</span>
+    <aside className={`hud${open ? " is-open" : ""}`} aria-label="Request timings">
+      <button type="button" className="hud-strip" onClick={() => setState({ hudOpen: !open })} aria-expanded={open} title={open ? "Hide request timings" : "Show request timings"}>
+        <span className="hud-last">
+          {!last.ok && <span className="hud-status err">{last.status ? `HTTP ${last.status}` : "Failed"}</span>}
+          <span className="hud-path">{last.tool}</span>
+          <strong>{fmtMs(last.totalMs)}</strong>
+          <span className="muted">{fmtBytes(last.responseBytes)}</span>
+        </span>
+        <span className="hud-count muted">
+          {timings.length} {timings.length === 1 ? "request" : "requests"}
+        </span>
+        <Icon name={open ? "chevron-down" : "chevron-up"} size={12} />
       </button>
       {open && (
         <div className="hud-body">
-          {last && (
-            <div className="hud-breakdown">
+          <div className="hud-breakdown">
+            <Sparkline values={timings.slice(-40).map((t) => (t.ok ? t.totalMs : -1))} />
+            <span>
+              first byte <strong>{fmtMs(last.ttfbMs)}</strong>
+            </span>
+            <span>
+              download <strong>{fmtMs(last.downloadMs)}</strong>
+            </span>
+            <span>
+              parse <strong>{fmtMs(last.parseMs)}</strong>
+            </span>
+            <span>
+              sent <strong>{fmtBytes(last.requestBytes)}</strong>
+            </span>
+            {last.featureCount !== null && (
               <span>
-                first byte <strong>{fmtMs(last.ttfbMs)}</strong>
+                features <strong>{last.featureCount}</strong>
               </span>
-              <span>
-                download <strong>{fmtMs(last.downloadMs)}</strong>
+            )}
+            {Object.entries(last.serverHints).map(([k, v]) => (
+              <span key={k}>
+                {k.replace(/-/g, " ")} <strong>{v}</strong>
               </span>
-              <span>
-                parse <strong>{fmtMs(last.parseMs)}</strong>
-              </span>
-              <span>
-                sent <strong>{fmtBytes(last.requestBytes)}</strong>
-              </span>
-              {Object.entries(last.serverHints).map(([k, v]) => (
-                <span key={k}>
-                  {k.replace(/-/g, " ")} <strong>{v}</strong>
-                </span>
-              ))}
-            </div>
-          )}
+            ))}
+          </div>
           <div className="hud-bench">
-            <span>Repeat last request</span>
-            <input type="number" min={1} max={2000} value={runs} onChange={(e) => setRuns(Number(e.target.value))} aria-label="Runs" />
-            <span>runs at</span>
-            <input type="number" min={1} max={64} value={concurrency} onChange={(e) => setConcurrency(Number(e.target.value))} aria-label="Concurrency" />
-            <span>in flight</span>
+            <span>Repeat the last request</span>
+            <input type="number" min={1} max={2000} value={runs} onChange={(e) => setRuns(Number(e.target.value))} aria-label="Repetitions" />
+            <span>times,</span>
+            <input type="number" min={1} max={64} value={concurrency} onChange={(e) => setConcurrency(Number(e.target.value))} aria-label="Requests at a time" />
+            <span>at a time</span>
             <button type="button" className="btn btn-small" onClick={runBenchmark} disabled={running || !hasResult}>
-              {progress !== null ? `${progress}/${runs}` : "Benchmark"}
+              {progress !== null ? `${progress} of ${runs}` : "Benchmark"}
             </button>
           </div>
           {stats.length > 0 && (
@@ -149,7 +154,20 @@ export function PerfHud() {
               </thead>
               <tbody>
                 {stats.map((s) => (
-                  <tr key={s.path} className={filter === s.path ? "is-active" : ""} onClick={() => setFilter(filter === s.path ? "all" : s.path)}>
+                  <tr
+                    key={s.path}
+                    className={filter === s.path ? "is-active" : ""}
+                    onClick={() => setFilter(filter === s.path ? "all" : s.path)}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter" || e.key === " ") {
+                        e.preventDefault();
+                        setFilter(filter === s.path ? "all" : s.path);
+                      }
+                    }}
+                    tabIndex={0}
+                    aria-selected={filter === s.path}
+                    title={filter === s.path ? "Show all requests in the log" : "Show only this endpoint in the log"}
+                  >
                     <td>{s.path.replace("/v1/", "")}</td>
                     <td>{s.count}</td>
                     <td>{s.errors || ""}</td>
@@ -168,7 +186,7 @@ export function PerfHud() {
             {visible.map((t) => (
               <div key={t.id} className={`hud-log-row${t.ok ? "" : " is-error"}`} title={t.error ?? t.path}>
                 <span className="muted">{t.at.slice(11, 19)}</span>
-                <span className={`hud-status ${t.ok ? "ok" : "err"}`}>{t.status || "–"}</span>
+                <span className={`hud-status${t.ok ? "" : " err"}`}>{t.status || "–"}</span>
                 <span className="hud-path">
                   {t.tool}
                   {t.tag ? ` · ${t.tag}` : ""}

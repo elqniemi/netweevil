@@ -90,7 +90,7 @@ export function IndoorSitePanel({ tool }: { tool: ToolId }) {
 
   if (error && !sites) return <p className="style-note">{error}</p>;
   if (!sites) return null;
-  if (!sites.length) return <p className="style-note">No indoor sites. Import one with netweevil indoor import.</p>;
+  if (!sites.length) return <p className="style-note">No indoor sites. Import one with <code>netweevil indoor import</code>.</p>;
   return (
     <div className="picker-row">
       <label className="field">

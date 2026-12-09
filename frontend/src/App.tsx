@@ -13,7 +13,8 @@ import { ResultsPanel } from "./ui/ResultsPanel";
 import { SetupPanel } from "./ui/SetupPanel";
 import { ToolPanel } from "./ui/ToolPanel";
 import { useCellsOverlay } from "./ui/CellsPanel";
-import { fmtValue } from "./ui/format";
+import { fieldLabel, fmtValue } from "./ui/format";
+import { Icon } from "./ui/icons";
 import { transitTimeContext } from "./api/time";
 import { ApiError } from "./api/client";
 import { hongKongTransitDefaults, mergeTransitDefaults, TRANSIT_ANALYSIS_TOOLS } from "./state/transitDefaults";
@@ -118,7 +119,7 @@ export function App() {
             title={sidebarOpen ? "Hide panel" : "Show panel"}
             aria-label={sidebarOpen ? "Hide panel" : "Show panel"}
           >
-            {sidebarOpen ? "‹" : "›"}
+            <Icon name={sidebarOpen ? "chevron-left" : "chevron-right"} />
           </button>
           {hover && <HoverCard x={hover.x} y={hover.y} props={hover.props} />}
           <MapTools />
@@ -153,7 +154,7 @@ function HoverCard({ x, y, props }: { x: number; y: number; props: Record<string
       <dl>
         {entries.map(([k, v]) => (
           <div key={k}>
-            <dt>{k.replace(/_/g, " ")}</dt>
+            <dt>{fieldLabel(k)}</dt>
             <dd>{fmtValue(k, v, transitTimeContext(props))}</dd>
           </div>
         ))}

@@ -7,7 +7,8 @@ import { TOOL_BY_ID } from "../tools/registry";
 import { DirectionsList } from "./DirectionsList";
 import { TransitDirectionsList } from "./TransitDirectionsList";
 import { HeightSummary, RouteExtras, TripSummary } from "./RouteExtras";
-import { fmtBytes, fmtMs, fmtValue } from "./format";
+import { fieldLabel, fmtBytes, fmtMs, fmtValue } from "./format";
+import { Icon } from "./icons";
 import { transitTimeContext, type TransitTimeContext } from "../api/time";
 
 const SUMMARY_KEYS = [
@@ -235,7 +236,7 @@ export function ResultsPanel() {
   if (!result) {
     return (
       <section className="results results-empty">
-        <p>Run an analysis to see its summary, rows and raw response here. Results also draw on the map.</p>
+        <p>No results yet.</p>
       </section>
     );
   }
@@ -293,24 +294,18 @@ function ResultHeader({ result }: { result: ResultRecord }) {
     <div className="results-head">
       <div className="results-title">
         <strong>{tool.label}</strong>
+        {/* Only failures get a status label; success is the normal case. */}
         {result.error ? (
-          <span className="pill pill-error">not sent</span>
-        ) : single ? (
-          single.error ? (
-            <span className="pill pill-error">{single.timing.status ? `HTTP ${single.timing.status}` : "failed"}</span>
-          ) : (
-            <span className="pill pill-ok">{single.timing.status}</span>
-          )
+          <span className="pill pill-error">Not sent</span>
+        ) : single?.error ? (
+          <span className="pill pill-error">{single.timing.status ? `HTTP ${single.timing.status}` : "Failed"}</span>
         ) : (
-          <>
-            <span className="pill pill-ok">{ok} ok</span>
-            {failed > 0 && <span className="pill pill-error">{failed} failed</span>}
-          </>
+          !single && failed > 0 && <span className="pill pill-error">{failed} of {runs.length} failed</span>
         )}
-        {result.live && <span className="pill pill-live">live</span>}
         {!result.error && (
           <span className="muted">
-            {single ? fmtMs(single.timing.totalMs) : `${runs.length} routes · wall ${fmtMs(result.wallMs)} · Σ ${fmtMs(sumMs)}`} · {fmtBytes(bytes)} · {result.features.features.length} map features
+            {single ? fmtMs(single.timing.totalMs) : `${ok} of ${runs.length} routes · ${fmtMs(result.wallMs)} elapsed, ${fmtMs(sumMs)} summed`} · {fmtBytes(bytes)} · {result.features.features.length} map features
+            {result.live ? " · run on change" : ""}
           </span>
         )}
       </div>
@@ -387,9 +382,11 @@ function DataTable({ table, limit = 300, activeRow = null, onRowClick, rowColor,
           <tr>
             {rowColor && <th className="th-swatch" />}
             {table.columns.map((c) => (
-              <th key={c} onClick={() => toggle(c)} className={sort?.column === c ? "is-sorted" : ""} title="Sort">
-                {c}
-                {sort?.column === c && <span className="sort-mark">{sort.direction === 1 ? "▲" : "▼"}</span>}
+              <th key={c} className={sort?.column === c ? "is-sorted" : ""} aria-sort={sort?.column === c ? (sort.direction === 1 ? "ascending" : "descending") : undefined}>
+                <button type="button" className="th-sort" onClick={() => toggle(c)} title={`Sort by ${c}`}>
+                  {c}
+                  {sort?.column === c && <Icon name={sort.direction === 1 ? "chevron-up" : "chevron-down"} size={10} />}
+                </button>
               </th>
             ))}
           </tr>
@@ -399,7 +396,23 @@ function DataTable({ table, limit = 300, activeRow = null, onRowClick, rowColor,
             const index = row.__index as number;
             const color = rowColor?.(index) ?? null;
             return (
-              <tr key={index} className={activeRow === index ? "is-active" : ""} onClick={onRowClick ? () => onRowClick(index) : undefined}>
+              <tr
+                key={index}
+                className={activeRow === index ? "is-active" : ""}
+                onClick={onRowClick ? () => onRowClick(index) : undefined}
+                onKeyDown={
+                  onRowClick
+                    ? (e) => {
+                        if (e.key === "Enter" || e.key === " ") {
+                          e.preventDefault();
+                          onRowClick(index);
+                        }
+                      }
+                    : undefined
+                }
+                tabIndex={onRowClick ? 0 : undefined}
+                aria-selected={onRowClick ? activeRow === index : undefined}
+              >
                 {rowColor && (
                   <td className="td-swatch">
                     <span className="row-swatch" style={{ background: color ?? "transparent" }} />
@@ -481,7 +494,7 @@ function SummaryTab({ result }: { result: ResultRecord }) {
         <dl className="kv kv-figures">
           {entries.map(([k, v]) => (
             <div key={k}>
-              <dt>{k.replace(/_/g, " ")}</dt>
+              <dt>{fieldLabel(k)}</dt>
               <dd>{fmtValue(k, v, transitTimeContext(run?.response))}</dd>
             </div>
           ))}
@@ -493,18 +506,18 @@ function SummaryTab({ result }: { result: ResultRecord }) {
       {run && !run.error && <RouteExtras run={run} />}
       {(service || hints.length > 0) && (
         <details className="service-context">
-          <summary>Execution context</summary>
+          <summary>Run details</summary>
           <dl className="kv">
             {service &&
               serviceEntries(service).map(([k, v]) => (
                 <div key={k}>
-                  <dt>{k.replace(/_/g, " ")}</dt>
+                  <dt>{fieldLabel(k)}</dt>
                   <dd>{v}</dd>
                 </div>
               ))}
             {hints.map(([k, v]) => (
               <div key={k}>
-                <dt>{k.replace(/-/g, " ")}</dt>
+                <dt>{fieldLabel(k)}</dt>
                 <dd>{v}</dd>
               </div>
             ))}
@@ -556,7 +569,7 @@ function TableTab({ result }: { result: ResultRecord }) {
           CSV
         </button>
         <span className="muted">
-          {table.rows.length > limit ? `showing ${limit} of ${table.rows.length}` : `${table.rows.length} rows`} · {table.columns.length} columns
+          {table.rows.length > limit ? `Showing ${limit} of ${table.rows.length} rows` : `${table.rows.length} rows`} · {table.columns.length} columns
         </span>
       </div>
       {isRoutes ? <RunsTable result={result} /> : <DataTable table={table} limit={limit} timeContexts={candidate.timeContexts} />}
