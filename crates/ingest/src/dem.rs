@@ -383,8 +383,17 @@ fn read_ascii_grid(
     crop: Option<LonLatBounds>,
 ) -> Result<(RasterGrid, RasterGrid, Vec<f32>)> {
     let file = File::open(path).with_context(|| format!("opening DEM {}", path.display()))?;
+    #[cfg(not(target_family = "wasm"))]
     let bytes = unsafe { memmap2::Mmap::map(&file) }
         .with_context(|| format!("memory-mapping DEM {}", path.display()))?;
+    // Wasm cannot map files; the grid is read into memory.
+    #[cfg(target_family = "wasm")]
+    let bytes = {
+        let mut bytes = Vec::new();
+        std::io::Read::read_to_end(&mut { file }, &mut bytes)
+            .with_context(|| format!("reading DEM {}", path.display()))?;
+        bytes
+    };
     let mut offset = 0;
     let mut header = std::collections::BTreeMap::new();
     while header.len() < 7 {

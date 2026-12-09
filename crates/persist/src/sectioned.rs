@@ -30,6 +30,7 @@ use std::path::Path;
 use std::sync::Arc;
 
 use anyhow::{Context, Result, bail};
+#[cfg(not(target_family = "wasm"))]
 use memmap2::Mmap;
 use netweevil_core::{
     ACCELERATION_BUNDLE_SCHEMA_VERSION, COMPILED_PROFILE_BUNDLE_SCHEMA_VERSION, CacheBundleId,
@@ -307,6 +308,7 @@ pub(crate) trait SharedBytes: Any + Send + Sync {
     fn bytes(&self) -> &[u8];
 }
 
+#[cfg(not(target_family = "wasm"))]
 impl SharedBytes for Mmap {
     fn bytes(&self) -> &[u8] {
         self
@@ -499,7 +501,40 @@ pub(crate) fn has_current_magic(path: &Path) -> bool {
         .is_ok_and(|()| &magic == CURRENT_MAGIC)
 }
 
-pub(crate) fn map_file(path: &Path) -> Result<Mmap> {
+/// The bytes of a whole file: a memory map, or on wasm, where files cannot
+/// be mapped, a buffer the file was read into.
+#[cfg(not(target_family = "wasm"))]
+pub(crate) type FileBytes = Mmap;
+#[cfg(target_family = "wasm")]
+pub(crate) type FileBytes = Vec<u8>;
+
+/// Reads the file into memory. The buffer is reserved fallibly, so a file
+/// that does not fit is an error the caller can report, not an abort.
+#[cfg(target_family = "wasm")]
+pub(crate) fn map_file(path: &Path) -> Result<FileBytes> {
+    let mut file = File::open(path).with_context(|| format!("opening {}", path.display()))?;
+    let size = file
+        .metadata()
+        .with_context(|| format!("reading metadata of {}", path.display()))?
+        .len();
+    let mut bytes = Vec::new();
+    let reserved = usize::try_from(size)
+        .ok()
+        .is_some_and(|size| bytes.try_reserve_exact(size).is_ok());
+    if !reserved {
+        bail!(
+            "not enough memory to load {} ({} MB)",
+            path.display(),
+            size / (1 << 20)
+        );
+    }
+    file.read_to_end(&mut bytes)
+        .with_context(|| format!("reading {}", path.display()))?;
+    Ok(bytes)
+}
+
+#[cfg(not(target_family = "wasm"))]
+pub(crate) fn map_file(path: &Path) -> Result<FileBytes> {
     let file = File::open(path).with_context(|| format!("opening {}", path.display()))?;
     // SAFETY: bundle writers replace files by renaming a complete temporary
     // file into place and never write to or truncate a published file, so
@@ -1719,7 +1754,7 @@ pub(crate) fn write_elevation_raster_sectioned(
 
 /// Lazily decoded elevation raster bundle backed by a memory map.
 pub struct ElevationRasterReader {
-    mmap: Mmap,
+    mmap: FileBytes,
     header: ElevationRasterHeader,
     /// Byte range and deflate flag of each tile section within `mmap`.
     tiles: Vec<(bool, std::ops::Range<usize>)>,
