@@ -85,6 +85,7 @@ pub use temporal::{
     HolidayCalendarDocument, ScenarioFeatureOverride, ScenarioOverlay, TemporalContext,
     TemporalOverlayDocument, TemporalOverlayRow, TemporalOverlaySeries, everyday_mask,
     load_holiday_calendar, load_scenario_overlay, load_temporal_overlay, parse_datetime,
+    with_exhaustive_label_search,
 };
 pub use trace_matching::*;
 pub use traffic::{

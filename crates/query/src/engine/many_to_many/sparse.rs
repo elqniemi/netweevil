@@ -19,6 +19,14 @@
 //! cells within one edge and cells whose hierarchy path runs over
 //! restriction edges are routed by [`CellShared::route_cell`], the
 //! per-cell path of the dense kernel.
+//!
+//! Which candidates are searched follows from the same argument. A set
+//! may be reduced to its nearest attachment only when it is *strictly*
+//! regular: none of its candidates connects to anything its nearest one
+//! does not. The first pair with a path then always uses that attachment,
+//! whatever the other set is. A set that only passes the plain test keeps
+//! every candidate: against a point off the hub, the first pair with a
+//! path can be one of its farther candidates.
 
 use netweevil_core::DatasetAccelerationBundle;
 
@@ -561,7 +569,11 @@ pub(crate) fn sparse_many_to_many_totals(
 
     let hub = hub_reach(graph, source);
     // Rows scan only their nearest attachment when regular, so they must
-    // be strictly so; irregular columns bucket every candidate.
+    // be strictly so. Columns are regular on the plain test, which is all
+    // a cell with a regular row needs, but bucket only their nearest
+    // attachment when strictly regular: a row off the hub can reach a
+    // farther candidate of a column without reaching its nearest one, and
+    // the dense kernel then routes to that candidate.
     let regular = |sets: &[Vec<SnappedPoint>], as_origin: bool, strict: bool| -> Vec<bool> {
         sets.par_iter()
             .map(|set| {
@@ -580,11 +592,12 @@ pub(crate) fn sparse_many_to_many_totals(
     };
     let row_regular = regular(request.row_sets, rows_forward, true);
     let column_regular = regular(request.column_sets, !rows_forward, false);
+    let column_strict = regular(request.column_sets, !rows_forward, true);
     stats.irregular_rows = row_regular.iter().filter(|regular| !**regular).count();
     stats.irregular_columns = column_regular.iter().filter(|regular| !**regular).count();
 
-    // Bucket ids: the nearest attachment of regular column sets, every
-    // candidate of the others.
+    // Bucket ids: the nearest attachment of strictly regular column sets,
+    // every candidate of the others.
     let mut keys = FxHashMap::default();
     let mut id_points = Vec::<&SnappedPoint>::new();
     let mut ids = Vec::with_capacity(request.column_sets.len());
@@ -601,7 +614,7 @@ pub(crate) fn sparse_many_to_many_totals(
             set_ids[candidate] = id;
             id_set_pairs.push((id, set_index as u32));
         };
-        if column_regular[set_index] {
+        if column_strict[set_index] {
             for candidate in primary_candidates(set) {
                 bucket(candidate, &mut set_ids);
             }

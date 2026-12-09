@@ -26,6 +26,12 @@ impl Lcg {
 /// every fifth block is one-way, plus a one-way spur that can only be left,
 /// one that can only be entered, and a two-node island.
 fn grid() -> (TopologyBundle, CompiledProfileBundle) {
+    grid_with_island(2)
+}
+
+/// [`grid`] with an island of `island_nodes` nodes in a row, one grid step
+/// apart, whose eastern end is one step west of the grid.
+fn grid_with_island(island_nodes: u32) -> (TopologyBundle, CompiledProfileBundle) {
     let mut nodes = (0..GRID * GRID)
         .map(|id| {
             (
@@ -59,12 +65,19 @@ fn grid() -> (TopologyBundle, CompiledProfileBundle) {
     let base = nodes.len() as u32;
     nodes.push((6.0 - STEP_DEG, 53.0 + 2.0 * STEP_DEG));
     nodes.push((6.0 - STEP_DEG, 53.0 + 5.0 * STEP_DEG));
-    nodes.push((6.0 - 2.0 * STEP_DEG, 53.0 + 7.0 * STEP_DEG));
-    nodes.push((6.0 - STEP_DEG, 53.0 + 7.0 * STEP_DEG));
+    for index in 0..island_nodes {
+        nodes.push((
+            6.0 - f64::from(island_nodes - index) * STEP_DEG,
+            53.0 + 7.0 * STEP_DEG,
+        ));
+    }
     add(base, 2 * GRID, 900, 9.0);
     add(5 * GRID, base + 1, 901, 9.0);
-    add(base + 2, base + 3, 902, 8.0);
-    add(base + 3, base + 2, 902, 8.0);
+    for index in 0..island_nodes - 1 {
+        let (west, east) = (base + 2 + index, base + 3 + index);
+        add(west, east, 902 + i64::from(index), 8.0);
+        add(east, west, 902 + i64::from(index), 8.0);
+    }
     let mut metrics = turn_weighted_metrics(&costs);
     metrics.turn_costs.left_penalty_s = 3.0;
     metrics.turn_costs.right_penalty_s = 2.0;
@@ -243,6 +256,45 @@ fn sparse_matrix_matches_the_dense_matrix_within_limits() {
     }
 }
 
+/// A point at the far end of an island reaches a point beside the grid
+/// through that point's farther candidate on the island, although the
+/// nearest candidate of that point is on the grid and passes the hub test.
+/// The two points share no edge or node. The dense matrix routes the
+/// pair; the sparse matrix lost it while it indexed only the nearest
+/// attachment of every column that passes the plain hub test.
+#[test]
+fn sparse_matrix_keeps_pairs_through_farther_candidates_of_hub_points() {
+    let (topology, metrics) = grid_with_island(6);
+    let engine = cch_engine(topology, &metrics);
+    let on_island = |id: &str| grid_point(id, -5.5, 7.0);
+    let beside_grid = |id: &str| grid_point(id, -0.4, 7.0);
+    let mut random = Lcg(23);
+    let mut rows = points(&mut random, "r", 20);
+    let mut columns = points(&mut random, "c", 8);
+    rows.push(on_island("r-on-island"));
+    rows.push(beside_grid("r-beside-grid"));
+    columns.push(beside_grid("c-beside-grid"));
+    columns.push(on_island("c-on-island"));
+    let island_row = rows.len() - 2;
+    let beside_column = columns.len() as u32 - 2;
+    for rows_are_origins in [true, false] {
+        for limits in [
+            [None, None, None],
+            [None, Some(45.0), None],
+            [Some(60.0), None, None],
+            [None, None, Some(400.0)],
+        ] {
+            let sparse =
+                assert_matches_dense(&engine, &rows, &columns, rows_are_origins, None, limits);
+            // The pair itself: a short trip along the island.
+            assert!(
+                sparse.column[sparse.row(island_row)].contains(&beside_column),
+                "island pair missing with rows_are_origins {rows_are_origins}, limits {limits:?}"
+            );
+        }
+    }
+}
+
 /// With a cost model the sparse matrix optimizes its objective and reports
 /// money, start fees by origin included.
 #[test]
@@ -368,4 +420,58 @@ fn sparse_matrix_without_a_hierarchy_filters_the_dense_matrix() {
         );
         assert_eq!(sparse.stats.search_bound, None);
     }
+}
+
+/// Static routes compare the orientations of both snapped points. One
+/// orientation query must return, field for field, what one hierarchy
+/// search per pair of orientations returns. The uniform grid makes routes
+/// of equal cost common, which the orientation query hands back to the
+/// pairwise search.
+#[test]
+fn orientation_query_returns_the_routes_of_separate_searches() {
+    use crate::{hierarchy_route_search_count, with_separate_orientation_searches};
+
+    let (varied_topology, varied_metrics) = grid();
+    let uniform_metrics = uniform_metrics(varied_topology.edge_count(), 10.0);
+    let mut fewer_searches = 0;
+    for (name, metrics) in [("varied", varied_metrics), ("uniform", uniform_metrics)] {
+        let engine = cch_engine(varied_topology.clone(), &metrics);
+        let mut random = Lcg(11);
+        let origins = points(&mut random, "o", 40);
+        let destinations = points(&mut random, "d", 40);
+        let (mut joint_searches, mut separate_searches) = (0, 0);
+        for origin in &origins {
+            for destination in &destinations {
+                let mut request = route_request(name, origin.clone(), destination.clone());
+                request.snap = snap_within(400.0);
+                request.returns = full_geometry();
+                let describe = |result: anyhow::Result<crate::RouteResult>| match result {
+                    Ok(result) => serde_json::to_string(&result).unwrap(),
+                    Err(error) => format!("{error:#}"),
+                };
+                let before = hierarchy_route_search_count();
+                let joint = describe(engine.execute_route(&request));
+                let between = hierarchy_route_search_count();
+                let separate = describe(with_separate_orientation_searches(|| {
+                    engine.execute_route(&request)
+                }));
+                joint_searches += between - before;
+                separate_searches += hierarchy_route_search_count() - between;
+                assert_eq!(
+                    joint, separate,
+                    "{name}: {} -> {}",
+                    origin.id, destination.id
+                );
+            }
+        }
+        assert!(separate_searches > 0);
+        if name == "varied" {
+            assert!(
+                2 * joint_searches < separate_searches + origins.len() as u64 * 40,
+                "{joint_searches} searches against {separate_searches}"
+            );
+        }
+        fewer_searches += u64::from(joint_searches < separate_searches);
+    }
+    assert!(fewer_searches > 0);
 }

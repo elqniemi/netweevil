@@ -211,7 +211,14 @@ fn approximate_routes_keep_the_bound_under_a_cost_model() {
                         .approximation
                         .as_ref()
                         .unwrap_or_else(|| panic!("{pair}: no approximation report"));
-                    assert!(report.applied, "{pair}: {:?}", report.reason);
+                    // On roads whose conditions change while the route is under
+                    // way the bound is not claimed, and the report says why.
+                    if !report.applied {
+                        assert!(scenario.is_some(), "{pair}: {:?}", report.reason);
+                        assert!(report.reason.is_some(), "{pair}: no reason");
+                        assert!(money(&approximate).is_finite());
+                        continue;
+                    }
                     let (exact_cost, approximate_cost) = (cost(&exact), cost(&approximate));
                     assert!(
                         approximate_cost >= exact_cost - 1e-6 * exact_cost.max(1.0),

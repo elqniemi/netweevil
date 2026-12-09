@@ -17,7 +17,7 @@ pub(crate) fn execute_od_with_graph(
         let temporal_routing_graph;
         let routing_graph = if document.temporal.is_temporal()
             && !routing_graph.includes_temporal_materialized_directions
-            && !approximation_needs_hierarchy(&document.temporal, routing_graph)
+            && !temporal_route_uses_hierarchy(&document.temporal, routing_graph)
         {
             temporal_routing_graph = build_temporal_routing_graph(topology, metrics)?;
             &temporal_routing_graph
@@ -145,12 +145,12 @@ pub(crate) fn execute_matrix_with_graph(
     if origins.temporal.requires_exact_labels() || destinations.temporal.requires_exact_labels() {
         let is_temporal = origins.temporal.is_temporal() || destinations.temporal.is_temporal();
         let temporal_routing_graph;
-        let approximate = [&origins.temporal, &destinations.temporal]
+        let uses_hierarchy = [&origins.temporal, &destinations.temporal]
             .into_iter()
-            .any(|temporal| approximation_needs_hierarchy(temporal, routing_graph));
+            .any(|temporal| temporal_route_uses_hierarchy(temporal, routing_graph));
         let routing_graph = if is_temporal
             && !routing_graph.includes_temporal_materialized_directions
-            && !approximate
+            && !uses_hierarchy
         {
             temporal_routing_graph = build_temporal_routing_graph(topology, metrics)?;
             &temporal_routing_graph
@@ -393,6 +393,23 @@ fn matrix_cell_result(
     }
 }
 
+/// Routes that a per-pair label-search batch calculates in parallel before
+/// it turns them into result rows. Bounds the routes held at one time.
+const PER_PAIR_PARALLEL_BLOCK: usize = 1024;
+
+/// The index ranges of the blocks of a per-pair batch of `count` routes.
+/// The first route is a block of its own: it builds the data that all
+/// routes of the batch share (the time-dependent graph and its lower
+/// bounds) before any route runs on a worker thread.
+fn per_pair_blocks(count: usize) -> impl Iterator<Item = std::ops::Range<usize>> {
+    let first = count.min(1);
+    std::iter::once(0..first).chain(
+        (first..count)
+            .step_by(PER_PAIR_PARALLEL_BLOCK)
+            .map(move |start| start..(start + PER_PAIR_PARALLEL_BLOCK).min(count)),
+    )
+}
+
 /// The warning of a batch whose time-dependent routes used the
 /// bounded-suboptimal search of the `approximation` option.
 fn batch_approximation_warning(
@@ -418,7 +435,9 @@ fn execute_od_per_pair_exact(
     let mut succeeded_count = 0;
     let mut ignored_count = 0;
     let mut approximated_count = 0;
-    for pair in &document.pairs {
+    // The label searches of the pairs run in parallel, one block of pairs
+    // at a time; the results keep the order of the pairs.
+    let route_pair = |pair: &OdPair| {
         let request = RouteRequest {
             route_id: pair.pair_id.clone(),
             origin: pair.origin.clone(),
@@ -430,7 +449,15 @@ fn execute_od_per_pair_exact(
             alternatives: document.alternatives.clone(),
             temporal: document.temporal.clone(),
         };
-        match execute_route_with_graph(topology, metrics, routing_graph, &request, None) {
+        execute_route_with_graph(topology, metrics, routing_graph, &request, None)
+    };
+    let routed_pairs = per_pair_blocks(document.pairs.len()).flat_map(|block| {
+        let block = &document.pairs[block];
+        let routes = block.par_iter().map(route_pair).collect::<Vec<_>>();
+        block.iter().zip(routes)
+    });
+    for (pair, route) in routed_pairs {
+        match route {
             Ok(route) => {
                 approximated_count += usize::from(
                     route
@@ -592,20 +619,38 @@ fn execute_matrix_per_pair_exact(
     let mut succeeded_count = 0;
     let mut ignored_count = 0;
     let mut approximated_count = 0;
-    for origin in &origins.points {
-        for destination in &destinations.points {
-            let request = RouteRequest {
-                route_id: format!("{}__{}", origin.id, destination.id),
-                origin: origin.clone(),
-                destination: destination.clone(),
-                snap: snap.clone(),
-                connectivity: connectivity.clone(),
-                fallback: fallback.clone(),
-                returns: returns.clone(),
-                alternatives: alternatives.clone(),
-                temporal: temporal.clone(),
-            };
-            match execute_route_with_graph(topology, metrics, routing_graph, &request, None) {
+    // The label searches of the cells run in parallel, one block of rows at
+    // a time; the results keep the row-major order of the cells.
+    let route_cell = |origin: &LabeledPoint, destination: &LabeledPoint| {
+        let request = RouteRequest {
+            route_id: format!("{}__{}", origin.id, destination.id),
+            origin: origin.clone(),
+            destination: destination.clone(),
+            snap: snap.clone(),
+            connectivity: connectivity.clone(),
+            fallback: fallback.clone(),
+            returns: returns.clone(),
+            alternatives: alternatives.clone(),
+            temporal: temporal.clone(),
+        };
+        execute_route_with_graph(topology, metrics, routing_graph, &request, None)
+    };
+    let destination_count = destinations.points.len();
+    for block in per_pair_blocks(requested_cells) {
+        let block_cells = block
+            .map(|cell| {
+                (
+                    &origins.points[cell / destination_count],
+                    &destinations.points[cell % destination_count],
+                )
+            })
+            .collect::<Vec<_>>();
+        let routes = block_cells
+            .par_iter()
+            .map(|(origin, destination)| route_cell(origin, destination))
+            .collect::<Vec<_>>();
+        for ((origin, destination), route) in block_cells.into_iter().zip(routes) {
+            match route {
                 Ok(route) => {
                     approximated_count += usize::from(
                         route

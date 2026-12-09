@@ -411,15 +411,15 @@ pub(crate) fn report_exact_approximation(
     }
 }
 
-/// Whether the route of these options can use the bounded-suboptimal
-/// time-dependent search, which runs on the graph with the hierarchy
-/// rather than on a time-dependent graph built for the request.
-pub(crate) fn approximation_needs_hierarchy(
+/// Whether the time-dependent route of these options runs on the graph with
+/// the hierarchy: the goal-directed label search takes its lower bounds and
+/// its cached time-dependent graph from there. Component label searches
+/// need a time-dependent graph instead.
+pub(crate) fn temporal_route_uses_hierarchy(
     options: &TemporalRequestOptions,
     routing_graph: &RoutingGraph,
 ) -> bool {
-    options.approximation.is_some()
-        && options.departure_time.is_some()
+    options.is_temporal()
         && options.constraints.is_empty()
         && options.pareto.is_none()
         && routing_graph.acceleration.is_some()
@@ -444,13 +444,13 @@ fn route_with_graph(
     request: &RouteRequest,
     edge_names: Option<&[String]>,
 ) -> Result<RouteResult> {
-    if request.temporal.approximation.is_some()
-        && request.temporal.is_temporal()
+    if request.temporal.is_temporal()
         && request.temporal.constraints.is_empty()
         && request.temporal.pareto.is_none()
     {
-        // The bounded-suboptimal search needs the graph with the hierarchy;
-        // the time-dependent route builds its own graph when it stays exact.
+        // The goal-directed search needs the graph with the hierarchy,
+        // which also caches the time-dependent graph. Without a hierarchy
+        // the time-dependent route builds that graph itself.
         let context = crate::temporal::context_from_request(&request.temporal)?;
         return crate::temporal::execute_temporal_route_with_graph(
             topology,
@@ -476,17 +476,6 @@ fn route_with_graph(
             metrics,
             routing_graph,
             request,
-            edge_names,
-        );
-    }
-    if request.temporal.is_temporal() {
-        let context = crate::temporal::context_from_request(&request.temporal)?;
-        return crate::temporal::execute_temporal_route_with_graph(
-            topology,
-            metrics,
-            routing_graph,
-            request,
-            &context,
             edge_names,
         );
     }

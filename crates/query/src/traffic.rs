@@ -686,6 +686,33 @@ impl TemporalTraffic {
         }
     }
 
+    /// The first instant after `from`, up to `until`, at which the traffic
+    /// speed of `edge_index` differs from its speed at `from`. `Err` when
+    /// the speed stays the same through `until` but has later changes.
+    pub(crate) fn first_speed_change(
+        &self,
+        topology: &TopologyBundle,
+        metric: &CompiledEdgeMetric,
+        edge_index: usize,
+        from: OffsetDateTime,
+        until: OffsetDateTime,
+    ) -> Result<Option<OffsetDateTime>, ()> {
+        let first = self.rate_at(topology, metric, edge_index, from);
+        let mut next_change = first.next_change;
+        while let Some(change) = next_change {
+            if change > until {
+                return Err(());
+            }
+            let rate = self.rate_at(topology, metric, edge_index, change);
+            if rate.phi != first.phi {
+                return Ok(Some(change));
+            }
+            // Boundaries move forward; stop on one that does not.
+            next_change = rate.next_change.filter(|next| *next > change);
+        }
+        Ok(None)
+    }
+
     /// Seconds needed to cover `profile_seconds` of profile-speed travel on
     /// `edge_index` entered at `entry`, with `rule_factor` applied on top of
     /// the traffic speed. Integrating the piecewise-constant speed keeps the

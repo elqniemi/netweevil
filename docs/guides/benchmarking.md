@@ -359,6 +359,66 @@ For request-defined profiles, see
 `bench cost-model` measures routing under a cost model. See
 [Cost models](cost-models.md#speed).
 
+## Verify engine paths in the process
+
+`bench verify` runs two engine paths that must agree on an imported dataset
+and compares each result. Each check prints its counts and exits with an
+error when a result differs.
+
+| Command | Compares | With |
+| --- | --- | --- |
+| `bench verify sparse-matrix` | Sparse cutoff matrix | Dense cost matrix with the same cutoffs, pair by pair |
+| `bench verify timed` | Default engine for routes with `departure_time` | Exhaustive label search, route by route |
+| `bench verify static` | Static routes with one query for all snap orientations | One hierarchy search for each pair of orientations |
+
+```bash
+netweevil bench verify sparse-matrix --dataset groningen \
+  --profile examples/profiles/car_research_v3.yml \
+  --rows 20000 --columns 500 --max-time-s 900
+
+netweevil bench verify timed --dataset groningen \
+  --profile examples/profiles/car_research_v3.yml --traffic groningen_synthetic \
+  --corpus examples/perf/groningen_routes.csv --random 200 --max-distance-m 1500 \
+  --json .netweevil/reports/verify/timed.json
+
+netweevil bench verify static --dataset groningen \
+  --profile examples/profiles/car_research_v3.yml \
+  --corpus examples/perf/groningen_routes.csv --random 3000
+```
+
+`verify sparse-matrix` samples points near network nodes. It reports the
+pairs that only one matrix has and the pairs with other values.
+
+`verify timed` takes corpus rows and random pairs. A share of the random
+pairs starts next to an edge with a schedule or at a time-conditional turn
+restriction. Each pair gets one departure and one variant:
+
+| Variant | Request |
+| --- | --- |
+| `plain` | Only `departure_time` |
+| `closure` | A scenario that closes features of the static route for a window around the departure |
+| `blocked` | A scenario that closes features of the static route for good |
+| `slow` | A scenario that slows features of the static route down |
+| `holiday` | The departure date as a public holiday |
+| `traffic` | Traffic speeds integrated along each edge (needs `--traffic`) |
+| `traffic-closure` | `traffic` together with `closure` |
+
+The table of the output gives, for each variant, the requests, the routes
+from the goal-directed search, the routes of equal cost with another path,
+and the differences. The column `label guard` counts requests that the
+exhaustive search stopped at `max_labels_per_state` while the default
+engine returned a route. These have no cost to compare and are not
+differences.
+
+!!! note
+    The exhaustive search takes seconds to minutes for a route of some
+    kilometres. Keep `--max-distance-m` small. Corpus rows beyond it are
+    skipped.
+
+`verify static` compares the complete route result, with geometry and edge
+path, as JSON. It then times both paths in alternating passes on one thread
+and reports the hierarchy searches for each route.
+
 ## Related pages
 
 - [Routing](routing.md#response-speed).

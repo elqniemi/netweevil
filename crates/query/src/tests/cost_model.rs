@@ -1039,3 +1039,60 @@ fn pareto_routes_report_money() {
     assert!(frontier.windows(2).all(|pair| pair[0].0 <= pair[1].0));
     assert!(frontier.iter().all(|(_, money)| *money > 0.0));
 }
+
+/// The label search of `pareto` and `constraints` must route between the
+/// same snap candidates as the hierarchy: its cheapest route is the plain
+/// route of the request, not a cheaper route from another street nearby.
+#[test]
+fn pareto_primary_route_is_the_plain_route() {
+    let (topology, mut metrics) = grid();
+    // A component that the cost does not count: only the frontier sees it.
+    let exposure = (0..topology.edge_count())
+        .map(|edge| (edge * 5 % 13) as f32)
+        .collect::<Vec<_>>();
+    metrics
+        .components
+        .push(cost_component("exposure", &exposure));
+    let engine = cch_engine(topology, &metrics);
+    let mut random = Lcg(29);
+    let mut coordinate = || random.next() * 5.0;
+    let mut compared = 0;
+    for _ in 0..60 {
+        let origin = grid_point("o", coordinate(), coordinate());
+        let destination = grid_point("d", coordinate(), coordinate());
+        let mut request = route(origin, destination, None);
+        let plain = engine.execute_route(&request).unwrap();
+        request.temporal.pareto = Some(crate::ParetoRouteOptions {
+            component: "exposure".to_string(),
+            max_routes: 8,
+            max_labels_per_state: 256,
+        });
+        let frontier = engine.execute_route(&request).unwrap();
+        assert_close(
+            "pareto primary cost",
+            frontier.summary.total_generalized_cost,
+            plain.summary.total_generalized_cost,
+        );
+        assert_eq!(
+            frontier.origin.snapped_edge_id,
+            plain.origin.snapped_edge_id
+        );
+        assert_eq!(
+            frontier.destination.snapped_edge_id,
+            plain.destination.snapped_edge_id
+        );
+        request.temporal.pareto = None;
+        request.temporal.constraints = vec![crate::ComponentConstraint {
+            component: "exposure".to_string(),
+            max_value: 1.0e9,
+        }];
+        let constrained = engine.execute_route(&request).unwrap();
+        assert_close(
+            "constrained cost",
+            constrained.summary.total_generalized_cost,
+            plain.summary.total_generalized_cost,
+        );
+        compared += 1;
+    }
+    assert_eq!(compared, 60);
+}

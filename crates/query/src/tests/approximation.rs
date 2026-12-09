@@ -1,5 +1,6 @@
-//! The `approximation` request option: bounded-suboptimal time-dependent
-//! routes against the exact label search on the same requests.
+//! The goal-directed time-dependent label search against the exhaustive
+//! label search on the same requests: exact by default, and
+//! bounded-suboptimal with the `approximation` request option.
 
 use std::sync::Arc;
 
@@ -9,6 +10,7 @@ use netweevil_core::{
     TrafficSpeedBundle,
 };
 
+use crate::temporal::with_exhaustive_label_search;
 use crate::{
     ApproximationOptions, LiveTrafficDirection, LiveTrafficUpdate, PreparedRoutingEngine,
     RouteRequest, RouteResult, ScenarioFeatureOverride, ScenarioOverlay, TrafficMode,
@@ -146,6 +148,14 @@ pub(super) fn roadworks() -> ScenarioOverlay {
     }
 }
 
+/// [`roadworks`] without the street that opens after the departure:
+/// nothing in it changes with time.
+fn lasting_roadworks() -> ScenarioOverlay {
+    let mut scenario = roadworks();
+    scenario.features.retain(|feature| feature.rules.is_empty());
+    scenario
+}
+
 pub(super) fn with_epsilon(request: &RouteRequest, epsilon: f64) -> RouteRequest {
     let mut request = request.clone();
     request.temporal.approximation = Some(ApproximationOptions { epsilon });
@@ -156,29 +166,102 @@ pub(super) fn cost(route: &RouteResult) -> f64 {
     route.summary.total_generalized_cost
 }
 
-/// Runs every pair exactly and with each epsilon; returns how many
-/// approximate routes cost more than the exact one.
+/// What [`assert_bound`] saw over its pairs.
+#[derive(Debug, Default)]
+struct BoundCounts {
+    /// Default routes from the goal-directed search.
+    goal_directed: usize,
+    /// Default routes from the exhaustive search, because the network
+    /// changed within the time window of the route.
+    exhaustive: usize,
+    /// Approximate routes with a proven bound that cost more than the
+    /// exact route.
+    suboptimal: usize,
+    /// Approximate routes whose bound is not proven for the same reason.
+    unproven: usize,
+}
+
+const VARIATION: &str = "changes while the route is under way";
+
+/// Runs every pair on the exhaustive search, by default and with each
+/// epsilon. The default route and the route with epsilon 0 must cost what
+/// the exhaustive search finds; a route with a larger epsilon must keep its
+/// bound whenever the result reports one.
 fn assert_bound(
     nodes: &[(f64, f64)],
     prepare: impl Fn(&mut RouteRequest),
     route: impl Fn(&RouteRequest) -> RouteResult,
-) -> usize {
-    let mut suboptimal = 0;
+) -> BoundCounts {
+    let mut counts = BoundCounts::default();
     for (origin, destination) in pairs() {
         let mut request = timed_request(nodes, origin, destination);
         prepare(&mut request);
-        let exact = route(&request);
+        let exact = with_exhaustive_label_search(|| route(&request));
         assert!(exact.approximation.is_none());
+        assert!(
+            exact
+                .warnings
+                .iter()
+                .any(|warning| warning.contains("exact multi-label edge search")),
+            "{:?}",
+            exact.warnings
+        );
+        // Without the option the goal-directed search runs with epsilon 0,
+        // or the exhaustive search when the network changes under way:
+        // the optimal cost, and no approximation report.
+        let default = route(&request);
+        assert!(default.approximation.is_none());
+        let goal_directed = default
+            .warnings
+            .iter()
+            .any(|warning| warning.contains("exact goal-directed multi-label edge search"));
+        assert!(
+            goal_directed
+                || default
+                    .warnings
+                    .iter()
+                    .any(|warning| warning.contains("exact multi-label edge search")),
+            "{:?}",
+            default.warnings
+        );
+        counts.goal_directed += usize::from(goal_directed);
+        counts.exhaustive += usize::from(!goal_directed);
+        assert_eq!(
+            cost(&default),
+            cost(&exact),
+            "{origin}->{destination}: the default route must cost what the exhaustive search finds"
+        );
         for epsilon in [0.0, 0.02, 0.2, 1.0] {
             let approximate = route(&with_epsilon(&request, epsilon));
             let report = approximate
                 .approximation
                 .as_ref()
                 .expect("a request with approximation reports on it");
-            assert!(report.applied, "{:?}", report.reason);
             assert_eq!(report.epsilon, epsilon);
-            assert_eq!(report.max_cost_ratio, Some(1.0 + epsilon));
             let (exact_cost, approximate_cost) = (cost(&exact), cost(&approximate));
+            if epsilon == 0.0 {
+                // Epsilon 0 promises the exact cost, like the default.
+                assert_eq!(report.applied, goal_directed, "{:?}", report.reason);
+                assert_eq!(report.max_cost_ratio, Some(1.0));
+                assert_eq!(
+                    report
+                        .reason
+                        .as_deref()
+                        .is_some_and(|reason| reason.contains(VARIATION)),
+                    !goal_directed
+                );
+                assert_eq!(approximate_cost, exact_cost);
+                continue;
+            }
+            assert!(report.applied, "{:?}", report.reason);
+            if report.max_cost_ratio.is_none() {
+                // A looser search can reach changing roads that the exact
+                // one never touches, and the other way round.
+                assert!(report.reason.as_deref().unwrap().contains(VARIATION));
+                counts.unproven += 1;
+                continue;
+            }
+            assert_eq!(report.max_cost_ratio, Some(1.0 + epsilon));
             assert!(
                 approximate_cost >= exact_cost - 1e-6,
                 "{origin}->{destination} epsilon {epsilon}: {approximate_cost} beats the exact {exact_cost}"
@@ -188,11 +271,11 @@ fn assert_bound(
                 "{origin}->{destination} epsilon {epsilon}: {approximate_cost} breaks the bound on {exact_cost}"
             );
             if approximate_cost > exact_cost + 1e-6 {
-                suboptimal += 1;
+                counts.suboptimal += 1;
             }
         }
     }
-    suboptimal
+    counts
 }
 
 #[test]
@@ -200,16 +283,126 @@ fn approximate_time_dependent_routes_keep_the_bound() {
     let (topology, nodes) = grid();
     let metrics = profile_metrics(&topology);
     let engine = cch_engine(topology, &metrics);
-    assert_bound(
+    // Nothing depends on time: every route comes from the goal-directed
+    // search.
+    let counts = assert_bound(
         &nodes,
         |_| {},
         |request| engine.execute_route(request).expect("route"),
     );
-    assert_bound(
+    assert_eq!((counts.exhaustive, counts.unproven), (0, 0), "{counts:?}");
+    // Closed and slow streets for the whole day do not depend on time
+    // either.
+    let counts = assert_bound(
+        &nodes,
+        |request| request.temporal.scenario = Some(lasting_roadworks()),
+        |request| engine.execute_route(request).expect("route"),
+    );
+    assert_eq!((counts.exhaustive, counts.unproven), (0, 0), "{counts:?}");
+    // A street that opens three minutes after the departure does: routes
+    // whose search reaches it within their time window go to the
+    // exhaustive search, the others stay.
+    let counts = assert_bound(
         &nodes,
         |request| request.temporal.scenario = Some(roadworks()),
         |request| engine.execute_route(request).expect("route"),
     );
+    assert!(
+        counts.goal_directed > 0 && counts.exhaustive > 0,
+        "{counts:?}"
+    );
+    assert!(counts.unproven > 0, "{counts:?}");
+    // Long after the opening the scenario no longer changes.
+    let counts = assert_bound(
+        &nodes,
+        |request| {
+            request.temporal.scenario = Some(roadworks());
+            request.temporal.departure_time = Some("2026-10-05T09:15:00Z".to_string());
+        },
+        |request| engine.execute_route(request).expect("route"),
+    );
+    assert_eq!((counts.exhaustive, counts.unproven), (0, 0), "{counts:?}");
+}
+
+#[test]
+fn goal_directed_routes_match_the_exhaustive_search_when_waiting_is_allowed() {
+    let (topology, nodes) = grid();
+    let mut metrics = profile_metrics(&topology);
+    // Waiting for the street that opens at 08:33 competes with the detour.
+    metrics.temporal.allow_wait = true;
+    metrics.temporal.max_wait_s = 600.0;
+    let engine = cch_engine(topology, &metrics);
+    for departure in [DEPARTURE, "2026-10-05T08:27:10Z", "2026-10-05T08:32:40Z"] {
+        assert_bound(
+            &nodes,
+            |request| {
+                request.temporal.scenario = Some(roadworks());
+                request.temporal.departure_time = Some(departure.to_string());
+            },
+            |request| engine.execute_route(request).expect("route"),
+        );
+    }
+}
+
+/// Both ends on one street: the time-dependent searches must not take the
+/// start of the destination edge for the origin, and must stop where a
+/// destination on a node ends the origin edge.
+#[test]
+fn timed_routes_between_points_on_one_street_cost_what_the_static_route_costs() {
+    let (topology, nodes) = grid();
+    let metrics = profile_metrics(&topology);
+    let engine = cch_engine(topology, &metrics);
+    // The street from node 30 east to node 31.
+    let along = |id: &str, t: f64| {
+        let (from, to) = (nodes[30], nodes[31]);
+        point(
+            id,
+            from.0 + (to.0 - from.0) * t,
+            from.1 + (to.1 - from.1) * t,
+        )
+    };
+    for (origin_at, destination_at) in [
+        (0.8, 0.2),
+        (0.2, 0.8),
+        (0.6, 1.0),
+        (0.9, 0.0),
+        (0.0, 0.4),
+        (1.0, 0.3),
+        (0.5, 0.45),
+    ] {
+        let mut request = route_request(
+            "one-street",
+            along("o", origin_at),
+            along("d", destination_at),
+        );
+        request.snap = snap_within(2.0);
+        let static_route = engine.execute_route(&request).unwrap();
+        request.temporal.departure_time = Some(DEPARTURE.to_string());
+        let timed = engine.execute_route(&request).unwrap();
+        let exhaustive = with_exhaustive_label_search(|| engine.execute_route(&request).unwrap());
+        let mut arriving = request.clone();
+        arriving.temporal.departure_time = None;
+        arriving.temporal.arrive_by = Some("2026-10-05T09:30:00Z".to_string());
+        arriving.temporal.arrive_by_lookback_s = 600.0;
+        let arriving = engine.execute_route(&arriving).unwrap();
+        for (name, route) in [
+            ("goal-directed", &timed),
+            ("exhaustive", &exhaustive),
+            ("arrive-by", &arriving),
+        ] {
+            assert!(
+                (cost(route) - cost(&static_route)).abs() < 1e-6,
+                "{origin_at} -> {destination_at}: the {name} route costs {}, the static route {}",
+                cost(route),
+                cost(&static_route)
+            );
+            assert!(
+                (route.summary.total_travel_time_s - static_route.summary.total_travel_time_s)
+                    .abs()
+                    < 1e-6
+            );
+        }
+    }
 }
 
 #[test]
@@ -235,12 +428,21 @@ fn approximate_routes_keep_the_bound_with_dataset_speed_factors_above_one() {
     let metrics = profile_metrics(&topology);
     let engine = cch_engine(topology, &metrics);
     for scenario in [None, Some(roadworks())] {
+        // The faster regime ends ten minutes after the departure.
         assert_bound(
             &nodes,
             |request| request.temporal.scenario = scenario.clone(),
             |request| engine.execute_route(request).expect("route"),
         );
     }
+    // Well inside the faster regime nothing changes under way, and the
+    // lower bound that allows for the speed factor serves every route.
+    let counts = assert_bound(
+        &nodes,
+        |request| request.temporal.departure_time = Some("2026-10-05T07:00:00Z".to_string()),
+        |request| engine.execute_route(request).expect("route"),
+    );
+    assert_eq!((counts.exhaustive, counts.unproven), (0, 0), "{counts:?}");
 }
 
 #[test]
@@ -309,11 +511,14 @@ fn approximate_routes_keep_the_bound_with_traffic_above_the_profile_speed() {
     let time_dependent = |request: &mut RouteRequest| {
         request.temporal.traffic = TrafficMode::TimeDependent;
     };
-    let suboptimal = assert_bound(&nodes, time_dependent, route);
+    let counts = assert_bound(&nodes, time_dependent, route);
     assert!(
-        suboptimal > 0,
-        "the fixture should make a large epsilon return some costlier routes"
+        counts.suboptimal > 0,
+        "the fixture should make a large epsilon return some costlier routes: {counts:?}"
     );
+    // Routes that end before the speeds change at 09:00 keep the
+    // goal-directed search; the others meet the change under way.
+    assert!(counts.goal_directed > 0, "{counts:?}");
     // Routes that leave just before a bucket boundary meet the speeds of
     // the next bucket.
     assert_bound(
@@ -374,7 +579,7 @@ fn requests_without_approximation_are_unchanged() {
     let metrics = profile_metrics(&topology);
     let engine = cch_engine(topology, &metrics);
     let mut request = timed_request(&nodes, 3, N * N - 4);
-    request.temporal.scenario = Some(roadworks());
+    request.temporal.scenario = Some(lasting_roadworks());
     request.returns.segment_rows = true;
     let exact = engine.execute_route(&request).unwrap();
     assert!(exact.approximation.is_none());
@@ -382,8 +587,11 @@ fn requests_without_approximation_are_unchanged() {
         exact
             .warnings
             .iter()
-            .any(|warning| warning.contains("exact multi-label edge search"))
+            .any(|warning| warning.contains("exact goal-directed multi-label edge search"))
     );
+    let exhaustive = with_exhaustive_label_search(|| engine.execute_route(&request).unwrap());
+    assert_eq!(cost(&exact), cost(&exhaustive));
+    assert_eq!(exact.summary.arrival_time, exhaustive.summary.arrival_time);
     let json = serde_json::to_value(&exact).unwrap();
     assert!(json.get("approximation").is_none());
     let request_json = serde_json::to_value(&request).unwrap();

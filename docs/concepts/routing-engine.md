@@ -177,6 +177,33 @@ the hierarchy and add only their own weights.
     unused part of a snapped edge. The sum of the two queue minima is not a
     valid stop criterion, because the two searches use different arc sets.
 
+### Snap orientations
+
+A point on a two-way street snaps to both directed edges of the street. A
+route compares every orientation of the origin with every orientation of
+the destination: up to four pairs. It returns the pair with the lowest
+cost. The first pair in snap order wins a tie.
+
+One query answers all pairs. Each state has one forward label for each
+origin orientation and one backward label for each destination orientation.
+Each orientation is searched once. A forward label is joined with the
+backward label of every destination orientation. Before, each pair had its
+own forward and backward search.
+
+- Each label follows the rules of the search for one pair. Thus a pair has
+  the same optimal cost as in a search of its own. When only one path has
+  this cost, it is also the same path.
+- When two paths of a pair cost the same, a search for one pair picks by
+  the order in which its two directions meet. The query finds these ties: a
+  label that two parents reach at the same cost, or two meeting states with
+  the same total. It then runs the search for that pair alone. Thus the
+  results are those of one search for each pair.
+- A point with one orientation on each side uses the search for one pair.
+
+`netweevil bench verify static` compares the two on a dataset, field for
+field, and times them. See
+[Benchmarking](../guides/benchmarking.md#verify-engine-paths-in-the-process).
+
 ### Reconstruction
 
 1.  For each arc of the path, reconstruction finds a lower triangle whose
@@ -210,24 +237,56 @@ The `service.route_engine` field of an API response names the engine that
 calculated the result, for example
 `cch_with_restriction_sequence_validation`.
 
-### Bounded-suboptimal time-dependent search
+### Time-dependent search
 
-All results are exact by default. The request field `approximation` permits
-one exception: a time-dependent route with `departure_time` can cost up to
-`(1 + epsilon)` times the optimum.
+A route with `departure_time` uses a multi-label search on the
+time-dependent graph. There are two forms of it.
 
-- The search is the multi-label search of the exact temporal engine. Its
-  labels are in the order of `cost + (1 + epsilon) * potential`.
-- The potential is the hierarchy distance to the destination under a
+- The exhaustive search has no goal direction. It searches each pair of
+  snap candidates on its own and keeps the cheapest route.
+- The goal-directed search orders its labels by `cost + potential`. The
+  potential is the hierarchy distance to the destination under a
   lower-bound customization of the time-dependent graph. Each transition
   starts at `floor(1024 * cost)` units, minus the largest amount that a
-  speed above the profile speed can save on the edge.
-- The static hierarchy route, with its costs at the request times, is the
-  first upper bound.
-- The engine uses the search only when the lower bound holds for the
-  request. If not, the route is exact. The `approximation` object of the
-  route result gives `applied`, `max_cost_ratio` and, if not applied, the
-  `reason`.
+  speed above the profile speed can save on the edge. The search takes all
+  snap candidates at once. The static hierarchy route, with its costs at
+  the request times, is the first upper bound.
+
+Both use the same dominance rule: a label is dropped when another label of
+the same state costs no more and arrives no later. The rule is correct when
+an earlier arrival is never worse. It is not correct when a closure window
+without waiting, a time-conditional turn restriction or a change of traffic
+speed lets the later label pass at a lower cost. Then the result depends on
+which labels a search makes first, and the two searches can return
+different routes. Neither is then proven optimal.
+
+The engine uses the goal-directed search by default and returns its route
+only when it must equal that of the exhaustive search:
+
+1.  The search records, for each edge and turn that it evaluates, the first
+    time after the departure at which a schedule, a conditional turn
+    restriction, an overlay value or a traffic speed changes.
+2.  The time window of the route is the departure time plus the travel time
+    that the cost of the route permits, with a margin of 1% and one second.
+3.  When no recorded change lies in the window, the network is static for
+    every label that can matter. Both searches are then exact and return
+    the same cost. The engine returns the goal-directed route.
+4.  When a change lies in the window, the engine stops the goal-directed
+    search and runs the exhaustive search.
+
+The check also needs the lower bound to hold for the request and a cost
+that bounds the travel time. If not, the exhaustive search runs.
+
+The request field `approximation` permits a route that costs up to
+`(1 + epsilon)` times the optimum. The labels are then in the order of
+`cost + (1 + epsilon) * potential`. With `epsilon` 0 the engine acts as
+without the field. With a larger `epsilon` the goal-directed route is
+returned also when a change lies in the window; the result then has no
+`max_cost_ratio` and gives the reason. The `approximation` object of the
+route result gives `applied`, `max_cost_ratio` and `reason`.
+
+`netweevil bench verify timed` compares the default engine with the
+exhaustive search on a dataset.
 
 See [Approximate time-dependent routes](../guides/multilayer-temporal-routing.md#approximate-time-dependent-routes).
 

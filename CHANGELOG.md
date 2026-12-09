@@ -299,6 +299,13 @@ All notable changes to NetWeevil are in this file.
   with accessibility by travel time, and a model in a service area
   sequence. See the cost models guide (`docs/guides/cost-models.md`).
 
+- `netweevil bench verify` compares two engine paths on an imported
+  dataset and fails when a result differs: `sparse-matrix` (sparse cutoff
+  matrix against the dense matrix), `timed` (default engine for routes with
+  `departure_time` against the exhaustive label search) and `static` (one
+  query for all snap orientations against one search for each pair). See
+  "Verify engine paths in the process" in the benchmarking guide.
+
 ### Fixed
 
 - `POST /v1/demand/distribute` returned the target weight in place of the
@@ -309,6 +316,16 @@ All notable changes to NetWeevil are in this file.
 - Location-allocation: a capacitated `minimize_cost` problem with an
   `impedance_cost` other than 1 compared the capacities with scaled weights
   and reported scaled loads. The capacities now apply to the demand weight.
+- Sparse cutoff matrices lost rare pairs. A column point whose nearest
+  attachment passed the reach test was indexed with that attachment only.
+  A row point on a network part that the nearest attachment cannot reach
+  then missed the routes through the farther attachments of the column
+  point. On the Groningen extract (car, 900 s, 20,000 by 500 points) the
+  sparse and the dense matrix now have the same pairs and values.
+- Time-dependent routes between two points on one edge had a cost that was
+  too low.
+- Pareto and constrained searches route between the snap candidates of the
+  plain route.
 - Simulation: a vehicle larger than the storage of an edge can enter the
   edge when no vehicle is on it. Before, a fleet with a PCU above 1 (trucks
   and buses by default) stopped for the rest of the run at the first edge
@@ -328,6 +345,18 @@ All notable changes to NetWeevil are in this file.
   a 900 s cutoff, the pass took 2.9 s instead of 12.7 s and the layer 18.8 s
   instead of 29.3 s (medians of 3 runs on a loaded machine). The pairs of
   a matrix do not change.
+- Routes with `departure_time` use the goal-directed label search by
+  default when the roads that the search evaluates do not change while the
+  route is under way. Otherwise the exhaustive label search runs, as
+  before. The costs are those of the exhaustive search. A request that the
+  exhaustive search stopped at `max_labels_per_state` can now return a
+  route. `approximation.epsilon: 0` acts the same way and reports
+  `applied: false` with the reason when the exhaustive search ran. With a
+  larger `epsilon`, a route on roads that change under way has no
+  `max_cost_ratio`. See "Which search a route uses" in the guide
+  "Multilayer and temporal routing".
+- Static routes answer all pairs of snap orientations with one hierarchy
+  query. Before, each pair had its own search. The results do not change.
 - Route summaries of profiles with cost components total each component
   without a string copy per edge and component. The results do not change.
 - Simulation: point and zone demand no longer copy the weights for each

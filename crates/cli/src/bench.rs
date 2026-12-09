@@ -87,6 +87,9 @@ pub(crate) enum BenchCommand {
     /// Measure a bulk workload against a running API through the JSON
     /// endpoint and the Arrow endpoint, and compare the values they return.
     Bulk(bulk::BenchBulkArgs),
+    /// Check that two engine paths give the same results on a dataset.
+    #[command(subcommand)]
+    Verify(verify::BenchVerifyCommand),
 }
 
 #[derive(Args, Debug)]
@@ -2299,6 +2302,8 @@ pub(crate) use cost_model::bench_cost_model;
 
 mod bulk;
 pub(crate) use bulk::bench_bulk;
+mod verify;
+pub(crate) use verify::bench_verify;
 
 #[cfg(test)]
 mod tests;
