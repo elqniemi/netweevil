@@ -999,11 +999,11 @@ p.error-text {
   color: var(--text);
 }
 
+/* The selected tool keeps the regular weight, so its label has the same width in both states. */
 .rail-item.is-active,
 .rail-setup.is-active {
   background: var(--accent-soft);
   color: var(--accent-text);
-  font-weight: var(--weight-strong);
 }
 
 .rail-foot {
@@ -3583,16 +3583,10 @@ details.points[open] > summary.points-head::after {
 
 /* --- 11. Widths --------------------------------------------------------- */
 
-@media (max-width: 1280px) {
-  :root {
-    --rail-w: 152px;
-  }
-}
-
 @media (max-width: 1100px) {
   :root {
-    /* The narrowest rail that still fits "Transit directions" on one line. */
-    --rail-w: 148px;
+    /* The narrowest rail that fits "Transit directions" on one line. */
+    --rail-w: 152px;
   }
   .place-search {
     width: 220px;

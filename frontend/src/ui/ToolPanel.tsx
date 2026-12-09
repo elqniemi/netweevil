@@ -618,6 +618,12 @@ function FieldControl({ tool, field, value, service }: { tool: ToolId; field: Fi
 
 // --- Request preview and run ---
 
+/** "Network explorer" becomes "network explorer"; an acronym such as "OD pairs" keeps its capitals. */
+function lowerFirst(label: string): string {
+  const first = label.split(" ")[0];
+  return first.length > 1 && first === first.toUpperCase() ? label : label.charAt(0).toLowerCase() + label.slice(1);
+}
+
 function RunBar({ tool, service }: { tool: ToolDef; service: ServiceInfo | null }) {
   const running = useStore((s) => s.running);
   const format = useStore((s) => s.format);
@@ -710,7 +716,7 @@ function RunBar({ tool, service }: { tool: ToolDef; service: ServiceInfo | null 
       <div className="run-bar">
         <div className="run-row">
           <button type="button" className="btn btn-primary" onClick={run} disabled={running || !!plan.error}>
-            {running ? "Running…" : count > 1 ? `Run ${count} routes` : (tool.runLabel ?? `Run ${tool.label.toLowerCase()}`)}
+            {running ? "Running…" : count > 1 ? `Run ${count} routes` : (tool.runLabel ?? `Run ${lowerFirst(tool.label)}`)}
           </button>
           {tool.live && (
             <label className="field-check live-toggle" title="Run again whenever a marker moves or an option changes">
