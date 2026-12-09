@@ -1694,6 +1694,7 @@ Commands:
   trip        Measure trip optimization quality and latency on real stop matrices
   traffic     Measure bucket customization, live swaps and route latency with traffic
   cost-model  Measure cost model preparation and route and matrix latency under a cost model
+  verify      Check that two engine paths give the same results on a dataset
   help        Print this message or the help of the given subcommand(s)
 
 Options:
@@ -1988,6 +1989,166 @@ Options:
       --verify-exact <VERIFY_EXACT>  Compare this many corpus routes under the model with the exact engine on the same metric [default: 0]
       --json <JSON>                  Write the machine-readable report here
   -h, --help                         Print help
+```
+
+#### `netweevil bench verify` { #netweevil-bench-verify }
+
+```text
+Check that two engine paths give the same results on a dataset
+
+Usage: netweevil bench verify <COMMAND>
+
+Commands:
+  sparse-matrix  Compare the sparse cutoff matrix with the dense cost matrix, cell by cell
+  timed          Compare time-dependent routes of the default engine with the exhaustive label search, route by route
+  static         Compare static routes of the orientation query with one hierarchy search per pair of snap orientations, result by result, and time both
+  help           Print this message or the help of the given subcommand(s)
+
+Options:
+  -h, --help  Print help
+```
+
+##### `netweevil bench verify sparse-matrix` { #netweevil-bench-verify-sparse-matrix }
+
+```text
+Compare the sparse cutoff matrix with the dense cost matrix, cell by cell
+
+Usage: netweevil bench verify sparse-matrix [OPTIONS] --dataset <DATASET> --profile <PROFILE>
+
+Options:
+      --dataset <DATASET>
+          Id of an imported dataset
+      --profile <PROFILE>
+          Routing profile file (YAML or TOML)
+      --rows <ROWS>
+          Number of row points (the streamed side) [default: 20000]
+      --columns <COLUMNS>
+          Number of column points (the indexed side) [default: 500]
+      --max-time-s <MAX_TIME_S>
+          Keep pairs whose best path takes at most this long, in seconds
+      --max-cost <MAX_COST>
+          Keep pairs whose optimized cost is at most this
+      --max-distance-m <MAX_DISTANCE_M>
+          Keep pairs whose best path is at most this long, in metres
+      --columns-are-origins
+          Route from the columns to the rows instead of from the rows to the columns
+      --jitter-m <JITTER_M>
+          Largest distance of a sampled point from its network node, in metres [default: 150]
+      --seed <SEED>
+          Seed of the point sample [default: 1]
+      --show <SHOW>
+          Print at most this many differing pairs [default: 20]
+      --json <JSON>
+          Write the machine-readable report here
+  -h, --help
+          Print help
+```
+
+##### `netweevil bench verify timed` { #netweevil-bench-verify-timed }
+
+```text
+Compare time-dependent routes of the default engine with the exhaustive label search, route by route
+
+Usage: netweevil bench verify timed [OPTIONS] --dataset <DATASET> --profile <PROFILE>
+
+Options:
+      --dataset <DATASET>
+          Id of an imported dataset
+
+      --profile <PROFILE>
+          Routing profile file (YAML or TOML)
+
+      --traffic <TRAFFIC>
+          Id of an imported historical traffic set, for the traffic variants
+
+      --corpus <CORPUS>
+          Route corpora (CSV) from `bench corpus`; may be given several times
+
+      --random <RANDOM>
+          Number of random pairs added to the corpus rows
+          
+          [default: 1000]
+
+      --conditional-share <CONDITIONAL_SHARE>
+          Share of the random pairs that start next to an edge with a schedule or at a time-conditional turn restriction of the dataset
+          
+          [default: 0.3]
+
+      --min-distance-m <MIN_DISTANCE_M>
+          Shortest straight-line distance of a random pair, in metres
+          
+          [default: 100]
+
+      --max-distance-m <MAX_DISTANCE_M>
+          Longest straight-line distance of a pair, in metres. Corpus rows beyond it are skipped: the exhaustive search of a long route takes minutes
+          
+          [default: 3000]
+
+      --departures <DEPARTURES>
+          Departures; each pair takes one in turn
+          
+          [default: 2026-10-05T08:15:00+02:00 2026-10-05T12:30:00+02:00 2026-10-05T17:30:00+02:00 2026-10-04T03:00:00+02:00 2026-10-03T22:45:00+02:00]
+
+      --variants <VARIANTS>
+          Request kinds; each pair takes one in turn. The default is every kind the inputs allow
+
+          Possible values:
+          - plain:           Only `departure_time`: the schedules and conditional restrictions of the dataset apply
+          - closure:         A scenario that closes features of the static route for a window around the departure
+          - blocked:         A scenario that closes features of the static route for good
+          - slow:            A scenario that slows features of the static route down
+          - holiday:         The departure date as a public holiday
+          - traffic:         Traffic speeds integrated along every edge (needs `--traffic`)
+          - traffic-closure: `traffic` together with `closure`
+
+      --seed <SEED>
+          Seed of the random pairs and of the scenarios
+          
+          [default: 1]
+
+      --concurrency <CONCURRENCY>
+          Number of threads
+          
+          [default: 4]
+
+      --tolerance <TOLERANCE>
+          Largest accepted relative difference of the generalized cost
+          
+          [default: 0.000000001]
+
+      --only <ONLY>
+          Run only the requests with these ids, as a report names them
+
+      --show <SHOW>
+          Print at most this many differing routes
+          
+          [default: 20]
+
+      --json <JSON>
+          Write the machine-readable report here
+
+  -h, --help
+          Print help (see a summary with '-h')
+```
+
+##### `netweevil bench verify static` { #netweevil-bench-verify-static }
+
+```text
+Compare static routes of the orientation query with one hierarchy search per pair of snap orientations, result by result, and time both
+
+Usage: netweevil bench verify static [OPTIONS] --dataset <DATASET> --profile <PROFILE>
+
+Options:
+      --dataset <DATASET>          Id of an imported dataset
+      --profile <PROFILE>          Routing profile file (YAML or TOML)
+      --corpus <CORPUS>            Route corpora (CSV) from `bench corpus`; may be given several times
+      --random <RANDOM>            Number of random pairs added to the corpus rows. Both ends are points near uniformly sampled network nodes [default: 3000]
+      --jitter-m <JITTER_M>        Largest distance of a random point from its network node, in metres [default: 30]
+      --seed <SEED>                Seed of the random pairs [default: 1]
+      --repetitions <REPETITIONS>  Timed passes over all pairs per engine path, after the pass that compares the results. The passes of the two paths alternate [default: 5]
+      --show <SHOW>                Print at most this many differing routes [default: 10]
+      --json <JSON>                Write the report as JSON to this path
+  -h, --help                       Print help
 ```
 
 ### `netweevil api` { #netweevil-api }

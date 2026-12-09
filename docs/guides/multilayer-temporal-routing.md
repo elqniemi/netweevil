@@ -360,7 +360,12 @@ applies identical options to both. For `service-area-sequence`, see
 
 - Scenarios and continuous overlays require `departure_time` or `arrive_by`.
 - Temporal searches evaluate each rule and overlay at edge-entry time. They
-  use the exact label-setting engine. Static requests can use the CCH.
+  use a label-setting search. Static requests can use the CCH.
+- A route with `departure_time` uses the goal-directed form of the search
+  when the roads that it searches do not change while the route is under
+  way. If they change, it uses the exhaustive form. The costs are those of
+  the exhaustive form in both cases. See
+  [Which search a route uses](#which-search-a-route-uses).
 - Waiting at a closed edge is allowed only when the compiled profile sets
   `temporal.allow_wait: true`. `max_wait_s` limits the wait.
 - Time-varying `SpeedFactor` rules work with or without a wait policy. The
@@ -380,12 +385,69 @@ applies identical options to both. For `service-area-sequence`, see
     exit and lowest exposure can be nondominated choices. Model those
     alternatives explicitly.
 
+### Which search a route uses
+
+The label search has two forms.
+
+- The exhaustive search has no goal direction. It is slow on large
+  networks: seconds to minutes for each route on a province network.
+- The goal-directed search uses a lower bound on the remaining cost to the
+  destination (CH-potentials) and the static route of the hierarchy as the
+  first upper bound. It takes milliseconds.
+
+A route with `departure_time` runs the goal-directed search first. The
+search records when the schedules, conditional turn restrictions, overlay
+values and traffic speeds of the roads that it evaluates next change. The
+time window of the route is the time from the departure until the latest
+arrival that the cost of the route permits.
+
+| Case | Search | Warning of the result |
+| --- | --- | --- |
+| Nothing that the search evaluated changes in the time window | Goal-directed | `exact goal-directed multi-label edge search` |
+| Something changes in the time window | Exhaustive | `exact multi-label edge search` |
+| A request of the table in the next section | Exhaustive | `exact multi-label edge search` |
+
+Examples of the first case: a street that is closed for the whole trip, a
+`speed_factor` for the whole day, a night closure that starts hours after
+the arrival, traffic speeds that stay in one time bin. Examples of the
+second case: a closure window that starts or ends during the trip, a
+conditional turn restriction that begins during the trip, traffic speeds
+that change in a bin that the trip reaches.
+
+The reason for the rule: both searches drop a label when another label of
+the same state costs no more and arrives no later. This is correct when an
+earlier arrival is never worse. When a closure opens, a turn restriction
+ends or a traffic speed changes during the trip, a later label can be the
+better one. The two searches then make their labels in a different order
+and can return different routes. Both kinds were measured on the Groningen
+extract before the rule existed:
+
+- The goal-directed route costs more. Pedestrian routes with a closure
+  window and no waiting cost 0.9% and 2.9% more and used another snap
+  candidate. The goal-directed search takes all snap candidates at once. A
+  label of one candidate, which reached the closed street during the
+  closure, replaced the label of the other candidate, which reached it
+  after the closure. The exhaustive search runs each pair of candidates on
+  its own and kept the second label.
+- The goal-directed route costs less. A car route with traffic and a
+  closure window cost 133.8 against 138.9. The exhaustive search had
+  dropped a label that the change made the cheaper one. Its first upper
+  bound is the earliest-arrival route, that of the goal-directed search is
+  the static route, so the two keep different labels. Here the exhaustive
+  result was not the optimum.
+
+In both cases the engine now returns the route of the exhaustive search, as
+before the goal-directed search became the default. A route under changing
+conditions is thus not proven optimal. This is not new.
+
+`max_labels_per_state` stops a search that keeps too many labels for a
+state. The goal-directed search makes fewer labels. A request that the
+exhaustive search stops with this error can thus return a route now.
+
 ### Approximate time-dependent routes
 
-The exact temporal search has no goal direction. It is slow on large
-networks: seconds to minutes for each route on a province network. The
-`approximation` field permits a much faster search for routes with
-`departure_time`:
+The `approximation` field permits a route that costs more than the optimum
+by a bounded share, for routes with `departure_time`:
 
 ```json
 {
@@ -396,33 +458,25 @@ networks: seconds to minutes for each route on a province network. The
 
 - The generalized cost of the route is at most `(1 + epsilon)` times the
   cost of the exact route. `epsilon` is a number from 0 to 1.
-- `epsilon: 0` gives the cost of the exact route. It uses the goal-directed
-  search and is already much faster than the exact engine. A larger
-  `epsilon` makes the search smaller.
-- The field is optional. Without it, all results are exact and do not
-  change.
+- `epsilon: 0` gives the same route cost as a request without the field.
+  The result then has the `approximation` object.
+- A larger `epsilon` makes the goal-directed search smaller. The search
+  orders its labels by `cost + (1 + epsilon) * lower bound`. When the
+  static route is within the bound, the search stops immediately.
+- With `epsilon` above 0 the engine keeps the goal-directed route also when
+  the roads change during the trip. The bound is then not proven: the
+  result has `applied: true`, no `max_cost_ratio`, and a `reason`.
 - On the CLI, use `--approximation-epsilon 0.05`.
 
-The search makes the same labels as the exact search, with the same
-dominance rule. It adds two things:
-
-1.  A lower bound on the remaining cost to the destination (CH-potentials).
-    The bound comes from a lower-bound customization of the hierarchy of the
-    dataset. The search orders its labels by
-    `cost + (1 + epsilon) * lower bound`.
-2.  The static route of the hierarchy, with its costs at the request times,
-    as the first upper bound. When this route is within the bound, the
-    search stops immediately.
-
-The first request with `approximation` calculates the lower-bound weights
+The first route with `departure_time` calculates the lower-bound weights
 for the profile. This takes about one second on a province network. The
 weights and the time-dependent graph stay in memory.
 
 The bound holds only when no edge can cost less than the lower bound. The
 lower bound allows for speed factors above 1 in dataset schedules
 (`maxspeed:conditional`) and for historical traffic speeds. The engine
-checks each request. In these cases the route is exact, as without the
-field:
+checks each request. In these cases the exhaustive search runs, with or
+without the field:
 
 | Request | Reason |
 | --- | --- |
@@ -446,7 +500,18 @@ The route result shows what was done:
 ```
 
 When `applied` is `false`, `max_cost_ratio` is 1 and `reason` gives the
-cause. One case has no `max_cost_ratio`: with imported traffic, the default
+cause. With `epsilon: 0` this includes roads that change during the trip:
+
+```json
+"approximation": {
+  "applied": false,
+  "epsilon": 0.0,
+  "max_cost_ratio": 1.0,
+  "reason": "a schedule, turn restriction, overlay or traffic speed on the searched roads changes while the route is under way"
+}
+```
+
+Another case has no `max_cost_ratio`: with imported traffic, the default
 traffic mode `auto` answers with the traffic speeds at the departure time.
 That answer has no bound against the time-dependent optimum, and the field
 does not change it. Set `traffic` to `time_dependent` to get the bounded
@@ -462,23 +527,33 @@ the field.
     `epsilon` above 0 can use a different snap candidate than the exact
     route, when its cost is within the bound.
 
-Measured on the Groningen province extract (1.04 million directed edges,
-car profile, random pairs, one thread): the exact engine needs 3 to 550
-seconds for each route, with a median of 25 seconds. With `epsilon: 0` the
-median is 6 ms and the costs are equal to those of the exact engine. With
-`epsilon: 0.05` the median is 2 ms and the cost is 1.6% above the optimum
-on average. With a closed street on the static route, the median is 105 ms
-for `epsilon: 0` and 19 ms for `epsilon: 0.05`.
+Measured on the Groningen province extract (1.04 million directed edges)
+with `netweevil bench verify timed`, on a loaded machine: 4,202 requests
+with car, bicycle and pedestrian profiles, one of them with `allow_wait`,
+over straight-line distances up to 1.5 km. The default engine and the
+exhaustive search returned the same cost for all of them.
+
+| Variant | Routed | From the goal-directed search |
+| --- | --- | --- |
+| Only `departure_time` | 744 | 671 |
+| Departure date as a holiday | 733 | 659 |
+| Scenario with slow streets | 739 | 668 |
+| Scenario with streets closed for good | 621 | 520 |
+| Scenario with a closure window around the departure | 656 | 267 |
+| Traffic, `time_dependent` | 229 | 81 |
+| Traffic with a closure window | 129 | 14 |
+
+In the runs without traffic the median time of a route was 0.8 to 3 ms with
+the default engine and 0.3 to 2.5 s with the exhaustive search. In the runs
+with traffic the medians were 0.5 to 0.9 s against 0.9 to 1.1 s, because
+most of those routes go to the exhaustive search. Routes that go to the
+exhaustive search take as long as before. Longer routes were not measured.
 
 With historical traffic in `time_dependent` mode, the lower bound is the
 fastest speed of each edge in the hours that the route can touch. In a
 sharp peak, the bound is far below the real cost and the search is larger.
-A route can then need seconds with a small `epsilon`. Use a larger
-`epsilon` for peak-hour traffic, or the default `auto` mode.
-
-The search keeps the `max_labels_per_state` guard of the exact search. It
-makes fewer labels, so a request that exceeds the guard in the exact search
-can succeed with `approximation`.
+Use the default `auto` mode when the traffic speeds at the departure time
+are enough.
 
 ## OSM conditional tags
 
