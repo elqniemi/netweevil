@@ -261,3 +261,36 @@ async fn uses_traffic_at_the_departure_time_and_runs_as_a_job() {
             .contains(",near,")
     );
 }
+
+/// `exports` adds the other formats of the same plan to the JSON
+/// response, so a job result holds every format of one search.
+#[tokio::test]
+async fn adds_other_formats_of_the_plan_as_exports() {
+    let state = state();
+    let response = json_of(
+        &state,
+        None,
+        json!({"request": request(), "exports": ["geojson", "csv", "vroom", "sol"]}),
+    )
+    .await;
+    assert_eq!(response["result"]["feasible"], true);
+    let exports = &response["exports"];
+    assert_eq!(exports["geojson"]["type"], "FeatureCollection");
+    assert!(exports["csv"].as_str().unwrap().contains(",near,"));
+    assert_eq!(exports["vroom"]["code"], 0);
+    assert!(exports["sol"].as_str().unwrap().starts_with("Route #1:"));
+
+    let plain = json_of(&state, None, json!({"request": request()})).await;
+    assert!(plain.get("exports").is_none());
+
+    for (format, exports) in [(Some("csv"), json!(["sol"])), (None, json!(["xlsx"]))] {
+        let error = post(
+            &state,
+            format,
+            json!({"request": request(), "exports": exports}),
+        )
+        .await
+        .unwrap_err();
+        assert!(format!("{error:?}").contains("export"), "{error:?}");
+    }
+}

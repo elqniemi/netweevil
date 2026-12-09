@@ -449,6 +449,13 @@ line, not a route.
     `scenario=<name>` selects a scenario. `format=csv` cannot be used with
     `async`. The API does not write GeoPackage files.
 
+    The envelope member `exports` adds tables to the JSON result, for
+    example `"exports": [{"format": "geojson", "max_lines": 5000},
+    {"format": "csv", "table": "sites"}]`. The response then has an
+    `exports` list in the same order. Each entry has its `format`, `table`
+    and `scenario`, and the table in `content`. Use it with `async` to get
+    the result and its tables from one job.
+
 The `demand` and `candidates` tables are valid inputs. You can edit them in
 QGIS and use them as `--demand` and `--candidates` of the next run. The
 `demand` table does not have the weight fields of the input.

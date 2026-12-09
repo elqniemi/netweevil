@@ -59,6 +59,10 @@ struct Envelope {
     /// Run as a tracked job and return its id at once.
     #[serde(default, rename = "async")]
     run_async: bool,
+    /// Further formats of the same plan, added to a JSON response as
+    /// `exports.<format>`: `vroom`, `geojson`, `csv` or `sol`.
+    #[serde(default)]
+    exports: Vec<String>,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -196,6 +200,7 @@ fn shape(
     format: OutputFormat,
     dataset_id: &str,
     stored_layer: Option<CellLayerSummary>,
+    exports: &[OutputFormat],
 ) -> anyhow::Result<Value> {
     let stored = stored_layer.map(serde_json::to_value).transpose()?;
     Ok(match (format, outcome.render(format)?) {
@@ -203,6 +208,17 @@ fn shape(
             let mut value = serde_json::json!({"dataset_id": dataset_id, "result": result});
             if let Some(stored) = stored {
                 value["stored_layer"] = stored;
+            }
+            if !exports.is_empty() {
+                let mut members = serde_json::Map::new();
+                for export in exports {
+                    let content = match outcome.render(*export)? {
+                        Rendered::Json(value) => value,
+                        Rendered::Text(text) => Value::String(text),
+                    };
+                    members.insert(export.name().to_string(), content);
+                }
+                value["exports"] = Value::Object(members);
             }
             value
         }
@@ -267,6 +283,7 @@ pub(crate) async fn vrp_handler(
             store_layer: None,
             replace_layer: false,
             run_async: false,
+            exports: Vec::new(),
         }
     } else {
         serde_json::from_value(body)
@@ -284,6 +301,24 @@ pub(crate) async fn vrp_handler(
     if let Some(layer_id) = &envelope.store_layer {
         validate_layer_id(layer_id).map_err(crate::h3::bad_request)?;
     }
+    if !envelope.exports.is_empty() && format != OutputFormat::Json {
+        return Err(ApiError::bad_request(
+            "exports adds formats to the JSON response; leave format out or use format=json",
+        ));
+    }
+    let exports = envelope
+        .exports
+        .iter()
+        .map(|name| {
+            OutputFormat::parse(name)
+                .filter(|export| *export != OutputFormat::Json)
+                .ok_or_else(|| {
+                    ApiError::bad_request(format!(
+                        "unknown export '{name}': use vroom, geojson, csv or sol"
+                    ))
+                })
+        })
+        .collect::<Result<Vec<_>, _>>()?;
     let problem = match (envelope.request, envelope.vroom) {
         (Some(mut request), None) => {
             if envelope.options.is_some()
@@ -342,26 +377,61 @@ pub(crate) async fn vrp_handler(
         let limit = execution.time_limit_s();
         let job_id = spawn_job(Arc::clone(&state.workspace), "vrp", &label, move |job| {
             job.progress("Matrices", "Building travel matrices", None);
-            let (outcome, stored) = execution.run(&mut |progress| {
-                let message = match progress.best_cost {
-                    Some(cost) => {
-                        format!("{} iterations, best cost {cost:.1}", progress.iterations)
-                    }
-                    None => format!("{} iterations, no complete plan yet", progress.iterations),
-                };
-                let percent = limit
-                    .filter(|limit| *limit > 0.0)
-                    .map(|limit| (progress.elapsed_s / limit * 100.0).min(99.0));
-                job.progress("Solve", &message, percent);
-                true
+            let limit = limit.filter(|limit| *limit > 0.0);
+            let share = |elapsed_s: f64| limit.map(|limit| (elapsed_s / limit * 100.0).min(99.0));
+            // The search reports after each round, and a round can take
+            // seconds. With a time limit the share of the time that has
+            // passed is known between the reports, so a ticker keeps it
+            // current.
+            let search = std::sync::Mutex::new(None::<(std::time::Instant, String)>);
+            let finished = std::sync::atomic::AtomicBool::new(false);
+            let (outcome, stored) = std::thread::scope(|scope| {
+                if limit.is_some() {
+                    scope.spawn(|| {
+                        while !finished.load(std::sync::atomic::Ordering::Relaxed) {
+                            std::thread::sleep(std::time::Duration::from_millis(200));
+                            let search = search.lock().unwrap_or_else(|error| error.into_inner());
+                            if let Some((started, message)) = search.as_ref()
+                                && !finished.load(std::sync::atomic::Ordering::Relaxed)
+                            {
+                                job.progress(
+                                    "Solve",
+                                    message,
+                                    share(started.elapsed().as_secs_f64()),
+                                );
+                            }
+                        }
+                    });
+                }
+                let result = execution.run(&mut |progress| {
+                    let message = match progress.best_cost {
+                        Some(cost) => {
+                            format!("{} iterations, best cost {cost:.1}", progress.iterations)
+                        }
+                        None => format!("{} iterations, no complete plan yet", progress.iterations),
+                    };
+                    job.progress("Solve", &message, share(progress.elapsed_s));
+                    let mut search = search.lock().unwrap_or_else(|error| error.into_inner());
+                    let started = search.as_ref().map_or_else(
+                        || {
+                            std::time::Instant::now()
+                                - std::time::Duration::from_secs_f64(progress.elapsed_s.max(0.0))
+                        },
+                        |(started, _)| *started,
+                    );
+                    *search = Some((started, message));
+                    true
+                });
+                finished.store(true, std::sync::atomic::Ordering::Relaxed);
+                result
             })?;
-            shape(&outcome, format, &dataset_id, stored)
+            shape(&outcome, format, &dataset_id, stored, &exports)
         });
         return Ok(Json(crate::workspace::JobStarted { job_id }).into_response());
     }
     let value = execute_on_routing_worker(runtime.as_ref(), move || {
         let (outcome, stored) = execution.run(&mut |_| true)?;
-        shape(&outcome, format, &dataset_id, stored)
+        shape(&outcome, format, &dataset_id, stored, &exports)
     })
     .await
     .map_err(|error| ApiError::bad_request(format!("{error:#}")))?;
