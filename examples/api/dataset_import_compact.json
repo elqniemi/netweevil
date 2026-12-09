@@ -1,0 +1,5 @@
+{
+  "sources": ["groningen-latest.osm.pbf"],
+  "name": "groningen_compact",
+  "compaction": {"tolerance_m": 1.0}
+}

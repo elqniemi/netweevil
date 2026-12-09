@@ -9374,6 +9374,9 @@ components:
               node_count: {type: [integer, 'null']}
               edge_count: {type: [integer, 'null']}
               has_acceleration: {type: boolean}
+              compaction:
+                $ref: '#/components/schemas/DatasetCompaction'
+                description: Present when the dataset was compacted.
               compiled_profile_ids:
                 type: array
                 items: {type: string}
@@ -9447,6 +9450,53 @@ components:
                 vertical_datum: {type: [string, 'null']}
             - type: 'null'
           description: DEM to sample for node heights and edge grades.
+        compaction:
+          oneOf:
+            - $ref: '#/components/schemas/CompactionRequest'
+            - type: 'null'
+          description: Removes shape nodes within a tolerance. Absent, the import keeps every source node.
+    CompactionRequest:
+      type: object
+      description: >-
+        Network compaction. The import leaves out the nodes inside a way whose
+        removal moves the geometry by at most `tolerance_m`. Junctions, turn
+        restrictions, edge lengths and durations stay.
+      properties:
+        enabled:
+          type: boolean
+          default: true
+          description: '`false` keeps every source node. In an update it restores the removed nodes.'
+        tolerance_m:
+          type: [number, 'null']
+          minimum: 0
+          maximum: 100
+          description: Largest distance in metres that the geometry between two kept nodes moves. The default is 1.
+    DatasetCompaction:
+      type: object
+      description: The compaction a dataset was built with.
+      required: [tolerance_m, source_node_count, source_edge_count, candidate_node_count, removed_node_count, removed_edge_count, crossing_kept_node_count, turn_kept_node_count, max_deviation_m]
+      properties:
+        tolerance_m: {type: number}
+        source_node_count:
+          type: integer
+          description: Topology nodes of the source before compaction.
+        source_edge_count:
+          type: integer
+          description: Directed edges of the source before compaction.
+        candidate_node_count:
+          type: integer
+          description: Nodes inside one way that no rule keeps.
+        removed_node_count: {type: integer}
+        removed_edge_count: {type: integer}
+        crossing_kept_node_count:
+          type: integer
+          description: Nodes kept because their removal changes which edges cross.
+        turn_kept_node_count:
+          type: integer
+          description: Nodes kept because their removal changes the class of a turn at a junction.
+        max_deviation_m:
+          type: number
+          description: Largest distance of a removed node from the edge that replaces it.
     DatasetUpdateRequest:
       type: object
       properties:
@@ -9465,6 +9515,14 @@ components:
         max_fill_growth:
           type: [number, 'null']
           description: The default is 1.10.
+        compaction:
+          oneOf:
+            - $ref: '#/components/schemas/CompactionRequest'
+            - type: 'null'
+          description: >-
+            Rebuilds the dataset from its source snapshot at this compaction.
+            Give it alone, without `diffs` and `source`. An update with `diffs`
+            or `source` keeps the compaction of the dataset.
     ProfileTemplate:
       type: object
       required: [template_id, label, mode, description, yaml]

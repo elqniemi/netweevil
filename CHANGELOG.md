@@ -6,6 +6,21 @@ All notable changes to NetWeevil are in this file.
 
 ### Added
 
+- Network compaction, as an import option. `dataset import --compact
+  [--tolerance-m 1.0]` (API: `compaction: {"tolerance_m": 1.0}` in the
+  import request) leaves out the nodes inside a way whose removal moves the
+  geometry by at most the tolerance, for OSM PBF, Overture and GeoPackage
+  sources. Junctions, turn restrictions, edge lengths and durations stay, so
+  the distance, time and cost of a route between kept nodes do not change.
+  The topology, the CCH and every compiled profile get smaller on disk and
+  in memory. `dataset compact` (API: `compaction` in the update request)
+  rebuilds an OSM dataset at another tolerance or restores its nodes, and
+  `dataset update` keeps the compaction of a dataset. The dataset manifest
+  records it as `compaction`. Imports without the option do not change. See
+  "Compact a dataset" in the datasets guide.
+- `netweevil_ingest::build_network_from_pbf_bytes` builds the topology, the
+  edge names and the CCH from an OSM PBF extract held in memory, without a
+  workspace or files.
 - Approximate time-dependent routes, as an option. The request field
   `approximation: {"epsilon": 0.05}` (CLI: `--approximation-epsilon`) lets
   routes, OD pairs and matrix cells with `departure_time` use a

@@ -106,6 +106,16 @@ flowchart LR
 | `uploads/`, `profiles/`, `gtfs_scenarios/` | The web console | Uploaded files, profiles and GTFS editor scenarios. |
 | `workspace.json` | `api serve` with arguments, the web console | The selected dataset, profiles, transit feeds and traffic set. |
 
+A dataset imported with `--compact` has a `compaction` object in its
+manifest: the tolerance in metres, the node and edge counts of the source,
+the counts removed, the nodes kept by the crossing and turn rules, and the
+largest deviation. Its topology, acceleration and metric bundles are in the
+same format as those of other datasets. They hold fewer nodes and edges. Its
+source bundle also holds the removed nodes, so `dataset update` and
+`dataset compact` can rebuild the dataset. A manifest without `compaction`
+describes a dataset with every source node. See
+[Compact a dataset](../guides/datasets.md#compact-a-dataset).
+
 ## Compiled profiles
 
 A compiled profile manifest has the id `<dataset_id>-<profile_id>`. It

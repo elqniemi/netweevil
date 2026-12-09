@@ -48,12 +48,13 @@ Import, update, audit and list road network datasets
 Usage: netweevil dataset <COMMAND>
 
 Commands:
-  import  Import a road network from OSM, Overture or GeoPackage sources
-  fetch   Download an OSM extract from Geofabrik or a URL, and optionally import it
-  update  Apply OSM change files or a newer extract to an imported OSM dataset
-  audit   Compare a GeoPackage dataset with its source files
-  list    List the imported datasets
-  help    Print this message or the help of the given subcommand(s)
+  import   Import a road network from OSM, Overture or GeoPackage sources
+  fetch    Download an OSM extract from Geofabrik or a URL, and optionally import it
+  update   Apply OSM change files or a newer extract to an imported OSM dataset
+  compact  Rebuild an imported OSM dataset with shape nodes removed within a tolerance, or with every source node restored
+  audit    Compare a GeoPackage dataset with its source files
+  list     List the imported datasets
+  help     Print this message or the help of the given subcommand(s)
 
 Options:
   -h, --help  Print help
@@ -84,6 +85,10 @@ Options:
           DEM CRS as `EPSG:<code>` or a `+proj=` definition; GeoTIFFs normally carry their own, ASCII grids default to longitude/latitude
       --dem-vertical-datum <DEM_VERTICAL_DATUM>
           Vertical datum label recorded with DEM heights (for example `HKPD`)
+      --compact
+          Remove shape nodes whose removal moves the geometry by at most `--tolerance-m`, which makes the dataset smaller in memory and on disk. Junctions, turn restrictions and edge lengths are kept
+      --tolerance-m <TOLERANCE_M>
+          Largest distance in metres that `--compact` may move the geometry between two kept nodes [default: 1]
   -h, --help
           Print help
 ```
@@ -137,6 +142,31 @@ Options:
           Shortcuts per edge state relative to the last full ordering above which `--reorder auto` reorders
           
           [default: 1.1]
+
+  -h, --help
+          Print help (see a summary with '-h')
+```
+
+#### `netweevil dataset compact` { #netweevil-dataset-compact }
+
+```text
+Rebuild an imported OSM dataset with shape nodes removed within a tolerance, or with every source node restored.
+
+The rebuild reads the source snapshot of the dataset, not the extract, and orders the CCH again.
+
+Usage: netweevil dataset compact [OPTIONS] --dataset <DATASET>
+
+Options:
+      --dataset <DATASET>
+          Id of an imported OSM dataset
+
+      --tolerance-m <TOLERANCE_M>
+          Largest distance in metres that the geometry between two kept nodes may move
+          
+          [default: 1]
+
+      --restore
+          Rebuild with every source node instead of compacting
 
   -h, --help
           Print help (see a summary with '-h')
