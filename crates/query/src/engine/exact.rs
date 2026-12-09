@@ -76,6 +76,155 @@ pub(crate) struct SingleSourceEdgeTree {
     pub(crate) previous: LinkArray,
 }
 
+thread_local! {
+    static SEPARATE_ORIENTATION_SEARCHES: std::cell::Cell<bool> =
+        const { std::cell::Cell::new(false) };
+}
+
+/// Runs `run` with one hierarchy search per pair of snap orientations on
+/// this thread, as static routes ran before the orientation query. Tests
+/// and `netweevil bench verify static` use it as the reference.
+pub fn with_separate_orientation_searches<R>(run: impl FnOnce() -> R) -> R {
+    struct Restore(bool);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            SEPARATE_ORIENTATION_SEARCHES.set(self.0);
+        }
+    }
+    let _restore = Restore(SEPARATE_ORIENTATION_SEARCHES.replace(true));
+    run()
+}
+
+/// The hierarchy routes of the candidate pairs of one
+/// [`route_between_candidates`] call.
+///
+/// The call compares every orientation of the origin attachment with every
+/// orientation of the destination attachment. When it asks for the first of
+/// those pairs, one [`accelerated_orientation_query`] answers all of them,
+/// and the later pairs are served from here. Every answer is the route that
+/// [`accelerated_route_query_seeded`] returns for its pair.
+#[derive(Default)]
+struct OrientationRoutes {
+    routes: HashMap<(usize, usize), Option<RoutePath>>,
+}
+
+impl OrientationRoutes {
+    #[allow(clippy::too_many_arguments)]
+    fn route(
+        &mut self,
+        topology: &TopologyBundle,
+        routing_graph: &RoutingGraph,
+        snap_max_distance_m: f64,
+        connectivity: &ConnectivityPolicy,
+        origin_candidates: &[SnappedPoint],
+        destination_candidates: &[SnappedPoint],
+        failed_pairs: &HashSet<((u32, u64, u64), (u32, u64, u64))>,
+        (origin_index, destination_index): (usize, usize),
+    ) -> Result<Option<RoutePath>> {
+        if let Some(route) = self.routes.remove(&(origin_index, destination_index)) {
+            return Ok(route);
+        }
+        let pairwise = |origin_index: usize, destination_index: usize| {
+            let origin = &origin_candidates[origin_index];
+            let destination = &destination_candidates[destination_index];
+            accelerated_route_query_seeded(
+                topology,
+                routing_graph,
+                &origin_edge_seeds(routing_graph, origin),
+                &destination_edge_seeds(routing_graph, destination),
+                direct_same_edge_path(routing_graph, origin, destination),
+            )
+        };
+        if SEPARATE_ORIENTATION_SEARCHES.get() {
+            return pairwise(origin_index, destination_index);
+        }
+
+        // The orientations of both attachments that the caller can still
+        // ask for: the pair itself first, then the later candidates on the
+        // same physical attachment.
+        let orientations =
+            |candidates: &[SnappedPoint], first: usize| {
+                let mut indexes = vec![first];
+                indexes.extend((first + 1..candidates.len()).filter(|&index| {
+                    same_physical_attachment(&candidates[index], &candidates[first])
+                }));
+                indexes
+            };
+        let origins = orientations(origin_candidates, origin_index);
+        let destinations = orientations(destination_candidates, destination_index);
+        if origins.len() > MAX_ORIENTATIONS
+            || destinations.len() > MAX_ORIENTATIONS
+            || origins.len() * destinations.len() == 1
+        {
+            return pairwise(origin_index, destination_index);
+        }
+        let mut asked = [[false; MAX_ORIENTATIONS]; MAX_ORIENTATIONS];
+        let mut initial_paths: [[Option<RoutePath>; MAX_ORIENTATIONS]; MAX_ORIENTATIONS] =
+            Default::default();
+        let mut asked_count = 0;
+        for (origin_slot, &origin_index) in origins.iter().enumerate() {
+            for (destination_slot, &destination_index) in destinations.iter().enumerate() {
+                let origin = &origin_candidates[origin_index];
+                let destination = &destination_candidates[destination_index];
+                if same_edge_reverse_pair(origin, destination)
+                    || hop_info_for_pair(origin, destination, snap_max_distance_m, connectivity)
+                        .is_none()
+                    || failed_pairs.contains(&(snap_cache_key(origin), snap_cache_key(destination)))
+                    || self.routes.contains_key(&(origin_index, destination_index))
+                {
+                    continue;
+                }
+                asked[origin_slot][destination_slot] = true;
+                asked_count += 1;
+                initial_paths[origin_slot][destination_slot] =
+                    direct_same_edge_path(routing_graph, origin, destination);
+            }
+        }
+        if asked_count < 2 || !asked[0][0] {
+            return pairwise(origin_index, destination_index);
+        }
+        let origin_seeds: Vec<_> = origins
+            .iter()
+            .map(|&index| origin_edge_seeds(routing_graph, &origin_candidates[index]))
+            .collect();
+        let destination_seeds: Vec<_> = destinations
+            .iter()
+            .map(|&index| destination_edge_seeds(routing_graph, &destination_candidates[index]))
+            .collect();
+        let Some(answers) = accelerated_orientation_query(
+            topology,
+            routing_graph,
+            &origin_seeds,
+            &destination_seeds,
+            asked,
+            initial_paths,
+        ) else {
+            return pairwise(origin_index, destination_index);
+        };
+        let mut first = None;
+        for (origin_slot, row) in answers.into_iter().enumerate() {
+            for (destination_slot, answer) in row.into_iter().enumerate() {
+                let route = match answer {
+                    OrientationAnswer::Skipped => continue,
+                    OrientationAnswer::Route(route) => route,
+                    OrientationAnswer::Tied => {
+                        pairwise(origins[origin_slot], destinations[destination_slot])?
+                    }
+                };
+                if (origin_slot, destination_slot) == (0, 0) {
+                    first = Some(route);
+                } else {
+                    self.routes.insert(
+                        (origins[origin_slot], destinations[destination_slot]),
+                        route,
+                    );
+                }
+            }
+        }
+        Ok(first.expect("the pair itself was asked for"))
+    }
+}
+
 pub(crate) fn route_between_candidates(
     topology: &TopologyBundle,
     metrics: &CompiledProfileBundle,
@@ -107,6 +256,7 @@ pub(crate) fn route_between_candidates(
     // The limit error of the first penalized route that broke a limit,
     // returned when no orientation has a route within the limits.
     let mut limit_failure = None;
+    let mut orientation_routes = OrientationRoutes::default();
 
     for (origin_index, origin) in origin_candidates.iter().enumerate() {
         if let Some((first_origin, _)) = attachment
@@ -149,12 +299,15 @@ pub(crate) fn route_between_candidates(
                             // only attached for pairwise-only datasets), so
                             // hierarchy query minimizes the quantized metric
                             // without an automaton pass.
-                            accelerated_route_query_seeded(
+                            orientation_routes.route(
                                 topology,
                                 routing_graph,
-                                &origin_seeds,
-                                &destination_seeds,
-                                direct_path.clone(),
+                                snap_max_distance_m,
+                                connectivity,
+                                origin_candidates,
+                                destination_candidates,
+                                &failed_pairs,
+                                (origin_index, destination_index),
                             )?
                         } else {
                             dijkstra_between_edge_seeds_with_failure_modes(
@@ -173,12 +326,15 @@ pub(crate) fn route_between_candidates(
                         // which is quantized when CCH is active. An illegal
                         // candidate requires the automaton search.
                         let pairwise_candidate = if routing_graph.acceleration.is_some() {
-                            accelerated_route_query_seeded(
+                            orientation_routes.route(
                                 topology,
                                 routing_graph,
-                                &origin_seeds,
-                                &destination_seeds,
-                                direct_path.clone(),
+                                snap_max_distance_m,
+                                connectivity,
+                                origin_candidates,
+                                destination_candidates,
+                                &failed_pairs,
+                                (origin_index, destination_index),
                             )?
                         } else {
                             seeded_bidirectional_dijkstra_on_edge_transitions(
@@ -213,14 +369,15 @@ pub(crate) fn route_between_candidates(
                 } else if routing_graph.acceleration.is_some() {
                     // The CCH query minimizes the quantized metric without
                     // a follow-up search on the base graph.
-                    let origin_seeds = origin_edge_seeds(routing_graph, origin);
-                    let destination_seeds = destination_edge_seeds(routing_graph, destination);
-                    accelerated_route_query_seeded(
+                    orientation_routes.route(
                         topology,
                         routing_graph,
-                        &origin_seeds,
-                        &destination_seeds,
-                        direct_path.clone(),
+                        snap_max_distance_m,
+                        connectivity,
+                        origin_candidates,
+                        destination_candidates,
+                        &failed_pairs,
+                        (origin_index, destination_index),
                     )?
                 } else {
                     let origin_seeds = origin_edge_seeds(routing_graph, origin);

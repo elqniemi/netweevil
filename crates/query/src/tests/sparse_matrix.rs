@@ -421,3 +421,57 @@ fn sparse_matrix_without_a_hierarchy_filters_the_dense_matrix() {
         assert_eq!(sparse.stats.search_bound, None);
     }
 }
+
+/// Static routes compare the orientations of both snapped points. One
+/// orientation query must return, field for field, what one hierarchy
+/// search per pair of orientations returns. The uniform grid makes routes
+/// of equal cost common, which the orientation query hands back to the
+/// pairwise search.
+#[test]
+fn orientation_query_returns_the_routes_of_separate_searches() {
+    use crate::{hierarchy_route_search_count, with_separate_orientation_searches};
+
+    let (varied_topology, varied_metrics) = grid();
+    let uniform_metrics = uniform_metrics(varied_topology.edge_count(), 10.0);
+    let mut fewer_searches = 0;
+    for (name, metrics) in [("varied", varied_metrics), ("uniform", uniform_metrics)] {
+        let engine = cch_engine(varied_topology.clone(), &metrics);
+        let mut random = Lcg(11);
+        let origins = points(&mut random, "o", 40);
+        let destinations = points(&mut random, "d", 40);
+        let (mut joint_searches, mut separate_searches) = (0, 0);
+        for origin in &origins {
+            for destination in &destinations {
+                let mut request = route_request(name, origin.clone(), destination.clone());
+                request.snap = snap_within(400.0);
+                request.returns = full_geometry();
+                let describe = |result: anyhow::Result<crate::RouteResult>| match result {
+                    Ok(result) => serde_json::to_string(&result).unwrap(),
+                    Err(error) => format!("{error:#}"),
+                };
+                let before = hierarchy_route_search_count();
+                let joint = describe(engine.execute_route(&request));
+                let between = hierarchy_route_search_count();
+                let separate = describe(with_separate_orientation_searches(|| {
+                    engine.execute_route(&request)
+                }));
+                joint_searches += between - before;
+                separate_searches += hierarchy_route_search_count() - between;
+                assert_eq!(
+                    joint, separate,
+                    "{name}: {} -> {}",
+                    origin.id, destination.id
+                );
+            }
+        }
+        assert!(separate_searches > 0);
+        if name == "varied" {
+            assert!(
+                2 * joint_searches < separate_searches + origins.len() as u64 * 40,
+                "{joint_searches} searches against {separate_searches}"
+            );
+        }
+        fewer_searches += u64::from(joint_searches < separate_searches);
+    }
+    assert!(fewer_searches > 0);
+}

@@ -64,6 +64,13 @@ impl StateHeap {
             .map_or(f64::INFINITY, |entry| entry.cost())
     }
 
+    /// The next entry to pop as `(automaton_state, cost)`.
+    pub(crate) fn peek(&self) -> Option<(usize, f64)> {
+        self.entries
+            .first()
+            .map(|entry| (entry.automaton_state as usize, entry.cost()))
+    }
+
     pub(crate) fn push(&mut self, edge: usize, automaton_state: usize, cost: f64) {
         let entry = StateHeapEntry::new(cost, edge, automaton_state);
         let mut position = self.entries.len();
