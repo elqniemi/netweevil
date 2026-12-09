@@ -25,6 +25,11 @@ pub fn import_gtfs(path: impl AsRef<Path>, options: TransitImportOptions) -> Res
 /// Transit bundles start with this magic; files without it are rejected.
 const TRANSIT_BUNDLE_MAGIC: &[u8; 8] = b"NWTRBN08";
 
+/// First byte of the optional fare section, which follows the connection
+/// section. Bundles without fare data have no such section, so they are
+/// byte for byte what earlier versions wrote and read.
+const FARE_SECTION_VERSION: u8 = 1;
+
 /// Everything except the connections, which are packed separately.
 #[derive(Serialize)]
 struct BundleHeaderRef<'a> {
@@ -58,8 +63,9 @@ struct BundleHeader {
     import_diagnostics: Vec<String>,
 }
 
-/// Writes the magic, a bincode header section, and the packed connection
-/// section (see `timetable_pack`), each section prefixed by its `u64` length.
+/// Writes the magic, a bincode header section, the packed connection section
+/// (see `timetable_pack`) and, when the bundle has fare data, a fare section,
+/// each section prefixed by its `u64` length.
 pub fn write_transit_bundle(path: impl AsRef<Path>, bundle: &TransitBundle) -> Result<()> {
     let path = path.as_ref();
     if bundle.schema_version != TRANSIT_BUNDLE_SCHEMA_VERSION {
@@ -90,11 +96,24 @@ pub fn write_transit_bundle(path: impl AsRef<Path>, bundle: &TransitBundle) -> R
     .with_context(|| format!("serializing transit bundle {}", path.display()))?;
     let connections = encode_connections(&bundle.connections)
         .with_context(|| format!("packing transit connections {}", path.display()))?;
+    let fares = bundle
+        .fares
+        .as_ref()
+        .map(|fares| -> Result<Vec<u8>> {
+            let mut section = vec![FARE_SECTION_VERSION];
+            bincode::serialize_into(&mut section, fares)?;
+            Ok(section)
+        })
+        .transpose()
+        .with_context(|| format!("serializing transit fares {}", path.display()))?;
     let file = File::create(path).with_context(|| format!("creating {}", path.display()))?;
     let mut writer = BufWriter::with_capacity(1024 * 1024, file);
     let mut write = || -> std::io::Result<()> {
         writer.write_all(TRANSIT_BUNDLE_MAGIC)?;
-        for section in [&header, &connections] {
+        for section in [Some(&header), Some(&connections), fares.as_ref()]
+            .into_iter()
+            .flatten()
+        {
             writer.write_all(&(section.len() as u64).to_le_bytes())?;
             writer.write_all(section)?;
         }
@@ -115,6 +134,14 @@ pub fn read_transit_bundle(path: impl AsRef<Path>) -> Result<TransitBundle> {
     let parse = || -> Result<TransitBundle> {
         let (header, rest) = split_section(sections)?;
         let (connections, rest) = split_section(rest)?;
+        // Bundles written before fares existed, and bundles of feeds without
+        // fare data, end here.
+        let (fares, rest) = if rest.is_empty() {
+            (None, rest)
+        } else {
+            let (section, rest) = split_section(rest)?;
+            (Some(section), rest)
+        };
         anyhow::ensure!(rest.is_empty(), "transit bundle has trailing bytes");
         let header: BundleHeader = bincode::deserialize(header)?;
         if header.schema_version != TRANSIT_BUNDLE_SCHEMA_VERSION {
@@ -146,9 +173,22 @@ pub fn read_transit_bundle(path: impl AsRef<Path>) -> Result<TransitBundle> {
             connections,
             transfer_rules: header.transfer_rules,
             import_diagnostics: header.import_diagnostics,
+            fares: fares.map(decode_fare_section).transpose()?,
         })
     };
     parse().with_context(|| format!("parsing transit bundle {}", path.display()))
+}
+
+fn decode_fare_section(section: &[u8]) -> Result<crate::fare_model::TransitFares> {
+    match section.split_first() {
+        Some((&FARE_SECTION_VERSION, payload)) => {
+            bincode::deserialize(payload).context("decoding the fare section")
+        }
+        Some((version, _)) => bail!(
+            "transit bundle has fare section version {version}; expected {FARE_SECTION_VERSION}; re-import the GTFS feed"
+        ),
+        None => bail!("transit bundle has an empty fare section"),
+    }
 }
 
 fn split_section(bytes: &[u8]) -> Result<(&[u8], &[u8])> {
@@ -212,7 +252,7 @@ pub(crate) struct GtfsFiles {
 }
 
 impl GtfsFiles {
-    fn names() -> [&'static str; 10] {
+    fn names() -> [&'static str; 19] {
         [
             "agency.txt",
             "stops.txt",
@@ -224,6 +264,15 @@ impl GtfsFiles {
             "shapes.txt",
             "calendar.txt",
             "calendar_dates.txt",
+            "fare_attributes.txt",
+            "fare_rules.txt",
+            "fare_products.txt",
+            "fare_leg_rules.txt",
+            "fare_transfer_rules.txt",
+            "stop_areas.txt",
+            "route_networks.txt",
+            "timeframes.txt",
+            "rider_categories.txt",
         ]
     }
 
@@ -234,7 +283,7 @@ impl GtfsFiles {
             .insert(name, text.trim_start_matches('\u{feff}').to_string());
     }
 
-    fn get(&self, name: &'static str) -> Option<&str> {
+    pub(crate) fn get(&self, name: &'static str) -> Option<&str> {
         self.inner.get(name).map(String::as_str)
     }
 
@@ -294,7 +343,7 @@ pub(crate) fn build_bundle_from_files(
         })
         .transpose()?
         .unwrap_or_default();
-    let import_diagnostics = if transfer_rules
+    let mut import_diagnostics = if transfer_rules
         .iter()
         .any(|rule| rule.rule_type == crate::model::TransitTransferType::Timed)
     {
@@ -302,6 +351,16 @@ pub(crate) fn build_bundle_from_files(
     } else {
         Vec::new()
     };
+    let fares = crate::fare_import::import_fares(
+        &files,
+        &crate::fare_import::FareImportContext {
+            stop_by_id: &stop_by_id,
+            route_by_id: &route_by_id,
+            active_services: &active_services,
+            service_day_offsets_s: &service_day_offsets_s,
+        },
+        &mut import_diagnostics,
+    )?;
 
     Ok(TransitBundle {
         schema_version: TRANSIT_BUNDLE_SCHEMA_VERSION,
@@ -320,6 +379,7 @@ pub(crate) fn build_bundle_from_files(
         connections,
         transfer_rules,
         import_diagnostics,
+        fares,
     })
 }
 
@@ -871,7 +931,7 @@ fn parse_gtfs_date(raw: &str) -> Result<Date> {
         .with_context(|| format!("invalid GTFS date '{raw}'"))
 }
 
-fn parse_gtfs_time(raw: &str) -> Result<u32> {
+pub(crate) fn parse_gtfs_time(raw: &str) -> Result<u32> {
     let raw = raw.trim();
     let parts = raw
         .split(':')

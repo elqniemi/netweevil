@@ -6908,6 +6908,168 @@ components:
           $ref: '#/components/schemas/TransitReturnOptions'
         alternatives:
           $ref: '#/components/schemas/TransitAlternativeOptions'
+        fares:
+          $ref: '#/components/schemas/TransitFareOptions'
+    TransitFareOptions:
+      type: object
+      description: >-
+        Fares of the journeys. When present, every returned journey has
+        `summary.fare`; the journeys themselves do not change. With `optimize`
+        the search also weighs cost against arrival time.
+      properties:
+        source:
+          type: string
+          enum: [auto, gtfs_v1, gtfs_v2, custom]
+          default: auto
+          description: '`auto` uses `model` when present, else the GTFS Fares V2 of the feed, else its Fares V1.'
+        model:
+          $ref: '#/components/schemas/TransitFareModel'
+        fare_media_id:
+          type: [string, 'null']
+          description: Fares V2. Price with products of this fare medium only. Products without a medium always count.
+        rider_category_id:
+          type: [string, 'null']
+          description: Fares V2. Price with products of this rider category. The default is the default category of the feed.
+        cap:
+          type: [number, 'null']
+          description: Highest transit fare of one journey, such as a daily cap.
+        street:
+          type: object
+          description: Cost of access and egress legs, by street mode (`walk`, `bicycle`, `car`).
+          additionalProperties:
+            $ref: '#/components/schemas/TransitStreetCost'
+        optimize:
+          $ref: '#/components/schemas/TransitFareOptimization'
+    TransitStreetCost:
+      type: object
+      description: 'Cost of one access or egress leg: `flat + per_km * km + per_min * minutes`.'
+      properties:
+        flat: {type: number, default: 0, description: 'Charged once per leg, such as parking.'}
+        per_km: {type: number, default: 0}
+        per_min: {type: number, default: 0}
+    TransitFareModel:
+      type: object
+      required: [currency]
+      description: >-
+        A fare model sent with the request. The fare of one ride is the first
+        match of `by_route`, `by_agency`, `by_mode` and `boarding_fare`. A
+        matching `zone_fares` row replaces it. `per_km` times the distance of
+        the ride is added.
+      properties:
+        currency: {type: string}
+        boarding_fare: {type: number, default: 0}
+        by_mode:
+          type: object
+          description: Fare by transit mode, such as `bus` or `rail`.
+          additionalProperties: {type: number}
+        by_agency:
+          type: object
+          description: Fare by GTFS `agency_id`.
+          additionalProperties: {type: number}
+        by_route:
+          type: object
+          description: Fare by GTFS `route_id`.
+          additionalProperties: {type: number}
+        per_km:
+          type: number
+          default: 0
+          description: Added per kilometre along the stops of the ride.
+        zone_fares:
+          type: array
+          items:
+            type: object
+            required: [amount]
+            properties:
+              from_zone: {type: [string, 'null'], description: '`zone_id` of the boarding stop. Absent matches any zone.'}
+              to_zone: {type: [string, 'null'], description: '`zone_id` of the alighting stop. Absent matches any zone.'}
+              amount: {type: number}
+        transfer:
+          type: object
+          required: [window_s]
+          description: Rides boarded within `window_s` of the first boarding of a ticket continue that ticket.
+          properties:
+            window_s: {type: integer}
+            fare: {type: number, default: 0, description: Charged for each ride on an existing ticket.}
+            max_transfers: {type: [integer, 'null'], description: Rides a ticket covers after the first. Absent is unlimited.}
+            pay_difference:
+              type: boolean
+              default: false
+              description: Also charge what the ride costs more than the dearest ride on the ticket so far.
+    TransitFareOptimization:
+      type: object
+      description: >-
+        Cost-aware search. Depart-after requests only. It considers journeys
+        that board inside the search window and arrive at most
+        `max_extra_time_s` after the fastest journey.
+      properties:
+        objective:
+          type: string
+          enum: [pareto, fastest, cheapest, generalized_cost]
+          default: pareto
+          description: >-
+            `pareto` returns every journey that no other journey beats on
+            arrival time, cost and transfers together: the fastest as the
+            result, the others in `alternatives`. `fastest` returns the
+            earliest arrival, the cheapest way, inside `max_cost` when given.
+            `cheapest` returns the lowest cost. `generalized_cost` returns the
+            lowest cost plus `value_of_time` times the weighted travel time.
+        value_of_time:
+          type: [number, 'null']
+          description: Money per hour of travel time. `generalized_cost` needs it. A Pareto set uses it to pick the `balanced` journey.
+        walk_time_factor: {type: number, default: 1, description: Weight of street time against riding time in the generalized cost.}
+        wait_time_factor: {type: number, default: 1, description: Weight of waiting time against riding time in the generalized cost.}
+        transfer_penalty_s: {type: integer, default: 0, description: Travel time one transfer counts as in the generalized cost.}
+        max_cost: {type: [number, 'null'], description: Highest cost a journey may have, fare plus street costs.}
+        max_extra_time_s: {type: integer, default: 3600}
+        max_journeys: {type: integer, default: 8, description: Size limit of a Pareto set.}
+    TransitJourneyFare:
+      type: object
+      required: [currency, fare, total, complete, source, components]
+      properties:
+        currency: {type: string}
+        fare: {type: number, description: Transit fare after the cap.}
+        street_cost: {type: number, description: Cost of the access and egress legs. Absent when zero.}
+        total: {type: number, description: '`fare` plus `street_cost`.'}
+        complete:
+          type: boolean
+          description: False when a ride matched no fare rule. Such a ride counts as free.
+        source:
+          type: string
+          enum: [gtfs_v1, gtfs_v2, custom]
+        components:
+          type: array
+          items:
+            $ref: '#/components/schemas/TransitFareComponent'
+        generalized_cost:
+          type: number
+          description: '`total` plus the value of the weighted travel time. Present when the request gave `value_of_time`.'
+        roles:
+          type: array
+          description: Place of the journey in a Pareto set.
+          items:
+            type: string
+            enum: [fastest, cheapest, balanced, fewest_transfers]
+    TransitFareComponent:
+      type: object
+      required: [kind, amount, leg_indexes]
+      properties:
+        kind:
+          type: string
+          enum: [fare, transfer, unpriced, street, cap]
+          description: >-
+            `fare` is a ticket or fare product. `transfer` is a ride on an
+            earlier ticket. `unpriced` is a ride no fare rule matched.
+            `street` is an access or egress leg. `cap` is the reduction the
+            fare cap gives.
+        amount: {type: number}
+        leg_indexes:
+          type: array
+          description: Indexes into `legs` of the legs this line pays for.
+          items: {type: integer}
+        fare_id: {type: string, description: '`fare_id` of Fares V1 or `fare_product_id` of Fares V2.'}
+        name: {type: string}
+        leg_group_id: {type: string, description: Fares V2 leg group of the ride.}
+        transfer_from_leg_index: {type: integer, description: The leg whose ticket a `transfer` continues.}
     TransitRouteExecutionRequest:
       type: object
       required: [feed_id, request]
@@ -6981,6 +7143,8 @@ components:
         indoor_time_s:
           type: integer
           description: Time of the `indoor` legs. It is not part of `access_egress_time_s`.
+        fare:
+          $ref: '#/components/schemas/TransitJourneyFare'
     TransitStreetPath:
       type: object
       required: [travel_time_s, distance_m, edge_path, geometry, components]

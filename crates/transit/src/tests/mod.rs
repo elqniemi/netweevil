@@ -1,4 +1,6 @@
 mod arrive_by;
+mod bounds;
+mod fares;
 mod fixtures;
 mod import;
 mod network;

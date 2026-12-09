@@ -1272,18 +1272,53 @@ Usage: netweevil analyze transit-route [OPTIONS] --feed <FEED> --request <REQUES
 Options:
       --feed <FEED>
           Id of an imported transit feed
+
       --request <REQUEST>
           Transit route request (JSON)
+
       --street-dataset <STREET_DATASET>
           Street dataset used when the request selects network access/egress
+
       --street-profile <STREET_PROFILE>
           Foot profile used when the request selects network access/egress
+
       --indoor-profile <INDOOR_PROFILE>
-          Indoor profile for an origin or destination inside an indoor site: a built-in name (`walk`, `wheelchair`, ...) or a JSON object [default: walk]
+          Indoor profile for an origin or destination inside an indoor site: a built-in name (`walk`, `wheelchair`, ...) or a JSON object
+          
+          [default: walk]
+
+      --fares <SOURCE>
+          Report the fare of every journey, from this source
+
+          Possible values:
+          - auto:    The fare model when given, else GTFS Fares V2, else Fares V1
+          - gtfs-v1: `fare_attributes.txt` and `fare_rules.txt`
+          - gtfs-v2: `fare_products.txt`, `fare_leg_rules.txt` and `fare_transfer_rules.txt`
+          - custom:  The fare model of `--fare-model` or of the request
+
+      --fare-model <FILE>
+          Fare model (JSON) to price journeys with instead of the feed's fares
+
+      --fare-objective <OBJECTIVE>
+          Search for journeys by cost as well as arrival time
+
+          Possible values:
+          - pareto:           Every journey no other beats on arrival, cost and transfers
+          - fastest:          Earliest arrival, then lowest cost; inside `--max-cost` when given
+          - cheapest:         Lowest cost, then earliest arrival
+          - generalized-cost: Lowest cost plus `--value-of-time` times the travel time
+
+      --value-of-time <AMOUNT>
+          Money per hour of travel time, for `generalized-cost` and for the balanced journey of a Pareto set
+
+      --max-cost <AMOUNT>
+          Highest cost a journey may have (fare plus street costs)
+
       --out <OUT>
           Result file (JSON). Omit it to write to the runs directory
+
   -h, --help
-          Print help
+          Print help (see a summary with '-h')
 ```
 
 #### `netweevil analyze transit-batch` { #netweevil-analyze-transit-batch }
@@ -1296,16 +1331,48 @@ Usage: netweevil analyze transit-batch [OPTIONS] --feed <FEED> --requests <REQUE
 Options:
       --feed <FEED>
           Id of an imported transit feed
+
       --requests <REQUESTS>
           Transit batch file (JSON) with a `requests` list
+
       --street-dataset <STREET_DATASET>
           Street dataset used by network access/egress requests in the batch
+
       --street-profile <STREET_PROFILE>
           Foot profile used by network access/egress requests in the batch
+
+      --fares <SOURCE>
+          Report the fare of every journey, from this source
+
+          Possible values:
+          - auto:    The fare model when given, else GTFS Fares V2, else Fares V1
+          - gtfs-v1: `fare_attributes.txt` and `fare_rules.txt`
+          - gtfs-v2: `fare_products.txt`, `fare_leg_rules.txt` and `fare_transfer_rules.txt`
+          - custom:  The fare model of `--fare-model` or of the request
+
+      --fare-model <FILE>
+          Fare model (JSON) to price journeys with instead of the feed's fares
+
+      --fare-objective <OBJECTIVE>
+          Search for journeys by cost as well as arrival time
+
+          Possible values:
+          - pareto:           Every journey no other beats on arrival, cost and transfers
+          - fastest:          Earliest arrival, then lowest cost; inside `--max-cost` when given
+          - cheapest:         Lowest cost, then earliest arrival
+          - generalized-cost: Lowest cost plus `--value-of-time` times the travel time
+
+      --value-of-time <AMOUNT>
+          Money per hour of travel time, for `generalized-cost` and for the balanced journey of a Pareto set
+
+      --max-cost <AMOUNT>
+          Highest cost a journey may have (fare plus street costs)
+
       --out <OUT>
           Result file (JSON). Omit it to write to the runs directory
+
   -h, --help
-          Print help
+          Print help (see a summary with '-h')
 ```
 
 #### `netweevil analyze trip` { #netweevil-analyze-trip }

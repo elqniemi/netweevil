@@ -4,6 +4,15 @@ use std::sync::{Arc, Mutex, OnceLock};
 use anyhow::Result;
 
 use crate::backward::{BackwardIndex, BackwardTimetable, execute_transit_route_arrive_by};
+use crate::bounds::{
+    ArrivalEstimate, Reachability, ReverseWalks, TimetableShape, earliest_arrival_estimate,
+    reachability, reverse_transfer_slots,
+};
+use crate::fare_engine::FareEngine;
+use crate::fare_model::{TransitFareOptions, TransitJourneyFare};
+use crate::fare_search::{
+    FareContext, FareIndex, annotate_result, journey_fare_of_legs, optimize_route,
+};
 use crate::fusion::index_transit_transfer_table;
 use crate::legs::{
     build_transit_route_stop_segments, build_transit_route_stops, coalesce_transit_legs,
@@ -16,9 +25,10 @@ use crate::model::{
     TransitServiceAreaRequest, TransitServiceAreaResult, TransitStreetPath, TransitTransferTable,
 };
 use crate::runtime::{
-    DepartureIndex, PrevStep, StateKey, StopCandidate, StopSpatialIndex, StreetTimeEstimator,
-    TransitRuntime, best_street_candidates, boarding_slack_s, build_departures_by_stop,
-    build_transfer_candidates, can_finish_with_egress, can_start_transfer_walk, relax_state,
+    DepartureIndex, PrevStep, SearchBounds, StateKey, StateMap, StopCandidate, StopSpatialIndex,
+    StreetCandidate, StreetTimeEstimator, TransitRuntime, best_street_candidates, boarding_slack_s,
+    build_departures_by_stop, build_transfer_candidates, can_finish_with_egress,
+    can_start_transfer_walk, relax_state,
 };
 use crate::service_area::execute_transit_service_area_with_runtime;
 use crate::transfer_pack::PackedTransitTransferTable;
@@ -39,6 +49,9 @@ struct FinalCandidate {
 struct NetworkTransfers {
     candidates: Vec<Vec<StopCandidate>>,
     table: PackedTransitTransferTable,
+    /// Transfers by target stop, built on the first request that bounds its
+    /// search with them.
+    reverse: OnceLock<Vec<Vec<(u32, u32)>>>,
 }
 
 /// Transfer adjacency selected for one request.
@@ -61,6 +74,18 @@ impl TransferSet {
             Self::Network(transfers) => runtime.with_transfer_paths(&transfers.table),
         }
     }
+
+    fn reverse_walks(&self) -> ReverseWalks<'_> {
+        match self {
+            Self::Geometric(candidates) => ReverseWalks::Symmetric(candidates),
+            Self::Network(transfers) => ReverseWalks::Directed {
+                forward: &transfers.candidates,
+                reverse: transfers
+                    .reverse
+                    .get_or_init(|| reverse_transfer_slots(&transfers.candidates)),
+            },
+        }
+    }
 }
 
 pub struct PreparedTransitRouter {
@@ -76,6 +101,12 @@ pub struct PreparedTransitRouter {
     backward_indexes: Mutex<HashMap<(Option<String>, u64), Arc<BackwardIndex>>>,
     /// Timetable half of the reverse indexes, shared across transfer profiles.
     backward_timetable: OnceLock<Arc<BackwardTimetable>>,
+    /// Built on the first route request.
+    timetable_shape: OnceLock<TimetableShape>,
+    /// Built on the first request with fares.
+    fare_index: OnceLock<FareIndex>,
+    /// Fare rules compiled for the latest fare options seen.
+    fare_engine: Mutex<Option<(String, Arc<FareEngine>)>>,
 }
 
 impl PreparedTransitRouter {
@@ -90,6 +121,9 @@ impl PreparedTransitRouter {
             network_transfers: HashMap::new(),
             backward_indexes: Mutex::new(HashMap::new()),
             backward_timetable: OnceLock::new(),
+            timetable_shape: OnceLock::new(),
+            fare_index: OnceLock::new(),
+            fare_engine: Mutex::new(None),
         }
     }
 
@@ -122,7 +156,11 @@ impl PreparedTransitRouter {
             if network_transfers
                 .insert(
                     profile_id.clone(),
-                    Arc::new(NetworkTransfers { candidates, table }),
+                    Arc::new(NetworkTransfers {
+                        candidates,
+                        table,
+                        reverse: OnceLock::new(),
+                    }),
                 )
                 .is_some()
             {
@@ -137,6 +175,9 @@ impl PreparedTransitRouter {
             network_transfers,
             backward_indexes: Mutex::new(HashMap::new()),
             backward_timetable: OnceLock::new(),
+            timetable_shape: OnceLock::new(),
+            fare_index: OnceLock::new(),
+            fare_engine: Mutex::new(None),
         })
     }
 
@@ -230,6 +271,54 @@ impl PreparedTransitRouter {
         self.bundle.as_ref()
     }
 
+    /// Fare rules compiled for `options`. The search options in `optimize`
+    /// do not change them.
+    fn fare_engine_for(&self, options: &TransitFareOptions) -> Result<Arc<FareEngine>> {
+        let key = serde_json::to_string(&TransitFareOptions {
+            optimize: None,
+            ..options.clone()
+        })?;
+        let mut cache = self
+            .fare_engine
+            .lock()
+            .expect("transit fare engine cache is poisoned");
+        if let Some((known, engine)) = cache.as_ref()
+            && *known == key
+        {
+            return Ok(Arc::clone(engine));
+        }
+        let engine = Arc::new(FareEngine::compile(self.bundle.as_ref(), options)?);
+        *cache = Some((key, Arc::clone(&engine)));
+        Ok(engine)
+    }
+
+    fn fare_index(&self) -> &FareIndex {
+        self.fare_index
+            .get_or_init(|| FareIndex::build(self.bundle.as_ref(), &self.departures_by_stop))
+    }
+
+    /// The fare of a journey this router returned, given as its `legs`.
+    /// `modes` are the mode options of the request that produced them. Route
+    /// requests with `fares` already carry this in `summary.fare`.
+    pub fn journey_fare(
+        &self,
+        legs: &[TransitLeg],
+        modes: &TransitModeOptions,
+        options: &TransitFareOptions,
+    ) -> Result<TransitJourneyFare> {
+        let engine = self.fare_engine_for(options)?;
+        Ok(journey_fare_of_legs(
+            self.bundle.as_ref(),
+            &self.departures_by_stop,
+            &FareContext {
+                engine: &engine,
+                index: self.fare_index(),
+            },
+            modes,
+            legs,
+        ))
+    }
+
     pub fn execute_route(&self, request: &TransitRouteRequest) -> Result<TransitRouteResult> {
         self.execute_route_with_street_estimator(request, None)
     }
@@ -265,10 +354,25 @@ impl PreparedTransitRouter {
             &request.modes,
             street_estimator,
         ));
+        let runtime = runtime.with_search_bounds(SearchBounds {
+            shape: self
+                .timetable_shape
+                .get_or_init(|| TimetableShape::build(self.bundle.as_ref())),
+            walks: transfers.reverse_walks(),
+        });
         let runtime = match backward_index.as_deref() {
             Some(index) => runtime.with_backward_index(index),
             None => runtime,
         };
+        let fare_engine = request
+            .fares
+            .as_ref()
+            .map(|options| self.fare_engine_for(options))
+            .transpose()?;
+        let runtime = runtime.with_fares(fare_engine.as_deref().map(|engine| FareContext {
+            engine,
+            index: self.fare_index(),
+        }));
         execute_transit_route_with_runtime(&runtime, request)
     }
 
@@ -332,6 +436,21 @@ pub fn execute_transit_route(
         &request.modes,
         None,
     );
+    let fares = request
+        .fares
+        .as_ref()
+        .map(|options| -> Result<_> {
+            Ok((
+                FareEngine::compile(bundle, options)?,
+                FareIndex::build(bundle, &departures_by_stop),
+            ))
+        })
+        .transpose()?;
+    let runtime = runtime.with_fares(
+        fares
+            .as_ref()
+            .map(|(engine, index)| FareContext { engine, index }),
+    );
     execute_transit_route_with_runtime(&runtime, request)
 }
 
@@ -340,6 +459,16 @@ fn execute_transit_route_with_runtime(
     request: &TransitRouteRequest,
 ) -> Result<TransitRouteResult> {
     let mut result = search_transit_route_with_runtime(runtime, request)?;
+    if let Some(fares) = runtime.fares.as_ref() {
+        match request
+            .fares
+            .as_ref()
+            .and_then(|options| options.optimize.as_ref())
+        {
+            Some(optimize) => result = optimize_route(runtime, request, fares, optimize, result)?,
+            None => annotate_result(runtime, fares, request, &mut result),
+        }
+    }
     result
         .diagnostics
         .extend(runtime.bundle.import_diagnostics.iter().cloned());
@@ -374,29 +503,166 @@ fn search_transit_route_with_runtime(
         true,
     );
     if access.is_empty() || egress.is_empty() {
-        return Ok(TransitRouteResult {
-            route_id: request.route_id.clone(),
-            time_context: bundle.time_context(),
-            outcome: TransitOutcome::Unreachable,
-            summary: TransitRouteSummary {
-                departure_s,
-                ..TransitRouteSummary::default()
-            },
-            legs: Vec::new(),
-            stops: Vec::new(),
-            stop_segments: Vec::new(),
-            diagnostics: vec![format!(
+        return Ok(unreachable_transit_route(
+            bundle,
+            request,
+            departure_s,
+            format!(
                 "no stop found within access/egress limits (access candidates {}, egress candidates {})",
                 access.len(),
                 egress.len()
-            )],
-            alternatives: Vec::new(),
-        });
+            ),
+        ));
     }
 
+    // Bounded scans: the timetable pass names an arrival time, and the scan
+    // drops every state that cannot arrive by it. A scan stands only when it
+    // arrives by its bound; otherwise the bound moves later and the scan
+    // repeats, so a wrong estimate costs time, never correctness.
+    // Alternatives widen the bound by their own arrival limit, which only
+    // grows with the best arrival.
+    let collect_alternatives = request.alternatives.max_routes > 1;
+    if let Some(bounds) = runtime.search_bounds.as_ref()
+        && !transit_leg_minimums_enabled(&request.modes)
+        && (!collect_alternatives || request.alternatives.max_time_ratio >= 1.0)
+    {
+        let estimate = earliest_arrival_estimate(
+            bundle,
+            bounds.shape,
+            &runtime.allowed_routes,
+            runtime.all_transfer_candidates(),
+            &access,
+            &egress,
+            &request.modes,
+            departure_s,
+            search_end_s,
+        );
+        let mut bound_s = match estimate {
+            ArrivalEstimate::Unreachable => {
+                return Ok(unreachable_transit_route(
+                    bundle,
+                    request,
+                    departure_s,
+                    unreachable_transit_route_diagnostic(request, false),
+                ));
+            }
+            ArrivalEstimate::Arrival(arrival_s) => Some(arrival_s),
+            ArrivalEstimate::Unknown => None,
+        };
+        // Seconds added to a bound that proved too early; grows each time.
+        let mut widen_s = 10 * 60;
+        while let Some(arrival_s) = bound_s {
+            let limit_s = if collect_alternatives {
+                transit_alternative_arrival_limit(departure_s, arrival_s, request).max(arrival_s)
+            } else {
+                arrival_s
+            };
+            let Some(reachable) = reachability(
+                bundle,
+                bounds.shape,
+                &runtime.allowed_routes,
+                &bounds.walks,
+                &egress,
+                &request.modes,
+                departure_s,
+                search_end_s,
+                0,
+                limit_s,
+            ) else {
+                break;
+            };
+            let search = forward_search(
+                runtime,
+                request,
+                departure_s,
+                search_end_s,
+                &access,
+                &egress,
+                Some(&reachable),
+            )?;
+            match search.best_final.as_ref().map(|found| found.arrival_s) {
+                Some(found_s) if found_s <= arrival_s => {
+                    return finish_forward_search(runtime, request, departure_s, search);
+                }
+                // A real journey that arrives later than the bound: its
+                // arrival is a bound the next scan is sure to meet.
+                Some(found_s) => bound_s = Some(found_s),
+                // Without a deadline the scan kept every state that reaches
+                // the destination at all, so there is no journey.
+                None if arrival_s == u32::MAX => {
+                    return finish_forward_search(runtime, request, departure_s, search);
+                }
+                None => {
+                    bound_s = Some(if widen_s > 3 * 60 * 60 {
+                        u32::MAX
+                    } else {
+                        arrival_s.saturating_add(widen_s)
+                    });
+                    widen_s *= 3;
+                }
+            }
+        }
+    }
+    let search = forward_search(
+        runtime,
+        request,
+        departure_s,
+        search_end_s,
+        &access,
+        &egress,
+        None,
+    )?;
+    finish_forward_search(runtime, request, departure_s, search)
+}
+
+fn unreachable_transit_route(
+    bundle: &TransitBundle,
+    request: &TransitRouteRequest,
+    departure_s: u32,
+    diagnostic: String,
+) -> TransitRouteResult {
+    TransitRouteResult {
+        route_id: request.route_id.clone(),
+        time_context: bundle.time_context(),
+        outcome: TransitOutcome::Unreachable,
+        summary: TransitRouteSummary {
+            departure_s,
+            ..TransitRouteSummary::default()
+        },
+        legs: Vec::new(),
+        stops: Vec::new(),
+        stop_segments: Vec::new(),
+        diagnostics: vec![diagnostic],
+        alternatives: Vec::new(),
+    }
+}
+
+/// What one earliest-arrival scan settled.
+struct ForwardSearch {
+    prev: StateMap<StateKey, PrevStep>,
+    best_final: Option<FinalCandidate>,
+    final_candidates: Vec<FinalCandidate>,
+}
+
+/// Earliest-arrival scan. With `reachable`, states that cannot reach the
+/// destination by its deadline are never queued; every state on a journey that
+/// does arrive by the deadline is kept, in the order an unbounded scan settles
+/// them, so the bounded scan picks the same journey.
+fn forward_search(
+    runtime: &TransitRuntime<'_>,
+    request: &TransitRouteRequest,
+    departure_s: u32,
+    search_end_s: u32,
+    access: &[StreetCandidate],
+    egress: &[StreetCandidate],
+    reachable: Option<&Reachability>,
+) -> Result<ForwardSearch> {
+    let on_foot_in_time = |stop_index: u32, time_s: u32| {
+        reachable.is_none_or(|reachable| reachable.on_foot_in_time(stop_index, time_s))
+    };
     let mut heap = BinaryHeap::new();
-    let mut best = HashMap::<StateKey, u32>::new();
-    let mut prev = HashMap::<StateKey, PrevStep>::new();
+    let mut best = StateMap::<StateKey, u32>::default();
+    let mut prev = StateMap::<StateKey, PrevStep>::default();
     for candidate in access {
         let state = StateKey {
             stop_index: candidate.stop_index,
@@ -406,6 +672,9 @@ fn search_transit_route_with_runtime(
             transfer_from_connection: u32::MAX,
         };
         let arrival_s = departure_s.saturating_add(candidate.time_s);
+        if !on_foot_in_time(candidate.stop_index, arrival_s) {
+            continue;
+        }
         relax_state(
             &mut heap,
             &mut best,
@@ -420,13 +689,13 @@ fn search_transit_route_with_runtime(
                 departure_s,
                 time_s: candidate.time_s,
                 mode: candidate.mode,
-                network_path: candidate.network_path,
+                network_path: candidate.network_path.clone(),
             },
         );
     }
 
     let egress_by_stop = egress
-        .into_iter()
+        .iter()
         .map(|candidate| (candidate.stop_index, candidate))
         .collect::<HashMap<_, _>>();
     let mut best_final: Option<FinalCandidate> = None;
@@ -496,6 +765,10 @@ fn search_transit_route_with_runtime(
                 let walk_s = transfer.transfer_time_s.unwrap_or_else(|| {
                     seconds_for_distance(transfer.distance_m, request.modes.walk_speed_kph)
                 });
+                let arrival_s = transfer_departure_s.saturating_add(walk_s);
+                if !on_foot_in_time(transfer.stop_index, arrival_s) {
+                    continue;
+                }
                 let next_state = StateKey {
                     stop_index: transfer.stop_index,
                     boardings: entry.state.boardings,
@@ -509,7 +782,7 @@ fn search_transit_route_with_runtime(
                     &mut best,
                     &mut prev,
                     next_state,
-                    transfer_departure_s.saturating_add(walk_s),
+                    arrival_s,
                     PrevStep::Transfer {
                         previous: entry.state,
                         departure_s: transfer_departure_s,
@@ -532,10 +805,17 @@ fn search_transit_route_with_runtime(
             });
             for index in &departures[start..] {
                 let connection = &runtime.bundle.connections[*index as usize];
-                if connection.departure_s > search_end_s {
+                if connection.departure_s > search_end_s
+                    || reachable.is_some_and(|reachable| {
+                        !reachable.departure_in_time(entry.state.stop_index, connection.departure_s)
+                    })
+                {
                     break;
                 }
                 if !runtime.allowed_routes[connection.route_index as usize] {
+                    continue;
+                }
+                if reachable.is_some_and(|reachable| !reachable.connection_useful(*index)) {
                     continue;
                 }
                 let same_run = runtime
@@ -590,7 +870,25 @@ fn search_transit_route_with_runtime(
             }
         }
     }
+    Ok(ForwardSearch {
+        prev,
+        best_final,
+        final_candidates,
+    })
+}
 
+fn finish_forward_search(
+    runtime: &TransitRuntime<'_>,
+    request: &TransitRouteRequest,
+    departure_s: u32,
+    search: ForwardSearch,
+) -> Result<TransitRouteResult> {
+    let bundle = runtime.bundle;
+    let ForwardSearch {
+        prev,
+        best_final,
+        mut final_candidates,
+    } = search;
     let found_final_candidate = best_final.is_some();
     let Some((arrival_s, mut legs)) = select_transit_final_candidate(
         bundle,
@@ -601,23 +899,12 @@ fn search_transit_route_with_runtime(
         &mut final_candidates,
     )?
     else {
-        return Ok(TransitRouteResult {
-            route_id: request.route_id.clone(),
-            time_context: bundle.time_context(),
-            outcome: TransitOutcome::Unreachable,
-            summary: TransitRouteSummary {
-                departure_s,
-                ..TransitRouteSummary::default()
-            },
-            legs: Vec::new(),
-            stops: Vec::new(),
-            stop_segments: Vec::new(),
-            diagnostics: vec![unreachable_transit_route_diagnostic(
-                request,
-                found_final_candidate,
-            )],
-            alternatives: Vec::new(),
-        });
+        return Ok(unreachable_transit_route(
+            bundle,
+            request,
+            departure_s,
+            unreachable_transit_route_diagnostic(request, found_final_candidate),
+        ));
     };
     let stops = if request.returns.include_stops {
         build_transit_route_stops(&legs)
@@ -674,7 +961,7 @@ fn select_transit_final_candidate(
     bundle: &TransitBundle,
     runtime: &TransitRuntime<'_>,
     request: &TransitRouteRequest,
-    prev: &HashMap<StateKey, PrevStep>,
+    prev: &StateMap<StateKey, PrevStep>,
     best_final: Option<FinalCandidate>,
     final_candidates: &mut [FinalCandidate],
 ) -> Result<Option<(u32, Vec<TransitLeg>)>> {
@@ -736,7 +1023,7 @@ fn build_transit_alternatives(
     bundle: &TransitBundle,
     runtime: &TransitRuntime<'_>,
     request: &TransitRouteRequest,
-    prev: &HashMap<StateKey, PrevStep>,
+    prev: &StateMap<StateKey, PrevStep>,
     departure_s: u32,
     best_summary: &TransitRouteSummary,
     best_legs: &[TransitLeg],

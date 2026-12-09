@@ -290,6 +290,7 @@ pub fn route_request(datetime: &str, arrive_by: bool) -> TransitRouteRequest {
         modes: short_access_modes(),
         returns: TransitReturnOptions::default(),
         alternatives: TransitAlternativeOptions::default(),
+        fares: None,
     }
 }
 
