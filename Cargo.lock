@@ -1379,6 +1379,7 @@ dependencies = [
  "mime_guess",
  "mvt",
  "netweevil-core",
+ "netweevil-demand",
  "netweevil-h3",
  "netweevil-ingest",
  "netweevil-persist",
@@ -1408,6 +1409,7 @@ dependencies = [
  "md5",
  "netweevil-api",
  "netweevil-core",
+ "netweevil-demand",
  "netweevil-h3",
  "netweevil-ingest",
  "netweevil-persist",
@@ -1432,6 +1434,31 @@ version = "0.4.0-alpha"
 dependencies = [
  "bytemuck",
  "serde",
+]
+
+[[package]]
+name = "netweevil-demand"
+version = "0.4.0-alpha"
+dependencies = [
+ "anyhow",
+ "arrow-array",
+ "arrow-json",
+ "arrow-schema",
+ "csv",
+ "h3o",
+ "netweevil-core",
+ "netweevil-h3",
+ "netweevil-ingest",
+ "netweevil-query",
+ "netweevil-simulate",
+ "parquet",
+ "proj4rs",
+ "rayon",
+ "rusqlite",
+ "rustc-hash",
+ "serde",
+ "serde_json",
+ "serde_yaml",
 ]
 
 [[package]]
