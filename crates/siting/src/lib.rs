@@ -189,6 +189,7 @@ pub fn run(host: &dyn SitingHost, request: &SitingRequest) -> Result<SitingOutco
                 modes,
                 impedance,
                 fare,
+                fares,
                 value_of_time_per_hour,
                 ..
             } => {
@@ -210,6 +211,7 @@ pub fn run(host: &dyn SitingHost, request: &SitingRequest) -> Result<SitingOutco
                         cutoff_s,
                         impedance: *impedance,
                         fare: *fare,
+                        fares: fares.as_ref(),
                         value_of_time_per_hour: *value_of_time_per_hour,
                     },
                     &mut report,

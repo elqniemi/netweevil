@@ -26,7 +26,9 @@ use rustc_hash::FxHashMap;
 
 use crate::*;
 
+mod reach;
 mod sparse;
+pub(crate) use reach::{ReachRequest, cells_within};
 pub use sparse::SparseMatrixStats;
 pub(crate) use sparse::{SparseLimits, SparseTotalsRequest, sparse_many_to_many_totals};
 

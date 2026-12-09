@@ -9,8 +9,8 @@ use netweevil_query::{
     CostMatrixRequest, LabeledPoint, PreparedRoutingEngine, RouteRequest, SnapOptions,
 };
 use netweevil_transit::{
-    PreparedTransitRouter, TransitImportOptions, TransitModeOptions, TransitPoint,
-    TransitQueryTime, TransitRouteRequest, import_gtfs,
+    PreparedTransitRouter, TransitFareOptions, TransitImportOptions, TransitModeOptions,
+    TransitPoint, TransitQueryTime, TransitRouteRequest, import_gtfs,
 };
 use serde_json::json;
 
@@ -740,11 +740,17 @@ fn run_rejects_inconsistent_requests() {
 }
 
 fn gtfs_dir() -> PathBuf {
+    gtfs_dir_with(false)
+}
+
+/// The fixture feed; with `fares`, stops A and B are in zone `west`, C and
+/// D in zone `east`, and GTFS Fares V1 prices rides by their zones.
+fn gtfs_dir_with(fares: bool) -> PathBuf {
     let unique = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap()
         .as_nanos();
-    let dir = std::env::temp_dir().join(format!("netweevil-siting-gtfs-{unique}"));
+    let dir = std::env::temp_dir().join(format!("netweevil-siting-gtfs-{fares}-{unique}"));
     std::fs::create_dir_all(&dir).unwrap();
     let write = |name: &str, text: &str| std::fs::write(dir.join(name), text).unwrap();
     write(
@@ -752,10 +758,25 @@ fn gtfs_dir() -> PathBuf {
         "agency_id,agency_name,agency_url,agency_timezone\nA,Fixture,https://example.test,Europe/Amsterdam\n",
     );
     // Stops along latitude 53, 0.01 degrees (~670 m) apart.
-    write(
-        "stops.txt",
-        "stop_id,stop_name,stop_lat,stop_lon\nA,A,53.0,6.0\nB,B,53.0,6.01\nC,C,53.0,6.02\nD,D,53.0,6.03\n",
-    );
+    if fares {
+        write(
+            "stops.txt",
+            "stop_id,stop_name,stop_lat,stop_lon,zone_id\nA,A,53.0,6.0,west\nB,B,53.0,6.01,west\nC,C,53.0,6.02,east\nD,D,53.0,6.03,east\n",
+        );
+        write(
+            "fare_attributes.txt",
+            "fare_id,price,currency_type,payment_method,transfers\nlocal,1.50,EUR,0,0\ncross,2.75,EUR,0,0\n",
+        );
+        write(
+            "fare_rules.txt",
+            "fare_id,route_id,origin_id,destination_id\nlocal,R,west,west\nlocal,R,east,east\ncross,R,west,east\ncross,R,east,west\n",
+        );
+    } else {
+        write(
+            "stops.txt",
+            "stop_id,stop_name,stop_lat,stop_lon\nA,A,53.0,6.0\nB,B,53.0,6.01\nC,C,53.0,6.02\nD,D,53.0,6.03\n",
+        );
+    }
     write(
         "routes.txt",
         "route_id,route_short_name,route_long_name,route_type\nR,1,Line 1,3\n",
@@ -802,7 +823,11 @@ fn gtfs_dir() -> PathBuf {
 }
 
 fn transit_router() -> PreparedTransitRouter {
-    let dir = gtfs_dir();
+    transit_router_with(false)
+}
+
+fn transit_router_with(fares: bool) -> PreparedTransitRouter {
+    let dir = gtfs_dir_with(fares);
     let bundle = import_gtfs(
         &dir,
         TransitImportOptions {
@@ -879,6 +904,7 @@ fn transit_layer_matches_transit_routes() {
                 cutoff_s: 2400.0,
                 impedance: Impedance::Time,
                 fare: None,
+                fares: None,
                 value_of_time_per_hour: None,
             },
             &mut report,
@@ -961,6 +987,150 @@ fn transit_layer_matches_transit_routes() {
     }
 }
 
+/// With `fares`, the money of a pair is the fare the transit router
+/// reports for the same journey: under the feed's GTFS fare rules and
+/// under a fare model with a distance rate, in both directions.
+#[test]
+fn transit_layer_prices_journeys_with_fare_rules() {
+    let router = transit_router_with(true);
+    let modes = TransitModeOptions {
+        max_access_distance_m: 400.0,
+        max_egress_distance_m: 400.0,
+        ..TransitModeOptions::default()
+    };
+    let demand = vec![
+        along("near-a", 6.002),
+        along("near-b", 6.0085),
+        along("near-d", 6.031),
+    ];
+    let candidates = vec![along("site-c", 6.0205), along("site-a", 5.999)];
+    let datetime = "2026-05-11T08:30:00";
+    let feed_fares: TransitFareOptions =
+        serde_json::from_value(json!({"source": "gtfs_v1"})).unwrap();
+    let model_fares: TransitFareOptions = serde_json::from_value(json!({
+        "model": {"currency": "EUR", "boarding_fare": 1.0, "per_km": 0.5}
+    }))
+    .unwrap();
+    for fares in [&feed_fares, &model_fares] {
+        for direction in [Direction::ToFacility, Direction::FromFacility] {
+            let mut report = ModeReport::default();
+            let layer = transit::transit_layer(
+                &router,
+                &demand,
+                &candidates,
+                direction,
+                &transit::TransitMode {
+                    datetime,
+                    search_window_s: None,
+                    window: None,
+                    modes: &modes,
+                    cutoff_s: 2400.0,
+                    impedance: Impedance::Money,
+                    fare: None,
+                    fares: Some(fares),
+                    value_of_time_per_hour: None,
+                },
+                &mut report,
+            )
+            .unwrap();
+            assert_eq!(report.fare_currency.as_deref(), Some("EUR"));
+            assert_eq!(report.unpriced_stop_rows, Some(0));
+            let (offsets, listed, money, _) = sparse_rows(&layer);
+            let mut compared = 0;
+            let mut amounts = std::collections::BTreeSet::new();
+            for (row, point) in demand.iter().enumerate() {
+                for at in offsets[row]..offsets[row + 1] {
+                    let site = &candidates[listed[at] as usize];
+                    let (origin, destination) = match direction {
+                        Direction::ToFacility => (point, site),
+                        Direction::FromFacility => (site, point),
+                    };
+                    let route = router
+                        .execute_route(&TransitRouteRequest {
+                            route_id: "check".into(),
+                            origin: transit_point(origin),
+                            destination: transit_point(destination),
+                            time: TransitQueryTime {
+                                datetime: datetime.into(),
+                                arrive_by: direction == Direction::ToFacility,
+                                search_window_s: 3600,
+                            },
+                            modes: modes.clone(),
+                            returns: Default::default(),
+                            alternatives: Default::default(),
+                            fares: Some(fares.clone()),
+                        })
+                        .unwrap();
+                    let fare = route.summary.fare.as_ref().expect("the route is priced");
+                    assert!(
+                        (f64::from(money[at]) - fare.fare).abs() < 1e-3,
+                        "{} to {} {direction:?}: layer {}, route {}",
+                        origin.id,
+                        destination.id,
+                        money[at],
+                        fare.fare
+                    );
+                    amounts.insert((money[at] * 1000.0).round() as i64);
+                    compared += 1;
+                }
+            }
+            assert!(compared >= 3, "{direction:?} compared {compared}");
+            // Rides within a zone and across zones, or of different
+            // lengths, cost different amounts.
+            assert!(amounts.len() >= 2, "{amounts:?}");
+        }
+    }
+    // The feed's rules price the zones as the fare table says.
+    let layer = transit::transit_layer(
+        &router,
+        &demand[..1],
+        &candidates[..1],
+        Direction::ToFacility,
+        &transit::TransitMode {
+            datetime,
+            search_window_s: None,
+            window: None,
+            modes: &modes,
+            cutoff_s: 2400.0,
+            impedance: Impedance::Money,
+            fare: None,
+            fares: Some(&feed_fares),
+            value_of_time_per_hour: None,
+        },
+        &mut ModeReport::default(),
+    )
+    .unwrap();
+    assert_eq!(sparse_rows(&layer).2, [2.75]);
+    // Both fare forms at once, and searches by cost, are refused.
+    let refused = |fare: Option<TransitFare>, fares: serde_json::Value| {
+        let fares: TransitFareOptions = serde_json::from_value(fares).unwrap();
+        let error = transit::transit_layer(
+            &router,
+            &demand,
+            &candidates,
+            Direction::ToFacility,
+            &transit::TransitMode {
+                datetime,
+                search_window_s: None,
+                window: None,
+                modes: &modes,
+                cutoff_s: 2400.0,
+                impedance: Impedance::Money,
+                fare,
+                fares: Some(&fares),
+                value_of_time_per_hour: None,
+            },
+            &mut ModeReport::default(),
+        )
+        .unwrap_err();
+        format!("{error:#}")
+    };
+    assert!(refused(Some(TransitFare::default()), json!({})).contains("not both"));
+    assert!(
+        refused(None, json!({"optimize": {"objective": "cheapest"}})).contains("fares.optimize")
+    );
+}
+
 /// Fares enter the impedance, a time window takes the best or the mean
 /// over its samples, and transit combines with a street mode.
 #[test]
@@ -990,6 +1160,7 @@ fn transit_fares_windows_and_fusion() {
                     flat: 1.0,
                     per_boarding: 2.0,
                 }),
+                fares: None,
                 value_of_time_per_hour: Some(18.0),
             },
             &mut ModeReport::default(),

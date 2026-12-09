@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 
 use netweevil_facility::{ModeCombination, Problem, SiteRole, SolveOptions};
 use netweevil_query::CostModel;
-use netweevil_transit::TransitModeOptions;
+use netweevil_transit::{TransitFareOptions, TransitModeOptions};
 use serde::{Deserialize, Serialize};
 
 /// Travel-time limit of a mode that sets none, in seconds.
@@ -253,6 +253,12 @@ pub enum TravelMode {
         /// An approximate fare per journey; see [`TransitFare`].
         #[serde(default, skip_serializing_if = "Option::is_none")]
         fare: Option<TransitFare>,
+        /// Fare rules that price each journey, as in a transit route
+        /// request: the feed's GTFS Fares V2 or V1, or a fare model given
+        /// here. The money of a pair is the fare of its fastest journey.
+        /// `optimize` and `street` are not supported. Use this or `fare`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        fares: Option<TransitFareOptions>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         value_of_time_per_hour: Option<f64>,
     },
@@ -278,11 +284,10 @@ impl TravelMode {
     }
 }
 
-/// The fare of a transit journey from its number of boardings. The
-/// one-to-many searches that build a transit layer report times and
-/// boardings, not the routes and zones a GTFS fare table prices, so fares
-/// here are this reduced form: journeys that board pay `flat` once and
-/// `per_boarding` for each vehicle boarded.
+/// The fare of a transit journey from its number of boardings: journeys
+/// that board pay `flat` once and `per_boarding` for each vehicle boarded.
+/// A reduced form for feeds without fare data and studies that need no
+/// more; the `fares` of a transit mode apply real fare rules instead.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct TransitFare {

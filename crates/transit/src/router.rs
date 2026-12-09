@@ -412,6 +412,40 @@ impl PreparedTransitRouter {
         };
         execute_transit_service_area_with_runtime(&runtime, request)
     }
+
+    /// Travel time, boardings and fare between each point and every stop
+    /// within reach; see [`crate::TransitStopCostRequest`].
+    pub fn stop_costs(
+        &self,
+        request: &crate::TransitStopCostRequest<'_>,
+    ) -> Result<crate::TransitStopCosts> {
+        if request.modes.street_access != crate::TransitStreetAccessModel::StraightLine {
+            anyhow::bail!("stop costs use straight-line street access");
+        }
+        let transfers = self.transfer_candidates_for(request.modes)?;
+        let backward_index = request
+            .time
+            .arrive_by
+            .then(|| self.backward_index_for(request.modes, transfers.candidates()))
+            .transpose()?;
+        let runtime = transfers.runtime(TransitRuntime::new(
+            self.bundle.as_ref(),
+            &self.departures_by_stop,
+            &self.stop_index,
+            transfers.candidates(),
+            request.modes,
+            None,
+        ));
+        let runtime = match backward_index.as_deref() {
+            Some(index) => runtime.with_backward_index(index),
+            None => runtime,
+        };
+        let engine = request
+            .fares
+            .map(|options| self.fare_engine_for(options))
+            .transpose()?;
+        crate::stop_costs::stop_costs(&runtime, engine.as_deref(), request)
+    }
 }
 
 pub fn execute_transit_route(
