@@ -19,6 +19,7 @@ mod cost_model;
 mod diagnostics;
 mod dispatch;
 mod documents;
+mod edge_paths;
 mod edge_spatial_index;
 mod engine;
 mod expansion;
