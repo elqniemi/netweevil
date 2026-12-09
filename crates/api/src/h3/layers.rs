@@ -449,6 +449,7 @@ pub(crate) async fn dispatch_handler(
     let profile_id = profile.document.profile.id.clone();
     let engine = profile.engine.clone();
     let mut request = payload.request;
+    crate::cost_model::inline_cost_model(&state, request.cost_model.as_mut())?;
     if payload.surge_demand.is_some() || payload.surge_supply.is_some() {
         let surge = request.surge.get_or_insert_with(Default::default);
         if let Some(source) = &payload.surge_demand {

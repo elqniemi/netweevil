@@ -317,6 +317,12 @@ is also optimal with the avoid set. Then no re-customization occurs.
 
 See `examples/api/route_avoid.json`.
 
+## Money, tolls and cost zones
+
+A `cost_model` in the request adds rates per kilometre and per minute, a
+start fee, toll rates and cost zones. The route can minimize time, money or
+both, and the result reports the money. See [Cost models](cost-models.md).
+
 ## Vehicle dimensions, weight and hazardous goods
 
 OSM imports keep these restrictions: `maxheight`, `maxwidth`, `maxlength`,

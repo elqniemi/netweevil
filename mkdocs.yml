@@ -98,6 +98,7 @@ nav:
           - Batch analysis: guides/batch-analysis.md
           - Service areas: guides/service-areas.md
           - Request profiles: guides/request-profiles.md
+          - Cost models: guides/cost-models.md
           - Snap constraints: guides/snap-constraints.md
           - Trace matching: guides/trace-matching.md
           - Trip optimization: guides/trip-optimization.md

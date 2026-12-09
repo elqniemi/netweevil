@@ -94,7 +94,7 @@ impl PreparedRoutingEngine {
     /// Routable edges for avoid resolution. The default graph's snapping
     /// index omits temporal materialized directions, which scenario requests
     /// can enable, so topologies with such edges get their own index.
-    fn avoid_spatial_index(&self) -> &EdgeSpatialIndex {
+    pub(crate) fn avoid_spatial_index(&self) -> &EdgeSpatialIndex {
         self.avoid_index
             .get_or_init(|| {
                 let topology = self.topology.as_ref();

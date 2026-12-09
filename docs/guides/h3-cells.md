@@ -338,6 +338,11 @@ vehicle, with the reason, and the vehicles without a request.
 layer column. `POST /v1/dispatch` does the same with the loaded dataset.
 `examples/api/dispatch.json` is a request body.
 
+A `cost_model` in the request prices the trips with zones, tolls and entry
+charges, and routes them under the model. A cell layer column or a surge
+balance can also weight any street route as a cost zone. See
+[Cost models](cost-models.md).
+
 ## Traffic by cell
 
 A traffic source can assign a speed pattern to the cells of an area. See

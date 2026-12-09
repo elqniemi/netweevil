@@ -704,12 +704,13 @@ impl SpaceTable {
     }
 }
 
-/// Routes every `(origin set, destination set)` pair of `rows` and returns
-/// results aligned with each row's destination list.
-pub(crate) fn many_to_many_routes(
+/// Builds the search spaces, target buckets and summary context of `rows`
+/// and runs `body` over them. The flags tell which rows use bucket scans.
+fn with_cell_shared<R>(
     request: &ManyToManyRequest<'_>,
     rows: &[(usize, Vec<usize>)],
-) -> Vec<Vec<CellResult>> {
+    body: impl FnOnce(&CellShared<'_, '_>, &[bool], &SharedArcSummaries) -> R,
+) -> R {
     let routing_graph = request.routing_graph;
     let (forward_table, origin_ids, forward_primary) = SpaceTable::new(
         routing_graph,
@@ -768,7 +769,30 @@ pub(crate) fn many_to_many_routes(
             .collect(),
         summaries: summaries.as_ref(),
     };
+    body(&shared, &row_uses_buckets, &shared_summaries)
+}
 
+/// Routes every `(origin set, destination set)` pair of `rows` and returns
+/// results aligned with each row's destination list.
+pub(crate) fn many_to_many_routes(
+    request: &ManyToManyRequest<'_>,
+    rows: &[(usize, Vec<usize>)],
+) -> Vec<Vec<CellResult>> {
+    with_cell_shared(
+        request,
+        rows,
+        |shared, row_uses_buckets, shared_summaries| {
+            route_cells(shared, rows, row_uses_buckets, shared_summaries)
+        },
+    )
+}
+
+fn route_cells(
+    shared: &CellShared<'_, '_>,
+    rows: &[(usize, Vec<usize>)],
+    row_uses_buckets: &[bool],
+    shared_summaries: &SharedArcSummaries,
+) -> Vec<Vec<CellResult>> {
     // Cells, not rows, are the unit of parallel work: restriction fallbacks
     // cluster on a few origins and would otherwise serialize on one worker.
     // Row-major chunks keep each chunk on few origins, so per-chunk caches
@@ -801,7 +825,7 @@ pub(crate) fn many_to_many_routes(
     let mut results = cells
         .par_chunks(chunk)
         .flat_map_iter(|chunk| {
-            let mut worker = CellWorker::new(&shared_summaries, true);
+            let mut worker = CellWorker::new(shared_summaries, true);
             chunk
                 .iter()
                 .map(|&cell| match route(&mut worker, cell) {
@@ -820,7 +844,7 @@ pub(crate) fn many_to_many_routes(
     let resolved = deferred
         .par_iter()
         .map_init(
-            || CellWorker::new(&shared_summaries, false),
+            || CellWorker::new(shared_summaries, false),
             |worker, &index| route(worker, cells[index]).map_err(into_failure),
         )
         .collect::<Vec<_>>();
@@ -833,6 +857,377 @@ pub(crate) fn many_to_many_routes(
     rows.iter()
         .map(|(_, destinations)| results.by_ref().take(destinations.len()).collect())
         .collect()
+}
+
+/// Totals of one best path: the optimized cost, travel time, distance and
+/// the sum of one metric component.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct PathTotals {
+    pub(crate) cost: f64,
+    pub(crate) time_s: f64,
+    pub(crate) distance_m: u64,
+    pub(crate) component: f64,
+}
+
+/// Totals of the hierarchy path between a search space's seed and one of
+/// its entries. A backward space holds the correction of a partly driven
+/// final edge at its seeds, so a forward and a backward total add up to a
+/// path total.
+#[derive(Debug, Clone, Copy, Default)]
+struct EntryTotals {
+    cost: f64,
+    time_s: f64,
+    distance_m: i64,
+    component: f64,
+    /// The path touches a restriction edge: only the per-cell walk can
+    /// tell whether it is legal.
+    restricted: bool,
+    seed: bool,
+    done: bool,
+}
+
+/// [`EntryTotals`] of every entry of `space`, each computed once from its
+/// parent's, so a cell costs two lookups instead of a walk to both seeds.
+fn space_totals(
+    context: &SummaryContext<'_>,
+    cache: &mut ArcSummaryCache<'_>,
+    space: &CchSearchSpace,
+    point: &SnappedPoint,
+    forward: bool,
+    component: Option<usize>,
+) -> Vec<EntryTotals> {
+    let source = context.acceleration.source.as_ref();
+    let mut totals = vec![EntryTotals::default(); space.entries.len()];
+    let mut pending = Vec::new();
+    for start in 0..totals.len() {
+        let mut position = start;
+        while !totals[position].done {
+            pending.push(position);
+            if space.arc(source, position, forward).is_none() {
+                break;
+            }
+            position = space.entries[position].parent as usize;
+        }
+        while let Some(position) = pending.pop() {
+            totals[position] = match space.arc(source, position, forward) {
+                None => seed_totals(
+                    context,
+                    space.entries[position].edge_index,
+                    point,
+                    forward,
+                    component,
+                ),
+                Some(arc) => {
+                    let parent = totals[space.entries[position].parent as usize];
+                    let summary = cache.summary(context, arc);
+                    EntryTotals {
+                        cost: parent.cost + summary.cost,
+                        time_s: parent.time_s + summary.time_s,
+                        distance_m: parent.distance_m + summary.distance_m as i64,
+                        component: parent.component
+                            + component
+                                .zip(summary.components.as_ref())
+                                .map_or(0.0, |(index, values)| values[index]),
+                        restricted: parent.restricted || summary.run.is_some(),
+                        seed: false,
+                        done: true,
+                    }
+                }
+            };
+        }
+    }
+    totals
+}
+
+/// A forward seed holds the driven part of the first edge. Arc summaries
+/// count the final edge in full, so a backward seed holds the (negative)
+/// part beyond the destination, with the distance rounded as route
+/// analysis does.
+fn seed_totals(
+    context: &SummaryContext<'_>,
+    edge: u32,
+    point: &SnappedPoint,
+    forward: bool,
+    component: Option<usize>,
+) -> EntryTotals {
+    let index = edge as usize;
+    let metric = &context.metrics.edge_metrics[index];
+    let length = context.topology.routing_edge(index).length_m;
+    let factor = edge_traversal_factor(index, forward, !forward, point, point);
+    let mut totals = EntryTotals {
+        seed: true,
+        done: true,
+        ..Default::default()
+    };
+    if forward {
+        totals.cost = metric.generalized_cost().unwrap_or_default() * factor;
+        totals.time_s = metric.travel_time_s().unwrap_or_default() * factor;
+        totals.distance_m = (f64::from(length) * factor).round() as i64;
+        totals.component = component.map_or(0.0, |component| {
+            context.edge_component(component, index, factor)
+        });
+        totals.restricted = context
+            .restrictions
+            .as_ref()
+            .is_some_and(|restrictions| restrictions.is_relevant(edge));
+    } else if factor != 1.0 {
+        totals.cost = metric.generalized_cost().unwrap_or_default() * (factor - 1.0);
+        totals.time_s = metric.travel_time_s().unwrap_or_default() * (factor - 1.0);
+        totals.distance_m = (f64::from(length) * factor).round() as i64 - i64::from(length);
+        totals.component = component.map_or(0.0, |component| {
+            context.edge_component(component, index, factor)
+                - context.edge_component(component, index, 1.0)
+        });
+    }
+    totals
+}
+
+/// One snapped candidate per search space id.
+fn space_points<'a>(
+    sets: &'a [Vec<SnappedPoint>],
+    ids: &[Vec<usize>],
+    count: usize,
+) -> Vec<Option<&'a SnappedPoint>> {
+    let mut points = vec![None; count];
+    for (set, ids) in sets.iter().zip(ids) {
+        for (point, &id) in set.iter().zip(ids) {
+            points[id].get_or_insert(point);
+        }
+    }
+    points
+}
+
+/// What the totals of the search spaces say about one cell.
+enum TotalsCell {
+    Path(PathTotals),
+    Unreachable,
+    /// Needs [`CellShared::route_cell`]: a path within one edge or over a
+    /// restriction edge.
+    Explicit,
+}
+
+impl CellShared<'_, '_> {
+    /// [`Self::route_cell`] for the totals of the winning candidate pair,
+    /// read from the per-space totals.
+    fn totals_cell(
+        &self,
+        forward_totals: &[Vec<EntryTotals>],
+        backward_totals: &[Vec<EntryTotals>],
+        use_buckets: bool,
+        origin_set: usize,
+        destination_set: usize,
+    ) -> TotalsCell {
+        let request = self.request;
+        let routing_graph = request.routing_graph;
+        let origin_candidates = &request.origin_sets[origin_set];
+        let destination_candidates = &request.destination_sets[destination_set];
+        let mut attachment: Option<(usize, usize)> = None;
+        let mut best: Option<PathTotals> = None;
+        for (origin_index, origin) in origin_candidates.iter().enumerate() {
+            if let Some((first_origin, _)) = attachment
+                && !same_physical_attachment(origin, &origin_candidates[first_origin])
+            {
+                continue;
+            }
+            let forward_id = self.origin_ids[origin_set][origin_index];
+            for (destination_index, destination) in destination_candidates.iter().enumerate() {
+                if let Some((_, first_destination)) = attachment
+                    && !same_physical_attachment(
+                        destination,
+                        &destination_candidates[first_destination],
+                    )
+                {
+                    continue;
+                }
+                if same_edge_reverse_pair(origin, destination) {
+                    continue;
+                }
+                if hop_info_for_pair(
+                    origin,
+                    destination,
+                    request.snap_max_distance_m,
+                    request.connectivity,
+                )
+                .is_none()
+                {
+                    continue;
+                }
+                if direct_same_edge_path(routing_graph, origin, destination).is_some() {
+                    return TotalsCell::Explicit;
+                }
+                if origin
+                    .component_id
+                    .zip(destination.component_id)
+                    .is_some_and(|(origin_component, destination_component)| {
+                        origin_component != destination_component
+                    })
+                {
+                    continue;
+                }
+                let backward_id = self.destination_ids[destination_set][destination_index];
+                let Some((_, meeting)) = self.joined(use_buckets, forward_id, backward_id) else {
+                    continue;
+                };
+                let forward = self.forward_table.get(routing_graph, forward_id);
+                let backward = self.backward_table.get(routing_graph, backward_id);
+                let (Some(forward), Some(backward)) =
+                    (forward.position(meeting), backward.position(meeting))
+                else {
+                    return TotalsCell::Explicit;
+                };
+                let forward = forward_totals[forward_id][forward];
+                let backward = backward_totals[backward_id][backward];
+                if forward.restricted || backward.restricted || (forward.seed && backward.seed) {
+                    return TotalsCell::Explicit;
+                }
+                let totals = PathTotals {
+                    cost: forward.cost + backward.cost,
+                    time_s: forward.time_s + backward.time_s,
+                    distance_m: (forward.distance_m + backward.distance_m).max(0) as u64,
+                    component: forward.component + backward.component,
+                };
+                attachment.get_or_insert((origin_index, destination_index));
+                if best.is_none_or(|previous| totals.cost < previous.cost) {
+                    best = Some(totals);
+                }
+            }
+        }
+        best.map_or(TotalsCell::Unreachable, TotalsCell::Path)
+    }
+}
+
+/// [`many_to_many_routes`] for path totals only: the same best paths, with
+/// `None` for a pair without one. Sums are taken per search space rather
+/// than per cell, so totals can differ from route results in the last
+/// floating-point digits. `None` when the request has no hierarchy or asks
+/// for more than totals.
+pub(crate) fn many_to_many_totals(
+    request: &ManyToManyRequest<'_>,
+    rows: &[(usize, Vec<usize>)],
+    component: Option<usize>,
+) -> Option<Vec<Vec<Option<PathTotals>>>> {
+    with_cell_shared(
+        request,
+        rows,
+        |shared, row_uses_buckets, shared_summaries| {
+            let context = shared.summaries?;
+            let routing_graph = request.routing_graph;
+            let all_totals = |table: &SpaceTable, points: Vec<Option<&SnappedPoint>>| {
+                points
+                    .par_iter()
+                    .enumerate()
+                    .map_init(
+                        || ArcSummaryCache::new(shared_summaries),
+                        |cache, (id, point)| {
+                            point.map_or_else(Vec::new, |point| {
+                                space_totals(
+                                    context,
+                                    cache,
+                                    table.get(routing_graph, id),
+                                    point,
+                                    table.forward,
+                                    component,
+                                )
+                            })
+                        },
+                    )
+                    .collect::<Vec<_>>()
+            };
+            let forward_totals = all_totals(
+                shared.forward_table,
+                space_points(
+                    request.origin_sets,
+                    shared.origin_ids,
+                    shared.forward_table.seeds.len(),
+                ),
+            );
+            let backward_totals = all_totals(
+                shared.backward_table,
+                space_points(
+                    request.destination_sets,
+                    shared.destination_ids,
+                    shared.backward_table.seeds.len(),
+                ),
+            );
+            let mut results = rows
+                .par_iter()
+                .zip(row_uses_buckets)
+                .map(|((origin_set, destinations), &use_buckets)| {
+                    destinations
+                        .iter()
+                        .map(|&destination_set| {
+                            shared.totals_cell(
+                                &forward_totals,
+                                &backward_totals,
+                                use_buckets,
+                                *origin_set,
+                                destination_set,
+                            )
+                        })
+                        .collect::<Vec<_>>()
+                })
+                .collect::<Vec<_>>();
+            // Cells within one edge or over restriction edges take the route
+            // path, which checks and repairs restricted hierarchy paths.
+            let explicit = results
+                .iter()
+                .enumerate()
+                .flat_map(|(row, cells)| {
+                    cells
+                        .iter()
+                        .enumerate()
+                        .filter(|(_, cell)| matches!(cell, TotalsCell::Explicit))
+                        .map(move |(column, _)| (row, column))
+                })
+                .collect::<Vec<_>>();
+            let component_name =
+                component.map(|index| request.metrics.components[index].name.as_str());
+            let routed = explicit
+                .par_iter()
+                .map_init(
+                    || CellWorker::new(shared_summaries, false),
+                    |worker, &(row, column)| {
+                        let (origin_set, destinations) = &rows[row];
+                        let route = shared
+                            .route_cell(
+                                worker,
+                                row_uses_buckets[row],
+                                *origin_set,
+                                destinations[column],
+                            )
+                            .ok()
+                            .filter(|route| !matches!(route.outcome, AnalysisOutcome::Partial))?;
+                        Some(PathTotals {
+                            cost: route.summary.total_generalized_cost,
+                            time_s: route.summary.total_travel_time_s,
+                            distance_m: route.summary.total_distance_m,
+                            component: component_name
+                                .and_then(|name| route.summary.components.get(name))
+                                .copied()
+                                .unwrap_or_default(),
+                        })
+                    },
+                )
+                .collect::<Vec<_>>();
+            for ((row, column), totals) in explicit.into_iter().zip(routed) {
+                results[row][column] = totals.map_or(TotalsCell::Unreachable, TotalsCell::Path);
+            }
+            Some(
+                results
+                    .into_iter()
+                    .map(|cells| {
+                        cells
+                            .into_iter()
+                            .map(|cell| match cell {
+                                TotalsCell::Path(totals) => Some(totals),
+                                _ => None,
+                            })
+                            .collect()
+                    })
+                    .collect(),
+            )
+        },
+    )
 }
 
 /// Edge states reachable from `origin`, sorted, when there are at most
@@ -920,6 +1315,20 @@ impl<'a> CellWorker<'a> {
 }
 
 impl CellShared<'_, '_> {
+    /// Best `(cost, meeting state)` per bucket slot for one forward space.
+    fn scan(&self, forward_id: usize) -> &[(f64, u32)] {
+        let buckets = self.buckets.expect("bucket scan requested");
+        self.scans[forward_id].get_or_init(|| {
+            let mut best = vec![(f64::INFINITY, NO_PREVIOUS_ARC); self.bucket_count];
+            buckets.scan(
+                self.forward_table
+                    .get(self.request.routing_graph, forward_id),
+                &mut best,
+            );
+            best
+        })
+    }
+
     fn joined(
         &self,
         use_buckets: bool,
@@ -929,13 +1338,7 @@ impl CellShared<'_, '_> {
         let routing_graph = self.request.routing_graph;
         let slot = self.bucket_slot[backward_id];
         if use_buckets && slot != u32::MAX {
-            let buckets = self.buckets.expect("bucket scan requested");
-            let scan = self.scans[forward_id].get_or_init(|| {
-                let mut best = vec![(f64::INFINITY, NO_PREVIOUS_ARC); self.bucket_count];
-                buckets.scan(self.forward_table.get(routing_graph, forward_id), &mut best);
-                best
-            });
-            let (cost, meeting) = scan[slot as usize];
+            let (cost, meeting) = self.scan(forward_id)[slot as usize];
             return (meeting != NO_PREVIOUS_ARC).then_some((cost, meeting));
         }
         join_cch_spaces(

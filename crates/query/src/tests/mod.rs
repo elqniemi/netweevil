@@ -2,6 +2,7 @@ mod approximation;
 mod avoid;
 mod barebones;
 mod conditional_turns;
+mod cost_model;
 pub(crate) mod fixtures;
 mod many_to_many;
 mod policies;

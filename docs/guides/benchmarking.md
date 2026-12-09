@@ -323,6 +323,9 @@ python3 scripts/verify_matrix.py --url http://127.0.0.1:8080 \
 For request-defined profiles, see
 [Request-defined profiles](request-profiles.md#benchmark-request-profiles).
 
+`bench cost-model` measures routing under a cost model. See
+[Cost models](cost-models.md#speed).
+
 ## Related pages
 
 - [Routing](routing.md#response-speed).

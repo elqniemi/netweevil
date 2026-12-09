@@ -81,6 +81,9 @@ pub(crate) enum BenchCommand {
     /// Measure bucket customization, live swaps and route latency with
     /// traffic.
     Traffic(traffic::BenchTrafficArgs),
+    /// Measure cost model preparation and route and matrix latency under
+    /// a cost model.
+    CostModel(cost_model::BenchCostModelArgs),
 }
 
 #[derive(Args, Debug)]
@@ -2287,6 +2290,9 @@ fn validate_comparison(baseline: &BenchSettings, candidate: &BenchSettings) -> R
 
 mod traffic;
 pub(crate) use traffic::bench_traffic;
+
+mod cost_model;
+pub(crate) use cost_model::bench_cost_model;
 
 #[cfg(test)]
 mod tests;

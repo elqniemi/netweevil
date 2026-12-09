@@ -93,6 +93,10 @@ pub struct TemporalRequestOptions {
     /// (the default) keeps every result exact.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub approximation: Option<ApproximationOptions>,
+    /// Money rates, cost zones and the optimization target. Not temporal,
+    /// but request-scoped like `avoid`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cost_model: Option<CostModel>,
 }
 
 /// Permission to return a route that is not the optimum, in exchange for a
@@ -164,6 +168,7 @@ impl Default for TemporalRequestOptions {
             pareto: None,
             traffic: TrafficMode::Auto,
             approximation: None,
+            cost_model: None,
         }
     }
 }

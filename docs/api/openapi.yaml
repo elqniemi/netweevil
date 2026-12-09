@@ -4286,6 +4286,130 @@ components:
         reason:
           type: string
           description: Present when `applied` is false.
+        cost_model:
+          oneOf:
+            - $ref: '#/components/schemas/CostModel'
+            - type: 'null'
+    CostModel:
+      type: object
+      additionalProperties: false
+      description: |
+        Money and zone weights of a street request. Route, directions,
+        route batch, OD, matrix, betweenness and dispatch requests accept a
+        model. Accessibility, service area, trace matching and waypoint
+        requests reject it. Results report money in the `money` component.
+        `total_generalized_cost` is the optimized objective. The hierarchy
+        customized for a model is cached per profile, so repeated requests
+        with one model stay fast. In a timed request, the zone money per
+        minute uses the static travel times of the profile.
+      properties:
+        optimize:
+          type: string
+          description: |
+            `fastest` keeps the generalized cost of the profile. `cheapest`
+            minimizes money. `generalized` minimizes the generalized cost
+            at `value_of_time_per_hour` plus money.
+          enum: [fastest, cheapest, generalized]
+          default: fastest
+        currency:
+          type: string
+          description: Label of the money unit, for example `EUR`. It is not interpreted.
+        start_fee: {type: number, default: 0, description: Money due once per trip.}
+        per_km: {type: number, default: 0}
+        per_minute:
+          type: number
+          default: 0
+          description: Money per minute of travel time. Turn and signal delays count.
+        toll_per_km:
+          type: number
+          default: 0
+          description: Money per kilometre on toll edges, added to `per_km`.
+        value_of_time_per_hour:
+          type: number
+          description: Money that one hour of generalized cost is worth. The `generalized` objective requires it.
+        zones:
+          type: array
+          items:
+            $ref: '#/components/schemas/CostZone'
+        breakdown:
+          type: boolean
+          default: false
+          description: |
+            Report the parts of the money in the components
+            `money_distance`, `money_time`, `money_toll`, `money_zone.<id>`
+            and `money_start_fee`. The parts sum to `money`.
+    CostZone:
+      type: object
+      additionalProperties: false
+      required: [id]
+      description: |
+        An area with its own weights and charges. Exactly one of `polygon`,
+        `cells`, `layer` and `surge` gives the area. An edge is in the zone
+        when its midpoint is. Overlapping zones multiply their factors and
+        add their charges.
+      properties:
+        id: {type: string}
+        polygon:
+          type: array
+          description: GeoJSON polygon coordinates. The first ring is the outer ring. Other rings are holes.
+          items:
+            type: array
+            items:
+              type: array
+              minItems: 2
+              maxItems: 2
+              items: {type: number}
+        cells:
+          type: array
+          description: |
+            H3 cells of one or more resolutions. A position belongs to the
+            finest cell that covers it. With `value_as`, the weight of a
+            cell is the value of that field.
+          items:
+            $ref: '#/components/schemas/WeightedCell'
+        layer:
+          type: object
+          additionalProperties: false
+          required: [layer_id]
+          description: A stored cell layer. The server reads it when the request arrives.
+          properties:
+            layer_id: {type: string}
+            column:
+              type: string
+              description: Column with the value of each cell. It requires `value_as`. Without a column, all cells of the layer are in the zone.
+        surge:
+          type: object
+          additionalProperties: false
+          description: A surge balance. The multiplier of each cell is its value.
+          properties:
+            demand:
+              type: array
+              items:
+                $ref: '#/components/schemas/WeightedCell'
+            supply:
+              type: array
+              items:
+                $ref: '#/components/schemas/WeightedCell'
+            config:
+              $ref: '#/components/schemas/SurgeConfig'
+        value_as:
+          type: string
+          description: The field that the values of the cells replace. The default for a surge zone is `fare_factor`.
+          enum: [cost_factor, fare_factor, per_km, per_minute, entry_charge]
+        cost_factor:
+          type: number
+          default: 1
+          description: Multiplies the routing objective of the edges in the zone. Reported time and money do not change.
+        fare_factor:
+          type: number
+          default: 1
+          description: Multiplies the `per_km` and `per_minute` money of the model in the zone, and the `start_fee` of an origin in the zone.
+        per_km: {type: number, default: 0, description: Money per kilometre in the zone, added to the rate of the model.}
+        per_minute: {type: number, default: 0, description: Money per minute in the zone, added to the rate of the model.}
+        entry_charge:
+          type: number
+          default: 0
+          description: Money for each crossing into the zone. A trip that starts in the zone pays none.
     ComponentConstraint:
       type: object
       required: [component, max_value]
@@ -7862,6 +7986,15 @@ components:
                 $ref: '#/components/schemas/WeightedCell'
             config:
               $ref: '#/components/schemas/SurgeConfig'
+        cost_model:
+          description: |
+            Trips route under this model and the metered money of each trip
+            is its fare before the vehicle type factor, the minimum fare
+            and the surge multiplier. The rates of `pricing` must then be
+            zero.
+          oneOf:
+            - $ref: '#/components/schemas/CostModel'
+            - type: 'null'
         pricing:
           type: object
           additionalProperties: false

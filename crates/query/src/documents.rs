@@ -124,6 +124,11 @@ pub fn load_route_request(path: impl AsRef<Path>) -> Result<RouteRequest> {
     read_request_document(path.as_ref(), "route request")
 }
 
+/// A cost model from a YAML, JSON or TOML file.
+pub fn load_cost_model(path: impl AsRef<Path>) -> Result<CostModel> {
+    read_request_document(path.as_ref(), "cost model")
+}
+
 pub fn load_trip_request(path: impl AsRef<Path>) -> Result<TripRequest> {
     read_request_document(path.as_ref(), "trip request")
 }

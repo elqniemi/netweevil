@@ -22,6 +22,20 @@ All notable changes to NetWeevil are in this file.
   `analyze route --barebones`, `bench run --barebones` and
   `bench http --backend netweevil-barebones` use them. See "Barebones
   routes" in the routing guide.
+- Cost models for street routing: `cost_model` in route, directions, route
+  batch, OD, matrix, betweenness and dispatch requests. A model has a start
+  fee, rates per kilometre and per minute, a toll rate, a value of time and
+  cost zones (polygons, H3 cells, stored cell layer columns or a surge
+  balance) with objective and fare factors, surcharges and entry charges.
+  `optimize` selects `fastest`, `cheapest` or `generalized`. Results report
+  `money` and, with `breakdown`, its parts. The hierarchy is customized for
+  each model and cached, so the results are exact. Requests without a model
+  do not change. See the guide "Cost models".
+    - `--cost-model FILE` on `analyze route|directions|route-batch|od|matrix|betweenness`
+      and `h3 dispatch`.
+    - `PreparedRoutingEngine::cost_matrix` returns cost, time, distance and
+      money of all pairs as flat arrays. `netweevil bench cost-model`
+      measures preparation, route and matrix times under a model.
 - H3 cells as a spatial layer. The new `netweevil-h3` crate holds cell sets
   with mixed resolutions (the finest cell applies), point aggregation,
   resampling and area coverage. Cells resolve at import or setup time and do

@@ -14,6 +14,8 @@ mod avoid;
 mod barebones;
 mod batch;
 mod betweenness;
+mod cost_matrix;
+mod cost_model;
 mod diagnostics;
 mod dispatch;
 mod documents;
@@ -53,6 +55,12 @@ pub use betweenness::{
     BetweennessEdgeScore, BetweennessPairResult, BetweennessRequest, BetweennessResult,
     WeightedPoint,
 };
+pub use cost_matrix::{CostMatrix, CostMatrixRequest};
+pub use cost_model::{
+    CostModel, CostObjective, CostZone, CostZoneLayer, CostZoneSurge, MONEY_COMPONENT,
+    MONEY_EDGES_COMPONENT, ResolvedCostModel, ZoneValueField,
+};
+pub(crate) use cost_model::{ensure_no_cost_model, reject_cost_model};
 pub use diagnostics::*;
 pub use dispatch::*;
 pub use documents::*;

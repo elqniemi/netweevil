@@ -903,7 +903,8 @@ fn engine_loads_stored_weights_only_for_their_hierarchy() {
     };
     assert!(crate::engine::has_weights_for(&reference, &bundle));
     assert!(
-        crate::engine::customize_loaded_metrics(&topology, &reference, Some(&bundle)).is_none()
+        crate::engine::customize_loaded_metrics(&topology, &reference, Some(&bundle), None)
+            .is_none()
     );
 
     let mut foreign = reference.clone();
@@ -915,7 +916,9 @@ fn engine_loads_stored_weights_only_for_their_hierarchy() {
         .iter_mut()
         .for_each(|weight| *weight = 1);
     assert!(!crate::engine::has_weights_for(&foreign, &bundle));
-    assert!(crate::engine::customize_loaded_metrics(&topology, &foreign, Some(&bundle)).is_some());
+    assert!(
+        crate::engine::customize_loaded_metrics(&topology, &foreign, Some(&bundle), None).is_some()
+    );
 
     for metrics in [reference, foreign] {
         let engine =
@@ -1300,7 +1303,7 @@ fn recosted_graphs_keep_destination_only_entry_costs_bit_identical() {
     }
 
     let recosted = graph
-        .with_metrics(&topology, &base, Arc::new(slower.clone()), None)
+        .with_metrics(&topology, &base, Arc::new(slower.clone()), &mut None)
         .expect("same adjacency");
     let fresh = crate::build_routing_graph(&topology, &slower).expect("graph builds");
     let bits = |costs: &[f64]| costs.iter().map(|cost| cost.to_bits()).collect::<Vec<_>>();
@@ -1321,7 +1324,7 @@ fn recosted_graphs_keep_destination_only_entry_costs_bit_identical() {
     penalized.turn_costs.destination_only_penalty_s = 300.0;
     assert!(
         graph
-            .with_metrics(&topology, &base, Arc::new(penalized), None)
+            .with_metrics(&topology, &base, Arc::new(penalized), &mut None)
             .is_none()
     );
 }

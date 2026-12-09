@@ -717,6 +717,7 @@ pub fn execute_od(
     document: &OdPairsDocument,
 ) -> Result<OdResult> {
     ensure_no_avoid([&document.temporal.avoid])?;
+    ensure_no_cost_model([&document.temporal])?;
     crate::vehicle::ensure_no_vehicle([document.temporal.vehicle.as_ref()])?;
     if has_failure_modes(&document.fallback) {
         validate_execution_inputs(topology, metrics)?;
@@ -740,6 +741,7 @@ pub fn execute_matrix(
     destinations: &PointSetDocument,
 ) -> Result<MatrixResult> {
     ensure_no_avoid([&origins.temporal.avoid, &destinations.temporal.avoid])?;
+    ensure_no_cost_model([&origins.temporal, &destinations.temporal])?;
     crate::vehicle::ensure_no_vehicle([
         origins.temporal.vehicle.as_ref(),
         destinations.temporal.vehicle.as_ref(),
@@ -995,6 +997,102 @@ fn precompute_many_to_many<'a>(
         rows,
         results,
     }
+}
+
+/// Path totals between every origin and destination, row-major, `None` for
+/// a pair without a path; `component` names the metric component to sum.
+/// `Ok(None)` when the graph has no hierarchy to answer from.
+pub(crate) fn matrix_totals_with_graph(
+    topology: &TopologyBundle,
+    metrics: &CompiledProfileBundle,
+    routing_graph: &RoutingGraph,
+    origins: &[LabeledPoint],
+    destinations: &[LabeledPoint],
+    snap: &SnapOptions,
+    component: Option<&str>,
+) -> Result<Option<Vec<Option<PathTotals>>>> {
+    if routing_graph.acceleration.is_none() {
+        return Ok(None);
+    }
+    let component = match component {
+        Some(name) => Some(
+            metrics
+                .components
+                .iter()
+                .position(|component| component.name == name)
+                .ok_or_else(|| anyhow::anyhow!("the metric has no component {name:?}"))?,
+        ),
+        None => None,
+    };
+    let (origin_refs, origin_sets) = intern_candidate_sets(presnap_points_parallel(
+        topology,
+        routing_graph,
+        origins,
+        snap,
+        true,
+    ));
+    let (destination_refs, destination_sets) = intern_candidate_sets(presnap_points_parallel(
+        topology,
+        routing_graph,
+        destinations,
+        snap,
+        false,
+    ));
+    let mut destination_ids = destination_refs
+        .iter()
+        .filter_map(|destination| destination.as_ref().ok().copied())
+        .collect::<Vec<_>>();
+    destination_ids.sort_unstable();
+    destination_ids.dedup();
+    let mut column_of_set = vec![0_usize; destination_sets.len()];
+    for (column, &set) in destination_ids.iter().enumerate() {
+        column_of_set[set] = column;
+    }
+    let mut row_of_set = vec![usize::MAX; origin_sets.len()];
+    let mut rows = Vec::new();
+    for origin in origin_refs.iter().filter_map(|origin| origin.as_ref().ok()) {
+        if row_of_set[*origin] == usize::MAX {
+            row_of_set[*origin] = rows.len();
+            rows.push((*origin, destination_ids.clone()));
+        }
+    }
+    let connectivity = ConnectivityPolicy {
+        disconnected: DisconnectedNetworkMode::IgnoreUnreachable,
+        ..Default::default()
+    };
+    let Some(totals) = many_to_many_totals(
+        &ManyToManyRequest {
+            topology,
+            metrics,
+            routing_graph,
+            route_id: "",
+            snap_max_distance_m: snap.max_distance_m,
+            connectivity: &connectivity,
+            fallback: &FallbackPolicy::default(),
+            returns: &ReturnConfig::default(),
+            origin_sets: &origin_sets,
+            destination_sets: &destination_sets,
+        },
+        &rows,
+        component,
+    ) else {
+        return Ok(None);
+    };
+    Ok(Some(
+        origin_refs
+            .iter()
+            .flat_map(|origin| {
+                let totals = &totals;
+                let (row_of_set, column_of_set) = (&row_of_set, &column_of_set);
+                destination_refs.iter().map(move |destination| {
+                    let (Ok(origin), Ok(destination)) = (origin, destination) else {
+                        return None;
+                    };
+                    totals[row_of_set[*origin]][column_of_set[*destination]]
+                })
+            })
+            .collect(),
+    ))
 }
 
 fn batchable_request(fallback: &FallbackPolicy, alternatives: &AlternativeRouteOptions) -> bool {

@@ -10,6 +10,7 @@ This folder contains request bodies for the NetWeevil HTTP API. The
 |---|---|---|---|
 | `route_avoid.json` | `POST /v1/route` | Groningen | `car_research_v1` |
 | `route_truck_vehicle.json` | `POST /v1/route` | Groningen | `truck_hgv_v1` |
+| `route_cost_model.json` | `POST /v1/route` | Groningen | `car_research_v1` |
 | `route_profile_overrides.json` | `POST /v1/route` | North Netherlands | `car_north_nl_2026_05` |
 | `route_traffic.json` | `POST /v1/route` | North Netherlands | `car_north_nl_2026_05` |
 | `route_barebones.json` | `POST /v1/route/barebones` | Groningen | `car_research_v1` |
@@ -26,6 +27,7 @@ This folder contains request bodies for the NetWeevil HTTP API. The
 | `h3_layer_paint.json` | `POST /v1/h3/layers/city/paint` | none | none |
 | `h3_surge.json` | `POST /v1/h3/surge` | none | none |
 | `dispatch.json` | `POST /v1/dispatch` | Groningen | `car_research_v1` |
+| `dispatch_cost_model.json` | `POST /v1/dispatch` | Groningen | `car_research_v1` |
 | `height.json` | `POST /v1/height` | Hong Kong, imported with `--dem` | any |
 | `ile_de_france_route_car.json` | `POST /v1/route` | Île-de-France | default profile |
 | `ile_de_france_route_pedestrian.json` | `POST /v1/route` | Île-de-France | `pedestrian_research_v1` |
@@ -151,6 +153,15 @@ aggregation for each column. `h3_layer_paint.json` paints a `drivers` column on
 the cells of a bounding box. `h3_surge.json` calculates surge multipliers from
 the two columns. `dispatch.json` assigns four vehicles to five ride requests
 and gives fares. See [H3 cells](../../docs/guides/h3-cells.md).
+
+### Cost models
+
+`route_cost_model.json` routes across Groningen for the lowest sum of time
+cost and money. The model has a start fee, rates per kilometre and per
+minute, and a zone around the center with an entry charge. The result
+reports the money and its parts. `dispatch_cost_model.json` prices the
+trips of `dispatch.json` with a model. See
+[Cost models](../../docs/guides/cost-models.md).
 
 ### Heights
 
