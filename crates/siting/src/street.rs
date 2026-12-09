@@ -84,6 +84,16 @@ pub(crate) fn street_layer(
     report.search_bound = matrix.stats.search_bound;
     report.explicit_pairs = matrix.stats.explicit_cells;
     report.snap_ms = Some(matrix.stats.snap_ms);
+    report.candidate_pairs = matrix.stats.candidate_cells;
+    report.candidate_ms = matrix
+        .stats
+        .candidate_cells
+        .map(|_| matrix.stats.candidate_ms);
+    report.irregular_demand = matrix.stats.irregular_rows;
+    report.irregular_candidates = matrix.stats.irregular_columns;
+    report.index_ms = Some(matrix.stats.bucket_ms);
+    report.scan_ms = Some(matrix.stats.scan_ms);
+    report.explicit_ms = Some(matrix.stats.explicit_ms);
     let time_s = match mode.impedance {
         Impedance::Time => matrix.time_s,
         Impedance::Cost => matrix.cost,

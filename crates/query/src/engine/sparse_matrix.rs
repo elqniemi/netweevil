@@ -3,6 +3,8 @@
 //! points against a few thousand sites, of which each point can use the
 //! handful within reach.
 
+use std::sync::Arc;
+
 use anyhow::Result;
 use rayon::prelude::*;
 
@@ -77,6 +79,12 @@ struct Entry {
     time_s: f32,
     distance_m: f32,
     money: f32,
+}
+
+struct TimeLimitPlan {
+    /// Per row set, the column sets that can be within the time limit.
+    candidates: Vec<Vec<u32>>,
+    search_bound: f64,
 }
 
 impl PreparedRoutingEngine {
@@ -168,7 +176,7 @@ impl PreparedRoutingEngine {
                 .map(|(index, _)| index as u32)
                 .collect::<Vec<_>>()
         };
-        let Some(mut totals) = sparse_many_to_many_totals(&SparseTotalsRequest {
+        let kernel = SparseTotalsRequest {
             topology,
             metrics,
             routing_graph: graph,
@@ -178,10 +186,32 @@ impl PreparedRoutingEngine {
             rows_are_origins: request.rows_are_origins,
             component,
             limits,
-        }) else {
+            row_candidates: None,
+            search_bound: None,
+        };
+        let started = std::time::Instant::now();
+        let plan = if limits.max_time_s.is_finite() {
+            self.time_limit_plan(&kernel)?
+        } else {
+            None
+        };
+        let candidate_ms = started.elapsed().as_secs_f64() * 1000.0;
+        let totals = match &plan {
+            Some(plan) => sparse_many_to_many_totals(&SparseTotalsRequest {
+                row_candidates: Some(&plan.candidates),
+                search_bound: Some(plan.search_bound),
+                ..kernel
+            }),
+            None => sparse_many_to_many_totals(&kernel),
+        };
+        let Some(mut totals) = totals else {
             return self.sparse_from_dense(request, &limits);
         };
         totals.stats.snap_ms = snap_ms;
+        if let Some(plan) = &plan {
+            totals.stats.candidate_cells = Some(plan.candidates.iter().map(Vec::len).sum());
+            totals.stats.candidate_ms = candidate_ms;
+        }
 
         // Columns of each column set, ascending.
         let mut set_columns = vec![Vec::<u32>::new(); column_sets.len()];
@@ -245,6 +275,116 @@ impl PreparedRoutingEngine {
         matrix.stats = totals.stats;
         matrix.stats.cells = matrix.len();
         Ok(matrix)
+    }
+
+    /// This engine with travel time as its objective: edges cost their
+    /// travel time, turns their seconds, and nothing else is charged. Its
+    /// path costs are the least travel time between two points, a lower
+    /// bound on the time of the path any objective prefers.
+    fn travel_time_engine(&self) -> Result<Arc<PreparedRoutingEngine>> {
+        self.cost_engines
+            .get_or_build(("\u{0}travel-time".to_string(), false), || {
+                let mut derived = self.metrics.as_ref().clone();
+                derived.edge_metrics.par_iter_mut().for_each(|metric| {
+                    if metric.generalized_cost().is_some() {
+                        metric.set_generalized_cost(Some(
+                            metric.travel_time_s().unwrap_or_default().max(0.0),
+                        ));
+                    }
+                });
+                derived.turn_costs.cost_time_weight = 1.0;
+                derived.turn_costs.destination_only_penalty_s = 0.0;
+                if let Some(acceleration) = derived.acceleration.as_mut() {
+                    acceleration.upward_weight = Default::default();
+                    acceleration.downward_weight = Default::default();
+                }
+                self.derive_engine(Arc::new(derived), false)
+            })
+    }
+
+    /// How to answer a request with a travel-time limit without searching
+    /// the whole network: the cells that can be within the limit, and a
+    /// bound on the objective that covers nearly all of them.
+    ///
+    /// A profile's objective admits no useful bound from a time limit (one
+    /// penalized turn costs more than an hour of driving), so the pruning
+    /// runs where it is exact: on the travel-time objective, whose path
+    /// costs are lower bounds on the time of the paths the profile
+    /// prefers. Cells beyond the limit there are beyond it for certain.
+    /// The rest are searched on the profile's objective up to a bound
+    /// taken from a sample; a candidate cell that costs more is routed on
+    /// its own, so the bound is a matter of speed only.
+    fn time_limit_plan(&self, kernel: &SparseTotalsRequest<'_>) -> Result<Option<TimeLimitPlan>> {
+        /// Row and column sets of the sample that sets the bound.
+        const SAMPLE_ROWS: usize = 1024;
+        const SAMPLE_COLUMNS: usize = 32;
+        let limits = kernel.limits;
+        let time_engine = self.travel_time_engine()?;
+        // Hierarchy weights are rounded per arc.
+        let slack = limits.max_time_s * 0.01 + 2.0;
+        let Some(lower) = sparse_many_to_many_totals(&SparseTotalsRequest {
+            metrics: time_engine.metrics.as_ref(),
+            routing_graph: &time_engine.default_routing_graph,
+            component: None,
+            limits: SparseLimits {
+                max_cost: limits.max_time_s + slack,
+                max_time_s: f64::INFINITY,
+                max_distance_m: f64::INFINITY,
+            },
+            ..*kernel
+        }) else {
+            return Ok(None);
+        };
+        // The argument needs the objective to be at most the time of its
+        // own paths; give up on a metric where it is not.
+        let is_lower_bound = lower.rows.par_iter().all(|cells| {
+            cells
+                .iter()
+                .all(|(_, totals)| totals.cost <= totals.time_s * 1.001 + 0.5)
+        });
+        if !is_lower_bound {
+            return Ok(None);
+        }
+        let candidates = lower
+            .rows
+            .into_par_iter()
+            .map(|cells| cells.into_iter().map(|(column, _)| column).collect())
+            .collect::<Vec<Vec<u32>>>();
+
+        let sample = |sets: &[Vec<SnappedPoint>], count: usize| -> Vec<Vec<SnappedPoint>> {
+            let step = sets.len().div_ceil(count).max(1);
+            sets.iter().step_by(step).cloned().collect()
+        };
+        let sample_rows = sample(kernel.row_sets, SAMPLE_ROWS);
+        let sample_columns = sample(kernel.column_sets, SAMPLE_COLUMNS);
+        let sampled = sparse_many_to_many_totals(&SparseTotalsRequest {
+            row_sets: &sample_rows,
+            column_sets: &sample_columns,
+            limits: SparseLimits {
+                max_cost: f64::INFINITY,
+                max_time_s: f64::INFINITY,
+                max_distance_m: f64::INFINITY,
+            },
+            ..*kernel
+        });
+        let largest = sampled
+            .iter()
+            .flat_map(|sampled| sampled.rows.iter().flatten())
+            .filter(|(_, totals)| {
+                totals.time_s <= limits.max_time_s
+                    && totals.distance_m as f64 <= limits.max_distance_m
+            })
+            .map(|(_, totals)| totals.cost)
+            .fold(None, |largest: Option<f64>, cost| {
+                Some(largest.map_or(cost, |largest| largest.max(cost)))
+            });
+        let search_bound = largest
+            .map_or(f64::INFINITY, |largest| largest * 1.25 + 1.0)
+            .min(limits.max_cost);
+        Ok(Some(TimeLimitPlan {
+            candidates,
+            search_bound,
+        }))
     }
 
     /// The dense matrix filtered by the limits, for engines without a

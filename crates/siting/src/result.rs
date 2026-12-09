@@ -34,11 +34,30 @@ pub struct ModeReport {
     /// absent when the profile admits none and the searches ran complete.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub search_bound: Option<f64>,
+    /// Street pairs a travel-time search could not rule out; the layer's
+    /// pairs are among them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub candidate_pairs: Option<usize>,
+    /// Finding them, and the sampled search bound.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub candidate_ms: Option<f64>,
     /// Street pairs routed one by one (within one edge, over turn
     /// restriction edges, or at points off the main network).
     pub explicit_pairs: usize,
+    /// Demand and candidate points off the main street network; their
+    /// pairs are routed one by one.
+    pub irregular_demand: usize,
+    pub irregular_candidates: usize,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub snap_ms: Option<f64>,
+    /// Street layer phases: candidate searches, demand searches and
+    /// joins, pairs routed one by one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub index_ms: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scan_ms: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub explicit_ms: Option<f64>,
     /// Stop times the transit searches returned.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stop_rows: Option<usize>,

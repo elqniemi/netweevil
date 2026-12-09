@@ -58,6 +58,14 @@ pub(crate) struct SparseTotalsRequest<'a> {
     pub(crate) rows_are_origins: bool,
     pub(crate) component: Option<usize>,
     pub(crate) limits: SparseLimits,
+    /// Per row set, the ascending column sets that may be within the
+    /// limits; every other cell is known to be outside them. With it the
+    /// searches may be pruned at any `search_bound`: a listed cell that
+    /// does not join within the bound is routed on its own.
+    pub(crate) row_candidates: Option<&'a [Vec<u32>]>,
+    /// Bound on the optimized cost to prune at instead of the provable
+    /// one. Only exact together with `row_candidates`.
+    pub(crate) search_bound: Option<f64>,
 }
 
 /// What a sparse request did, for diagnostics and benchmarks.
@@ -77,6 +85,11 @@ pub struct SparseMatrixStats {
     pub irregular_columns: usize,
     /// Entries of the column buckets.
     pub bucket_entries: usize,
+    /// Cells a travel-time search could not rule out, when a time limit
+    /// was answered that way; `search_bound` is then a sampled bound and
+    /// candidate cells beyond it are among the explicit ones.
+    pub candidate_cells: Option<usize>,
+    pub candidate_ms: f64,
     pub snap_ms: f64,
     pub bucket_ms: f64,
     pub scan_ms: f64,
@@ -238,13 +251,18 @@ fn hub_reach(graph: &RoutingGraph, source: &DatasetAccelerationBundle) -> Option
         }
         (seen, count)
     };
-    source
-        .edge_order
-        .iter()
-        .rev()
-        .map(|&edge| edge as usize)
-        .filter(|&edge| graph.edge_costs[edge].is_finite())
-        .take(HUB_ATTEMPTS)
+    // Almost every usable state lies in the one large strongly connected
+    // part, so a few states spread over the network find it.
+    let _ = source;
+    let step = (edge_count / HUB_ATTEMPTS).max(1);
+    (0..edge_count)
+        .skip(step / 2)
+        .step_by(step)
+        .filter_map(|start| {
+            (start..edge_count)
+                .chain(0..start)
+                .find(|&edge| graph.edge_costs[edge].is_finite())
+        })
         .find_map(|hub| {
             let (from_hub, forward_count) = reach(hub, true);
             if forward_count * 2 < usable {
@@ -461,6 +479,9 @@ struct RowWorker<'a> {
     touched: Vec<Vec<u32>>,
     /// Row number plus one of the last row that listed a column set.
     listed: Vec<u32>,
+    /// Row number plus one of the last row the column set was a candidate
+    /// of.
+    wanted: Vec<u32>,
     cells: Vec<u32>,
 }
 
@@ -524,7 +545,10 @@ pub(crate) fn sparse_many_to_many_totals(
                 .fold(0.0_f64, |slack, (_, cost)| slack.max(-cost))
         })
         .reduce(|| 0.0, f64::max);
-    let bound = cost_bound(request.topology, request.metrics, graph, &request.limits);
+    let bound = match request.search_bound {
+        Some(bound) if request.row_candidates.is_some() => Some(bound),
+        _ => cost_bound(request.topology, request.metrics, graph, &request.limits),
+    };
     stats.search_bound = bound;
     // Hierarchy weights are rounded to 1/1024 per base arc.
     let join_limit = bound.map_or(f64::INFINITY, |bound| bound * 1.03 + 2.0);
@@ -658,9 +682,21 @@ pub(crate) fn sparse_many_to_many_totals(
                 best: Vec::new(),
                 touched: Vec::new(),
                 listed: vec![0; columns.sets.len()],
+                wanted: vec![
+                    0;
+                    if request.row_candidates.is_some() {
+                        columns.sets.len()
+                    } else {
+                        0
+                    }
+                ],
                 cells: Vec::new(),
             },
             |worker, (row, set)| {
+                let wanted = request.row_candidates.map(|candidates| &candidates[row]);
+                if wanted.is_some_and(|wanted| wanted.is_empty()) {
+                    return (Vec::new(), Vec::new());
+                }
                 let row_is_regular = row_regular[row];
                 let mut scans = Vec::<RowScan>::new();
                 let candidates: Vec<usize> = if row_is_regular {
@@ -724,7 +760,20 @@ pub(crate) fn sparse_many_to_many_totals(
                     }
                 }
                 let mut cells = Vec::<(u32, PathTotals)>::new();
-                let listed = std::mem::take(&mut worker.cells);
+                let mut listed = std::mem::take(&mut worker.cells);
+                if let Some(wanted) = wanted {
+                    for &column in wanted {
+                        worker.wanted[column as usize] = mark;
+                    }
+                    listed.retain(|&column| worker.wanted[column as usize] == mark);
+                    explicit.retain(|&column| worker.wanted[column as usize] == mark);
+                    // Candidates the pruned searches did not join.
+                    explicit.extend(
+                        wanted
+                            .iter()
+                            .filter(|&&column| worker.listed[column as usize] != mark),
+                    );
+                }
                 for &column in &listed {
                     if !row_is_regular || !columns.regular[column as usize] {
                         explicit.push(column);
@@ -744,6 +793,7 @@ pub(crate) fn sparse_many_to_many_totals(
                                 cells.push((column, totals));
                             }
                         }
+                        RegularCell::Beyond if wanted.is_some() => explicit.push(column),
                         RegularCell::Beyond => {}
                         RegularCell::Explicit => explicit.push(column),
                     }

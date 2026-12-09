@@ -882,6 +882,9 @@ Options:
       --surge-supply <SURGE_SUPPLY>
           Surge supply: `layer:column`, or a cell table
 
+      --cost-model <COST_MODEL>
+          Price and route trips under a cost model file (JSON/YAML). Replaces the `cost_model` of the request
+
       --out <OUT>
           Result file (JSON). Omit it to write to the runs directory
 
@@ -953,6 +956,7 @@ Commands:
   transit-route          Find a public transit journey in an imported GTFS feed
   transit-batch          Find a public transit journey for each request in a batch file
   trip                   Put stops in the best visiting order and route the legs
+  location-allocation    Choose facility sites for a demand surface over one or more travel modes (p-median, coverage, p-center and related problems)
   indoor-route           Route inside an imported indoor site
   door-to-door           Route from a street point or an indoor point to another, through the best pair of site entrances
   help                   Print this message or the help of the given subcommand(s)
@@ -985,6 +989,10 @@ Options:
           Append a local temporal overlay file (CSV/Parquet); repeatable
       --approximation-epsilon <EPSILON>
           Let time-dependent route searches return a route that costs at most (1 + EPSILON) times the optimum, from 0 to 1. Much faster than the exact search. Applies to routes, OD pairs and matrix cells with a departure time; all other results stay exact
+      --barebones
+          Write only the status, travel time, distance and generalized cost, like `POST /v1/route/barebones`. A request geometry other than `none` adds a 6-digit encoded polyline. Static requests only; `--out` must be a .json file
+      --cost-model <COST_MODEL>
+          Route under a cost model file (JSON/YAML): rates, tolls, cost zones and the objective. Replaces the `cost_model` of the request
       --out <OUT>
           Result file. The extension selects the format. Omit it to write JSON to the runs directory
   -h, --help
@@ -1023,6 +1031,8 @@ Options:
           Append a local temporal overlay file (CSV/Parquet); repeatable
       --approximation-epsilon <EPSILON>
           Let time-dependent route searches return a route that costs at most (1 + EPSILON) times the optimum, from 0 to 1. Much faster than the exact search. Applies to routes, OD pairs and matrix cells with a departure time; all other results stay exact
+      --cost-model <COST_MODEL>
+          Route under a cost model file (JSON/YAML): rates, tolls, cost zones and the objective. Replaces the `cost_model` of the request
       --out <OUT>
           Directions result (.json); defaults to the runs directory
   -h, --help
@@ -1053,6 +1063,8 @@ Options:
           Append a local temporal overlay file (CSV/Parquet); repeatable
       --approximation-epsilon <EPSILON>
           Let time-dependent route searches return a route that costs at most (1 + EPSILON) times the optimum, from 0 to 1. Much faster than the exact search. Applies to routes, OD pairs and matrix cells with a departure time; all other results stay exact
+      --cost-model <COST_MODEL>
+          Route under a cost model file (JSON/YAML): rates, tolls, cost zones and the objective. Replaces the `cost_model` of the request
       --out <OUT>
           Result file. The extension selects the format. Omit it to write JSON to the runs directory
   -h, --help
@@ -1083,6 +1095,8 @@ Options:
           Append a local temporal overlay file (CSV/Parquet); repeatable
       --approximation-epsilon <EPSILON>
           Let time-dependent route searches return a route that costs at most (1 + EPSILON) times the optimum, from 0 to 1. Much faster than the exact search. Applies to routes, OD pairs and matrix cells with a departure time; all other results stay exact
+      --cost-model <COST_MODEL>
+          Route under a cost model file (JSON/YAML): rates, tolls, cost zones and the objective. Replaces the `cost_model` of the request
       --out <OUT>
           Result file. The extension selects the format. Omit it to write JSON to the runs directory
   -h, --help
@@ -1115,6 +1129,8 @@ Options:
           Append a local temporal overlay file (CSV/Parquet); repeatable
       --approximation-epsilon <EPSILON>
           Let time-dependent route searches return a route that costs at most (1 + EPSILON) times the optimum, from 0 to 1. Much faster than the exact search. Applies to routes, OD pairs and matrix cells with a departure time; all other results stay exact
+      --cost-model <COST_MODEL>
+          Route under a cost model file (JSON/YAML): rates, tolls, cost zones and the objective. Replaces the `cost_model` of the request
       --out <OUT>
           Result file. The extension selects the format. Omit it to write JSON to the runs directory
   -h, --help
@@ -1241,6 +1257,8 @@ Options:
           Append a local temporal overlay file (CSV/Parquet); repeatable
       --approximation-epsilon <EPSILON>
           Let time-dependent route searches return a route that costs at most (1 + EPSILON) times the optimum, from 0 to 1. Much faster than the exact search. Applies to routes, OD pairs and matrix cells with a departure time; all other results stay exact
+      --cost-model <COST_MODEL>
+          Route under a cost model file (JSON/YAML): rates, tolls, cost zones and the objective. Replaces the `cost_model` of the request
       --out <OUT>
           Result file. The extension selects the format. Omit it to write JSON to the runs directory
   -h, --help
@@ -1388,6 +1406,91 @@ Options:
       --request <REQUEST>  Trip request (.json, .yml or .yaml)
       --out <OUT>          `.json` writes the full result; `.geojson` writes legs and stops
   -h, --help               Print help
+```
+
+#### `netweevil analyze location-allocation` { #netweevil-analyze-location-allocation }
+
+```text
+Choose facility sites for a demand surface over one or more travel modes (p-median, coverage, p-center and related problems)
+
+Usage: netweevil analyze location-allocation [OPTIONS] --dataset <DATASET> --profile <PROFILE>
+
+Options:
+      --dataset <DATASET>
+          Id of an imported dataset
+
+      --profile <PROFILE>
+          Routing profile file (YAML or TOML). Repeat it for every street mode; a mode names a profile by its id and the first is the default
+
+      --feed <FEED>
+          Id of an imported transit feed. Repeat it for every feed a transit mode uses
+
+      --request <REQUEST>
+          Location-allocation request (.json, .yml or .yaml), as the `request` of `POST /v1/location-allocation` or the whole payload. The flags below replace parts of it
+
+      --demand <DEMAND>
+          Demand points: CSV with `lon`, `lat` and optional `id`, `weight` and `segment` columns, or GeoJSON points with those properties. Other numeric columns become weight fields for scenarios
+
+      --demand-layer <DEMAND_LAYER>
+          Demand from a stored cell layer
+
+      --demand-column <DEMAND_COLUMN>
+          Weight column of `--demand-layer`
+
+      --candidates <CANDIDATES>
+          Candidate sites: CSV with `lon`, `lat` and optional `id`, `capacity`, `fixed_cost` and `attractiveness` columns, or GeoJSON points with those properties
+
+      --candidates-layer <CANDIDATES_LAYER>
+          Candidate sites from the cells of a stored layer
+
+      --candidates-from-demand
+          Every demand location is a candidate site
+
+      --candidates-grid <METRES>
+          Candidate sites on a grid of this spacing (metres) over the demand
+
+      --candidates-h3 <RESOLUTION>
+          Candidate sites at the centres of H3 cells of this resolution over the demand
+
+      --mode <NAME[:CUTOFF_S]>
+          Travel mode as `NAME[:CUTOFF_S]`, where NAME is the id of a `--profile` (a street mode) or of a `--feed` (a transit mode, which needs `--datetime`). Repeat it; replaces the modes of the request
+
+      --datetime <DATETIME>
+          Deadline (demand travels to the facility) or departure of transit modes given by `--mode`, as local `YYYY-MM-DDTHH:MM:SS`
+
+      --problem <PROBLEM>
+          Problem to solve; replaces the objective of the request
+
+          Possible values:
+          - p-median:     Minimize the weighted impedance to the nearest facility
+          - max-coverage: Maximize the demand within `--coverage`
+          - p-center:     Minimize the largest impedance to the nearest facility
+          - set-cover:    The fewest facilities that put all demand within `--coverage`
+
+      --coverage <IMPEDANCE>
+          Coverage threshold on the impedance (seconds for time) of `max-coverage` and `set-cover`
+
+      --facilities <FACILITIES>
+          Facilities to choose, required ones included
+
+      --direction <DIRECTION>
+          Who travels
+
+          Possible values:
+          - to-facility:   Demand travels to the facility
+          - from-facility: The facility serves the demand
+
+      --scenario <SCENARIO>
+          Scenario written to a `.geojson` or `.csv` result and to `--store-layer`; the base problem when absent
+
+      --store-layer <STORE_LAYER>
+          Store the allocation as this cell layer. Needs demand from cells
+
+      --out <OUT>
+          Result file. `.json` writes the full result, `.geojson` the chosen sites and allocation lines, `.csv` one allocation row per demand point. Omit it to write JSON to the runs directory
+
+  -h, --help
+          Print help (see a summary with '-h')
 ```
 
 #### `netweevil analyze indoor-route` { #netweevil-analyze-indoor-route }
@@ -1584,13 +1687,14 @@ Measure routing speed and quality
 Usage: netweevil bench <COMMAND>
 
 Commands:
-  corpus   Write a route corpus with pairs sampled over distance bands
-  run      Measure a workload in this process with one shared routing engine
-  http     Measure a corpus against a running HTTP routing server
-  compare  Compare two benchmark JSON reports of the same corpus
-  trip     Measure trip optimization quality and latency on real stop matrices
-  traffic  Measure bucket customization, live swaps and route latency with traffic
-  help     Print this message or the help of the given subcommand(s)
+  corpus      Write a route corpus with pairs sampled over distance bands
+  run         Measure a workload in this process with one shared routing engine
+  http        Measure a corpus against a running HTTP routing server
+  compare     Compare two benchmark JSON reports of the same corpus
+  trip        Measure trip optimization quality and latency on real stop matrices
+  traffic     Measure bucket customization, live swaps and route latency with traffic
+  cost-model  Measure cost model preparation and route and matrix latency under a cost model
+  help        Print this message or the help of the given subcommand(s)
 
 Options:
   -h, --help  Print help
@@ -1684,6 +1788,9 @@ Options:
           
           [default: route]
 
+      --barebones
+          Run the route workloads on the barebones engine of `POST /v1/route/barebones`; `route-geometry` asks for a 6-digit polyline
+
       --limit <LIMIT>
           Only use the first N corpus rows
 
@@ -1733,9 +1840,10 @@ Options:
           API that the server provides
 
           Possible values:
-          - netweevil: The NetWeevil HTTP API (`POST /v1/route`)
-          - osrm:      An OSRM `route` service (`GET /route/v1/{profile}/...`)
-          - valhalla:  A Valhalla route service (`POST /route`)
+          - netweevil:           The NetWeevil HTTP API (`POST /v1/route`)
+          - netweevil-barebones: The NetWeevil barebones route (`POST /v1/route/barebones`)
+          - osrm:                An OSRM `route` service (`GET /route/v1/{profile}/...`)
+          - valhalla:            A Valhalla route service (`POST /route`)
           
           [default: netweevil]
 
@@ -1759,6 +1867,9 @@ Options:
 
       --profile-id <PROFILE_ID>
           `profile_id` sent to the NetWeevil API; omitted means the server default
+
+      --geometry
+          Ask the NetWeevil backends for geometry: `full` from `/v1/route`, a 6-digit polyline from `/v1/route/barebones`
 
       --osrm-profile <OSRM_PROFILE>
           OSRM profile path segment
@@ -1858,6 +1969,25 @@ Options:
           Write the machine-readable report here
   -h, --help
           Print help
+```
+
+#### `netweevil bench cost-model` { #netweevil-bench-cost-model }
+
+```text
+Measure cost model preparation and route and matrix latency under a cost model
+
+Usage: netweevil bench cost-model [OPTIONS] --dataset <DATASET> --profile <PROFILE> --corpus <CORPUS> --cost-model <COST_MODEL>
+
+Options:
+      --dataset <DATASET>            Id of an imported dataset
+      --profile <PROFILE>            Routing profile file (YAML or TOML)
+      --corpus <CORPUS>              Route corpus (CSV) from `bench corpus`
+      --cost-model <COST_MODEL>      Cost model (JSON or YAML) with inline zones
+      --matrix-size <MATRIX_SIZE>    Side length of the matrices, over the first corpus origins and destinations [default: 200]
+      --passes <PASSES>              Number of passes over the corpus for each route measurement [default: 3]
+      --verify-exact <VERIFY_EXACT>  Compare this many corpus routes under the model with the exact engine on the same metric [default: 0]
+      --json <JSON>                  Write the machine-readable report here
+  -h, --help                         Print help
 ```
 
 ### `netweevil api` { #netweevil-api }
