@@ -1405,6 +1405,7 @@ dependencies = [
  "anyhow",
  "clap",
  "csv",
+ "flate2",
  "md5",
  "netweevil-api",
  "netweevil-core",
