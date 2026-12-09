@@ -8,6 +8,7 @@ use axum::http::{StatusCode, Uri, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use std::path::Path;
+#[cfg(not(target_family = "wasm"))]
 use tower_http::services::{ServeDir, ServeFile};
 
 include!(concat!(env!("OUT_DIR"), "/console_assets.rs"));
@@ -21,6 +22,9 @@ pub(crate) fn attach_console(
     router: Router<crate::state::ApiState>,
     dir: Option<&Path>,
 ) -> Router<crate::state::ApiState> {
+    #[cfg(target_family = "wasm")]
+    let _ = dir;
+    #[cfg(not(target_family = "wasm"))]
     if let Some(dir) = dir {
         let index = dir.join("index.html");
         return router

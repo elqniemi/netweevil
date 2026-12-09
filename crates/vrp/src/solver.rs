@@ -49,6 +49,10 @@ pub fn solve_with_progress(
         .threads
         .unwrap_or(available.min(DEFAULT_MAX_THREADS))
         .max(1);
+    // Wasm without threads runs one island.
+    if cfg!(all(target_family = "wasm", not(target_feature = "atomics"))) {
+        threads = 1;
+    }
     if p.n_act <= 2 {
         threads = 1;
     }

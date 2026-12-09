@@ -1,0 +1,123 @@
+//! Calls the API router without a socket. The browser build runs the whole
+//! API inside a WebAssembly module this way; native code and tests can use
+//! it to drive the same handlers the HTTP server exposes.
+
+use std::sync::{Arc, OnceLock};
+
+use anyhow::{Context, Result};
+use axum::Router;
+use axum::body::Body;
+use axum::http::{Request, header};
+use netweevil_persist::WorkspacePaths;
+use tower::ServiceExt;
+
+use crate::simulation::SimulationRegistry;
+use crate::state::{ApiState, Workspace};
+
+/// One progress report of a workspace job (import, activation, build).
+#[derive(Debug, Clone)]
+pub struct JobProgress<'a> {
+    pub job_id: &'a str,
+    pub stage: &'a str,
+    pub message: &'a str,
+    pub percent: Option<f64>,
+}
+
+static JOB_PROGRESS_HOOK: OnceLock<fn(&JobProgress<'_>)> = OnceLock::new();
+
+/// Registers a function that receives every job progress report as it is
+/// made. A host that runs jobs in place (one thread) cannot poll
+/// `/v1/workspace/jobs` while a job runs, so it listens here instead. The
+/// first registration wins.
+pub fn set_job_progress_hook(hook: fn(&JobProgress<'_>)) {
+    let _ = JOB_PROGRESS_HOOK.set(hook);
+}
+
+pub(crate) fn report_job_progress(progress: &JobProgress<'_>) {
+    if let Some(hook) = JOB_PROGRESS_HOOK.get() {
+        hook(progress);
+    }
+}
+
+/// The response of one in-process call.
+#[derive(Debug, Clone)]
+pub struct InProcessResponse {
+    pub status: u16,
+    pub content_type: Option<String>,
+    /// `x-netweevil-*` response headers, lower-case names.
+    pub hints: Vec<(String, String)>,
+    pub body: Vec<u8>,
+}
+
+/// The API router over one workspace, driven by direct calls.
+pub struct InProcessApi {
+    router: Router,
+    runtime: tokio::runtime::Runtime,
+}
+
+impl InProcessApi {
+    /// Opens the workspace in setup mode: no dataset is loaded until a
+    /// caller posts to `/v1/workspace/activate`.
+    pub fn open(paths: WorkspacePaths) -> Result<Self> {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_time()
+            .build()
+            .context("creating the in-process API runtime")?;
+        let state = ApiState {
+            workspace: Arc::new(Workspace::new(paths, None)),
+            simulations: Arc::new(SimulationRegistry::default()),
+        };
+        Ok(Self {
+            router: crate::router(state, None),
+            runtime,
+        })
+    }
+
+    /// Runs one request to completion. `path_and_query` is what follows the
+    /// host in a URL, such as `/v1/route?format=geojson`.
+    pub fn call(
+        &self,
+        method: &str,
+        path_and_query: &str,
+        content_type: Option<&str>,
+        body: Vec<u8>,
+    ) -> Result<InProcessResponse> {
+        let mut request = Request::builder().method(method).uri(path_and_query);
+        if let Some(content_type) = content_type {
+            request = request.header(header::CONTENT_TYPE, content_type);
+        }
+        let request = request
+            .body(Body::from(body))
+            .context("building the request")?;
+        let router = self.router.clone();
+        self.runtime.block_on(async move {
+            let response = router
+                .oneshot(request)
+                .await
+                .unwrap_or_else(|never| match never {});
+            let status = response.status().as_u16();
+            let content_type = response
+                .headers()
+                .get(header::CONTENT_TYPE)
+                .and_then(|value| value.to_str().ok())
+                .map(str::to_string);
+            let hints = response
+                .headers()
+                .iter()
+                .filter(|(name, _)| name.as_str().starts_with("x-netweevil-"))
+                .filter_map(|(name, value)| {
+                    Some((name.as_str().to_string(), value.to_str().ok()?.to_string()))
+                })
+                .collect();
+            let body = axum::body::to_bytes(response.into_body(), usize::MAX)
+                .await
+                .context("reading the response body")?;
+            Ok(InProcessResponse {
+                status,
+                content_type,
+                hints,
+                body: body.to_vec(),
+            })
+        })
+    }
+}

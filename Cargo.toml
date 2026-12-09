@@ -16,6 +16,7 @@ members = [
     "crates/siting",
     "crates/transit",
     "crates/vrp",
+    "crates/wasm",
 ]
 resolver = "2"
 
@@ -31,7 +32,7 @@ categories = ["science::geo", "algorithms"]
 
 [workspace.dependencies]
 anyhow = "1.0.100"
-axum = "0.8.6"
+axum = { version = "0.8.6", default-features = false, features = ["form", "json", "matched-path", "original-uri", "query", "tower-log", "tracing"] }
 bincode = "1.3.3"
 bytemuck = { version = "1.21.0", features = ["extern_crate_alloc"] }
 clap = { version = "4.5.50", features = ["derive"] }
@@ -61,9 +62,9 @@ spade = "2.15.1"
 rusqlite = { version = "0.37.0", features = ["bundled"] }
 tiff = { version = "0.11.3", default-features = false, features = ["deflate", "lzw"] }
 time = { version = "0.3.44", features = ["formatting", "parsing", "serde"] }
-tokio = { version = "1.48.0", features = ["macros", "net", "rt-multi-thread", "signal", "sync"] }
+tokio = { version = "1.48.0", features = ["macros", "rt", "sync"] }
 toml = "0.8.23"
-tower-http = { version = "0.6.6", features = ["cors", "trace", "fs"] }
+tower-http = { version = "0.6.6", features = ["cors", "trace"] }
 futures-util = { version = "0.3.31", default-features = false, features = ["std"] }
 tracing = "0.1.41"
 tracing-subscriber = { version = "0.3.20", features = ["env-filter"] }
@@ -76,3 +77,12 @@ zip = { version = "2.2.2", default-features = false, features = ["deflate"] }
 too_many_arguments = "allow"
 type_complexity = "allow"
 large_enum_variant = "allow"
+
+# The browser module: built with `scripts/build_web.sh`.
+[profile.wasm-release]
+inherits = "release"
+opt-level = 3
+lto = "fat"
+codegen-units = 1
+panic = "abort"
+strip = "debuginfo"

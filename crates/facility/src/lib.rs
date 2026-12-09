@@ -81,7 +81,13 @@ pub use result::*;
 /// Solves the request's problem and every scenario over one fusion of the
 /// cost layers.
 pub fn solve(request: &LocationAllocationRequest) -> Result<LocationAllocationResult> {
-    match request.options.threads {
+    // Wasm without threads cannot build a pool; the solve runs on the caller.
+    let threads = if cfg!(all(target_family = "wasm", not(target_feature = "atomics"))) {
+        None
+    } else {
+        request.options.threads
+    };
+    match threads {
         Some(threads) => rayon::ThreadPoolBuilder::new()
             .num_threads(threads)
             .build()

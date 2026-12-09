@@ -1,0 +1,25 @@
+[package]
+name = "netweevil-wasm"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+description = "NetWeevil engine and API built as a WebAssembly module for the browser app"
+repository.workspace = true
+keywords.workspace = true
+categories.workspace = true
+publish = false
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+anyhow.workspace = true
+netweevil-api = { path = "../api" }
+netweevil-persist = { path = "../persist" }
+netweevil-vrp = { path = "../vrp" }
+serde.workspace = true
+serde_json.workspace = true
+
+[lints]
+workspace = true

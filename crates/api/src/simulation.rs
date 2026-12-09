@@ -164,7 +164,7 @@ pub(crate) async fn create_simulation(
 
     // Building the runner compiles the simulation network (CPU bound).
     let runner =
-        tokio::task::spawn_blocking(move || SimulationRunner::new(scenario, topology, profiles))
+        crate::rt::spawn_blocking(move || SimulationRunner::new(scenario, topology, profiles))
             .await
             .map_err(|error| ApiError::internal(format!("simulation build task failed: {error}")))?
             .map_err(|error| ApiError::bad_request(format!("{error:#}")))?;
@@ -182,7 +182,7 @@ pub(crate) async fn create_simulation(
 
     let result_slot = entry.result.clone();
     let task_id = simulation_id.clone();
-    tokio::task::spawn_blocking(move || {
+    crate::rt::spawn_blocking(move || {
         let outcome = runner.run();
         match outcome {
             Ok(result) => {
@@ -271,6 +271,7 @@ pub(crate) async fn control_simulation(
     info!(simulation_id = %simulation_id, command = ?command, "simulation control");
     entry.handle.send(command);
     // Give the engine a moment to apply on the next tick before reporting.
+    #[cfg(not(target_family = "wasm"))]
     tokio::time::sleep(std::time::Duration::from_millis(30)).await;
     Ok(Json(entry_info(&entry, false)))
 }

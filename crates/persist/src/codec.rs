@@ -309,7 +309,7 @@ pub(crate) fn decode_u32s(bytes: &[u8]) -> Result<Vec<u32>> {
         TAG_RAW => read_raw::<u32>(&mut cursor, count)?,
         TAG_CONSTANT => vec![narrow(cursor.varint()? as i64)?; count],
         TAG_IDENTITY => {
-            if count > u32::MAX as usize + 1 {
+            if count as u64 > u64::from(u32::MAX) + 1 {
                 bail!("identity u32 column too long");
             }
             (0..count).map(|index| index as u32).collect()

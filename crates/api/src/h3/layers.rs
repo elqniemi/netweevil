@@ -121,7 +121,7 @@ pub(crate) async fn write_layer(
     Json(payload): Json<LayerWriteRequest>,
 ) -> Result<Json<LayerWriteResponse>, ApiError> {
     let dir = layers_dir(&state);
-    let response = tokio::task::spawn_blocking(move || -> anyhow::Result<LayerWriteResponse> {
+    let response = crate::rt::spawn_blocking(move || -> anyhow::Result<LayerWriteResponse> {
         let _guard = LAYER_WRITES.lock().unwrap_or_else(|e| e.into_inner());
         validate_layer_id(&payload.layer_id)?;
         let exists = CellLayer::path(&dir, &payload.layer_id).exists();

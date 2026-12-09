@@ -597,7 +597,7 @@ where
         .acquire_owned()
         .await
         .map_err(|error| anyhow::anyhow!("routing worker pool closed: {error}"))?;
-    tokio::task::spawn_blocking(move || {
+    crate::rt::spawn_blocking(move || {
         let _permit = permit;
         job()
     })
@@ -620,17 +620,23 @@ where
     T: Send + 'static,
     F: FnOnce() -> Result<T> + Send + 'static,
 {
+    // A wasm build has one thread: the job runs in place either way.
+    #[cfg(target_family = "wasm")]
+    return execute_on_routing_worker(service, job).await;
+    #[cfg(not(target_family = "wasm"))]
     if tokio::runtime::Handle::current().runtime_flavor()
         != tokio::runtime::RuntimeFlavor::MultiThread
     {
         return execute_on_routing_worker(service, job).await;
     }
+    #[cfg(not(target_family = "wasm"))]
     let _permit = service
         .routing_workers
         .clone()
         .acquire_owned()
         .await
         .map_err(|error| anyhow::anyhow!("routing worker pool closed: {error}"))?;
+    #[cfg(not(target_family = "wasm"))]
     tokio::task::block_in_place(|| std::panic::catch_unwind(std::panic::AssertUnwindSafe(job)))
         .map_err(|_| anyhow::anyhow!("routing worker panicked"))?
 }

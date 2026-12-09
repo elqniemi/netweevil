@@ -217,7 +217,7 @@ pub(crate) async fn list_scenarios(
     State(state): State<ApiState>,
 ) -> Result<Json<Vec<ScenarioInfo>>, ApiError> {
     let workspace = Arc::clone(&state.workspace);
-    let infos = tokio::task::spawn_blocking(move || -> Result<Vec<ScenarioInfo>> {
+    let infos = crate::rt::spawn_blocking(move || -> Result<Vec<ScenarioInfo>> {
         let mut infos = Vec::new();
         for path in list_json_files(&workspace.paths.gtfs_scenarios_dir)? {
             if let Ok(scenario) = read_json::<GtfsScenario>(&path) {
@@ -270,7 +270,7 @@ async fn save_scenario(
     scenario: GtfsScenario,
 ) -> Result<Json<ScenarioResponse>, ApiError> {
     let workspace = Arc::clone(workspace);
-    let response = tokio::task::spawn_blocking(move || -> Result<ScenarioResponse, ApiError> {
+    let response = crate::rt::spawn_blocking(move || -> Result<ScenarioResponse, ApiError> {
         // Structural validation against the base stops; schedules may still be
         // incomplete while editing, so only hard errors are rejected here.
         let stops = base_stops(&workspace, scenario.base_feed_id.as_deref())
@@ -338,7 +338,7 @@ pub(crate) async fn get_scenario(
     AxumPath(scenario_id): AxumPath<String>,
 ) -> Result<Json<ScenarioResponse>, ApiError> {
     let workspace = Arc::clone(&state.workspace);
-    let response = tokio::task::spawn_blocking(move || -> Result<ScenarioResponse, ApiError> {
+    let response = crate::rt::spawn_blocking(move || -> Result<ScenarioResponse, ApiError> {
         let scenario = read_scenario(&workspace.paths, &scenario_id)?;
         let info = scenario_info(&workspace, &scenario);
         Ok(ScenarioResponse { info, scenario })
@@ -381,7 +381,7 @@ pub(crate) async fn delete_scenario(
 ) -> Result<Json<Value>, ApiError> {
     let workspace = Arc::clone(&state.workspace);
     let id = scenario_id.clone();
-    tokio::task::spawn_blocking(move || -> Result<(), ApiError> {
+    crate::rt::spawn_blocking(move || -> Result<(), ApiError> {
         let scenario = read_scenario(&workspace.paths, &id)?;
         revert_built_feed(&workspace, &scenario)
             .map_err(|error| ApiError::bad_request(format!("{error:#}")))?;
@@ -535,7 +535,7 @@ pub(crate) async fn revert_scenario(
     AxumPath(scenario_id): AxumPath<String>,
 ) -> Result<Json<Value>, ApiError> {
     let workspace = Arc::clone(&state.workspace);
-    let reverted = tokio::task::spawn_blocking(move || -> Result<bool, ApiError> {
+    let reverted = crate::rt::spawn_blocking(move || -> Result<bool, ApiError> {
         let scenario = read_scenario(&workspace.paths, &scenario_id)?;
         revert_built_feed(&workspace, &scenario)
             .map_err(|error| ApiError::bad_request(format!("{error:#}")))
@@ -552,7 +552,7 @@ pub(crate) async fn export_scenario(
 ) -> Result<Response, ApiError> {
     let workspace = Arc::clone(&state.workspace);
     let (path, bytes) =
-        tokio::task::spawn_blocking(move || -> Result<(PathBuf, Vec<u8>), ApiError> {
+        crate::rt::spawn_blocking(move || -> Result<(PathBuf, Vec<u8>), ApiError> {
             let scenario = read_scenario(&workspace.paths, &scenario_id)?;
             let stops = base_stops(&workspace, scenario.base_feed_id.as_deref())
                 .map_err(|error| ApiError::bad_request(format!("{error:#}")))?;
@@ -775,7 +775,7 @@ pub(crate) async fn feed_route_patterns(
     let route_id = query.route_id.clone();
     let limit = query.limit.max(1);
     let patterns =
-        tokio::task::spawn_blocking(move || route_patterns(router.bundle(), &route_id, limit))
+        crate::rt::spawn_blocking(move || route_patterns(router.bundle(), &route_id, limit))
             .await
             .map_err(|error| ApiError::internal(error.to_string()))?;
     if patterns.is_empty()

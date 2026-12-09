@@ -2,6 +2,9 @@
 //! transit queries, the GTFS scenario editor, the workspace setup flow, and
 //! simulation control to local tools, the web console and the QGIS plugin.
 
+// The server half (sockets, static files) is compiled out of wasm builds.
+#![cfg_attr(target_family = "wasm", allow(unused_imports, dead_code))]
+
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -9,8 +12,10 @@ use anyhow::{Context, Result};
 use axum::Router;
 use axum::extract::DefaultBodyLimit;
 use axum::routing::{get, post};
+#[cfg(not(target_family = "wasm"))]
 use axum::serve::ListenerExt;
 use netweevil_persist::{WorkspacePaths, read_workspace_config, write_workspace_config};
+#[cfg(not(target_family = "wasm"))]
 use tokio::net::TcpListener;
 use tower_http::cors::CorsLayer;
 use tower_http::trace::TraceLayer;
@@ -29,11 +34,13 @@ mod gtfs_editor;
 mod h3;
 mod handlers;
 mod height;
+mod in_process;
 mod indoor;
 mod jobs;
 mod locate;
 mod location_allocation;
 mod network;
+mod rt;
 mod simulation;
 mod state;
 mod station_geometry;
@@ -51,6 +58,7 @@ use simulation::SimulationRegistry;
 use state::{ApiState, Workspace, load_service_runtime};
 
 pub use console::embedded_console_available;
+pub use in_process::{InProcessApi, InProcessResponse, JobProgress, set_job_progress_hook};
 pub use state::ApiServeOptions;
 
 /// Where the built web console is looked for when `--console-dir` is not
@@ -68,6 +76,7 @@ pub fn discover_console_dir(workspace_root: &Path) -> Option<PathBuf> {
         .find(|dir| dir.join("index.html").is_file())
 }
 
+#[cfg(not(target_family = "wasm"))]
 pub async fn serve(paths: WorkspacePaths, options: ApiServeOptions) -> Result<()> {
     let explicit = options.explicit_selection();
     let selection = match explicit.clone() {
@@ -340,6 +349,7 @@ fn router(state: ApiState, console_dir: Option<&Path>) -> Router {
         .with_state(state)
 }
 
+#[cfg(not(target_family = "wasm"))]
 async fn shutdown_signal() {
     let _ = tokio::signal::ctrl_c().await;
 }

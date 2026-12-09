@@ -32,6 +32,7 @@ use netweevil_transit::{
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+#[cfg(not(target_family = "wasm"))]
 use tokio::io::AsyncWriteExt;
 use tracing::info;
 
@@ -120,7 +121,7 @@ pub(crate) async fn workspace_info(
     State(state): State<ApiState>,
 ) -> Result<Json<WorkspaceInfo>, ApiError> {
     let workspace = Arc::clone(&state.workspace);
-    let info = tokio::task::spawn_blocking(move || build_workspace_info(&workspace))
+    let info = crate::rt::spawn_blocking(move || build_workspace_info(&workspace))
         .await
         .map_err(|error| ApiError::internal(error.to_string()))?
         .map_err(|error| ApiError::internal(format!("{error:#}")))?;
@@ -265,7 +266,7 @@ pub(crate) fn scenario_id_of_feed(
 }
 
 fn canonical_string(path: &Path) -> String {
-    fs::canonicalize(path)
+    crate::rt::canonicalize(path)
         .unwrap_or_else(|_| path.to_path_buf())
         .display()
         .to_string()
@@ -394,27 +395,53 @@ pub(crate) async fn upload_file(
         .paths
         .uploads_dir
         .join(format!("{name}.uploading"));
-    let mut file = tokio::fs::File::create(&partial)
-        .await
-        .map_err(|error| ApiError::internal(format!("creating {}: {error}", partial.display())))?;
-    let mut stream = body.into_data_stream();
-    let mut size = 0_u64;
-    while let Some(chunk) = stream.next().await {
-        let chunk =
-            chunk.map_err(|error| ApiError::bad_request(format!("upload interrupted: {error}")))?;
-        size += chunk.len() as u64;
-        if let Err(error) = file.write_all(&chunk).await {
-            let _ = tokio::fs::remove_file(&partial).await;
-            return Err(ApiError::internal(format!("writing upload: {error}")));
+    #[cfg(not(target_family = "wasm"))]
+    let size = {
+        let mut file = tokio::fs::File::create(&partial).await.map_err(|error| {
+            ApiError::internal(format!("creating {}: {error}", partial.display()))
+        })?;
+        let mut stream = body.into_data_stream();
+        let mut size = 0_u64;
+        while let Some(chunk) = stream.next().await {
+            let chunk = chunk
+                .map_err(|error| ApiError::bad_request(format!("upload interrupted: {error}")))?;
+            size += chunk.len() as u64;
+            if let Err(error) = file.write_all(&chunk).await {
+                let _ = tokio::fs::remove_file(&partial).await;
+                return Err(ApiError::internal(format!("writing upload: {error}")));
+            }
         }
-    }
-    file.flush()
-        .await
-        .map_err(|error| ApiError::internal(format!("flushing upload: {error}")))?;
-    drop(file);
-    tokio::fs::rename(&partial, &path)
-        .await
-        .map_err(|error| ApiError::internal(format!("finishing upload: {error}")))?;
+        file.flush()
+            .await
+            .map_err(|error| ApiError::internal(format!("flushing upload: {error}")))?;
+        drop(file);
+        tokio::fs::rename(&partial, &path)
+            .await
+            .map_err(|error| ApiError::internal(format!("finishing upload: {error}")))?;
+        size
+    };
+    // Wasm builds have no async file IO; the write is synchronous.
+    #[cfg(target_family = "wasm")]
+    let size = {
+        let mut file = fs::File::create(&partial).map_err(|error| {
+            ApiError::internal(format!("creating {}: {error}", partial.display()))
+        })?;
+        let mut stream = body.into_data_stream();
+        let mut size = 0_u64;
+        while let Some(chunk) = stream.next().await {
+            let chunk = chunk
+                .map_err(|error| ApiError::bad_request(format!("upload interrupted: {error}")))?;
+            size += chunk.len() as u64;
+            if let Err(error) = std::io::Write::write_all(&mut file, &chunk) {
+                let _ = fs::remove_file(&partial);
+                return Err(ApiError::internal(format!("writing upload: {error}")));
+            }
+        }
+        drop(file);
+        fs::rename(&partial, &path)
+            .map_err(|error| ApiError::internal(format!("finishing upload: {error}")))?;
+        size
+    };
     info!(name = %name, size_bytes = size, "upload stored");
     Ok(Json(UploadInfo {
         kind: upload_kind(&name),
@@ -492,13 +519,11 @@ fn resolve_profile_source(paths: &WorkspacePaths, raw: &str) -> Result<PathBuf> 
         paths.profiles_dir.clone(),
         paths.root.join("examples").join("profiles"),
     ];
-    let canonical = candidate
-        .canonicalize()
+    let canonical = crate::rt::canonicalize(&candidate)
         .map_err(|_| anyhow!("profile '{raw}' was not found"))?;
     let contained = canonical.is_file()
         && allowed.iter().any(|dir| {
-            dir.canonicalize()
-                .is_ok_and(|dir| canonical.parent() == Some(dir.as_path()))
+            crate::rt::canonicalize(dir).is_ok_and(|dir| canonical.parent() == Some(dir.as_path()))
         });
     if !contained {
         bail!(
@@ -640,7 +665,7 @@ pub(crate) async fn delete_dataset(
         ));
     }
     let paths = state.workspace.paths.clone();
-    tokio::task::spawn_blocking(move || remove_dataset(&paths, &dataset_id))
+    crate::rt::spawn_blocking(move || remove_dataset(&paths, &dataset_id))
         .await
         .map_err(|error| ApiError::internal(error.to_string()))?
         .map_err(|error| ApiError::bad_request(format!("{error:#}")))?;
@@ -689,7 +714,10 @@ fn remove_dataset(paths: &WorkspacePaths, dataset_id: &str) -> Result<()> {
 /// Deletes derived files only when they resolve inside `.netweevil/`; the
 /// check follows `..` and symlinks, so a manifest cannot point outside it.
 pub(crate) fn remove_workspace_file(paths: &WorkspacePaths, path: &Path) {
-    let (Ok(path), Ok(state_dir)) = (path.canonicalize(), paths.state_dir.canonicalize()) else {
+    let (Ok(path), Ok(state_dir)) = (
+        crate::rt::canonicalize(path),
+        crate::rt::canonicalize(&paths.state_dir),
+    ) else {
         return;
     };
     if path.starts_with(&state_dir) {
@@ -1021,7 +1049,7 @@ pub(crate) async fn delete_transit_feed(
     AxumPath(feed_id): AxumPath<String>,
 ) -> Result<Json<Value>, ApiError> {
     let workspace = Arc::clone(&state.workspace);
-    tokio::task::spawn_blocking(move || remove_transit_feed(&workspace, &feed_id))
+    crate::rt::spawn_blocking(move || remove_transit_feed(&workspace, &feed_id))
         .await
         .map_err(|error| ApiError::internal(error.to_string()))?
         .map_err(|error| ApiError::bad_request(format!("{error:#}")))?;

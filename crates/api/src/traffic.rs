@@ -179,7 +179,7 @@ async fn run_worker(service: Weak<TrafficService>, mut jobs: mpsc::UnboundedRece
                     .iter()
                     .flat_map(|job| job.updates.iter().cloned())
                     .collect::<Vec<_>>();
-                let result = tokio::task::spawn_blocking(move || {
+                let result = crate::rt::spawn_blocking(move || {
                     service.apply_live(&updates, replace, OffsetDateTime::now_utc())
                 })
                 .await
@@ -205,7 +205,7 @@ async fn run_worker(service: Weak<TrafficService>, mut jobs: mpsc::UnboundedRece
                 let (Some(event), Some(service)) = (next_event, service.upgrade()) else {
                     return;
                 };
-                let built = tokio::task::spawn_blocking(move || service.prewarm(event)).await;
+                let built = crate::rt::spawn_blocking(move || service.prewarm(event)).await;
                 match built {
                     Ok(Ok(built)) if built > 0 => info!(engines = built, at = %event, "traffic engines prepared ahead"),
                     Ok(Err(error)) => warn!(%error, "traffic prewarm failed"),
@@ -516,7 +516,7 @@ pub(crate) async fn post_live_traffic(
         let topology = runtime.topology.clone();
         let cell_updates = payload.cell_updates;
         let mut expanded =
-            tokio::task::spawn_blocking(move || expand_cell_updates(&topology, &cell_updates))
+            crate::rt::spawn_blocking(move || expand_cell_updates(&topology, &cell_updates))
                 .await
                 .map_err(|error| ApiError::internal(format!("expanding cell updates: {error}")))?
                 .map_err(|error| ApiError::bad_request(format!("{error:#}")))?;
