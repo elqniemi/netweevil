@@ -104,6 +104,8 @@ All notable changes to NetWeevil are in this file.
 
 ### Changed
 
+- Route summaries of profiles with cost components total each component
+  without a string copy per edge and component. The results do not change.
 - Simulation: point and zone demand no longer copy the weights for each
   sampled endpoint.
 ## 0.4.0-alpha - 2026-10-28
