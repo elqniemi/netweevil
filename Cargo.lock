@@ -1771,11 +1771,18 @@ dependencies = [
  "anyhow",
  "flate2",
  "netweevil-api",
+ "netweevil-core",
+ "netweevil-demand",
+ "netweevil-h3",
+ "netweevil-ingest",
  "netweevil-persist",
- "netweevil-vrp",
+ "netweevil-profile",
+ "netweevil-report",
+ "netweevil-site",
  "osmpbfreader",
  "serde",
  "serde_json",
+ "serde_yaml",
 ]
 
 [[package]]

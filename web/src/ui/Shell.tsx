@@ -246,7 +246,7 @@ export function Settings() {
   const close = () => setState({ settingsOpen: false });
   const budget = currentBudget();
   const device = deviceMemoryGib();
-  const choices = [1, 1.5, 2, 3, 4, 6, 8].map((gib) => gib * GIB);
+  const choices = [1, 1.5, 2, 3, 4, 6, 8, 12, 16, 24, 32, 48, 64, 96, 128].map((gib) => gib * GIB);
   return (
     <div className="scrim" onMouseDown={(event) => event.target === event.currentTarget && close()}>
       <div className="dialog" role="dialog" aria-label="Settings" ref={dialog} onKeyDown={(event) => event.key === "Escape" && close()}>
@@ -287,7 +287,7 @@ export function Settings() {
               </select>
               <small className="hint">
                 The most memory imports and analyses may use together. Jobs that would need more are refused before they start, or stopped without affecting the page.
-                {device !== null ? ` This browser reports ${device >= 8 ? "8 GB or more" : `${device} GB`} of device memory.` : " This browser does not report the device's memory, so the automatic limit is cautious."} A single task cannot use more than 4 GB.
+                {device !== null ? ` This browser reports ${device >= 8 ? "8 GB or more" : `${device} GB`} of device memory.` : " This browser does not report the device's memory, so the automatic limit is cautious."} Browsers report at most 8 GB, so on a larger computer choose a higher limit here. One task holds at most 4 GB; a limit above that lets more workers run side by side on the loaded dataset.
               </small>
             </label>
           </div>
@@ -325,7 +325,7 @@ export function Settings() {
 
 function currentBudgetDefault(): number {
   const device = deviceMemoryGib();
-  return Math.max(GIB, Math.min((device ?? 4) * GIB * 0.5, 6 * GIB));
+  return Math.max(GIB, (device ?? 4) * GIB * 0.5);
 }
 
 // --- Map overlays ---------------------------------------------------------------------------

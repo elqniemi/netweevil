@@ -428,83 +428,67 @@ async function runStreamedMatrix(tool: ToolDef, request: PlannedRequest, plan: M
 
 // --- Vehicle routing ------------------------------------------------------------------
 
-interface VrpVisit {
-  activity: { type: string; client?: number; [key: string]: unknown };
-  location: number;
-  arrival: number;
-  start: number;
-  departure: number;
-  waiting: number;
-  distance: number;
-  load?: number[];
+interface VrpStop {
+  type: string;
+  id: string;
+  location?: [number, number];
+  arrival_s: number;
+  departure_s: number;
+  waiting_s: number;
+  [key: string]: unknown;
+}
+
+interface VrpRoute {
+  vehicle: string;
+  vehicle_type: string;
+  stops: VrpStop[];
+  distance_m: number;
+  duration_s: number;
+  start_s: number;
+  end_s: number;
+  stop_count: number;
+  money?: number;
+  cost: number;
+  geometry?: [number, number][];
 }
 
 interface VrpReply {
-  solution: {
+  result: {
     feasible: boolean;
-    cost: number;
     summary: Record<string, unknown>;
-    routes: { vehicle_type: number; vehicle: number; visits: VrpVisit[]; distance: number; duration: number; [key: string]: unknown }[];
-    unassigned: unknown[];
+    routes: VrpRoute[];
+    unassigned: { id: string; reason: unknown; [key: string]: unknown }[];
     stats: Record<string, unknown>;
+    objective: Record<string, unknown>;
+    warnings: string[];
+    matrices: unknown[];
+    timings: Record<string, unknown>;
+    [key: string]: unknown;
   };
-  violations: { route: number | null; message: string }[];
-  unreachable_pairs: number;
 }
 
 async function runVrp(tool: ToolDef, request: PlannedRequest, signal: AbortSignal, onProgress: (progress: Progress) => void): Promise<ResultRecord> {
-  const body = request.body as { locations: { id?: string; lon: number; lat: number }[]; profile_id?: string };
-  const reply = await engine().op<VrpReply>("vrp", body, { signal, onProgress, heavy: true });
-  const solution = reply.data.solution;
-  // The streets each vehicle drives: one route request per leg.
-  const legs: { route: number; body: unknown }[] = [];
-  solution.routes.forEach((route, routeIndex) => {
-    for (let index = 1; index < route.visits.length; index++) {
-      const from = body.locations[route.visits[index - 1].location];
-      const to = body.locations[route.visits[index].location];
-      if (!from || !to || route.visits[index - 1].location === route.visits[index].location) continue;
-      legs.push({
-        route: routeIndex,
-        body: {
-          request: { route_id: `v${routeIndex}_${index}`, origin: { id: "a", lon: from.lon, lat: from.lat }, destination: { id: "b", lon: to.lon, lat: to.lat }, returns: { geometry: "full" } },
-          ...(body.profile_id ? { profile_id: body.profile_id } : {}),
-        },
+  const reply = await engine().call<VrpReply>("POST", "/v1/vrp", request.body, { signal, onProgress, heavy: true });
+  // The plan members are at the top level of the result.
+  const plan = reply.data.result;
+  const features: Feature[] = [];
+  plan.routes.forEach((route, routeIndex) => {
+    if (route.geometry && route.geometry.length > 1) {
+      features.push({
+        type: "Feature",
+        id: features.length,
+        geometry: { type: "LineString", coordinates: route.geometry },
+        properties: { ...base, _kind: "routes", _synthetic: true, _color: routeColor(routeIndex), _ci: routeIndex, _width: 4, _opacity: 0.9, _sort: routeIndex, vehicle: route.vehicle, _row: routeIndex },
       });
     }
-  });
-  const features: Feature[] = [];
-  if (legs.length) {
-    onProgress({ stage: "Geometry", message: "Drawing the routes", percent: null, memoryBytes: 0 });
-    const replies = await engine()
-      .callAll(legs.map((leg) => ({ method: "POST", path: "/v1/route", body: leg.body })), { signal, skipFailed: true })
-      .catch(() => [] as EngineReply[]);
-    replies.forEach((legReply, index) => {
-      if (!legReply) return;
-      const route = legs[index].route;
-      for (const feature of extractFeatures(legReply.data).features) {
-        if (feature.geometry.type !== "LineString" && feature.geometry.type !== "MultiLineString") continue;
-        const kind = String(feature.properties._kind ?? "");
-        if (kind === "off_network_connection" || kind === "snap_link") continue;
-        features.push({
-          ...feature,
-          id: features.length,
-          properties: { ...base, _kind: "routes", _synthetic: true, _color: routeColor(route), _ci: route, _width: 4, _opacity: 0.9, _sort: route, vehicle: route + 1, _row: route },
-        });
-      }
-    });
-  }
-  solution.routes.forEach((route, routeIndex) => {
     let order = 0;
-    for (const visit of route.visits) {
-      const type = visit.activity.type;
-      if (type === "start" || type === "end") continue;
-      const location = body.locations[visit.location];
-      if (!location) continue;
+    for (const stop of route.stops) {
+      if (stop.type === "start" || stop.type === "end" || !stop.location) continue;
       order += 1;
       features.push({
         type: "Feature",
         id: features.length,
-        geometry: { type: "Point", coordinates: [location.lon, location.lat] },
+        geometry: { type: "Point", coordinates: stop.location },
         properties: {
           ...base,
           _kind: "trip_stops",
@@ -512,12 +496,12 @@ async function runVrp(tool: ToolDef, request: PlannedRequest, signal: AbortSigna
           _color: routeColor(routeIndex),
           _ci: routeIndex,
           _label: String(order),
-          vehicle: routeIndex + 1,
-          stop: location.id ?? visit.location,
-          activity: type,
-          arrival_s: visit.arrival,
-          departure_s: visit.departure,
-          waiting_s: visit.waiting,
+          vehicle: route.vehicle,
+          stop: stop.id,
+          activity: stop.type,
+          arrival_s: stop.arrival_s,
+          departure_s: stop.departure_s,
+          waiting_s: stop.waiting_s,
           _row: routeIndex,
         },
       });
@@ -526,37 +510,28 @@ async function runVrp(tool: ToolDef, request: PlannedRequest, signal: AbortSigna
   const collection: FeatureCollection = { type: "FeatureCollection", features };
   const response = {
     result: {
-      summary: {
-        feasible: solution.feasible,
-        cost: solution.cost,
-        vehicles_used: solution.routes.filter((route) => route.visits.some((visit) => visit.activity.type !== "start" && visit.activity.type !== "end")).length,
-        unassigned: solution.unassigned.length,
-        ...withUnits(scalarOnly(solution.summary ?? {})),
-        unreachable_pairs: reply.data.unreachable_pairs,
-      },
-      routes: solution.routes.map((route, index) => ({
-        vehicle: index + 1,
-        stops: route.visits.filter((visit) => visit.activity.type !== "start" && visit.activity.type !== "end").length,
-        distance_m: route.distance,
-        duration_s: route.duration,
-        start_s: route.visits[0]?.departure ?? 0,
-        end_s: route.visits[route.visits.length - 1]?.arrival ?? 0,
-        order: route.visits.map((visit) => body.locations[visit.location]?.id ?? visit.location).join(" → "),
+      summary: { feasible: plan.feasible, ...scalarOnly(plan.summary ?? {}) },
+      routes: plan.routes.map((route) => ({
+        vehicle: route.vehicle,
+        stops: route.stop_count,
+        distance_m: route.distance_m,
+        duration_s: route.duration_s,
+        start_s: route.start_s,
+        end_s: route.end_s,
+        ...(route.money !== undefined ? { money: route.money } : {}),
+        cost: route.cost,
+        order: route.stops.map((stop) => stop.id).join(" → "),
       })),
-      violations: reply.data.violations,
-      unassigned: solution.unassigned,
-      stats: solution.stats,
+      unassigned: plan.unassigned,
+      warnings: reply.data.result.warnings,
+      objective: reply.data.result.objective,
+      matrices: reply.data.result.matrices,
+      timings: reply.data.result.timings,
+      stats: plan.stats,
     },
-    solution,
   };
   const run: RunRecord = { label: tool.label, routeIndex: null, profile: null, colorIndex: 0, requestBody: request.body, response, engineMs: reply.engineMs, bytes: reply.bytes, features: collection };
-  return { tool: tool.id, path: "vrp", runs: [run], features: mergeRunFeatures([run]), wallMs: 0, live: false };
-}
-
-/** The solver's summary names quantities without their unit; the interface formats by the unit in the name. */
-function withUnits(summary: Record<string, unknown>): Record<string, unknown> {
-  const units: Record<string, string> = { distance: "distance_m", duration: "duration_s", makespan: "makespan_s", waiting: "waiting_s", overtime: "overtime_s" };
-  return Object.fromEntries(Object.entries(summary).map(([key, value]) => [units[key] ?? key, value]));
+  return { tool: tool.id, path: tool.path, runs: [run], features: mergeRunFeatures([run]), wallMs: 0, live: false };
 }
 
 // --- Simulation -------------------------------------------------------------------------
@@ -772,6 +747,75 @@ export function exportResponse(result: ResultRecord): unknown {
 export function exportRequest(result: ResultRecord): unknown {
   if (result.runs.length === 1) return result.runs[0].requestBody;
   return result.runs.map((run) => run.requestBody);
+}
+
+/** Analyses the engine writes a run report for. */
+const REPORT_KINDS = new Set(["route", "directions", "route_batch", "od", "matrix", "accessibility", "location_allocation", "vrp", "service_area", "service_area_sequence", "betweenness", "scenario_batch", "simulation", "trip"]);
+/** Analyses whose result the engine writes as GeoPackage, Parquet or CSV. */
+const TABLE_KINDS = new Set(["route", "od", "matrix", "service_area", "service_area_sequence", "betweenness"]);
+
+export function canReport(result: ResultRecord): boolean {
+  return REPORT_KINDS.has(result.tool) && result.runs.length > 0 && !result.error;
+}
+
+export function canExportTable(result: ResultRecord): boolean {
+  return TABLE_KINDS.has(result.tool) && result.runs.length === 1 && !result.error && !result.file;
+}
+
+function inner(value: unknown, key: "request" | "result"): unknown {
+  return value && typeof value === "object" && key in (value as Record<string, unknown>) ? (value as Record<string, unknown>)[key] : value;
+}
+
+/** The run report of the shown result, rendered by the engine (`crates/report`). */
+export async function runReport(): Promise<{ run_id: string; markdown: string; html: string } | null> {
+  const state = getState();
+  const result = state.result;
+  const service = state.service;
+  if (!result || !service || !canReport(result)) return null;
+  const run = result.runs[state.selectedRun ?? 0] ?? result.runs[0];
+  const profileId = run.profile ?? state.profileId ?? service.default_profile_id;
+  const profile = service.loaded_profiles.find((entry) => entry.profile_id === profileId) ?? service.loaded_profiles[0];
+  if (!profile) return null;
+  const reply = await engine().op<{ run_id: string; markdown: string; html: string }>("report", {
+    kind: result.tool,
+    dataset_id: service.dataset.dataset_id,
+    profile_path: profile.source_path,
+    request: run.requestBody ?? {},
+    result: inner(run.response, "result") ?? {},
+    engine: service.engine.route_engine,
+    acceleration: service.engine.acceleration,
+  });
+  return reply.data;
+}
+
+/** Writes the shown result as a file of the given extension (`gpkg`, `parquet`, `csv`) and returns its name under exports. */
+export async function exportTable(extension: string, base: string): Promise<string | null> {
+  const result = getState().result;
+  if (!result || !canExportTable(result)) return null;
+  const run = result.runs[0];
+  const fileName = `${base}.${extension}`;
+  await engine().op("export_result", { kind: result.tool, file_name: fileName, request: inner(run.requestBody, "request"), result: inner(run.response, "result") });
+  return fileName;
+}
+
+/** The matrix of the shown request as an Arrow table in `format`, from `/v1/arrow/matrix`. */
+export async function arrowMatrix(format: "arrow" | "parquet" | "csv"): Promise<ArrayBuffer | null> {
+  const result = getState().result;
+  if (!result || result.tool !== "matrix" || !result.runs.length) return null;
+  const body = result.runs[0].requestBody as { profile_id?: string; request?: { origins?: { lon: number; lat: number }[]; destinations?: { lon: number; lat: number }[]; snap_max_distance_m?: number } };
+  const request = body.request;
+  if (!request?.origins || !request.destinations) return null;
+  const table: Record<string, unknown> = {
+    request: {
+      origins: request.origins.map((point) => [point.lon, point.lat]),
+      destinations: request.destinations.map((point) => [point.lon, point.lat]),
+      ...(request.snap_max_distance_m !== undefined ? { snap_max_distance_m: request.snap_max_distance_m } : {}),
+      metrics: ["travel_time_s", "distance_m"],
+    },
+  };
+  if (body.profile_id) table.profile_id = body.profile_id;
+  const reply = await engine().call("POST", `/v1/arrow/matrix?format=${format}&layout=long`, table, { heavy: true });
+  return reply.raw;
 }
 
 /** The engine's own GeoJSON for the last requests, when the tool offers one. */

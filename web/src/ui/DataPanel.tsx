@@ -2,6 +2,8 @@ import { useEffect, useRef, useState } from "react";
 import { formatBytes } from "../engine/budget";
 import {
   COMPACT_IMPORT_AVAILABLE,
+  COMPACTION_LEVELS,
+  attachFile,
   addProfile,
   changeSelection,
   checkImport,
@@ -54,6 +56,9 @@ function DatasetImportForm({ file }: { file: PendingFile }) {
   const [templates, setTemplates] = useState<ProfileTemplate[]>([]);
   const [chosen, setChosen] = useState<string[]>(["car"]);
   const [busy, setBusy] = useState(false);
+  const [compact, setCompact] = useState<number | null>(null);
+  const [mapping, setMapping] = useState<string | null>(null);
+  const isPackage = file.kind === "geopackage";
   useEffect(() => {
     void profileTemplates().then((list) => {
       setTemplates(list);
@@ -63,14 +68,14 @@ function DatasetImportForm({ file }: { file: PendingFile }) {
   const bbox = scope === "area" ? (area?.bbox ?? null) : null;
   // Read so the check below is redone when the limit changes in Settings.
   useStore((s) => s.memoryLimit);
-  const check = checkImport(file.kind === "overture" ? "overture" : "osm", file.size, scope === "area" ? 0.25 : 1);
+  const check = checkImport(file.kind === "overture" ? "overture" : "osm", file.size, scope === "area" ? 0.25 : 1, compact);
   const nameTaken = existing.some((dataset) => dataset.dataset_id === name);
   const nameValid = /^[a-z0-9][a-z0-9_-]*$/.test(name);
-  const blocked = busy || !nameValid || nameTaken || chosen.length === 0 || (scope === "area" && !bbox) || (scope === "all" && check.verdict.kind === "too-large");
+  const blocked = busy || !nameValid || nameTaken || chosen.length === 0 || (scope === "area" && !bbox) || (scope === "all" && check.verdict.kind === "too-large") || (isPackage && !mapping);
   const canClip = file.kind === "osm";
   const start = async () => {
     setBusy(true);
-    const ok = await importDataset({ fileName: file.name, name, templates: chosen, clip: bbox });
+    const ok = await importDataset({ fileName: file.name, name, templates: chosen, clip: bbox, compactToleranceM: compact, mappingFileName: mapping });
     setBusy(false);
     if (ok) setState({ area: null, panel: "tool" });
   };
@@ -86,7 +91,7 @@ function DatasetImportForm({ file }: { file: PendingFile }) {
         <Icon name="file" />
         <div className="import-file">
           <span className="file-name">{file.name}</span>
-          <span className="meta">{formatBytes(file.size)} · street network</span>
+          <span className="meta">{formatBytes(file.size)} · {isPackage ? "street network (GeoPackage)" : "street network"}</span>
         </div>
         <button type="button" className="icon-btn" aria-label="Remove this file" onClick={() => forgetFile(file.name)}>
           <Icon name="close" size={14} />
@@ -121,13 +126,32 @@ function DatasetImportForm({ file }: { file: PendingFile }) {
             )}
           </fieldset>
         )}
+        {isPackage && (
+          <label className="field field-wide">
+            <span>Mapping file</span>
+            <input
+              type="file"
+              accept=".yml,.yaml"
+              onChange={(event) => {
+                const picked = event.target.files?.[0];
+                setMapping(picked ? attachFile(picked) : null);
+              }}
+            />
+            <small className="hint">A .yml file that names the tables and columns holding the network. The GeoPackage keeps its file name, which the mapping may refer to.</small>
+          </label>
+        )}
         {COMPACT_IMPORT_AVAILABLE && (
           <label className="field field-wide">
             <span>Detail</span>
-            <select defaultValue="full">
-              <option value="full">Full geometry</option>
-              <option value="compact">Compact: less memory, coarser line shapes</option>
+            <select value={compact ?? ""} onChange={(event) => setCompact(event.target.value === "" ? null : Number(event.target.value))}>
+              <option value="">Full: every node of the source</option>
+              {COMPACTION_LEVELS.map((level) => (
+                <option key={level.toleranceM} value={level.toleranceM}>
+                  {level.label}
+                </option>
+              ))}
             </select>
+            <small className="hint">Compaction removes nodes that only shape a line. Routes and costs stay the same within the tolerance; the loaded dataset holds less memory.</small>
           </label>
         )}
         <fieldset className="field field-wide checks">
@@ -222,9 +246,7 @@ function FeedImportForm({ file }: { file: PendingFile }) {
 
 function UnsupportedFile({ file }: { file: PendingFile }) {
   const reason =
-    file.kind === "geopackage"
-      ? "GeoPackage files cannot be imported in the browser. Import them with the netweevil command on a computer, or convert the network to OpenStreetMap PBF."
-      : "This file type is not recognised. Street networks are .osm.pbf files, timetables are GTFS .zip files, and points are .csv or .geojson files loaded from an analysis.";
+    "This file type is not recognised. Street networks are .osm.pbf files, timetables are GTFS .zip files, and points are .csv or .geojson files loaded from an analysis.";
   return (
     <div className="import">
       <div className="import-head">
@@ -469,7 +491,7 @@ export function DataPanel() {
       <div className="panel-scroll">
         <Activity />
         {pending.map((file) =>
-          file.kind === "osm" || file.kind === "overture" ? <DatasetImportForm key={file.name} file={file} /> : file.kind === "gtfs" ? <FeedImportForm key={file.name} file={file} /> : <UnsupportedFile key={file.name} file={file} />,
+          file.kind === "osm" || file.kind === "overture" || file.kind === "geopackage" ? <DatasetImportForm key={file.name} file={file} /> : file.kind === "gtfs" ? <FeedImportForm key={file.name} file={file} /> : <UnsupportedFile key={file.name} file={file} />,
         )}
         <section className="section">
           <div className="row-actions">

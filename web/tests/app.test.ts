@@ -79,12 +79,18 @@ describe("tool catalog", () => {
       ],
     };
     const ctx = { form: { vehicles: 2, capacity: 5, shift_duration_s: 7200, service_s: 60, time_limit_s: 1 }, points: (slot: string) => slots[slot] ?? [], profileId: "car" } as unknown as BuildContext;
-    const body = vrpRequest(ctx) as { locations: unknown[]; problem: { depots: unknown[]; vehicle_types: Record<string, unknown>[]; clients: Record<string, unknown>[] }; options: Record<string, unknown>; profile_id: string };
-    expect(body.locations).toHaveLength(3);
-    expect(body.profile_id).toBe("car");
-    expect(body.problem.vehicle_types[0]).toMatchObject({ count: 2, capacity: [5], start_depot: 0, end_depot: 0, shift: { earliest: 0, latest: 7200 } });
-    expect(body.problem.clients[0]).toMatchObject({ location: 1, delivery: [2], service_duration: 60, required: true });
-    expect(body.problem.clients[1]).toMatchObject({ location: 2, delivery: [1], time_windows: [{ earliest: 0, latest: 3600 }] });
-    expect(body.options).toMatchObject({ seed: 0, time_limit_s: 1 });
+    const body = vrpRequest(ctx) as { request: { fleet: { depots: unknown[]; vehicle_types: Record<string, unknown>[] }; jobs: Record<string, unknown>[]; options: Record<string, unknown>; output: Record<string, unknown> } };
+    const request = body.request;
+    expect(request.fleet.depots).toEqual([{ id: "depot", lon: 6.56, lat: 53.21 }]);
+    expect(request.fleet.vehicle_types[0]).toMatchObject({ depot: "depot", count: 2, capacity: [5], open_end: false, profile_id: "car", shift: { earliest_s: 0, latest_s: 7200 } });
+    expect(request.jobs[0]).toMatchObject({ id: "s1", delivery: [2], service_s: 60, required: true });
+    expect(request.jobs[1]).toMatchObject({ id: "s2", delivery: [1], time_windows: [{ earliest_s: 0, latest_s: 3600 }] });
+    expect(request.options).toMatchObject({ seed: 0, time_limit_s: 1 });
+    expect(request.output).toEqual({ geometry: true });
+  });
+  it("passes a pasted VROOM problem on as one", () => {
+    const vroom = { vehicles: [{ id: 1, start: [6.56, 53.21] }], jobs: [{ id: 1, location: [6.57, 53.22] }] };
+    const ctx = { form: { problem_json: JSON.stringify(vroom) }, points: () => [], profileId: "car" } as unknown as BuildContext;
+    expect(vrpRequest(ctx)).toEqual({ vroom, output: { geometry: true } });
   });
 });

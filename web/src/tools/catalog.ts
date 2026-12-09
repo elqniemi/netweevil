@@ -44,54 +44,56 @@ function place(point: InputPoint) {
 
 // --- Vehicle routing ----------------------------------------------------------
 
-/** The request of the `vrp` operation, built from depot and stop points. */
+/** A problem in VROOM's JSON: vehicles with jobs or shipments, and no fleet. */
+function looksLikeVroom(value: unknown): boolean {
+  if (!value || typeof value !== "object") return false;
+  const record = value as Record<string, unknown>;
+  return Array.isArray(record.vehicles) && (Array.isArray(record.jobs) || Array.isArray(record.shipments)) && !("fleet" in record);
+}
+
+/** The body of `POST /v1/vrp`, built from depot and stop points. */
 export function vrpRequest(ctx: BuildContext) {
   const form = ctx.form;
+  const override = json(form, "problem_json", "Problem");
+  if (override !== undefined) {
+    if (looksLikeVroom(override)) return { vroom: override, output: { geometry: true } };
+    const record = override as Record<string, unknown>;
+    return "request" in record || "vroom" in record ? record : { request: record };
+  }
   const depots = ctx.points("depot");
   const stops = ctx.points("stops");
-  const locations = [...depots, ...stops].map(place);
   const capacity = num(form, "capacity");
   const shiftStart = num(form, "shift_start_s") ?? 0;
   const shiftDuration = num(form, "shift_duration_s");
   const defaultService = num(form, "service_s") ?? 0;
   const vehicle: Record<string, unknown> = {
-    name: "vehicle",
+    type_id: "vehicle",
+    depot: depots[0]?.id,
     count: num(form, "vehicles") ?? 3,
-    start_depot: 0,
-    end_depot: flag(form, "open_routes") ? null : 0,
+    open_end: flag(form, "open_routes"),
     fixed_cost: num(form, "fixed_cost") ?? 0,
-    unit_distance_cost: num(form, "unit_distance_cost") ?? 0,
-    unit_duration_cost: num(form, "unit_duration_cost") ?? 1,
+    cost_per_hour: num(form, "cost_per_hour") ?? 0,
   };
+  if (ctx.profileId) vehicle.profile_id = ctx.profileId;
   if (capacity !== undefined) vehicle.capacity = [capacity];
-  if (shiftDuration !== undefined) vehicle.shift = { earliest: shiftStart, latest: shiftStart + shiftDuration };
+  if (shiftDuration !== undefined) vehicle.shift = { earliest_s: shiftStart, latest_s: shiftStart + shiftDuration };
   const maxStops = num(form, "max_stops");
   if (maxStops !== undefined) vehicle.max_stops = maxStops;
   const maxDistance = num(form, "max_distance_m");
-  if (maxDistance !== undefined) vehicle.max_distance = maxDistance;
+  if (maxDistance !== undefined) vehicle.max_distance_m = maxDistance;
+  const costModel = json(form, "cost_model_json", "Cost model");
+  if (costModel !== undefined) vehicle.cost_model = costModel;
   const required = !flag(form, "optional_stops");
   const prize = num(form, "prize") ?? 0;
-  const clients = stops.map((stop, index) => {
-    const client: Record<string, unknown> = {
-      name: stop.id,
-      location: depots.length + index,
-      service_duration: stop.service_s ?? defaultService,
-      required,
-    };
-    if (capacity !== undefined) client.delivery = [stop.weight ?? 1];
-    if (!required) client.prize = prize;
+  const jobs = stops.map((stop) => {
+    const job: Record<string, unknown> = { ...place(stop), service_s: stop.service_s ?? defaultService, required };
+    if (capacity !== undefined) job.delivery = [stop.weight ?? 1];
+    if (!required) job.prize = prize;
     if (stop.earliest_s !== undefined || stop.latest_s !== undefined) {
-      client.time_windows = [{ earliest: stop.earliest_s ?? 0, ...(stop.latest_s !== undefined ? { latest: stop.latest_s } : {}) }];
+      job.time_windows = [{ earliest_s: stop.earliest_s ?? 0, ...(stop.latest_s !== undefined ? { latest_s: stop.latest_s } : {}) }];
     }
-    return client;
+    return job;
   });
-  const generated = {
-    depots: depots.map((depot, index) => ({ name: depot.id, location: index })),
-    vehicle_types: [vehicle],
-    clients,
-    objective: { makespan_cost: num(form, "makespan_cost") ?? 0 },
-  };
-  const override = json(form, "problem_json", "Problem");
   const options: Record<string, unknown> = { seed: num(form, "seed") ?? 0 };
   const timeLimit = num(form, "time_limit_s");
   if (timeLimit !== undefined) options.time_limit_s = timeLimit;
@@ -101,24 +103,28 @@ export function vrpRequest(ctx: BuildContext) {
   if (stall !== undefined) options.max_iterations_without_improvement = stall;
   const neighbours = num(form, "neighbours");
   if (neighbours !== undefined) options.neighbours = neighbours;
-  const body: Record<string, unknown> = {
-    locations,
-    problem: override ?? generated,
+  const objective: Record<string, unknown> = { minimize: text(form, "minimize") ?? "time", makespan_cost: num(form, "makespan_cost") ?? 0 };
+  const request: Record<string, unknown> = {
+    fleet: { depots: depots.map(place), vehicle_types: [vehicle] },
+    jobs,
+    objective,
     options,
     snap_max_distance_m: num(form, "snap_max_distance_m") ?? 500,
+    output: { geometry: true },
   };
-  if (ctx.profileId) body.profile_id = ctx.profileId;
-  return body;
+  const departure = text(form, "departure_time");
+  if (departure) request.departure_time = departure;
+  return { request };
 }
 
 const vrpTool: ToolDef = {
   id: "vrp",
   label: "Vehicle routing",
   group: "batch",
-  path: "vrp",
+  path: "/v1/vrp",
   method: "POST",
   description: "Plans the rounds of a fleet: which vehicle visits which stop, in what order, within capacity, shift and time windows.",
-  supportsGeojson: false,
+  supportsGeojson: true,
   usesProfile: true,
   input: "slots",
   runLabel: "Plan routes",
@@ -138,12 +144,34 @@ const vrpTool: ToolDef = {
     { key: "open_routes", label: "Routes end at the last stop", type: "checkbox", default: false, group: "Fleet" },
     { key: "max_stops", label: "Max stops per vehicle", type: "number", min: 1, step: 1, placeholder: "unlimited", group: "Fleet" },
     { key: "max_distance_m", label: "Max distance per vehicle (m)", type: "number", min: 0, step: 1000, placeholder: "unlimited", group: "Fleet" },
+    {
+      key: "minimize",
+      label: "Minimise",
+      type: "select",
+      default: "time",
+      group: "Costs",
+      options: [
+        { value: "time", label: "travel time" },
+        { value: "distance", label: "distance" },
+        { value: "money", label: "money of the cost model" },
+        { value: "generalized", label: "time plus money at the value of time" },
+        { value: "cost", label: "the cost the profile routes by" },
+      ],
+    },
+    {
+      key: "cost_model_json",
+      label: "Cost model (JSON)",
+      type: "json",
+      group: "Costs",
+      placeholder: '{"per_km": 0.35, "per_minute": 0.45, "start_fee": 12, "value_of_time_per_hour": 28}',
+      hint: "What driving costs in money: per kilometre, per minute, start fee, tolls and zones. Needed to minimise money.",
+    },
     { key: "fixed_cost", label: "Fixed cost per vehicle used", type: "number", default: 0, min: 0, step: 100, group: "Costs" },
-    { key: "unit_duration_cost", label: "Cost per second", type: "number", default: 1, min: 0, step: 0.1, group: "Costs" },
-    { key: "unit_distance_cost", label: "Cost per metre", type: "number", default: 0, min: 0, step: 0.1, group: "Costs" },
+    { key: "cost_per_hour", label: "Cost per hour on the road", type: "number", default: 0, min: 0, step: 1, group: "Costs" },
     { key: "makespan_cost", label: "Cost per second of the longest route", type: "number", default: 0, min: 0, step: 0.1, group: "Costs" },
     { key: "optional_stops", label: "Stops may be skipped", type: "checkbox", default: false, group: "Costs" },
     { key: "prize", label: "Value of serving a stop", type: "number", default: 3600, min: 0, step: 100, group: "Costs", when: (f) => flag(f, "optional_stops") },
+    { key: "departure_time", label: "Departure time", type: "text", group: "Search", placeholder: "2026-05-11T08:00:00+02:00", hint: "With a traffic set loaded, travel times follow the time of day." },
     { key: "seed", label: "Seed", type: "number", default: 0, min: 0, step: 1, group: "Search" },
     { key: "max_iterations", label: "Max iterations", type: "number", min: 1, step: 1000, placeholder: "by time", group: "Search" },
     { key: "max_iterations_without_improvement", label: "Stop after iterations without improvement", type: "number", min: 1, step: 1000, placeholder: "off", group: "Search" },
@@ -154,12 +182,13 @@ const vrpTool: ToolDef = {
       label: "Problem (JSON)",
       type: "json",
       group: "Full problem",
-      placeholder: '{"depots": [{"location": 0}], "vehicle_types": [{"count": 2, "capacity": [10]}], "clients": [{"location": 1, "delivery": [3]}]}',
-      hint: "Replaces the problem built from this form. Locations are indices into depot then stops. Covers shipments, breaks, reloads, skills, groups and several vehicle types.",
+      placeholder: '{"fleet": {"depots": [{"id": "d", "lon": 6.57, "lat": 53.22}], "vehicle_types": [{"type_id": "van", "depot": "d", "count": 2}]}, "jobs": [{"id": "a", "lon": 6.55, "lat": 53.21}]}',
+      hint: "Replaces the problem built from this form. Takes a request of POST /v1/vrp or a VROOM problem: shipments, breaks, reloads, skills, several depots and vehicle types.",
     },
   ],
   build: vrpRequest,
   ready: (ctx) => {
+    if (typeof ctx.form.problem_json === "string" && ctx.form.problem_json.trim()) return null;
     if (ctx.points("depot").length < 1) return "Place the depot on the map";
     if (ctx.points("stops").length < 1) return "Place at least one stop on the map";
     return null;

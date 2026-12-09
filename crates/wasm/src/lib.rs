@@ -15,7 +15,7 @@
 //! of that instance: it discards the instance and starts another.
 
 pub mod clip;
-mod vrp;
+mod ops;
 
 use std::cell::RefCell;
 
@@ -31,8 +31,8 @@ unsafe extern "C" {
 
 thread_local! {
     static API: RefCell<Option<InProcessApi>> = const { RefCell::new(None) };
-    /// Where uploads appear to the engine.
-    static UPLOADS: RefCell<Option<std::path::PathBuf>> = const { RefCell::new(None) };
+    /// The directories of the open workspace.
+    static PATHS: RefCell<Option<netweevil_persist::WorkspacePaths>> = const { RefCell::new(None) };
 }
 
 /// What a call hands back. `body` and `meta` are owned by the module until
@@ -146,7 +146,7 @@ pub unsafe extern "C" fn nw_open(root_ptr: *mut u8, root_len: usize) -> *mut Rep
     let root = unsafe { take_string(root_ptr, root_len) };
     netweevil_api::set_job_progress_hook(forward_progress);
     let opened = netweevil_persist::WorkspacePaths::discover(&root).and_then(|paths| {
-        UPLOADS.with(|slot| *slot.borrow_mut() = Some(paths.uploads_dir.clone()));
+        PATHS.with(|slot| *slot.borrow_mut() = Some(paths.clone()));
         InProcessApi::open(paths)
     });
     match opened {
@@ -217,10 +217,16 @@ pub unsafe extern "C" fn nw_call(
 /// Runs an operation that the HTTP API does not have. `name` selects it and
 /// `body` is its JSON request:
 ///
-/// - `vrp`: solves a vehicle routing problem over the loaded network.
 /// - `clip_pbf`: writes the part of an uploaded OpenStreetMap file inside a
 ///   rectangle as a new upload.
 /// - `memory`: bytes of linear memory this instance holds.
+/// - `traffic_import`, `traffic_synthesize`, `traffic_list`,
+///   `traffic_delete`: historical traffic sets.
+/// - `indoor_import`, `indoor_list`, `indoor_delete`: indoor sites.
+/// - `demand_presets`, `demand_extract`: demand layers from OpenStreetMap
+///   or Overture data.
+/// - `report`: the report of a run as Markdown and HTML.
+/// - `export_result`: a result as GeoPackage, Parquet, CSV or GeoJSON.
 ///
 /// # Safety
 /// As for [`nw_call`].
@@ -234,17 +240,37 @@ pub unsafe extern "C" fn nw_op(
     let name = unsafe { take_string(name_ptr, name_len) };
     let body = unsafe { take(body_ptr, body_len) };
     let outcome = match name.as_str() {
-        "vrp" => vrp::solve(&body, &|method, path, body| {
-            call_api(method, path, Some("application/json"), body)
-        }),
         "clip_pbf" => clip_op(&body),
         "memory" => Ok(json!({"linear_memory_bytes": linear_memory_bytes()})),
-        other => Err(OpError::bad_request(format!("unknown operation '{other}'"))),
+        "demand_presets" => Ok(ops::demand_presets()),
+        other => workspace_op(other, &body),
     };
     match outcome {
         Ok(value) => Reply::json(200, &value),
         Err(error) => Reply::json(error.status, &error.body),
     }
+}
+
+fn workspace_op(name: &str, body: &[u8]) -> Result<Value, OpError> {
+    let paths = PATHS
+        .with(|slot| slot.borrow().clone())
+        .ok_or_else(|| OpError::bad_request("the workspace is not open"))?;
+    let outcome = match name {
+        "traffic_import" => ops::traffic_import(&paths, body),
+        "traffic_synthesize" => ops::traffic_synthesize(&paths, body),
+        "traffic_list" => ops::traffic_list(&paths),
+        "traffic_delete" => ops::traffic_delete(&paths, body),
+        "indoor_import" => ops::indoor_import(&paths, body),
+        "indoor_list" => ops::indoor_list(&paths),
+        "indoor_delete" => ops::indoor_delete(&paths, body),
+        "demand_extract" => ops::demand_extract(&paths, body),
+        "report" => ops::report(&paths, body),
+        "export_result" => ops::export_result(&paths, body),
+        other => {
+            return Err(OpError::bad_request(format!("unknown operation '{other}'")));
+        }
+    };
+    outcome.map_err(OpError::from)
 }
 
 #[derive(serde::Deserialize)]
@@ -270,8 +296,12 @@ fn upload_name(name: &str) -> Result<&str, OpError> {
 fn clip_op(body: &[u8]) -> Result<Value, OpError> {
     let request: ClipRequest = serde_json::from_slice(body)
         .map_err(|error| OpError::bad_request(format!("invalid clip request: {error}")))?;
-    let uploads = UPLOADS
-        .with(|slot| slot.borrow().clone())
+    let uploads = PATHS
+        .with(|slot| {
+            slot.borrow()
+                .as_ref()
+                .map(|paths| paths.uploads_dir.clone())
+        })
         .ok_or_else(|| OpError::bad_request("the workspace is not open"))?;
     std::fs::create_dir_all(&uploads).map_err(|error| OpError::from(anyhow::Error::from(error)))?;
     let source = uploads.join(upload_name(&request.source)?);
@@ -327,13 +357,6 @@ impl OpError {
             status: 400,
             body: json!({"error": message.to_string()}),
         }
-    }
-
-    /// An error reply of the API, passed through unchanged.
-    pub(crate) fn upstream(status: u16, body: &[u8]) -> Self {
-        let body = serde_json::from_slice(body)
-            .unwrap_or_else(|_| json!({"error": String::from_utf8_lossy(body)}));
-        Self { status, body }
     }
 }
 

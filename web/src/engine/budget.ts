@@ -27,7 +27,7 @@ export interface MemoryBudget {
  */
 export function defaultBudget(deviceGib: number | null | undefined, overrideBytes?: number | null): MemoryBudget {
   const device = deviceGib ?? null;
-  const total = overrideBytes ?? Math.max(GIB, Math.min((device ?? 4) * GIB * 0.5, 6 * GIB));
+  const total = overrideBytes ?? Math.max(GIB, (device ?? 4) * GIB * 0.5);
   return {
     deviceGib: device,
     totalBytes: total,
