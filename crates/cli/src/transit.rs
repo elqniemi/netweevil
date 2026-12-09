@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use anyhow::{Context, Result, bail};
-use clap::{Args, Subcommand};
+use clap::{Args, Subcommand, ValueEnum};
 use netweevil_core::{CompiledProfileBundle, TopologyBundle, TravelMode};
 use netweevil_persist::{
     WorkspacePaths, read_acceleration_bundle, read_compiled_profile_bundle,
@@ -15,8 +15,9 @@ use netweevil_query::{
     LabeledPoint, PreparedRoutingEngine, RouteRequest, SnapOptions, SnappedPoint,
 };
 use netweevil_transit::{
-    PreparedTransitRouter, StreetTimeEstimator, TransitBundle, TransitFeedManifest,
-    TransitImportOptions, TransitStop, TransitStopBindingTarget, TransitStreetPath,
+    PreparedTransitRouter, StreetTimeEstimator, TransitBundle, TransitFareModel,
+    TransitFareObjective, TransitFareSource, TransitFeedManifest, TransitImportOptions,
+    TransitRouteRequest, TransitStop, TransitStopBindingTarget, TransitStreetPath,
     TransitTransferBuildOptions, TransitTransferTableManifest, apply_transit_stop_bindings,
     build_packed_transit_transfer_table, import_gtfs, load_transit_stop_bindings,
     read_packed_transit_transfer_table, read_transit_bundle, transit_import_summary,
@@ -39,6 +40,97 @@ pub(crate) enum TransitCommand {
     },
     /// List the imported transit feeds.
     List,
+}
+
+/// Fare flags of the transit route commands. They add to, and override, the
+/// `fares` object of each request.
+#[derive(Args, Debug, Default)]
+pub(crate) struct TransitFareArgs {
+    /// Report the fare of every journey, from this source.
+    #[arg(long, value_enum, value_name = "SOURCE")]
+    fares: Option<FareSourceArg>,
+    /// Fare model (JSON) to price journeys with instead of the feed's fares.
+    #[arg(long, value_name = "FILE")]
+    fare_model: Option<PathBuf>,
+    /// Search for journeys by cost as well as arrival time.
+    #[arg(long, value_enum, value_name = "OBJECTIVE")]
+    fare_objective: Option<FareObjectiveArg>,
+    /// Money per hour of travel time, for `generalized-cost` and for the
+    /// balanced journey of a Pareto set.
+    #[arg(long, value_name = "AMOUNT")]
+    value_of_time: Option<f64>,
+    /// Highest cost a journey may have (fare plus street costs).
+    #[arg(long, value_name = "AMOUNT")]
+    max_cost: Option<f64>,
+}
+
+#[derive(Debug, Clone, Copy, ValueEnum)]
+enum FareSourceArg {
+    /// The fare model when given, else GTFS Fares V2, else Fares V1.
+    Auto,
+    /// `fare_attributes.txt` and `fare_rules.txt`.
+    GtfsV1,
+    /// `fare_products.txt`, `fare_leg_rules.txt` and `fare_transfer_rules.txt`.
+    GtfsV2,
+    /// The fare model of `--fare-model` or of the request.
+    Custom,
+}
+
+#[derive(Debug, Clone, Copy, ValueEnum)]
+enum FareObjectiveArg {
+    /// Every journey no other beats on arrival, cost and transfers.
+    Pareto,
+    /// Earliest arrival, then lowest cost; inside `--max-cost` when given.
+    Fastest,
+    /// Lowest cost, then earliest arrival.
+    Cheapest,
+    /// Lowest cost plus `--value-of-time` times the travel time.
+    GeneralizedCost,
+}
+
+impl TransitFareArgs {
+    pub(crate) fn apply(&self, request: &mut TransitRouteRequest) -> Result<()> {
+        let optimize = self.fare_objective.is_some()
+            || self.value_of_time.is_some()
+            || self.max_cost.is_some();
+        if self.fares.is_none() && self.fare_model.is_none() && !optimize {
+            return Ok(());
+        }
+        let fares = request.fares.get_or_insert_default();
+        if let Some(source) = self.fares {
+            fares.source = match source {
+                FareSourceArg::Auto => TransitFareSource::Auto,
+                FareSourceArg::GtfsV1 => TransitFareSource::GtfsV1,
+                FareSourceArg::GtfsV2 => TransitFareSource::GtfsV2,
+                FareSourceArg::Custom => TransitFareSource::Custom,
+            };
+        }
+        if let Some(path) = self.fare_model.as_deref() {
+            let raw = fs::read_to_string(path)
+                .with_context(|| format!("reading fare model {}", path.display()))?;
+            let model: TransitFareModel = serde_json::from_str(&raw)
+                .with_context(|| format!("parsing fare model {}", path.display()))?;
+            fares.model = Some(model);
+        }
+        if optimize {
+            let optimize = fares.optimize.get_or_insert_default();
+            if let Some(objective) = self.fare_objective {
+                optimize.objective = match objective {
+                    FareObjectiveArg::Pareto => TransitFareObjective::Pareto,
+                    FareObjectiveArg::Fastest => TransitFareObjective::Fastest,
+                    FareObjectiveArg::Cheapest => TransitFareObjective::Cheapest,
+                    FareObjectiveArg::GeneralizedCost => TransitFareObjective::GeneralizedCost,
+                };
+            }
+            if self.value_of_time.is_some() {
+                optimize.value_of_time = self.value_of_time;
+            }
+            if self.max_cost.is_some() {
+                optimize.max_cost = self.max_cost;
+            }
+        }
+        Ok(())
+    }
 }
 
 #[derive(Subcommand, Debug)]

@@ -111,6 +111,7 @@ available transfer profile ids.
 | `alternatives.max_routes` | 1 | Number of journeys |
 | `alternatives.max_time_ratio` | 1.5 | Largest travel time relative to the best journey |
 | `alternatives.max_extra_time_s` | none | Largest extra travel time |
+| `fares` | none | Prices the journeys. See [Fares and cost-aware journeys](#fares-and-cost-aware-journeys) |
 
 The API envelope selects profiles explicitly with `pedestrian_profile_id`,
 `access_profile_id` and `egress_profile_id`. The pedestrian profile must use
@@ -265,6 +266,154 @@ does not model service arranged by phone or with the driver.
 
 Straight-line transfers include each stop within `max_transfer_distance_m`.
 The prepared router caches that adjacency for the active radius.
+
+## Fares and cost-aware journeys
+
+A request without `fares` is planned and returned exactly as before. A
+request with `fares` gets the fare of every returned journey in
+`summary.fare`. The journeys do not change unless `fares.optimize` is set.
+
+=== "CLI"
+
+    ```bash
+    cargo run -p netweevil-cli -- analyze transit-route \
+      --feed openov_nl_2026_05 \
+      --request examples/requests/transit_fares_groningen.json
+    ```
+
+    `--fares <auto|gtfs-v1|gtfs-v2|custom>`, `--fare-model <file>`,
+    `--fare-objective <pareto|fastest|cheapest|generalized-cost>`,
+    `--value-of-time <amount>` and `--max-cost <amount>` add fares to any
+    request. They override the same fields of the request. `analyze
+    transit-batch` takes the same flags.
+
+=== "HTTP"
+
+    Put the `fares` object in the `request` of `POST /v1/transit-route`:
+
+    ```json
+    {"fares": {"source": "auto", "optimize": {"objective": "pareto"}}}
+    ```
+
+### Fare data
+
+`transit import` reads these GTFS files when the feed has them. Feeds imported
+before fares existed still load. Import a feed again to add its fares.
+
+| Source | Files | What is applied |
+| --- | --- | --- |
+| `gtfs_v1` | `fare_attributes.txt`, `fare_rules.txt` | Price, currency, `transfers`, `transfer_duration`, `agency_id`, and rules by `route_id`, `origin_id`, `destination_id` and `contains_id` |
+| `gtfs_v2` | `fare_products.txt`, `fare_leg_rules.txt`, `fare_transfer_rules.txt`, `stop_areas.txt`, `route_networks.txt` or `routes.network_id`, `timeframes.txt`, `rider_categories.txt` | Leg rules by network, areas and timeframes with `rule_priority`; transfer rules with `transfer_count`, `duration_limit`, `duration_limit_type` and `fare_transfer_type`; products by `fare_media_id` and `rider_category_id` |
+| `custom` | `fares.model` in the request | See [Request fare models](#request-fare-models) |
+
+`source: auto` uses `fares.model` when present, else Fares V2, else Fares V1.
+`fare_media_id` and `rider_category_id` select Fares V2 products. Without
+them the cheapest product of a leg group counts, for the default rider
+category of the feed.
+
+The fare of a journey is the cheapest way to pay for its rides under the
+rules. The rider uses a transfer rule only when that is cheaper than a new
+fare. Note these readings of the GTFS rules:
+
+- Fares V1 tickets are priced from the zone of the first boarding to the zone
+  of the last alighting. A transfer continues the ticket and pays the price
+  difference. `transfer_duration` runs from the first boarding of the ticket
+  to each later boarding.
+- A Fares V1 fare with `contains_id` rows applies when the rows name exactly
+  the zones the ticket passes through.
+- Fares V2 transfer rules apply between two consecutive rides.
+  `fare_leg_join_rules.txt` is not read. A transfer through a station is two
+  rides.
+- A ride that matches no rule is free and sets `complete: false`.
+- Rows in a currency other than the main one of the feed are not used.
+
+### Request fare models
+
+`fares.model` prices feeds without fare files, or replaces their fares:
+
+| Field | Meaning |
+| --- | --- |
+| `currency` | Required |
+| `boarding_fare` | Fare of one ride |
+| `by_mode`, `by_agency`, `by_route` | Fare of one ride by transit mode, `agency_id` or `route_id`. The route wins over the agency, the agency over the mode |
+| `zone_fares` | `{from_zone?, to_zone?, amount}` rows by `stops.txt` `zone_id`. A matching row replaces the fare of the ride |
+| `per_km` | Added per kilometre along the stops of the ride |
+| `transfer.window_s` | Rides boarded this long after the first boarding of a ticket continue the ticket |
+| `transfer.fare` | Charged for each ride on an existing ticket |
+| `transfer.max_transfers` | Rides a ticket covers after the first |
+| `transfer.pay_difference` | Also charges what the ride costs more than the dearest ride on the ticket |
+
+`fares.cap` limits the transit fare of one journey. `fares.street` gives the
+cost of access and egress legs by street mode as `{flat, per_km, per_min}`,
+for example a parking fee or a shared-bicycle rate. Transfer walks are free.
+
+### Fare results
+
+```json
+"fare": {
+  "currency": "EUR", "fare": 3.4, "total": 3.4, "complete": true,
+  "source": "custom",
+  "components": [
+    {"kind": "fare", "amount": 2.2, "leg_indexes": [1]},
+    {"kind": "transfer", "amount": 1.2, "leg_indexes": [3], "transfer_from_leg_index": 1}
+  ]
+}
+```
+
+Each component names the legs it pays for. `fare` is a ticket or fare
+product, `transfer` a ride on an earlier ticket, `street` an access or egress
+leg, `cap` the reduction of the cap and `unpriced` a ride without a fare.
+`total` is `fare` plus `street_cost`.
+
+### Cost-aware search
+
+`fares.optimize` makes the search weigh cost against arrival time. It works
+on depart-after requests.
+
+| `objective` | Result |
+| --- | --- |
+| `pareto` | Every journey that no other journey beats on arrival time, cost and transfers together. The fastest is the result. The others are in `alternatives`, ordered by arrival |
+| `fastest` | The earliest arrival, by its cheapest journey. With `max_cost`: the fastest journey inside the budget |
+| `cheapest` | The lowest cost, then the earliest arrival |
+| `generalized_cost` | The lowest `total + value_of_time * weighted hours` |
+
+The weighted time is riding time, plus `walk_time_factor` times street time,
+plus `wait_time_factor` times waiting time, plus `transfer_penalty_s` for each
+transfer. `value_of_time` is money per hour. `summary.fare.generalized_cost`
+reports the value when the request gives a `value_of_time`.
+
+`summary.fare.roles` marks the `fastest`, `cheapest`, `balanced` and
+`fewest_transfers` journeys of a Pareto set. `balanced` is the journey with
+the lowest generalized cost. Without `value_of_time` it is the journey with
+the lowest sum of arrival time and cost, each scaled to its range in the set.
+That choice is a convention, not an optimum.
+
+The search is exact inside these limits:
+
+- It considers journeys that arrive at most `max_extra_time_s` (default 3600)
+  after the fastest journey. A cheaper journey that arrives later is not
+  found. Raise the limit to find it; the search then takes longer.
+- Boardings must fall inside `time.search_window_s`, and `max_transfers`
+  applies, as in a plain request.
+- `max_journeys` (default 8) limits a Pareto set. Over the limit the journeys
+  with a role stay, then the earliest arrivals.
+- The search stops after a fixed amount of work, about one second, and
+  then returns the journeys it has with a note in `diagnostics`. Fare models
+  with `per_km` on large feeds can reach that limit.
+
+Within the limits every objective returns its true optimum: the search keeps
+each partial journey that could still lead to a better result, including the
+ticket it holds and when that ticket expires. The tests compare it with the
+enumeration of all journeys on small timetables.
+
+`fares.optimize` does not combine with `time.arrive_by`, with
+`min_transit_leg_duration_s` or `min_transit_leg_distance_m`. The request
+fails with an error. `alternatives` is not used: the Pareto set fills
+`alternatives`. Fares on a plain arrive-by request work.
+
+A plain request with fares costs the same time as one without. A cost-aware
+request takes longer: about 5 to 25 ms on feeds with 600,000 to 860,000
+connections for a two-hour window, against about 2 ms for a plain request.
 
 ## Time zones and service days
 

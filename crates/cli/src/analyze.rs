@@ -490,6 +490,8 @@ pub(crate) struct TransitRouteArgs {
     /// a built-in name (`walk`, `wheelchair`, ...) or a JSON object.
     #[arg(long, default_value = "walk")]
     indoor_profile: String,
+    #[command(flatten)]
+    fares: crate::transit::TransitFareArgs,
     /// Result file (JSON). Omit it to write to the runs directory.
     #[arg(long)]
     out: Option<PathBuf>,
@@ -509,6 +511,8 @@ pub(crate) struct TransitBatchArgs {
     /// Foot profile used by network access/egress requests in the batch.
     #[arg(long)]
     street_profile: Option<PathBuf>,
+    #[command(flatten)]
+    fares: crate::transit::TransitFareArgs,
     /// Result file (JSON). Omit it to write to the runs directory.
     #[arg(long)]
     out: Option<PathBuf>,
@@ -970,6 +974,7 @@ pub(crate) fn analyze_transit_route(paths: &WorkspacePaths, args: TransitRouteAr
     let bundle = read_transit_bundle(&manifest.bundle_path)
         .with_context(|| format!("reading transit bundle {}", manifest.bundle_path))?;
     let mut request = load_transit_request(&args.request)?;
+    args.fares.apply(&mut request)?;
     let street_estimator = if validate_network_street_access_modes(&request)? {
         let (Some(dataset_id), Some(profile_path)) = (
             args.street_dataset.as_deref(),
@@ -1022,7 +1027,10 @@ pub(crate) fn analyze_transit_batch(paths: &WorkspacePaths, args: TransitBatchAr
     let manifest = read_transit_manifest(paths, &args.feed)?;
     let bundle = read_transit_bundle(&manifest.bundle_path)
         .with_context(|| format!("reading transit bundle {}", manifest.bundle_path))?;
-    let document = load_transit_batch(&args.requests)?;
+    let mut document = load_transit_batch(&args.requests)?;
+    for request in &mut document.requests {
+        args.fares.apply(request)?;
+    }
     let mut first_network_request = None;
     for request in &document.requests {
         if netweevil_site::transit_access::is_indoor_point(&request.origin)

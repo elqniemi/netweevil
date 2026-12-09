@@ -79,8 +79,9 @@ netweevil analyze trip --dataset groningen_2026_05 \
 
 The transit requests use the OpenOV feed. Import the feed with
 `netweevil transit import`, then run `analyze transit-route` with
-`transit_openov_groningen.json`. The [transit guide](../docs/guides/transit.md)
-gives the full procedure.
+`transit_openov_groningen.json`. `transit_fares_groningen.json` adds a fare
+model and asks for the journeys that trade arrival time against cost. The
+[transit guide](../docs/guides/transit.md) gives the full procedure.
 
 ### Simulation
 
