@@ -15,8 +15,11 @@ build = "build.rs"
 anyhow.workspace = true
 axum.workspace = true
 futures-util.workspace = true
+hyper = "1.8.1"
+hyper-util = { version = "0.1.20", features = ["tokio"] }
 mime_guess.workspace = true
 mvt.workspace = true
+netweevil-columnar = { path = "../columnar" }
 netweevil-ingest = { path = "../ingest" }
 netweevil-core = { path = "../core" }
 netweevil-h3 = { path = "../h3" }
@@ -32,9 +35,14 @@ serde.workspace = true
 serde_json.workspace = true
 serde_yaml.workspace = true
 time.workspace = true
-tokio.workspace = true
+tokio = { workspace = true, features = ["io-util"] }
+tower = { version = "0.5.2", default-features = false, features = ["util"] }
 tower-http.workspace = true
 tracing.workspace = true
+
+[dev-dependencies]
+netweevil-client = { path = "../client" }
+netweevil-query = { path = "../query", features = ["test-fixtures"] }
 
 [lints]
 workspace = true

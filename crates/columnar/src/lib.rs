@@ -13,6 +13,7 @@ use arrow_array::types::Int8Type;
 use arrow_array::{ArrayRef, DictionaryArray, Int8Array, StringArray};
 use arrow_schema::{DataType, Field};
 
+pub mod frames;
 mod ipc;
 mod matrix;
 mod routes;

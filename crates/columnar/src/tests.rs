@@ -102,11 +102,22 @@ fn request() -> MatrixTableRequest {
 fn matrix_equals_the_json_matrix_and_blocks_do_not_change_it() {
     let engine = grid_engine();
     let request = request();
-    let whole = MatrixPlan::new(Arc::clone(&engine), &request, usize::MAX)
+    // In one piece (the pairwise kernel serves a matrix this small).
+    let single = MatrixPlan::new(Arc::clone(&engine), &request, usize::MAX)
         .unwrap()
         .collect()
         .unwrap();
-    assert_eq!((whole.rows, whole.columns), (7, 5));
+    assert_eq!((single.rows, single.columns), (7, 5));
+    // In blocks of two origin rows from the many-to-many kernel.
+    let whole = MatrixPlan::new(Arc::clone(&engine), &request, 10)
+        .unwrap()
+        .collect()
+        .unwrap();
+    for ((metric, left), (_, right)) in single.values.iter().zip(&whole.values) {
+        for (left, right) in left.iter().zip(right) {
+            assert!(close(*left, *right), "{} {left} {right}", metric.name());
+        }
+    }
 
     // Two origin rows per block.
     let mut plan = MatrixPlan::new(Arc::clone(&engine), &request, 10).unwrap();

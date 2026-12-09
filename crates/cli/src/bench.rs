@@ -84,6 +84,10 @@ pub(crate) enum BenchCommand {
     /// Measure cost model preparation and route and matrix latency under
     /// a cost model.
     CostModel(cost_model::BenchCostModelArgs),
+    /// Measure a bulk workload against a running API through the JSON
+    /// endpoint, the Arrow endpoint and the route stream, and compare the
+    /// values they return.
+    Bulk(bulk::BenchBulkArgs),
 }
 
 #[derive(Args, Debug)]
@@ -221,6 +225,9 @@ pub(crate) enum HttpBackend {
     Netweevil,
     /// The NetWeevil barebones route (`POST /v1/route/barebones`).
     NetweevilBarebones,
+    /// The NetWeevil binary route stream (`GET /v1/stream/routes`), one
+    /// connection per worker and one request outstanding on each.
+    NetweevilStream,
     /// An OSRM `route` service (`GET /route/v1/{profile}/...`).
     Osrm,
     /// A Valhalla route service (`POST /route`).
@@ -232,6 +239,7 @@ impl HttpBackend {
         match self {
             Self::Netweevil => "netweevil",
             Self::NetweevilBarebones => "netweevil-barebones",
+            Self::NetweevilStream => "netweevil-stream",
             Self::Osrm => "osrm",
             Self::Valhalla => "valhalla",
         }
@@ -1662,11 +1670,71 @@ fn http_agent(url: &str, timeout: Duration) -> Result<ureq::Agent> {
     ))
 }
 
+thread_local! {
+    /// The route stream of this benchmark worker thread.
+    static ROUTE_STREAM: std::cell::RefCell<Option<netweevil_client::RouteStream>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// One route over this thread's route stream, opened on first use.
+fn execute_stream(args: &BenchHttpArgs, row: &CorpusRow) -> (String, Option<Bucket>, Outcome) {
+    use netweevil_columnar::frames::{STATUS_NO_ROUTE, STATUS_NO_SNAP, STATUS_OK};
+    let outcome = ROUTE_STREAM.with(|slot| {
+        let mut slot = slot.borrow_mut();
+        if slot.is_none() {
+            let options = netweevil_client::RouteStreamOptions {
+                profile_id: args.profile_id.clone(),
+                snap_max_distance_m: Some(DEFAULT_SNAP_DISTANCE_M),
+                geometry: if args.geometry {
+                    BarebonesGeometry::Polyline6
+                } else {
+                    BarebonesGeometry::None
+                },
+                ..Default::default()
+            };
+            match netweevil_client::RouteStream::connect(&args.url, &options) {
+                Ok(stream) => *slot = Some(stream),
+                Err(error) => return Outcome::status_failure(error.to_string()),
+            }
+        }
+        let stream = slot.as_mut().expect("stream opened above");
+        match stream.route([
+            row.source_lon,
+            row.source_lat,
+            row.target_lon,
+            row.target_lat,
+        ]) {
+            Ok(answer) => {
+                let status = match answer.status {
+                    STATUS_OK => BarebonesStatus::Ok,
+                    STATUS_NO_ROUTE => BarebonesStatus::NoRoute,
+                    STATUS_NO_SNAP => BarebonesStatus::NoSnap,
+                    other => return Outcome::status_failure(format!("stream status {other}")),
+                };
+                barebones_outcome(
+                    status,
+                    Some(answer.travel_time_s),
+                    Some(answer.distance_m as f64),
+                    Some(answer.generalized_cost),
+                )
+            }
+            Err(error) => {
+                *slot = None;
+                Outcome::status_failure(error.to_string())
+            }
+        }
+    });
+    (row.id.clone(), Some(row.bucket), outcome)
+}
+
 fn execute_http(
     agent: &ureq::Agent,
     args: &BenchHttpArgs,
     row: &CorpusRow,
 ) -> (String, Option<Bucket>, Outcome) {
+    if args.backend == HttpBackend::NetweevilStream {
+        return execute_stream(args, row);
+    }
     let response = match args.backend {
         HttpBackend::Netweevil => {
             let mut body = netweevil_route_body(row, args.profile_id.as_deref());
@@ -1682,6 +1750,7 @@ fn execute_http(
                 args.profile_id.as_deref(),
                 args.geometry,
             )),
+        HttpBackend::NetweevilStream => unreachable!("handled by execute_stream"),
         HttpBackend::Osrm => agent
             .get(osrm_route_url(&args.url, &args.osrm_profile, row))
             .call(),
@@ -1710,7 +1779,9 @@ fn execute_http(
                     Err(error) => Outcome::status_failure(format!("decoding body: {error}")),
                     Ok(body) => match args.backend {
                         HttpBackend::Netweevil => parse_netweevil_route(&body),
-                        HttpBackend::NetweevilBarebones => parse_netweevil_barebones_route(&body),
+                        HttpBackend::NetweevilBarebones | HttpBackend::NetweevilStream => {
+                            parse_netweevil_barebones_route(&body)
+                        }
                         HttpBackend::Osrm => parse_osrm_route(&body),
                         HttpBackend::Valhalla => parse_osrm_route(&body),
                     },
@@ -1963,7 +2034,7 @@ pub(crate) fn bench_http(args: BenchHttpArgs) -> Result<()> {
     if args.geometry
         && !matches!(
             args.backend,
-            HttpBackend::Netweevil | HttpBackend::NetweevilBarebones
+            HttpBackend::Netweevil | HttpBackend::NetweevilBarebones | HttpBackend::NetweevilStream
         )
     {
         bail!("--geometry applies to the netweevil backends only");
@@ -2293,6 +2364,9 @@ pub(crate) use traffic::bench_traffic;
 
 mod cost_model;
 pub(crate) use cost_model::bench_cost_model;
+
+mod bulk;
+pub(crate) use bulk::bench_bulk;
 
 #[cfg(test)]
 mod tests;

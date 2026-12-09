@@ -74,17 +74,27 @@ pub fn decode_ipc_stream(reader: impl Read) -> Result<(SchemaRef, Vec<RecordBatc
     Ok((schema, batches))
 }
 
-/// Reads an Arrow IPC stream batch by batch. `on_batch` returns `false` to
+/// One step of reading an Arrow IPC stream.
+pub enum IpcEvent<'a> {
+    /// The schema, before any batch.
+    Schema(&'a SchemaRef),
+    Batch(RecordBatch),
+}
+
+/// Reads an Arrow IPC stream step by step. `on_event` returns `false` to
 /// stop reading early.
 pub fn read_ipc_stream(
     reader: impl Read,
-    mut on_schema: impl FnMut(&SchemaRef) -> Result<()>,
-    mut on_batch: impl FnMut(RecordBatch) -> Result<bool>,
+    mut on_event: impl FnMut(IpcEvent<'_>) -> Result<bool>,
 ) -> Result<()> {
     let reader = StreamReader::try_new(reader, None).context("reading Arrow IPC stream")?;
-    on_schema(&reader.schema())?;
+    if !on_event(IpcEvent::Schema(&reader.schema()))? {
+        return Ok(());
+    }
     for batch in reader {
-        if !on_batch(batch.context("reading Arrow IPC record batch")?)? {
+        if !on_event(IpcEvent::Batch(
+            batch.context("reading Arrow IPC record batch")?,
+        ))? {
             break;
         }
     }

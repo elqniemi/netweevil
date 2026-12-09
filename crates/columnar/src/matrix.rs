@@ -14,14 +14,24 @@ use arrow_array::{
 };
 use arrow_schema::{DataType, Field, Schema, SchemaRef};
 use netweevil_query::{
-    CostMatrix, CostMatrixRequest, CostModel, LabeledPoint, PreparedRoutingEngine, SnapOptions,
+    BatchItemStatus, ConnectivityPolicy, CostMatrix, CostMatrixRequest, CostModel,
+    DisconnectedNetworkMode, LabeledPoint, PointSetDocument, PreparedRoutingEngine, SnapOptions,
 };
 use serde::{Deserialize, Serialize};
 
 use crate::{META_DESTINATION_COUNT, META_ORIGIN_COUNT, META_TABLE, validate_coordinate};
 
-/// Cells computed per block unless the caller chooses otherwise.
-pub const DEFAULT_MATRIX_BLOCK_CELLS: usize = 4_000_000;
+/// Cells computed per block unless the caller chooses otherwise. Every
+/// block repeats the destination side of the search, so small blocks cost
+/// time: on a 2,000 x 2,000 matrix, 4 blocks took about 1.5 times and 16
+/// blocks about 3 times as long as one.
+pub const DEFAULT_MATRIX_BLOCK_CELLS: usize = 16_000_000;
+
+/// Matrices up to this many cells that fit one block are computed with the
+/// pairwise kernel of
+/// [`PreparedRoutingEngine::execute_matrix`], which has no fixed cost per
+/// call; larger ones with [`PreparedRoutingEngine::cost_matrix`].
+const PAIRWISE_KERNEL_MAX_CELLS: usize = 160_000;
 
 /// One value per origin and destination pair.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -133,6 +143,14 @@ impl MatrixTableRequest {
         }
         Ok(())
     }
+}
+
+/// Rows per block: the fewest blocks of at most `block_cells` cells, with
+/// the rows spread evenly over them.
+fn block_rows(rows: usize, columns: usize, block_cells: usize) -> usize {
+    let max_rows = (block_cells / columns.max(1)).max(1);
+    let blocks = rows.div_ceil(max_rows).max(1);
+    rows.div_ceil(blocks).max(1)
 }
 
 fn labeled(prefix: &str, points: &[[f64; 2]]) -> Vec<LabeledPoint> {
@@ -314,9 +332,62 @@ impl MatrixPlan {
             },
             cost_model: request.cost_model.clone(),
             metrics: request.metrics.clone(),
-            block_rows: (block_cells / request.destinations.len()).max(1),
+            block_rows: block_rows(
+                request.origins.len(),
+                request.destinations.len(),
+                block_cells,
+            ),
             next_row: 0,
         })
+    }
+
+    /// The whole matrix from the pairwise kernel, as the engine's own
+    /// fallback for networks without a hierarchy builds it.
+    fn pairwise_matrix(&self) -> Result<CostMatrix> {
+        let point_set = |points: &[LabeledPoint]| PointSetDocument {
+            points: points.to_vec(),
+            snap: self.snap.clone(),
+            connectivity: ConnectivityPolicy {
+                disconnected: DisconnectedNetworkMode::IgnoreUnreachable,
+                ..Default::default()
+            },
+            fallback: Default::default(),
+            returns: Default::default(),
+            alternatives: Default::default(),
+            temporal: Default::default(),
+        };
+        let result = self
+            .engine
+            .execute_matrix(&point_set(&self.origins), &point_set(&self.destinations))?;
+        let (rows, columns) = (self.origins.len(), self.destinations.len());
+        ensure!(
+            result.cells.len() == rows * columns,
+            "matrix returned {} cells for {rows} x {columns} points",
+            result.cells.len()
+        );
+        let mut matrix = CostMatrix {
+            rows,
+            columns,
+            cost: vec![f64::INFINITY; rows * columns],
+            time_s: vec![f64::INFINITY; rows * columns],
+            distance_m: vec![f64::INFINITY; rows * columns],
+            money: None,
+        };
+        for (index, cell) in result.cells.iter().enumerate() {
+            if cell.status != BatchItemStatus::Succeeded {
+                continue;
+            }
+            if let (Some(cost), Some(time_s), Some(distance_m)) = (
+                cell.total_generalized_cost,
+                cell.total_travel_time_s,
+                cell.total_distance_m,
+            ) {
+                matrix.cost[index] = cost;
+                matrix.time_s[index] = time_s;
+                matrix.distance_m[index] = distance_m as f64;
+            }
+        }
+        Ok(matrix)
     }
 
     pub fn origin_count(&self) -> usize {
@@ -350,6 +421,18 @@ impl MatrixPlan {
             return None;
         }
         let start = self.next_row;
+        let cells = self.origins.len() * self.destinations.len();
+        if start == 0
+            && self.block_rows >= self.origins.len()
+            && cells <= PAIRWISE_KERNEL_MAX_CELLS
+            && self.cost_model.is_none()
+        {
+            self.next_row = self.origins.len();
+            return Some(
+                self.pairwise_matrix()
+                    .and_then(|matrix| MatrixBlock::from_cost_matrix(0, matrix, &self.metrics)),
+            );
+        }
         let end = (start + self.block_rows).min(self.origins.len());
         self.next_row = end;
         let matrix = self.engine.cost_matrix(&CostMatrixRequest {
