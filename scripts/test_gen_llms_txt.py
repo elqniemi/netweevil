@@ -75,6 +75,11 @@ class GenLlmsTxtTests(unittest.TestCase):
         self.assertEqual(gen_llms_txt.main(["--root", str(self.root)]), 0)
         self.assertEqual(gen_llms_txt.main(["--root", str(self.root), "--check"]), 0)
 
+    def test_files_of_the_repository_are_up_to_date(self):
+        self.assertEqual(
+            gen_llms_txt.main(["--check"]), 0, "run python3 scripts/gen_llms_txt.py after a documentation change"
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -31,6 +31,8 @@ jobs:
           cache-dependency-path: docs/requirements.txt
       - name: Install MkDocs
         run: pip install -r docs/requirements.txt
+      - name: Check llms.txt
+        run: python scripts/gen_llms_txt.py --check
       - name: Build
         run: mkdocs build --strict
       - name: Upload Pages artifact
