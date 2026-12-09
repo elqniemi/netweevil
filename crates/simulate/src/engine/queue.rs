@@ -47,6 +47,9 @@ const REROUTE_GAIN: f32 = 0.95;
 /// An agent in a jam asks for a new route when the rest of its route takes
 /// at least this many times its free-flow time.
 const REROUTE_MIN_SLOWDOWN: f32 = 1.2;
+/// Smallest number of agents for which a rerouting round builds a routing
+/// engine with the live link times.
+const MIN_REROUTE_JOBS: usize = 8;
 /// Link time multipliers within this relative distance of the last
 /// rerouting round reuse the routing engine of that round.
 const LIVE_TOLERANCE: f32 = 0.1;
@@ -823,6 +826,20 @@ pub(crate) fn derived_engine(
 ) -> Result<Arc<PreparedRoutingEngine>> {
     let mut metrics = (*base.metrics_arc()).clone();
     metrics.metric_key = netweevil_core::fresh_metric_key();
+    // The compiled arc weights belong to the base costs. Without them the
+    // engine customizes the hierarchy for the new costs.
+    if let Some(acceleration) = metrics.acceleration.as_mut() {
+        for weights in [
+            &mut acceleration.upward_weight,
+            &mut acceleration.downward_weight,
+            &mut acceleration.time_upward_weight,
+            &mut acceleration.time_downward_weight,
+            &mut acceleration.distance_upward_weight,
+            &mut acceleration.distance_downward_weight,
+        ] {
+            *weights = Default::default();
+        }
+    }
     for (edge, metric) in metrics.edge_metrics.iter_mut().enumerate() {
         let factor = multiplier(edge);
         if factor == 1.0 {
@@ -1677,6 +1694,14 @@ impl SimulationRunner {
                 });
             if unchanged {
                 multipliers[table] = live_basis[table].clone();
+                continue;
+            }
+            // A new engine costs a customization of the hierarchy. A few
+            // agents wait for a round with more of them; each can become a
+            // candidate again on its next link.
+            let table_jobs = jobs.iter().filter(|job| job.table == table).count();
+            if !aware && !forced && table_jobs < MIN_REROUTE_JOBS {
+                jobs.retain(|job| job.table != table);
                 continue;
             }
             let profile_id = &self.profile_order[table];

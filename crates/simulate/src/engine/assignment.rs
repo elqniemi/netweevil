@@ -102,11 +102,19 @@ pub(crate) fn run_assignment(runner: SimulationRunner) -> Result<SimulationResul
             .with_queue_options(QueueRunOptions {
                 overrides: Some(overrides.clone()),
                 collect_plans: true,
-                message_prefix: format!(
-                    "assignment iteration {}/{}: ",
-                    iteration + 1,
-                    config.max_iterations
-                ),
+                message_prefix: match iterations.last() {
+                    Some(previous) => format!(
+                        "assignment iteration {}/{} (last gap {:.4}): ",
+                        iteration + 1,
+                        config.max_iterations,
+                        previous.relative_gap
+                    ),
+                    None => format!(
+                        "assignment iteration {}/{}: ",
+                        iteration + 1,
+                        config.max_iterations
+                    ),
+                },
                 // Routes stay fixed inside an iteration.
                 no_reroute_draws: true,
             });
