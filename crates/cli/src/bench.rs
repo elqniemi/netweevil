@@ -84,6 +84,9 @@ pub(crate) enum BenchCommand {
     /// Measure cost model preparation and route and matrix latency under
     /// a cost model.
     CostModel(cost_model::BenchCostModelArgs),
+    /// Check that two engine paths give the same results on a dataset.
+    #[command(subcommand)]
+    Verify(verify::BenchVerifyCommand),
 }
 
 #[derive(Args, Debug)]
@@ -2293,6 +2296,9 @@ pub(crate) use traffic::bench_traffic;
 
 mod cost_model;
 pub(crate) use cost_model::bench_cost_model;
+
+mod verify;
+pub(crate) use verify::bench_verify;
 
 #[cfg(test)]
 mod tests;
