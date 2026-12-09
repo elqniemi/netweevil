@@ -155,7 +155,7 @@ fn csv_cells(line: &str) -> Vec<String> {
 }
 
 /// Rows of a point file as `(properties, lon, lat)`.
-fn point_rows(path: &Path) -> Result<Vec<(Map<String, Value>, f64, f64)>> {
+pub(super) fn point_rows(path: &Path) -> Result<Vec<(Map<String, Value>, f64, f64)>> {
     let raw = std::fs::read_to_string(path)
         .with_context(|| format!("reading point file {}", path.display()))?;
     let extension = path
@@ -233,7 +233,7 @@ fn point_rows(path: &Path) -> Result<Vec<(Map<String, Value>, f64, f64)>> {
     }
 }
 
-fn text(value: &Value) -> Option<String> {
+pub(super) fn text(value: &Value) -> Option<String> {
     match value {
         Value::String(text) => Some(text.clone()),
         Value::Number(number) => Some(number.to_string()),

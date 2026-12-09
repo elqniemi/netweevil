@@ -210,6 +210,7 @@ pub fn load_run_result_summary(manifest: &RunManifest) -> Result<Option<RunResul
             })
         }
         RunKind::LocationAllocation
+        | RunKind::VehicleRouting
         | RunKind::Betweenness
         | RunKind::ServiceAreaSequence
         | RunKind::ScenarioBatch

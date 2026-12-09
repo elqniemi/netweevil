@@ -108,6 +108,7 @@ fn main() -> Result<()> {
             AnalyzeCommand::LocationAllocation(args) => {
                 analyze::analyze_location_allocation(&paths, args)
             }
+            AnalyzeCommand::Vrp(args) => analyze::analyze_vrp(&paths, args),
             AnalyzeCommand::IndoorRoute(args) => indoor::analyze_indoor_route(&paths, args),
             AnalyzeCommand::DoorToDoor(args) => indoor::analyze_door_to_door(&paths, args),
         },

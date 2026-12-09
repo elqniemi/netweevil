@@ -438,6 +438,7 @@ fn finish(
         result,
         problem: prepared.problem,
         solution,
+        coordinates: prepared.points,
         client_cells: prepared.client_cells,
     })
 }

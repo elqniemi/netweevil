@@ -5,7 +5,9 @@ use std::collections::BTreeMap;
 use anyhow::{Result, ensure};
 use netweevil_h3::{CellIndex, CellLayer};
 use netweevil_vrp::io::vroom::plan_to_vroom;
-use netweevil_vrp::io::{Plan, StopType, plan_geojson, write_stops_csv, write_vrplib_solution};
+use netweevil_vrp::io::{
+    Instance, Plan, StopType, plan_geojson, write_stops_csv, write_vrplib_solution,
+};
 use netweevil_vrp::{VrpProblem, VrpSolution};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -94,6 +96,9 @@ pub struct VrpOutcome {
     pub result: VrpResult,
     pub problem: VrpProblem,
     pub solution: VrpSolution,
+    /// Position per matrix location: `(lon, lat)` on a network, the
+    /// file's own coordinates for a benchmark instance.
+    pub coordinates: Vec<(f64, f64)>,
     pub(crate) client_cells: Vec<Option<(CellIndex, f64)>>,
 }
 
@@ -167,6 +172,20 @@ pub enum Rendered {
 }
 
 impl VrpOutcome {
+    /// The solver problem with its matrices and positions, for
+    /// `write_vrplib` and `write_solomon`.
+    pub fn instance(&self) -> Instance {
+        Instance {
+            name: self
+                .result
+                .analysis_id
+                .clone()
+                .unwrap_or_else(|| "netweevil".to_owned()),
+            problem: self.problem.clone(),
+            coordinates: self.coordinates.clone(),
+        }
+    }
+
     /// Routes as lines, stops and unassigned jobs as points, with the
     /// result's summary, warnings and timings as foreign members.
     pub fn geojson(&self) -> Value {

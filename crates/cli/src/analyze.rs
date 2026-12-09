@@ -89,6 +89,9 @@ pub(crate) enum AnalyzeCommand {
     /// Choose facility sites for a demand surface over one or more travel
     /// modes (p-median, coverage, p-center and related problems).
     LocationAllocation(location_allocation::LocationAllocationArgs),
+    /// Plan routes for a fleet of vehicles that serve jobs and shipments
+    /// (capacities, time windows, pickup and delivery, reloads).
+    Vrp(vrp::VrpArgs),
     /// Route inside an imported indoor site.
     IndoorRoute(crate::indoor::IndoorRouteArgs),
     /// Route from a street point or an indoor point to another, through
@@ -2680,6 +2683,8 @@ fn csv_escape(value: &str) -> String {
 mod barebones;
 mod location_allocation;
 pub(crate) use location_allocation::analyze_location_allocation;
+mod vrp;
+pub(crate) use vrp::{analyze_vrp, read_fleet};
 
 #[cfg(test)]
 mod tests;

@@ -147,6 +147,10 @@ pub(crate) struct H3DispatchArgs {
     /// Dispatch request (JSON) with `vehicles` and `requests`.
     #[arg(long)]
     request: PathBuf,
+    /// Fleet file as `analyze vrp --fleet` reads it. Its `vehicles`
+    /// replace those of the request.
+    #[arg(long)]
+    fleet: Option<PathBuf>,
     /// Surge demand: `layer:column`, or a cell table.
     #[arg(long)]
     surge_demand: Option<String>,
@@ -394,11 +398,27 @@ pub(crate) fn h3_surge(paths: &WorkspacePaths, args: H3SurgeArgs) -> Result<()> 
 pub(crate) fn h3_dispatch(paths: &WorkspacePaths, args: H3DispatchArgs) -> Result<()> {
     let profile = load_profile(&args.profile)?;
     profile.validate()?;
-    let mut request: DispatchRequest = serde_json::from_str(
+    let mut document: serde_json::Value = serde_json::from_str(
         &std::fs::read_to_string(&args.request)
             .with_context(|| format!("reading {}", args.request.display()))?,
     )
     .context("parsing the dispatch request")?;
+    if let Some(path) = &args.fleet {
+        let fleet = crate::analyze::read_fleet(path)?;
+        let vehicles = fleet.get("vehicles").cloned().unwrap_or_default();
+        anyhow::ensure!(
+            vehicles.as_array().is_some_and(|list| !list.is_empty()),
+            "fleet file {} lists no vehicles",
+            path.display()
+        );
+        anyhow::ensure!(
+            document.is_object(),
+            "the dispatch request is not an object"
+        );
+        document["vehicles"] = vehicles;
+    }
+    let mut request: DispatchRequest =
+        serde_json::from_value(document).context("parsing the dispatch request")?;
     if args.surge_demand.is_some() || args.surge_supply.is_some() {
         let surge = request.surge.get_or_insert_with(Default::default);
         if let Some(source) = &args.surge_demand {
