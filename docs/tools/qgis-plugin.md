@@ -114,6 +114,8 @@ indicator and the active profile. The tabs are below the bar.
 | Service Area | Reachable network or polygons around one or more origins |
 | OD / Matrix | Origin-destination pairs and travel matrices |
 | Trip | Best visit order of many stops, with service times and time windows |
+| Vehicle Routing | Routes of a fleet for the jobs of a point layer |
+| Location-Allocation | Sites chosen from candidates for weighted demand points |
 | Simulation | Agent-based traffic simulation with playback |
 | Runs | Load saved results again without a new request |
 | Settings | Workspace root, timeout, saved file format and dataset information |
@@ -214,6 +216,60 @@ The plugin sends the request to `/v1/trip` and loads these layers:
 
 The log shows the visit order, totals, time window status and the optimizer
 method, proof flags, costs and times.
+
+### Vehicle routing
+
+1. In the Vehicle Routing tab, select the depot layer and the job layer. Both
+   are point layers of the project. The vehicles start and end at the first
+   depot.
+2. Optional: select the fields with the delivery amount, the service time and
+   the time window of each job. The plugin selects fields with the names
+   `delivery`, `service_s`, `earliest_s` and `latest_s`.
+3. Type the number of vehicles, the capacity and the shift.
+4. Select what to minimize and type the time limit of the search.
+5. Click **Plan Routes**.
+
+The plugin sends the request to `/v1/vrp` as a job and shows the progress of
+the search. It loads these memory layers in a group:
+
+- `routes`: one line for each route, in its own colour, with stops, load,
+  distance, duration and money.
+- `stops`: points with labels in visit order and the arrival times.
+- `unassigned`: jobs that are not in a route, with the reason.
+
+**Advanced JSON** takes a JSON object that the plugin merges into the request.
+Objects merge by key. Lists and values replace what the form sets. Use it for
+more vehicle types, shipments, breaks or a cost model, for example
+`{"fleet": {"vehicle_types": [...]}}`. The objectives money and generalized
+cost need a `cost_model` on each vehicle type.
+
+### Location-allocation
+
+1. In the Location-Allocation tab, select the demand layer and its weight
+   field.
+2. Select the candidate layer, or turn on **Use the demand points as
+   candidates**. The capacity and fixed cost fields are optional.
+3. Select the problem: p-median, maximal coverage, p-center, set covering, or
+   fixed costs plus travel. Type the number of sites and the other values that
+   the problem takes.
+4. Type the travel cutoff in seconds and select the direction.
+5. Click **Choose Sites**.
+
+The plugin sends the request to `/v1/location-allocation` as a job. It loads
+these memory layers in a group:
+
+- `sites`: the chosen sites with a number, the demand weight they serve and
+  the mean and largest impedance.
+- `allocation`: one line from each demand point to its site, in the colour of
+  the site.
+
+The log shows the status, the objective, the served demand and the trade-off
+curve when the request has one. **Advanced JSON** is merged into the request,
+for example `{"problem": {"curve": {"min": 1, "max": 6}}}` or a `modes` list
+with transit.
+
+Memory layers are not saved with the project. Export a layer to keep it. The
+plugin saves the response JSON to the response path of the tab.
 
 ### OD and matrix
 
