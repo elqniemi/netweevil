@@ -121,6 +121,7 @@ nav:
   - Tools:
       - Web console: tools/web-console.md
       - QGIS plugin: tools/qgis-plugin.md
+      - Browser app: guides/browser-app.md
   - Reference:
       - CLI reference: cli/reference.md
       - HTTP API: api/index.md

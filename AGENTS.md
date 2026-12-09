@@ -26,6 +26,8 @@ The main production surfaces are:
 - `crates/api`: HTTP handlers, the router, and the OpenAPI document server (`docs/api/openapi.yaml` must match the router; a test checks it).
 - `crates/cli`: the `netweevil` command and its subcommands.
 - `frontend/`: the React web console, embedded into the executable at build time.
+- `crates/wasm`: the engine and API as a WebAssembly module (`wasm32-wasip1`) for the browser app; requests go to the API router in-process.
+- `web/`: the browser app, a static site that runs the engine in the page. Separate from `frontend/`. Build with `scripts/build_web.sh`.
 - `examples/`: profiles, request fixtures, API payloads, and performance route corpora.
 - `scripts/`: packaging and performance helper scripts.
 - `docs/`: the MkDocs (Material) site source: getting started, concepts, guides, CLI and API reference.
@@ -45,6 +47,7 @@ Run the frontend, script and docs checks when you change those areas:
 ```bash
 pnpm --dir frontend typecheck
 pnpm --dir frontend test
+pnpm --dir web typecheck && pnpm --dir web test   # browser app
 python3 -m unittest discover -s scripts -p 'test_*.py'
 uvx --with-requirements docs/requirements.txt mkdocs build --strict
 scripts/gen_cli_reference.sh   # after CLI help changes

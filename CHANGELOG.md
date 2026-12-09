@@ -6,6 +6,16 @@ All notable changes to NetWeevil are in this file.
 
 ### Added
 
+- Browser app. `scripts/build_web.sh` builds a static site (`web/dist`) that
+  runs the engine in the page as a WebAssembly module: nothing is installed
+  and no server computes anything. It imports OpenStreetMap extracts and
+  GTFS feeds the user opens, keeps them in the browser's private storage,
+  and runs routes, directions, matrices, service areas, accessibility, trips,
+  H3 summaries, transit routing, vehicle routing, location-allocation and
+  simulation. Imports and analyses are checked against a memory limit
+  before they start, and a job that runs out of memory stops alone. Results
+  for the same data and request equal the native ones. See the guide
+  "Browser app" for hosting, limits and what the browser build leaves out.
 - Approximate time-dependent routes, as an option. The request field
   `approximation: {"epsilon": 0.05}` (CLI: `--approximation-epsilon`) lets
   routes, OD pairs and matrix cells with `departure_time` use a
