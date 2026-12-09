@@ -1,0 +1,22 @@
+{
+  "counts": [
+    {
+      "edge": 120044,
+      "start_s": 0,
+      "end_s": 3600,
+      "count": 412
+    },
+    {
+      "edge": 120044,
+      "start_s": 3600,
+      "end_s": 7200,
+      "count": 655
+    },
+    {
+      "edge": 98310,
+      "start_s": 0,
+      "end_s": 7200,
+      "count": 230
+    }
+  ]
+}

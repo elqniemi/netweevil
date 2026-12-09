@@ -20,6 +20,7 @@ anyhow.workspace = true
 arrow-array.workspace = true
 clap.workspace = true
 csv.workspace = true
+flate2.workspace = true
 md5.workspace = true
 netweevil-api = { path = "../api" }
 netweevil-client = { path = "../client" }

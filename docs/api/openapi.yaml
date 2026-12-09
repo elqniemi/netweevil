@@ -2936,6 +2936,230 @@ paths:
         '500':
           $ref: '#/components/responses/InternalError'
 
+  /v1/simulation/{simulation_id}/links:
+    get:
+      tags: [Simulation]
+      operationId: getSimulationLinks
+      summary: Get link results of a queue run
+      description: |
+        Sends the link results of a finished run. The run must use
+        `time.engine: queue` and `output.link_intervals: true`. A link is the
+        chain of directed edges between two junctions. With `format=geojson`,
+        each link is one line with its totals and its slowest interval. With
+        `format=csv`, each row is one link in one interval with flow, density,
+        speed, queue and travel time.
+      parameters:
+        - $ref: '#/components/parameters/SimulationIdPath'
+        - name: format
+          in: query
+          description: '`geojson` or `csv`.'
+          schema:
+            type: string
+            enum: [geojson, csv]
+            default: geojson
+      responses:
+        '200':
+          description: The link results.
+          content:
+            application/geo+json:
+              schema:
+                $ref: '#/components/schemas/GeoJsonFeatureCollection'
+            text/csv:
+              schema:
+                type: string
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /v1/simulation/{simulation_id}/export:
+    get:
+      tags: [Simulation]
+      operationId: exportSimulation
+      summary: Export a finished run for MATSim, SUMO or as a table
+      description: |
+        Sends a finished run in the format of another tool. Link and edge ids
+        in the files are the directed edge ids of the dataset. All formats
+        but the network formats and `sumo-fcd` need
+        `output.store_trajectories: true`. `traffic` sends a JSON object with
+        a traffic source `document` and its `assignments_csv`; time 0 of the
+        run is midnight.
+      parameters:
+        - $ref: '#/components/parameters/SimulationIdPath'
+        - name: format
+          in: query
+          required: true
+          schema:
+            type: string
+            enum: [matsim-network, matsim-plans, matsim-events, sumo-nodes, sumo-edges, sumo-routes, sumo-trips, sumo-edge-data, sumo-fcd, trajectories-csv, trips-csv, counts-csv, traffic]
+        - name: crs
+          in: query
+          description: Coordinates of the MATSim network and plans. `utm` is the UTM zone of the dataset. An EPSG code names a UTM zone or `EPSG:4326`.
+          schema:
+            type: string
+            default: utm
+        - name: interval_s
+          in: query
+          description: Interval of `counts-csv`, `sumo-edge-data` and the `traffic` buckets, in seconds.
+          schema:
+            type: number
+            default: 900
+        - name: timezone
+          in: query
+          description: IANA time zone of the `traffic` document.
+          schema:
+            type: string
+            default: UTC
+      responses:
+        '200':
+          description: The export.
+          content:
+            application/xml:
+              schema:
+                type: string
+            text/csv:
+              schema:
+                type: string
+            application/json:
+              schema:
+                type: object
+                required: [document, assignments_csv, features]
+                properties:
+                  document:
+                    type: object
+                    additionalProperties: true
+                  assignments_csv: {type: string}
+                  features: {type: integer}
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /v1/simulation/{simulation_id}/compare/{other_id}:
+    get:
+      tags: [Simulation]
+      operationId: compareSimulations
+      summary: Compare two finished runs
+      description: |
+        Sends the deltas of the run `other_id` against the run
+        `simulation_id` as the base: totals, fleets, and the edges with the
+        largest change in traversals. With `format=geojson`, the service
+        sends the listed edges as lines.
+      parameters:
+        - $ref: '#/components/parameters/SimulationIdPath'
+        - name: other_id
+          in: path
+          required: true
+          description: Id of the run to compare with the base.
+          schema:
+            type: string
+        - name: edges
+          in: query
+          description: Maximum number of edges in the list. 0 leaves the list out.
+          schema:
+            type: integer
+            minimum: 0
+            default: 200
+        - name: format
+          in: query
+          description: '`json` or `geojson`.'
+          schema:
+            type: string
+            enum: [json, geojson]
+            default: json
+      responses:
+        '200':
+          description: The comparison.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SimulationComparison'
+            application/geo+json:
+              schema:
+                $ref: '#/components/schemas/GeoJsonFeatureCollection'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /v1/simulation/{simulation_id}/counts:
+    post:
+      tags: [Simulation]
+      operationId: compareSimulationCounts
+      summary: Compare a finished run with observed link counts
+      description: |
+        Counts the vehicles that entered each listed edge in each period and
+        compares them with the observed counts. The response has the GEH
+        statistic of each count, the RMSE, and the demand multiplier that
+        makes the totals equal. The run needs `output.store_trajectories: true`.
+      parameters:
+        - $ref: '#/components/parameters/SimulationIdPath'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [counts]
+              properties:
+                counts:
+                  type: array
+                  items:
+                    type: object
+                    required: [edge, start_s, end_s, count]
+                    properties:
+                      edge:
+                        type: integer
+                        description: Directed edge id.
+                      start_s: {type: number}
+                      end_s: {type: number}
+                      count: {type: number}
+            example:
+              counts:
+                - {edge: 120044, start_s: 25200, end_s: 28800, count: 812}
+      responses:
+        '200':
+          description: The comparison with the counts.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [rows, observed_total, simulated_total, rmse, rmse_pct, mean_geh, geh_below_5_share, suggested_scale]
+                properties:
+                  rows:
+                    type: array
+                    items:
+                      type: object
+                      required: [edge, start_s, end_s, observed, simulated, geh]
+                      properties:
+                        edge: {type: integer}
+                        start_s: {type: number}
+                        end_s: {type: number}
+                        observed: {type: number}
+                        simulated: {type: number}
+                        geh: {type: number}
+                  observed_total: {type: number}
+                  simulated_total: {type: number}
+                  rmse: {type: number}
+                  rmse_pct: {type: number}
+                  mean_geh: {type: number}
+                  geh_below_5_share: {type: number}
+                  suggested_scale:
+                    type: number
+                    description: Observed total over simulated total.
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
   /v1/workspace:
     get:
       tags: [Workspace]
@@ -10490,6 +10714,43 @@ components:
             duration_s: {type: number, default: 3600}
             tick_s: {type: number, default: 1}
             stop_when_all_arrived: {type: boolean, default: true}
+            engine:
+              type: string
+              enum: [tick, queue]
+              default: tick
+              description: |
+                `tick` moves all active agents in fixed time steps. `queue`
+                processes events on link queues. It is faster, and link
+                results, emissions, fixed routes of trips, the warm-up and the
+                assignment need it.
+            warmup_s:
+              type: number
+              default: 0
+              description: Queue engine. Agents that depart before this time load the network but do not count in the results.
+        assignment:
+          type: object
+          description: |
+            Queue engine. Repeats the run. After each run, a share of the
+            agents takes the fastest route under the link times of that run.
+            The result reports the relative gap of each iteration.
+          properties:
+            max_iterations: {type: integer, default: 10}
+            target_gap:
+              type: number
+              default: 0.02
+              description: The iterations stop at or below this relative gap.
+            interval_s:
+              type: number
+              default: 900
+              description: Width of the link time intervals.
+            replan_share:
+              type: number
+              default: 0
+              description: Share of the agents that reconsider their route in each iteration. 0 uses 1/(iteration + 1).
+            switch_threshold:
+              type: number
+              default: 0.02
+              description: An agent changes route when the new route is faster by more than this share.
         fleets:
           type: array
           items:
@@ -10512,6 +10773,22 @@ components:
             signal_cycle_s: {type: number, default: 60}
             signal_green_share: {type: number, default: 0.55}
             reroute_budget_per_s: {type: integer, default: 80}
+            reroute_interval_s:
+              type: number
+              default: 300
+              description: Queue engine. Time between rerouting rounds.
+            stuck_time_s:
+              type: number
+              default: 120
+              description: Queue engine. A vehicle that waits this long for space ahead moves on. 0 turns the release off.
+            congestion_aware_departures:
+              type: boolean
+              default: false
+              description: Queue engine. Routes of new departures use the link times of the last rerouting round.
+            route_perturbation:
+              type: number
+              default: 0.3
+              description: Queue engine. Relative spread of the edge costs for agents on an alternative route.
         output:
           type: object
           properties:
@@ -10523,6 +10800,18 @@ components:
               type: string
               enum: [linear, trapezoidal]
               default: linear
+            store_frames:
+              type: boolean
+              default: true
+              description: Queue engine. False keeps no agent positions.
+            link_intervals:
+              type: boolean
+              default: false
+              description: Queue engine. Keep flow, density, queue and travel time of each link per `edge_stats_interval_s`.
+            emissions:
+              type: boolean
+              default: false
+              description: Queue engine. Estimate CO2 and fuel from the mean speed of each link traversal.
     EndpointDistribution:
       description: Where the simulation samples endpoints.
       oneOf:
@@ -10614,15 +10903,28 @@ components:
             kind: {const: poisson}
             start_s: {type: number}
             rate_per_s: {type: number}
+        - type: object
+          required: [kind, interval_s, weights]
+          description: Relative demand per interval, for example per hour of a day.
+          properties:
+            kind: {const: profile}
+            start_s: {type: number, default: 0}
+            interval_s: {type: number}
+            weights:
+              type: array
+              items: {type: number}
     FleetConfig:
       type: object
-      required: [fleet_id, profile_id, agent_count]
+      required: [fleet_id, profile_id]
       properties:
         fleet_id: {type: string}
         profile_id:
           type: string
           description: Loaded profile that routes and paces this fleet.
-        agent_count: {type: integer}
+        agent_count:
+          type: integer
+          default: 0
+          description: Agents with sampled endpoints. Explicit trips and OD matrix trips come on top.
         demand:
           type: object
           properties:
@@ -10641,6 +10943,47 @@ components:
                     $ref: '#/components/schemas/Coordinate2'
                   destination:
                     $ref: '#/components/schemas/Coordinate2'
+            trips:
+              type: array
+              description: Explicit trips, for example from MATSim plans or SUMO routes.
+              items:
+                type: object
+                required: [depart_s, origin, destination]
+                properties:
+                  id: {type: string}
+                  depart_s: {type: number}
+                  origin:
+                    $ref: '#/components/schemas/Coordinate2'
+                  destination:
+                    $ref: '#/components/schemas/Coordinate2'
+                  route:
+                    type: array
+                    description: Queue engine. Directed edge ids of a fixed route. Without it the engine routes the trip.
+                    items: {type: integer}
+            od_matrix:
+              type: object
+              description: Trips between scenario zones. The endpoints are uniform inside the zones.
+              required: [entries]
+              properties:
+                scale:
+                  type: number
+                  default: 1
+                  description: Multiplier on every `trips` value.
+                entries:
+                  type: array
+                  items:
+                    type: object
+                    required: [origin, destination, trips]
+                    properties:
+                      origin:
+                        type: string
+                        description: '`zone_id` of a scenario zone.'
+                      destination: {type: string}
+                      trips: {type: number}
+                      start_s:
+                        type: number
+                        description: Start of the departure period. Without a period, `departures` of the fleet applies.
+                      end_s: {type: number}
         departures:
           $ref: '#/components/schemas/DepartureConfig'
         behavior:
@@ -10890,6 +11233,103 @@ components:
                 additionalProperties: true
             edge_usage_count: {type: integer}
             trajectory_count: {type: integer}
+            network:
+              type: object
+              description: Queue engine. Totals of the run.
+              properties:
+                engine: {type: string}
+                links: {type: integer}
+                vehicle_km: {type: number}
+                vehicle_hours: {type: number}
+                delay_hours: {type: number}
+                mean_speed_kph: {type: number}
+                link_traversals: {type: integer}
+                events: {type: integer}
+                max_active: {type: integer}
+                stuck_releases: {type: integer}
+                stranded: {type: integer}
+            emissions:
+              type: object
+              description: Present with `output.emissions`.
+              properties:
+                model: {type: string}
+                co2_kg: {type: number}
+                fuel_l: {type: number}
+                fleets:
+                  type: array
+                  items:
+                    type: object
+                    additionalProperties: true
+            assignment:
+              type: object
+              description: Present with `assignment`.
+              properties:
+                converged: {type: boolean}
+                iterations:
+                  type: array
+                  items:
+                    type: object
+                    properties:
+                      iteration: {type: integer}
+                      agents: {type: integer}
+                      arrived: {type: integer}
+                      mean_travel_time_s: {type: number}
+                      replanned: {type: integer}
+                      switched: {type: integer}
+                      relative_gap: {type: number}
+                      wall_time_ms: {type: integer}
+            link_interval_count: {type: integer}
+    SimulationMetricDelta:
+      type: object
+      required: [name, unit, base, other, delta]
+      properties:
+        name: {type: string}
+        unit: {type: string}
+        base: {type: number}
+        other: {type: number}
+        delta:
+          type: number
+          description: '`other - base`.'
+        delta_pct:
+          type: number
+          description: The delta as a percentage of `base`. Absent when `base` is 0.
+    SimulationComparison:
+      type: object
+      required: [base_id, other_id, metrics, fleets, edges, edges_changed]
+      properties:
+        base_id: {type: string}
+        other_id: {type: string}
+        metrics:
+          type: array
+          items:
+            $ref: '#/components/schemas/SimulationMetricDelta'
+        fleets:
+          type: array
+          items:
+            type: object
+            required: [fleet_id, metrics]
+            properties:
+              fleet_id: {type: string}
+              metrics:
+                type: array
+                items:
+                  $ref: '#/components/schemas/SimulationMetricDelta'
+        edges:
+          type: array
+          description: Edges with a change in traversals, largest change first.
+          items:
+            type: object
+            required: [edge, base_traversals, other_traversals, delta_traversals, base_mean_time_s, other_mean_time_s]
+            properties:
+              edge: {type: integer}
+              base_traversals: {type: integer}
+              other_traversals: {type: integer}
+              delta_traversals: {type: integer}
+              base_mean_time_s: {type: number}
+              other_mean_time_s: {type: number}
+        edges_changed:
+          type: integer
+          description: Edges with a change, before the list was cut.
     SimulationFramesResponse:
       type: object
       required: [simulation_id, state, sim_time_s, frame_interval_s, frames_available, frames]

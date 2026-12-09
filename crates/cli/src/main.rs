@@ -55,7 +55,7 @@ use crate::h3::{H3Command, h3_command};
 use crate::indoor::{IndoorCommand, indoor_command};
 use crate::profile::{ProfileCommand, profile_compile, profile_validate};
 use crate::report::{ReportCommand, report_render};
-use crate::simulate::{SimulateCommand, simulate_run, simulate_validate};
+use crate::simulate::{SimulateCommand, simulate_command};
 use crate::traffic::{TrafficCommand, traffic_command};
 use crate::transit::{
     TransitBindingsCommand, TransitCommand, TransitTransfersCommand, transit_apply_bindings,
@@ -149,10 +149,7 @@ fn run(cli: Cli) -> Result<()> {
         } => match experiment {
             ExperimentCommand::Run { study } => experiment_run(&paths, &study),
         },
-        Command::Simulate { command: simulate } => match simulate {
-            SimulateCommand::Validate { scenario } => simulate_validate(&scenario),
-            SimulateCommand::Run(args) => simulate_run(&paths, args),
-        },
+        Command::Simulate { command: simulate } => simulate_command(&paths, simulate),
         Command::Report { command: report } => match report {
             ReportCommand::Render { manifest, out } => report_render(&manifest, out.as_deref()),
         },

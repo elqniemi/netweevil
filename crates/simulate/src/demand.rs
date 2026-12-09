@@ -73,29 +73,88 @@ pub struct DispatchReport {
 /// Sampled-but-unrouted agent. Planning is cheap (sampling only); routing is
 /// the expensive step and happens in departure-time windows during the run.
 pub(crate) struct AgentDraft {
-    agent_id: u32,
+    pub(crate) agent_id: u32,
     pub(crate) depart_s: f64,
-    rng: SimRng,
-    overtake: f32,
-    reroute: f32,
-    jam: f32,
-    mult: f32,
-    pcu: f32,
-    cooldown: f32,
-    wants_alternative: bool,
+    pub(crate) rng: SimRng,
+    pub(crate) overtake: f32,
+    pub(crate) reroute: f32,
+    pub(crate) jam: f32,
+    pub(crate) mult: f32,
+    pub(crate) pcu: f32,
+    pub(crate) cooldown: f32,
+    pub(crate) wants_alternative: bool,
     pub(crate) origin: [f64; 2],
     pub(crate) destination: [f64; 2],
-    vehicle_type: u16,
-    max_speed_mps: f32,
+    pub(crate) vehicle_type: u16,
+    pub(crate) max_speed_mps: f32,
     /// Pickup of a ride-hailing trip, between origin and destination.
-    via: Option<[f64; 2]>,
-    request_s: f64,
+    pub(crate) via: Option<[f64; 2]>,
+    pub(crate) request_s: f64,
+    /// Index into `demand.trips` or into the entries of `demand.od_matrix`.
+    pub(crate) source_index: u32,
+}
+
+/// The draft comes from sampled origins and destinations.
+pub(crate) const NO_SOURCE: u32 = u32::MAX;
+
+/// Number of trips that each entry of an OD matrix produces. A fraction of
+/// a trip becomes a trip with that probability, from the scenario seed.
+pub(crate) fn od_matrix_counts(
+    matrix: &crate::scenario::OdMatrixDemand,
+    seed: u64,
+    fleet_index: u16,
+) -> Vec<u32> {
+    let mut rng = SimRng::derive(seed, 0x0000_D3A7_0000_0000 ^ ((fleet_index as u64) << 32));
+    matrix
+        .entries
+        .iter()
+        .map(|entry| {
+            let trips = (entry.trips * matrix.scale).max(0.0);
+            let whole = trips.floor();
+            let extra = rng.chance(trips - whole);
+            (whole as u32).saturating_add(u32::from(extra))
+        })
+        .collect()
+}
+
+/// Number of agent ids that the plan of a fleet takes.
+pub(crate) fn planned_agent_span(fleet: &FleetConfig, seed: u64, fleet_index: u16) -> u32 {
+    if !fleet.demand.trips.is_empty() {
+        let trips = fleet.demand.trips.len() as u32;
+        if fleet.agent_count == 0 {
+            trips
+        } else {
+            fleet.agent_count.min(trips)
+        }
+    } else if let Some(matrix) = &fleet.demand.od_matrix {
+        od_matrix_counts(matrix, seed, fleet_index)
+            .iter()
+            .fold(0u32, |sum, count| sum.saturating_add(*count))
+    } else {
+        fleet.agent_count
+    }
+}
+
+/// A distribution over one zone, for an OD matrix entry.
+pub(crate) fn zone_distribution<'z>(
+    zones: &'z [PreparedZone],
+    zone_id: &str,
+    fleet_id: &str,
+) -> Result<PreparedDistribution<'z>> {
+    let zone = zones
+        .iter()
+        .find(|zone| zone.zone_id == zone_id)
+        .ok_or_else(|| anyhow::anyhow!("fleet '{fleet_id}': unknown zone '{zone_id}'"))?;
+    if matches!(&zone.shape, ZoneShape::Cells(cells) if cells.cells.is_empty()) {
+        bail!("fleet '{fleet_id}': zone '{zone_id}' has no cells");
+    }
+    Ok(PreparedDistribution::Zones(vec![zone], vec![1.0]))
 }
 
 /// Quantized coordinate key (1e-7 deg ~ 1 cm) for snap/pair deduplication.
-type CoordKey = (i64, i64);
+pub(crate) type CoordKey = (i64, i64);
 
-fn coord_key(point: [f64; 2]) -> CoordKey {
+pub(crate) fn coord_key(point: [f64; 2]) -> CoordKey {
     (
         (point[0] * 1e7).round() as i64,
         (point[1] * 1e7).round() as i64,
@@ -127,6 +186,14 @@ fn sample_departure(config: &DepartureConfig, rng: &mut SimRng, sequence_t: &mut
             }
             *sequence_t += rng.exponential(*rate_per_s);
             *sequence_t
+        }
+        DepartureConfig::Profile {
+            start_s,
+            interval_s,
+            weights,
+        } => {
+            let bin = rng.weighted_index(weights) as f64;
+            start_s + (bin + rng.next_f64()) * interval_s
         }
     }
 }
@@ -160,7 +227,7 @@ fn sample_in_cells(cells: &[CellIndex], cumulative: &[f64], rng: &mut SimRng) ->
     )
 }
 
-enum PreparedDistribution<'z> {
+pub(crate) enum PreparedDistribution<'z> {
     Bbox([f64; 4]),
     Polygon(PreparedPolygon),
     Points(Vec<[f64; 2]>, Vec<f64>),
@@ -172,7 +239,7 @@ enum PreparedDistribution<'z> {
 }
 
 impl PreparedDistribution<'_> {
-    fn sample(&self, rng: &mut SimRng) -> [f64; 2] {
+    pub(crate) fn sample(&self, rng: &mut SimRng) -> [f64; 2] {
         match self {
             Self::Bbox(bbox) => [rng.uniform(bbox[0], bbox[2]), rng.uniform(bbox[1], bbox[3])],
             Self::Polygon(polygon) => sample_in_polygon(polygon, rng),
@@ -197,12 +264,12 @@ impl PreparedDistribution<'_> {
 
     /// Random distributions can retry on routing failures; fixed points
     /// should report the failure instead.
-    fn retryable(&self) -> bool {
+    pub(crate) fn retryable(&self) -> bool {
         !matches!(self, Self::Points(points, _) if points.len() <= 1)
     }
 }
 
-fn prepare_distribution<'z>(
+pub(crate) fn prepare_distribution<'z>(
     distribution: &EndpointDistribution,
     network_bbox: [f64; 4],
     zones: &'z [PreparedZone],
@@ -621,21 +688,59 @@ pub(crate) fn plan_fleet(
     );
     let mut sequence_t = 0.0f64;
 
-    let mut drafts = Vec::with_capacity(fleet.agent_count as usize);
-    for index in 0..fleet.agent_count {
+    let agent_span = planned_agent_span(fleet, seed, fleet_index);
+    // Entry of the OD matrix that each agent belongs to.
+    let mut matrix_entries: Vec<u32> = Vec::new();
+    let mut matrix_zones = Vec::new();
+    if let Some(matrix) = &fleet.demand.od_matrix {
+        for (entry_index, count) in od_matrix_counts(matrix, seed, fleet_index)
+            .into_iter()
+            .enumerate()
+        {
+            matrix_entries.extend(std::iter::repeat_n(entry_index as u32, count as usize));
+        }
+        for entry in &matrix.entries {
+            matrix_zones.push((
+                zone_distribution(zones, &entry.origin, &fleet.fleet_id)?,
+                zone_distribution(zones, &entry.destination, &fleet.fleet_id)?,
+            ));
+        }
+    }
+    let mut drafts = Vec::with_capacity(agent_span as usize);
+    for index in 0..agent_span {
         let agent_id = id_offset + index;
-        let depart_s = depart_offset_s
-            + sample_departure(&fleet.departures, &mut departure_rng, &mut sequence_t).max(0.0);
+        let sampled_depart_s =
+            sample_departure(&fleet.departures, &mut departure_rng, &mut sequence_t).max(0.0);
         let mut rng = SimRng::derive(seed, 0xA9E27 ^ agent_id as u64);
         let (overtake, reroute, jam, mult, pcu, cooldown) =
             behavior_for_agent(&fleet.behavior, &fleet.speed, pcu_default, &mut rng);
         let wants_alternative = rng.chance(fleet.behavior.alternative_route_share);
-        let (origin, destination) = if use_explicit_pairs {
+        let mut source_index = NO_SOURCE;
+        let mut depart_s = sampled_depart_s;
+        let (origin, destination) = if let Some(trip) = fleet.demand.trips.get(index as usize) {
+            source_index = index;
+            depart_s = trip.depart_s;
+            (trip.origin, trip.destination)
+        } else if let Some(&entry_index) = matrix_entries.get(index as usize) {
+            source_index = entry_index;
+            let entry = &fleet
+                .demand
+                .od_matrix
+                .as_ref()
+                .expect("matrix present")
+                .entries[entry_index as usize];
+            if let (Some(start_s), Some(end_s)) = (entry.start_s, entry.end_s) {
+                depart_s = rng.uniform(start_s, end_s.max(start_s + 1e-9));
+            }
+            let (from, to) = &matrix_zones[entry_index as usize];
+            (from.sample(&mut rng), to.sample(&mut rng))
+        } else if use_explicit_pairs {
             let pair = &fleet.demand.od_pairs[agent_id as usize % fleet.demand.od_pairs.len()];
             (pair.origin, pair.destination)
         } else {
             (origins.sample(&mut rng), destinations.sample(&mut rng))
         };
+        let depart_s = depart_offset_s + depart_s;
         let mut draft = AgentDraft {
             agent_id,
             depart_s,
@@ -653,6 +758,7 @@ pub(crate) fn plan_fleet(
             max_speed_mps: fleet_max_speed_mps,
             via: None,
             request_s: f64::NAN,
+            source_index,
         };
         if typed_agents {
             // A stream of its own, so that types do not shift the other
@@ -839,7 +945,11 @@ pub(crate) fn route_drafts(
 
     // Phase 4: assign shared paths; agents on failed pairs retry with
     // fresh samples when the distribution is random.
-    let retryable = !use_explicit_pairs && origins.retryable() && destinations.retryable();
+    let retryable = !use_explicit_pairs
+        && fleet.demand.trips.is_empty()
+        && fleet.demand.od_matrix.is_none()
+        && origins.retryable()
+        && destinations.retryable();
     let retry_attempts = if retryable { 5 } else { 0 };
     let build_agent = |draft: &AgentDraft,
                        origin: [f64; 2],

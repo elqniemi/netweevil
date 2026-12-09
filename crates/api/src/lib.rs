@@ -274,6 +274,22 @@ fn router(state: ApiState, console_dir: Option<&Path>) -> Router {
             "/v1/simulation/{simulation_id}/agents/{agent_id}",
             get(simulation::simulation_agent),
         )
+        .route(
+            "/v1/simulation/{simulation_id}/links",
+            get(simulation::simulation_links),
+        )
+        .route(
+            "/v1/simulation/{simulation_id}/export",
+            get(simulation::simulation_export),
+        )
+        .route(
+            "/v1/simulation/{simulation_id}/compare/{other_id}",
+            get(simulation::simulation_compare),
+        )
+        .route(
+            "/v1/simulation/{simulation_id}/counts",
+            post(simulation::simulation_counts),
+        )
         // Workspace setup: where data lives, uploads, imports, profiles, activation.
         .route("/v1/workspace", get(workspace::workspace_info))
         .route("/v1/workspace/jobs", get(workspace::list_jobs))

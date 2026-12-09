@@ -1886,9 +1886,12 @@ Validate and run agent-based traffic simulations
 Usage: netweevil simulate <COMMAND>
 
 Commands:
-  validate  Validate a simulation scenario file without running it
-  run       Run an agent-based traffic simulation scenario
-  help      Print this message or the help of the given subcommand(s)
+  validate   Validate a simulation scenario file without running it
+  run        Run an agent-based traffic simulation scenario
+  export     Write exports from the result file of an earlier run
+  compare    Compare the result files of two runs and print the deltas
+  calibrate  Scale the demand of a scenario until the run matches link counts
+  help       Print this message or the help of the given subcommand(s)
 
 Options:
   -h, --help  Print help
@@ -1916,21 +1919,214 @@ Run an agent-based traffic simulation scenario
 Usage: netweevil simulate run [OPTIONS] --dataset <DATASET> <SCENARIO>
 
 Arguments:
-  <SCENARIO>  Scenario file (YAML/TOML/JSON)
+  <SCENARIO>
+          Scenario file (YAML/TOML/JSON)
 
 Options:
       --dataset <DATASET>
           Id of an imported dataset
+
       --profile <PROFILES>
           Profile files; every fleet's profile_id must resolve to one of these (compile them first with `netweevil profile compile`)
+
+      --engine <ENGINE>
+          Engine of the run; the scenario decides when the flag is absent
+
+          Possible values:
+          - tick:  Fixed time steps over all active agents
+          - queue: Events on link queues; faster, and needed for link results and assignment
+
+      --trips <TRIPS>
+          Trips that replace the demand of a fleet: CSV, MATSim plans or a SUMO route or trip file (.gz is read too)
+
+      --keep-routes
+          Keep the routes of the trip file. Without the flag the engine routes each trip
+
+      --od-matrix <OD_MATRIX>
+          OD matrix CSV (`origin,destination,trips[,start_s,end_s]` over zone ids) that replaces the demand of a fleet
+
+      --demand-fleet <DEMAND_FLEET>
+          Fleet that takes `--trips` or `--od-matrix` (defaults to the first)
+
+      --counts <COUNTS>
+          Observed link counts to compare the run with: CSV, SUMO edge data or MATSim events
+
+      --export <EXPORTS>
+          Files to write next to the result. Repeat the flag for more than one
+
+          Possible values:
+          - links-csv:        Flow, density, speed, queue and travel time per link and interval (queue engine)
+          - links-geojson:    One line per link with totals and the slowest interval (queue engine)
+          - trajectories-csv: One row per agent and edge with entry and exit time
+          - trips-csv:        The trips of the run with the routes that the agents drove
+          - counts-csv:       Vehicles that entered each edge per interval
+          - matsim-network:   MATSim network.xml of the first fleet
+          - matsim-plans:     MATSim plans with the driven routes
+          - matsim-events:    MATSim events.xml.gz
+          - sumo-network:     SUMO plain node and edge files for netconvert
+          - sumo-routes:      SUMO routes with the driven edges
+          - sumo-trips:       SUMO trips between the endpoints
+          - sumo-edge-data:   SUMO edge data (meandata) per interval
+          - sumo-fcd:         SUMO floating car data from the frames
+          - traffic:          Simulated speeds as a traffic source for `traffic import`
+
+      --crs <CRS>
+          Coordinates of MATSim files: `utm` (the zone of the dataset), `wgs84`, or the EPSG code of a UTM zone
+          
+          [default: utm]
+
+      --export-interval-s <EXPORT_INTERVAL_S>
+          Interval in seconds of the counts, SUMO edge data and traffic exports
+          
+          [default: 900]
+
+      --timezone <TIMEZONE>
+          IANA time zone of the traffic export. Time 0 of the run is midnight
+          
+          [default: UTC]
+
+      --summary-only
+          Write the result without trajectories and frames
+
       --out-dir <OUT_DIR>
           Output directory (defaults to .netweevil/runs)
+
       --temporal-geojson
           Also write a temporal GeoJSON of agent frames for the QGIS temporal controller
+
       --min-traversals <MIN_TRAVERSALS>
-          Minimum traversals for an edge to appear in the busy-segments output [default: 1]
+          Minimum traversals for an edge to appear in the busy-segments output
+          
+          [default: 1]
+
   -h, --help
-          Print help
+          Print help (see a summary with '-h')
+```
+
+#### `netweevil simulate export` { #netweevil-simulate-export }
+
+```text
+Write exports from the result file of an earlier run
+
+Usage: netweevil simulate export [OPTIONS] --dataset <DATASET> <RESULT>
+
+Arguments:
+  <RESULT>
+          Result file of `simulate run` (`simulation-<id>-result.json`)
+
+Options:
+      --dataset <DATASET>
+          Id of an imported dataset
+
+      --profile <PROFILES>
+          Profile files; every fleet's profile_id must resolve to one of these (compile them first with `netweevil profile compile`)
+
+      --export <EXPORTS>
+          Files to write next to the result. Repeat the flag for more than one
+
+          Possible values:
+          - links-csv:        Flow, density, speed, queue and travel time per link and interval (queue engine)
+          - links-geojson:    One line per link with totals and the slowest interval (queue engine)
+          - trajectories-csv: One row per agent and edge with entry and exit time
+          - trips-csv:        The trips of the run with the routes that the agents drove
+          - counts-csv:       Vehicles that entered each edge per interval
+          - matsim-network:   MATSim network.xml of the first fleet
+          - matsim-plans:     MATSim plans with the driven routes
+          - matsim-events:    MATSim events.xml.gz
+          - sumo-network:     SUMO plain node and edge files for netconvert
+          - sumo-routes:      SUMO routes with the driven edges
+          - sumo-trips:       SUMO trips between the endpoints
+          - sumo-edge-data:   SUMO edge data (meandata) per interval
+          - sumo-fcd:         SUMO floating car data from the frames
+          - traffic:          Simulated speeds as a traffic source for `traffic import`
+
+      --crs <CRS>
+          Coordinates of MATSim files: `utm` (the zone of the dataset), `wgs84`, or the EPSG code of a UTM zone
+          
+          [default: utm]
+
+      --export-interval-s <EXPORT_INTERVAL_S>
+          Interval in seconds of the counts, SUMO edge data and traffic exports
+          
+          [default: 900]
+
+      --timezone <TIMEZONE>
+          IANA time zone of the traffic export. Time 0 of the run is midnight
+          
+          [default: UTC]
+
+      --out-dir <OUT_DIR>
+          Output directory (defaults to the directory of the result)
+
+  -h, --help
+          Print help (see a summary with '-h')
+```
+
+#### `netweevil simulate compare` { #netweevil-simulate-compare }
+
+```text
+Compare the result files of two runs and print the deltas
+
+Usage: netweevil simulate compare [OPTIONS] <BASE> <OTHER>
+
+Arguments:
+  <BASE>   Result file of the base run
+  <OTHER>  Result file of the run to compare with the base
+
+Options:
+      --out <OUT>      Write the comparison as JSON
+      --edges <EDGES>  Edges with the largest change in traversals to list in the JSON [default: 200]
+  -h, --help           Print help
+```
+
+#### `netweevil simulate calibrate` { #netweevil-simulate-calibrate }
+
+```text
+Scale the demand of a scenario until the run matches link counts
+
+Usage: netweevil simulate calibrate [OPTIONS] --dataset <DATASET> --counts <COUNTS> --out <OUT> <SCENARIO>
+
+Arguments:
+  <SCENARIO>
+          Scenario file (YAML/TOML/JSON)
+
+Options:
+      --dataset <DATASET>
+          Id of an imported dataset
+
+      --profile <PROFILES>
+          Profile files; every fleet's profile_id must resolve to one of these (compile them first with `netweevil profile compile`)
+
+      --counts <COUNTS>
+          Observed link counts: CSV (`edge_id,start_s,end_s,count`), SUMO edge data, or MATSim events (.xml or .xml.gz)
+
+      --counts-interval-s <COUNTS_INTERVAL_S>
+          Interval in seconds for counts that come from MATSim events
+          
+          [default: 900]
+
+      --iterations <ITERATIONS>
+          Largest number of runs
+          
+          [default: 5]
+
+      --tolerance <TOLERANCE>
+          Stop when the demand multiplier of an iteration is this close to 1
+          
+          [default: 0.02]
+
+      --engine <ENGINE>
+          Engine of the runs; the scenario decides when the flag is absent
+
+          Possible values:
+          - tick:  Fixed time steps over all active agents
+          - queue: Events on link queues; faster, and needed for link results and assignment
+
+      --out <OUT>
+          Where to write the scenario with the calibrated demand (JSON)
+
+  -h, --help
+          Print help (see a summary with '-h')
 ```
 
 ### `netweevil report` { #netweevil-report }

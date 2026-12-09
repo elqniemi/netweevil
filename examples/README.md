@@ -133,6 +133,19 @@ netweevil simulate run examples/requests/simulation_scenario.yml \
   --temporal-geojson
 ```
 
+`requests/simulation_queue_assignment.yml` uses the queue engine with an OD
+matrix, link results, emissions and iterative assignment:
+
+```bash
+netweevil simulate run examples/requests/simulation_queue_assignment.yml \
+  --dataset groningen_2026_05 \
+  --profile examples/profiles/car_research_v1.yml \
+  --export links-csv --export matsim-events
+```
+
+`requests/simulation_od_matrix.csv` and `requests/simulation_trips.csv` are
+demand tables for `--od-matrix` and `--trips`.
+
 ### Traffic
 
 ```bash
