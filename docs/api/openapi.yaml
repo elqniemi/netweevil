@@ -93,8 +93,8 @@ tags:
     description: GTFS scenarios that add lines and stops to a feed or make a new feed.
   - name: Indoor
     description: Indoor sites, indoor routes and door-to-door routes.
-  - name: Arrow and streaming
-    description: Bulk results as Arrow IPC streams, Parquet or CSV, and barebones routes over a persistent binary connection.
+  - name: Arrow tables
+    description: Bulk results as Arrow IPC streams, Parquet or CSV.
 
 paths:
   /healthz:
@@ -3569,7 +3569,7 @@ paths:
           $ref: '#/components/responses/SetupMode'
   /v1/arrow/matrix:
     post:
-      tags: [Arrow and streaming]
+      tags: [Arrow tables]
       operationId: arrowMatrix
       summary: Calculate a travel cost matrix as an Arrow table
       description: |
@@ -3634,7 +3634,7 @@ paths:
           $ref: '#/components/responses/SetupMode'
   /v1/arrow/routes:
     post:
-      tags: [Arrow and streaming]
+      tags: [Arrow tables]
       operationId: arrowRoutes
       summary: Calculate many routes as an Arrow table
       description: |
@@ -3710,7 +3710,7 @@ paths:
           $ref: '#/components/responses/SetupMode'
   /v1/arrow/od:
     post:
-      tags: [Arrow and streaming]
+      tags: [Arrow tables]
       operationId: arrowOd
       summary: Calculate origin-destination pairs as an Arrow table
       description: |
@@ -3751,7 +3751,7 @@ paths:
           $ref: '#/components/responses/SetupMode'
   /v1/arrow/service-area:
     post:
-      tags: [Arrow and streaming]
+      tags: [Arrow tables]
       operationId: arrowServiceArea
       summary: Calculate service areas as an Arrow table
       description: |
@@ -3791,7 +3791,7 @@ paths:
           $ref: '#/components/responses/SetupMode'
   /v1/arrow/accessibility:
     post:
-      tags: [Arrow and streaming]
+      tags: [Arrow tables]
       operationId: arrowAccessibility
       summary: Calculate accessibility as an Arrow table
       description: |
@@ -3827,7 +3827,7 @@ paths:
           $ref: '#/components/responses/SetupMode'
   /v1/arrow/snap:
     post:
-      tags: [Arrow and streaming]
+      tags: [Arrow tables]
       operationId: arrowSnap
       summary: Snap many points as an Arrow table
       description: |
@@ -3865,69 +3865,6 @@ paths:
           $ref: '#/components/responses/BadRequest'
         '404':
           $ref: '#/components/responses/NotFound'
-        '503':
-          $ref: '#/components/responses/SetupMode'
-  /v1/stream/routes:
-    get:
-      tags: [Arrow and streaming]
-      operationId: routeStream
-      summary: Open a binary route stream
-      description: |
-        Upgrades the connection to the `netweevil-routes/1` protocol for
-        barebones routes at a high rate. Send `Connection: Upgrade` and
-        `Upgrade: netweevil-routes/1`. After the `101` answer both
-        directions carry little-endian binary frames.
-
-        A request frame has 40 bytes: `id` (u32), `op` (u32: 1 route,
-        2 cancel the request with this id) and four float64 values: origin
-        longitude, origin latitude, destination longitude and destination
-        latitude.
-
-        An answer frame has 40 bytes plus `extra_len` bytes: `id` (u32),
-        `status` (u32: 0 ok, 1 no route, 2 no snap, 3 error, 4 cancelled),
-        travel time in seconds (float64), distance in metres (u64),
-        generalized cost (float64), `extra_len` (u32) and a reserved u32.
-        The extra bytes are the encoded polyline when geometry was
-        requested, or the message of an error.
-
-        Requests are pipelined: a client may send many frames before it
-        reads. Answers arrive as routes finish, in any order, and carry the
-        id of their request. Each route equals the answer of
-        `POST /v1/route/barebones`. The server reads at most `max_in_flight`
-        requests ahead of the answers it has written. A cancel frame, or a
-        closed connection, drops requests that have not started. Closing
-        the sending side ends the session after the outstanding answers.
-
-        The query parameters set the options of the whole session.
-      parameters:
-        - name: profile_id
-          in: query
-          schema: {type: string}
-        - name: engine_mode
-          in: query
-          schema:
-            $ref: '#/components/schemas/EngineMode'
-        - name: snap_max_distance_m
-          in: query
-          description: Default 500.
-          schema: {type: number, minimum: 0}
-        - name: geometry
-          in: query
-          schema:
-            $ref: '#/components/schemas/BarebonesGeometry'
-        - name: max_in_flight
-          in: query
-          description: Requests read ahead of written answers. Default 8 per CPU.
-          schema: {type: integer, minimum: 1, maximum: 65536}
-      responses:
-        '101':
-          description: The connection now carries binary route frames.
-        '400':
-          $ref: '#/components/responses/BadRequest'
-        '404':
-          $ref: '#/components/responses/NotFound'
-        '426':
-          description: The request did not ask for the `netweevil-routes/1` upgrade.
         '503':
           $ref: '#/components/responses/SetupMode'
 

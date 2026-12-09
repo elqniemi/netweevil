@@ -1,7 +1,6 @@
 //! `netweevil bench bulk`: one bulk workload against a running API, once
-//! through the JSON endpoint and once through the Arrow endpoint (and, for
-//! route batches, the binary route stream), with a comparison of the values
-//! both return.
+//! through the JSON endpoint and once through the Arrow endpoint, with a
+//! comparison of the values both return.
 //!
 //! Each measurement runs from the start of the request to the point where
 //! the client holds the values as arrays, so decoding counts.
@@ -14,8 +13,7 @@ use arrow_array::cast::AsArray;
 use arrow_array::types::{Float64Type, Int8Type, UInt64Type};
 use arrow_array::{Array, RecordBatch};
 use clap::{Args, ValueEnum};
-use netweevil_client::{Client, RouteStreamOptions};
-use netweevil_columnar::frames::STATUS_OK;
+use netweevil_client::Client;
 use netweevil_columnar::wkb::geojson_geometry_wkb;
 use netweevil_columnar::{MatrixMetric, MatrixTableRequest, RouteTableGeometry};
 use netweevil_persist::write_json;
@@ -35,8 +33,8 @@ const JSON_OD_PAIRS: usize = 8_000;
 pub(crate) enum BulkWorkload {
     /// A `size x size` matrix: `/v1/matrix` and `/v1/arrow/matrix`.
     Matrix,
-    /// `size` barebones routes: `/v1/route/barebones/batch`,
-    /// `/v1/arrow/routes` and the route stream.
+    /// `size` barebones routes: `/v1/route/barebones/batch` and
+    /// `/v1/arrow/routes`.
     Routes,
     /// `size` OD pairs: `/v1/od` and `/v1/arrow/od`.
     Od,
@@ -52,8 +50,6 @@ pub(crate) enum BulkBackend {
     Json,
     /// The Arrow endpoint.
     Arrow,
-    /// The binary route stream (routes workload only).
-    Stream,
 }
 
 #[derive(Args, Debug)]
@@ -82,9 +78,6 @@ pub(crate) struct BenchBulkArgs {
     /// Travel-time limit of the `service-area` workload, in seconds.
     #[arg(long, default_value_t = 600.0)]
     threshold_s: f64,
-    /// Requests kept outstanding on the route stream.
-    #[arg(long, default_value_t = 128)]
-    stream_window: usize,
     /// Write the machine-readable report here.
     #[arg(long)]
     json: Option<PathBuf>,
@@ -95,7 +88,6 @@ impl std::fmt::Display for BulkBackend {
         formatter.write_str(match self {
             Self::Json => "json",
             Self::Arrow => "arrow",
-            Self::Stream => "stream",
         })
     }
 }
@@ -109,7 +101,8 @@ struct Values {
     cost: Vec<f64>,
     /// WKB of the service area features.
     geometry: Vec<Vec<u8>>,
-    /// Bytes of the response bodies.
+    /// JSON: bytes of the response bodies. Arrow: memory of the decoded
+    /// arrays, which is close to the size of the stream.
     response_bytes: u64,
     requests: usize,
 }
@@ -388,33 +381,6 @@ fn routes_arrow(client: &Client, args: &BenchBulkArgs, rows: &[CorpusRow]) -> Re
     Ok(values)
 }
 
-fn routes_stream(client: &Client, args: &BenchBulkArgs, rows: &[CorpusRow]) -> Result<Values> {
-    let mut stream = client
-        .route_stream(&RouteStreamOptions {
-            profile_id: args.profile_id.clone(),
-            snap_max_distance_m: Some(DEFAULT_SNAP_DISTANCE_M),
-            max_in_flight: args.stream_window,
-            ..RouteStreamOptions::default()
-        })
-        .map_err(|error| anyhow::anyhow!("{error}"))?;
-    let answers = stream
-        .route_many(&pairs_of(rows))
-        .map_err(|error| anyhow::anyhow!("{error}"))?;
-    let mut values = Values {
-        response_bytes: answers.len() as u64 * 40,
-        requests: answers.len(),
-        ..Values::default()
-    };
-    for answer in &answers {
-        let ok = answer.status == STATUS_OK;
-        let value = |value: f64| if ok { value } else { f64::INFINITY };
-        values.time_s.push(value(answer.travel_time_s));
-        values.distance_m.push(value(answer.distance_m as f64));
-        values.cost.push(value(answer.generalized_cost));
-    }
-    Ok(values)
-}
-
 fn od_pairs(rows: &[CorpusRow], offset: usize) -> Vec<serde_json::Value> {
     rows.iter()
         .enumerate()
@@ -568,12 +534,10 @@ fn run(
         (BulkWorkload::Matrix, BulkBackend::Arrow) => matrix_arrow(client, args, rows),
         (BulkWorkload::Routes, BulkBackend::Json) => routes_json(client, args, rows),
         (BulkWorkload::Routes, BulkBackend::Arrow) => routes_arrow(client, args, rows),
-        (BulkWorkload::Routes, BulkBackend::Stream) => routes_stream(client, args, rows),
         (BulkWorkload::Od, BulkBackend::Json) => od_json(client, args, rows),
         (BulkWorkload::Od, BulkBackend::Arrow) => od_arrow(client, args, rows),
         (BulkWorkload::ServiceArea, BulkBackend::Json) => service_area_json(client, args, rows),
         (BulkWorkload::ServiceArea, BulkBackend::Arrow) => service_area_arrow(client, args, rows),
-        (_, BulkBackend::Stream) => bail!("the stream backend serves the routes workload only"),
     }
 }
 
@@ -717,7 +681,7 @@ pub(crate) fn bench_bulk(args: BenchBulkArgs) -> Result<()> {
     );
     println!("  iterations     {}", report.iterations);
     println!();
-    println!("  backend    median s      min s      max s   requests   response MiB   vs json");
+    println!("  backend    median s      min s      max s   requests       data MiB   vs json");
     for backend in &report.backends {
         println!(
             "  {:<8} {:>10.3} {:>10.3} {:>10.3} {:>10} {:>14.1}   {}",

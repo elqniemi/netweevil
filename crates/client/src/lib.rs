@@ -1,6 +1,5 @@
-//! Client of a running NetWeevil API: JSON requests, the Arrow endpoints
-//! (`POST /v1/arrow/*`) and the binary route stream
-//! (`GET /v1/stream/routes`).
+//! Client of a running NetWeevil API: JSON requests and the Arrow
+//! endpoints (`POST /v1/arrow/*`).
 
 use std::fmt::Write as _;
 use std::time::Duration;
@@ -12,10 +11,6 @@ use netweevil_columnar::{
 };
 use netweevil_query::EngineMode;
 use serde::Serialize;
-
-mod stream;
-
-pub use stream::{RouteStream, RouteStreamOptions};
 
 /// A failed request. `status` is the HTTP status when the server answered.
 #[derive(Debug, Clone)]
@@ -44,7 +39,7 @@ impl ClientError {
     }
 
     /// The error of a non-2xx answer; the API sends `{error, diagnostics}`.
-    pub(crate) fn from_body(status: u16, body: &[u8]) -> Self {
+    fn from_body(status: u16, body: &[u8]) -> Self {
         let parsed = serde_json::from_slice::<serde_json::Value>(body).ok();
         let message = parsed
             .as_ref()
@@ -94,7 +89,7 @@ struct Envelope<'a, T> {
 }
 
 /// Percent-encodes a query value.
-pub(crate) fn query_value(value: &str) -> String {
+fn query_value(value: &str) -> String {
     let mut out = String::with_capacity(value.len());
     for byte in value.bytes() {
         if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b'~') {
@@ -106,7 +101,7 @@ pub(crate) fn query_value(value: &str) -> String {
     out
 }
 
-pub(crate) fn engine_mode_name(mode: EngineMode) -> Result<String> {
+fn engine_mode_name(mode: EngineMode) -> Result<String> {
     Ok(serde_json::to_value(mode)?
         .as_str()
         .context("engine mode has no name")?
@@ -336,10 +331,5 @@ impl Client {
             Ok(true)
         })?;
         Ok((schema.context("table stream has no schema")?, batches))
-    }
-
-    /// Opens a binary route stream on this server.
-    pub fn route_stream(&self, options: &RouteStreamOptions) -> Result<RouteStream, ClientError> {
-        RouteStream::connect(&self.base, options)
     }
 }

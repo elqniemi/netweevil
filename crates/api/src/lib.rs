@@ -36,7 +36,6 @@ mod jobs;
 mod locate;
 mod location_allocation;
 mod network;
-mod route_stream;
 mod simulation;
 mod state;
 mod station_geometry;
@@ -359,7 +358,6 @@ fn router(state: ApiState, console_dir: Option<&Path>) -> Router {
             "/v1/arrow/snap",
             post(arrow::arrow_snap_handler).layer(DefaultBodyLimit::max(arrow::ARROW_BODY_LIMIT)),
         )
-        .route("/v1/stream/routes", get(route_stream::route_stream_handler))
         .route("/openapi.yaml", get(api_docs::openapi_yaml))
         .route("/docs", get(api_docs::swagger_ui));
     router = console::attach_console(router, console_dir);
