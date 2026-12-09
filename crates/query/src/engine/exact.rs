@@ -409,6 +409,51 @@ fn selection_cost(
         )
 }
 
+/// Visits the candidate pairs that [`route_between_candidates`] compares,
+/// in its order, for searches that keep their own routes: all pairs until
+/// `visit` reports a route, then only the other orientations of that
+/// physical attachment. It leaves out the pairs that static routing leaves
+/// out (an origin ahead of its destination on one edge, and pairs that the
+/// connectivity policy forbids).
+pub(crate) fn visit_attachment_pairs(
+    origin_candidates: &[SnappedPoint],
+    destination_candidates: &[SnappedPoint],
+    snap_max_distance_m: f64,
+    connectivity: &ConnectivityPolicy,
+    mut visit: impl FnMut(&SnappedPoint, &SnappedPoint, HopSelectionInfo) -> Result<bool>,
+) -> Result<()> {
+    let mut attachment: Option<(usize, usize)> = None;
+    for (origin_index, origin) in origin_candidates.iter().enumerate() {
+        if let Some((first_origin, _)) = attachment
+            && !same_physical_attachment(origin, &origin_candidates[first_origin])
+        {
+            continue;
+        }
+        for (destination_index, destination) in destination_candidates.iter().enumerate() {
+            if let Some((_, first_destination)) = attachment
+                && !same_physical_attachment(
+                    destination,
+                    &destination_candidates[first_destination],
+                )
+            {
+                continue;
+            }
+            if same_edge_reverse_pair(origin, destination) {
+                continue;
+            }
+            let Some(hop_info) =
+                hop_info_for_pair(origin, destination, snap_max_distance_m, connectivity)
+            else {
+                continue;
+            };
+            if visit(origin, destination, hop_info)? {
+                attachment.get_or_insert((origin_index, destination_index));
+            }
+        }
+    }
+    Ok(())
+}
+
 pub(crate) fn same_physical_attachment(left: &SnappedPoint, right: &SnappedPoint) -> bool {
     const TOLERANCE_M: f64 = 1e-4;
     // Only alternate directions of the same topological edge compete. At a
