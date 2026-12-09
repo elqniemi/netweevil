@@ -32,8 +32,8 @@ use crate::analyze::{
 };
 use crate::api::{ApiCommand, BootstrapArgs, api_serve, bootstrap};
 use crate::bench::{
-    BenchCommand, bench_compare, bench_corpus, bench_cost_model, bench_http, bench_run, bench_verify,
-    bench_traffic, bench_trip,
+    BenchCommand, bench_compare, bench_corpus, bench_cost_model, bench_http, bench_run,
+    bench_traffic, bench_trip, bench_verify,
 };
 use crate::cache::{CacheCommand, cache_list, cache_prune};
 use crate::dataset::{
