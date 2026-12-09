@@ -121,3 +121,39 @@ fn transit_geojson_features_keep_the_time_origin_when_exported_alone() {
         );
     }
 }
+
+#[test]
+fn raw_coordinates_serialize_like_a_value_tree() {
+    let lines: [Vec<[f64; 3]>; 3] = [
+        vec![
+            [6.5, 53.2, 0.0],
+            [6.25, -53.0, 1.5e-7],
+            [1e21, f64::NAN, 3.0],
+        ],
+        Vec::new(),
+        vec![[0.1, 0.2, 0.3]],
+    ];
+    // A request string that imitates the marker stays a string.
+    let hostile = "x\"coordinates\":\"\u{0}raw[1]\\";
+    let build = |coordinates: &dyn Fn(&Vec<[f64; 3]>) -> serde_json::Value| {
+        serde_json::json!({
+            "type": "FeatureCollection",
+            "note": "\u{0}raw[2]",
+            "features": lines.iter().map(|line| serde_json::json!({
+                "geometry": {"type": "LineString", "coordinates": coordinates(line)},
+                "properties": {"id": hostile, "coordinates": hostile},
+            })).collect::<Vec<_>>(),
+        })
+    };
+    let expected = serde_json::to_vec(&build(&|line| serde_json::json!(line))).expect("plain");
+    let mut body = serde_json::to_vec(&build(&|line| super::raw_coordinates(line))).expect("raw");
+    super::unwrap_raw_coordinates(&mut body);
+    assert_eq!(
+        String::from_utf8(body).expect("utf-8"),
+        String::from_utf8(expected).expect("utf-8")
+    );
+    let mut plain = br#"{"a":"b\\c","coordinates":[1,2]}"#.to_vec();
+    let untouched = plain.clone();
+    super::unwrap_raw_coordinates(&mut plain);
+    assert_eq!(plain, untouched);
+}

@@ -598,6 +598,10 @@ paths:
 
         Small problems get an exact solution. Large problems use a local
         search. The `result.optimization` object shows the method.
+
+        With a `cost_model`, the order minimizes the objective of the model.
+        Each leg reports `money`, and the result has `money_start_fee` and
+        `total_money`.
       parameters:
         - $ref: '#/components/parameters/Format'
       requestBody:
@@ -781,6 +785,9 @@ paths:
         Matches a sequence of GPS observations to the most probable path on
         the network. The service uses a hidden Markov model with legal network
         distances.
+
+        With a `cost_model`, each matching reports the money of its path in
+        `components`. The model does not change the match.
 
         The result can have more than one matching. A gap starts a new
         matching. A gap occurs when an observation has no candidates, when
@@ -1037,6 +1044,9 @@ paths:
       description: |
         Calculates the network and the polygons that the origins can reach
         within each threshold. A threshold is a time or a distance limit.
+        With a `cost_model`, a threshold can also limit `money` or
+        `generalized_cost`. A `cost_model` with time or distance thresholds
+        is rejected with status 400.
 
         With `direction: inbound`, the area contains the positions that can
         reach the origins. The `output_mode`, `band_mode`, `boundary_mode`
@@ -1150,6 +1160,9 @@ paths:
         For each origin and each destination category, finds the nearest
         destination. It also counts the destinations within each time
         threshold. This operation sends JSON only.
+
+        With `impedance` set to `money` or `generalized_cost`, the
+        thresholds limit money or generalized cost in place of time.
       requestBody:
         required: true
         content:
@@ -4466,9 +4479,13 @@ components:
       additionalProperties: false
       description: |
         Money and zone weights of a street request. Route, directions,
-        route batch, OD, matrix, betweenness and dispatch requests accept a
-        model. Accessibility, service area, trace matching and waypoint
-        requests reject it. Results report money in the `money` component.
+        route batch, OD, matrix, betweenness, dispatch, waypoint, trip and
+        trace matching requests accept a model. A service area accepts it
+        with `money` or `generalized_cost` thresholds and rejects it with
+        `travel_time_s` or `distance_m` thresholds. Accessibility accepts it
+        with `impedance` `money` or `generalized_cost` and rejects it with
+        `travel_time`. A service area sequence rejects it. Results report
+        money in the `money` component.
         `total_generalized_cost` is the optimized objective. The hierarchy
         customized for a model is cached per profile, so repeated requests
         with one model stay fast. In a timed request, the zone money per
@@ -5557,6 +5574,12 @@ components:
         total_distance_m: {type: integer}
         total_travel_time_s: {type: number}
         total_generalized_cost: {type: number}
+        money_start_fee:
+          type: number
+          description: Start fee of the route. Present with a `cost_model`.
+        total_money:
+          type: number
+          description: Start fee plus the `money` of the legs. Present with a `cost_model`. The legs report `money` without the start fee.
         optimization_method:
           type: string
           enum: [input_order, held_karp_exact, iterated_local_search]
@@ -5640,6 +5663,11 @@ components:
           $ref: '#/components/schemas/TripOptimizerOptions'
         vehicle:
           $ref: '#/components/schemas/VehicleParams'
+        cost_model:
+          description: The stop order minimizes the objective of the model. The legs report `money`.
+          oneOf:
+            - $ref: '#/components/schemas/CostModel'
+            - type: 'null'
     TripExecutionRequest:
       type: object
       required: [request]
@@ -5711,6 +5739,12 @@ components:
         late_stops:
           type: array
           items: {type: integer}
+        money_start_fee:
+          type: number
+          description: Start fee, due once at the first stop. Present with a `cost_model`.
+        total_money:
+          type: number
+          description: Start fee plus the `money` of the legs. Present with a `cost_model`. Service and waiting time cost no money.
         optimization:
           $ref: '#/components/schemas/TripOptimization'
     TripResponse:
@@ -5797,6 +5831,10 @@ components:
         confidence:
           type: number
           description: Model fit. It is not a probability.
+        components:
+          type: object
+          additionalProperties: {type: number}
+          description: Cost components of the matched path, with `money`. Present with a `cost_model`. The model does not change the match.
     TraceGap:
       type: object
       required: [before_observation, reason]
@@ -6688,7 +6726,18 @@ components:
             $ref: '#/components/schemas/LocatedPoint'
     ServiceAreaThresholdMetric:
       type: string
-      enum: [distance_m, travel_time_s]
+      description: |
+        What the limit of a threshold bounds. `money` is the money of the
+        path under the `cost_model` of the request, without the start fee.
+        `generalized_cost` is the objective of the `cost_model`, or the
+        generalized cost of the profile without a model. A request with a
+        `money` or `generalized_cost` threshold must be static (no
+        `departure_time`, `arrive_by`, scenario or overlay), and all its
+        thresholds must have the same metric. `generalized_cost` is not
+        available for a profile with `destination_only_penalty_s`. Service
+        area sequences and expansion accept `distance_m` and
+        `travel_time_s` only.
+      enum: [distance_m, travel_time_s, money, generalized_cost]
     ServiceAreaDirection:
       type: string
       description: '`outbound` covers what the origins reach. `inbound` covers the positions that reach the origins.'
@@ -7286,8 +7335,25 @@ components:
                 $ref: '#/components/schemas/PointSetDocument'
         thresholds_s:
           type: array
+          description: Limits in the unit of `impedance`.
           items: {type: number}
-        max_travel_time_s: {type: number}
+        max_travel_time_s:
+          type: number
+          description: Search limit in the unit of `impedance`.
+        impedance:
+          $ref: '#/components/schemas/AccessibilityImpedance'
+    AccessibilityImpedance:
+      type: string
+      default: travel_time
+      description: |
+        What `thresholds_s`, `max_travel_time_s` and
+        `nearest_travel_time_s` measure. `money` is the money under the
+        `cost_model` of the origin point set, without the start fee.
+        `generalized_cost` is the objective of the `cost_model`, or the
+        generalized cost of the profile without a model. `money` and
+        `generalized_cost` requests must be static. A `cost_model` with
+        `travel_time` is rejected.
+      enum: [travel_time, money, generalized_cost]
     AccessibilityExecutionRequest:
       type: object
       required: [request]
@@ -7340,6 +7406,10 @@ components:
         thresholds_s:
           type: array
           items: {type: number}
+        impedance:
+          description: Present when it is not `travel_time`.
+          allOf:
+            - $ref: '#/components/schemas/AccessibilityImpedance'
         row_count: {type: integer}
         succeeded_count: {type: integer}
         failed_count: {type: integer}

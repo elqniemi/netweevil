@@ -37,7 +37,11 @@ impl From<ServiceAreaThresholdMetric> for ServiceAreaMetricKind {
     fn from(value: ServiceAreaThresholdMetric) -> Self {
         match value {
             ServiceAreaThresholdMetric::DistanceM => Self::DistanceM,
-            ServiceAreaThresholdMetric::TravelTimeS => Self::TravelTimeS,
+            // Money and generalized-cost bounds reach the kernels as travel
+            // time on an impedance engine (see `impedance`).
+            ServiceAreaThresholdMetric::TravelTimeS
+            | ServiceAreaThresholdMetric::Money
+            | ServiceAreaThresholdMetric::GeneralizedCost => Self::TravelTimeS,
         }
     }
 }

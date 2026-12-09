@@ -51,6 +51,7 @@ the same solver.
 | `snap`, `returns` | defaults | As for a route |
 | `optimizer` | defaults | See [Optimizer options](#optimizer-options) |
 | `vehicle` | profile vehicle | As for a route |
+| `cost_model` | none | The order minimizes the objective of the model, and the legs report money. See [Cost models](cost-models.md#trips-and-waypoint-routes) |
 
 Times (`service_s`, `earliest_s`, `latest_s`, `departure_s`) are seconds on
 one clock, for example seconds since midnight. A vehicle that arrives early
@@ -94,6 +95,7 @@ The result then has `late_stops` and a `lateness_s` value for each visit.
 | routes | One route per leg |
 | `visits` | Arrival, wait, service and departure times of each stop |
 | totals | Totals of distance, time and cost |
+| `money_start_fee`, `total_money` | Start fee and total money. With a `cost_model` |
 | `optimization` | Method, proof of optimality, input-order cost, iterations, and matrix, solve and leg timings |
 
 Each stop uses the same snapping as `/v1/route`.

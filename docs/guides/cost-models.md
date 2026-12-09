@@ -27,9 +27,9 @@ netweevil analyze route --dataset groningen \
 ```
 
 `--cost-model` is available for `analyze route`, `directions`,
-`route-batch`, `od`, `matrix` and `betweenness`, and for `h3 dispatch`. The
-file is JSON or YAML. The flag replaces the `cost_model` field of the
-request.
+`route-batch`, `od`, `matrix`, `betweenness`, `trip`, `service-area` and
+`accessibility`, and for `h3 dispatch`. The file is JSON or YAML. The flag
+replaces the `cost_model` field of the request.
 
 In the API, `cost_model` is a field of the request, at the same level as
 `avoid` and `vehicle`:
@@ -175,6 +175,132 @@ the generalized cost of the profile. For `generalized` it is in seconds of
 generalized cost, with money converted at the value of time. For `cheapest`
 it is money in an internal scale. Use the `money` component for money.
 
+## Trips and waypoint routes
+
+A trip (`POST /v1/trip`, `analyze trip`) and a waypoint route
+(`POST /v1/waypoints`) accept `cost_model`. In a trip request it is a field
+next to `stops`. In a waypoint request it is a field next to `waypoints`.
+
+- The order of the stops minimizes the objective of the model. With
+  `cheapest`, the trip has the least money.
+- Each leg has the `money` component of its route, without the start fee.
+- The result has `money_start_fee` and `total_money`. The start fee is due
+  once, at the first stop. `total_money` is the start fee plus the money of
+  the legs.
+
+```bash
+netweevil analyze trip --dataset groningen \
+  --profile examples/profiles/car_research_v1.yml \
+  --request examples/requests/trip_cost_model_groningen.json
+```
+
+In GeoJSON output, the feature collection has the members
+`money_start_fee` and `total_money`.
+
+With `per_minute`, the money of a trip counts the travel time of the legs.
+Service time and waiting for a time window are free.
+
+## Matched traces
+
+A trace match (`POST /v1/match`) accepts `cost_model`. The model does not
+change the match: the observations decide the path. Each matching gets
+`components` with the money of the matched path, as for a route. The start
+fee is that of the first matched observation. The travel times are those
+of the profile, not the times between the observations.
+
+## Service areas by money or generalized cost
+
+A service-area threshold can bound money or generalized cost:
+
+| `metric` | `limit` is | Needs `cost_model` |
+| --- | --- | --- |
+| `money` | Money of the path from the origin, without the start fee | Yes |
+| `generalized_cost` | The objective of the model. Without a model, the generalized cost of the profile | No |
+
+```bash
+netweevil analyze service-area --dataset groningen \
+  --profile examples/profiles/car_research_v1.yml \
+  --request examples/requests/service_area_money.json
+```
+
+The request above gives the network that 5 and 10 units of money reach:
+
+```json
+{"thresholds": [{"id": "five_euro", "limit": 5.0, "metric": "money"},
+                {"id": "ten_euro", "limit": 10.0, "metric": "money"}],
+ "cost_model": {"start_fee": 2.5, "per_km": 1.4, "per_minute": 0.3}}
+```
+
+- The start fee is not part of the bound. To include it, subtract it from
+  the limits.
+- With `generalized_cost` and the objective `cheapest`, the limit is in the
+  internal money scale of the model. Use `money` for a money bound.
+- In the result, the `cost_from_origin` and `cost_to_destination` of a
+  segment are in the unit of the threshold. `segment_travel_time_s` stays in
+  seconds.
+- All thresholds of one request must have the same metric when one of them
+  is `money` or `generalized_cost`.
+- The model must charge the network: `per_km`, `per_minute`, `toll_per_km`
+  or a zone charge. A model with only a `start_fee` is rejected for `money`.
+
+The API rejects these requests with a message that says why:
+
+- A `cost_model` with `travel_time_s` or `distance_m` thresholds. The model
+  cannot change those areas.
+- A `money` or `generalized_cost` threshold with `departure_time`,
+  `arrive_by`, a scenario or overlays. These bounds are static.
+- A `generalized_cost` threshold on a profile with
+  `destination_only_penalty_s`. Use `money` or `travel_time_s`.
+- A `cost_model` in a service area sequence.
+
+Search expansion (`POST /v1/expansion`) supports `travel_time_s` and
+`distance_m` only.
+
+## Accessibility by money or generalized cost
+
+An accessibility request has the field `impedance`:
+
+| `impedance` | `thresholds_s` and `max_travel_time_s` are |
+| --- | --- |
+| `travel_time` (default) | Seconds |
+| `money` | Money under the `cost_model`, without the start fee |
+| `generalized_cost` | The objective of the `cost_model`, or the generalized cost of the profile |
+
+```bash
+netweevil analyze accessibility --dataset groningen \
+  --profile examples/profiles/car_research_v1.yml \
+  --origins examples/requests/matrix_origins.csv \
+  --destination shops=examples/requests/matrix_destinations.csv \
+  --impedance money --thresholds-s 5,10 --max-travel-time-s 15 \
+  --cost-model examples/cost_models/city_zone.json
+```
+
+`examples/api/accessibility_money.json` is a request body for
+`POST /v1/accessibility`. Put the `cost_model` in the origin point set.
+
+The field names do not change with the impedance. With `money`,
+`thresholds_s`, `max_travel_time_s` and `nearest_travel_time_s` hold money.
+The result has `impedance` when it is not `travel_time`.
+
+The same limits as for service areas apply: the request must be static, and
+`generalized_cost` is not available with `destination_only_penalty_s`. A
+`cost_model` with the impedance `travel_time` is rejected.
+
+## Timed, scenario and traffic requests
+
+A route request can combine `cost_model` with `departure_time`, a scenario,
+overlays, `approximation` and traffic. The tests cover these cases for
+single routes:
+
+| Request | With a cost model |
+| --- | --- |
+| `departure_time` without time-dependent data | Same route, objective and money as the static request |
+| Scenario or overlay | The search minimizes the objective of the model on the changed network. Closures hold. Distance money follows the route. Time money uses the travel time of the route |
+| `approximation: {epsilon}` | The bound holds on the objective of the model: the objective of the route is at most `1 + epsilon` times the optimum |
+| Traffic (`traffic` profile of `api serve`) | The route minimizes the objective at the traffic travel times. `per_minute` money uses the traffic travel time |
+
+Zone rates per minute are an exception. See [Limits](#limits).
+
 ## Pareto routes and budgets
 
 `pareto` and `constraints` work with the money that edges accrue. Its
@@ -216,11 +342,13 @@ body for the API.
 | --- | --- |
 | Route, directions, route batch | Yes |
 | OD pairs, matrix | Yes. Each pair or cell has `money` |
+| Trip, waypoints | Yes. Each leg has `money`. The result has `money_start_fee` and `total_money` |
+| Trace matching | Yes. Each matching has `components`. The match does not change |
+| Service area | With `money` or `generalized_cost` thresholds. Rejected with `travel_time_s` or `distance_m` thresholds |
+| Accessibility | With `impedance: money` or `generalized_cost`. Rejected with `travel_time` |
 | Betweenness | Yes. The paths minimize the objective. No money is reported |
 | Dispatch | Yes |
-| Accessibility, service area, service area sequence | Rejected |
-| Waypoints, trace matching | Rejected |
-| Trip optimization | No `cost_model` field |
+| Service area sequence | Rejected |
 
 A request vehicle that changes the usable edges applies first. An avoid set
 and a cost model can be in one request.
@@ -274,6 +402,11 @@ generalized cost of the profile, for searches that need a lower bound.
   uses the static travel times of the profile.
 - Money per edge is stored in single precision. Totals are exact to about
   six significant digits.
+- Money and generalized-cost bounds of service areas and accessibility are
+  static. They take no `departure_time`, scenario or overlay.
+- These bounds use the fixed-point weights of the hierarchy. Money is
+  scaled so that the rounding per edge is as fine as for travel times
+  (1/1024 s).
 
 ## Related pages
 

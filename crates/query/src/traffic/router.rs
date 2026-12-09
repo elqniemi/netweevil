@@ -679,7 +679,15 @@ impl TrafficRouter {
             crate::RequestAdjustment::Engine(engine) => Some(engine),
             _ => None,
         };
-        let replay_engine = vehicle_engine.as_ref().unwrap_or(&self.base);
+        // Under a cost model the replay prices the path on the model's
+        // metric over the same edges, so the result carries its money.
+        let cost_engine = self
+            .base
+            .cost_target([&request.temporal], EngineMode::Auto)?;
+        let replay_engine = cost_engine
+            .as_ref()
+            .or(vehicle_engine.as_ref())
+            .unwrap_or(&self.base);
         let topology = replay_engine.topology();
         let metrics = replay_engine.metrics();
         let deadline = departure + time::Duration::days(366);
@@ -722,6 +730,9 @@ impl TrafficRouter {
             edge_names,
             BUCKET_ROUTE_WARNING,
         )?;
+        if let Some(cost) = replay_engine.cost_model() {
+            cost.finish_route(&mut result, &request.origin);
+        }
         if !static_result.alternatives.is_empty() {
             result.alternatives = static_result.alternatives;
             result.warnings.push(
@@ -747,21 +758,28 @@ impl TrafficRouter {
         let live_version = snapshot.as_ref().map_or(0, |live| live.version);
         let context =
             context_from_request(&request.temporal)?.with_traffic(self.temporal_traffic(snapshot));
-        // Avoid areas and request vehicles change the metric the exact
-        // search uses.
-        let target = self
+        // A cost model, avoid areas and request vehicles change the metric
+        // the exact search uses.
+        let cost_engine = self
             .base
-            .temporal_target(&request.temporal, EngineMode::Auto)?;
-        let engine = target.as_ref().unwrap_or(&self.base);
+            .cost_target([&request.temporal], EngineMode::Auto)?;
+        let base = cost_engine.as_ref().unwrap_or(&self.base);
+        let mut search_request = request.clone();
+        search_request.temporal.cost_model = None;
+        let target = base.temporal_target(&search_request.temporal, EngineMode::Auto)?;
+        let engine = target.as_ref().unwrap_or(base);
         let (graph, _) = engine.routing_graph_for_mode(EngineMode::Auto);
         let mut result = execute_temporal_route_with_graph(
             engine.topology(),
             engine.metrics(),
             graph,
-            request,
+            &search_request,
             &context,
             edge_names,
         )?;
+        if let Some(cost) = base.cost_model() {
+            cost.finish_route(&mut result, &request.origin);
+        }
         if let Some(warning) = result
             .warnings
             .iter_mut()

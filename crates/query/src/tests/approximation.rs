@@ -17,13 +17,13 @@ use crate::{
 
 use super::fixtures::*;
 
-const N: usize = 9;
-const DEPARTURE: &str = "2026-10-05T08:30:00Z";
+pub(super) const N: usize = 9;
+pub(super) const DEPARTURE: &str = "2026-10-05T08:30:00Z";
 
 /// A 9 x 9 grid of two-way streets, one source way for each block side, with
 /// uneven lengths and 10 m/s profile speeds. Way `100 + node` runs east from
 /// `node`; way `300 + node` runs north.
-fn grid() -> (TopologyBundle, Vec<(f64, f64)>) {
+pub(super) fn grid() -> (TopologyBundle, Vec<(f64, f64)>) {
     let nodes = (0..N * N)
         .map(|index| {
             (
@@ -63,14 +63,14 @@ fn grid() -> (TopologyBundle, Vec<(f64, f64)>) {
     (topology("approximation-grid", &nodes, &edges), nodes)
 }
 
-fn profile_metrics(topology: &TopologyBundle) -> CompiledProfileBundle {
+pub(super) fn profile_metrics(topology: &TopologyBundle) -> CompiledProfileBundle {
     let times = (0..topology.edge_count())
         .map(|edge| f64::from(topology.routing_edge(edge).length_m) / 10.0)
         .collect::<Vec<_>>();
     turn_weighted_metrics(&times)
 }
 
-fn pairs() -> Vec<(usize, usize)> {
+pub(super) fn pairs() -> Vec<(usize, usize)> {
     let mut pairs = vec![(0, N * N - 1), (N - 1, N * (N - 1)), (N * N - 1, 0)];
     // A deterministic spread of other pairs.
     let mut state = 0x9e37_79b9_u32;
@@ -87,7 +87,11 @@ fn pairs() -> Vec<(usize, usize)> {
     pairs
 }
 
-fn timed_request(nodes: &[(f64, f64)], origin: usize, destination: usize) -> RouteRequest {
+pub(super) fn timed_request(
+    nodes: &[(f64, f64)],
+    origin: usize,
+    destination: usize,
+) -> RouteRequest {
     let mut request = route_request(
         "approximation",
         point("o", nodes[origin].0, nodes[origin].1),
@@ -111,7 +115,7 @@ fn feature(source_feature_id: i64) -> ScenarioFeatureOverride {
 
 /// Closures across the middle of the grid, slow streets, and one street that
 /// opens a few minutes after the departure.
-fn roadworks() -> ScenarioOverlay {
+pub(super) fn roadworks() -> ScenarioOverlay {
     let mut features = Vec::new();
     for column in 1..N - 2 {
         features.push(ScenarioFeatureOverride {
@@ -142,13 +146,13 @@ fn roadworks() -> ScenarioOverlay {
     }
 }
 
-fn with_epsilon(request: &RouteRequest, epsilon: f64) -> RouteRequest {
+pub(super) fn with_epsilon(request: &RouteRequest, epsilon: f64) -> RouteRequest {
     let mut request = request.clone();
     request.temporal.approximation = Some(ApproximationOptions { epsilon });
     request
 }
 
-fn cost(route: &RouteResult) -> f64 {
+pub(super) fn cost(route: &RouteResult) -> f64 {
     route.summary.total_generalized_cost
 }
 

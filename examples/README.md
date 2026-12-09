@@ -84,6 +84,8 @@ netweevil analyze service-area --dataset groningen_2026_05 \
 
 `service_area_inbound.json` and `service_area_multi_origin.json` show inbound
 areas and areas from more than one origin.
+`service_area_money.json` bounds the area with money: its thresholds have the
+metric `money` and the request has a `cost_model`.
 
 ### Trip
 
@@ -93,6 +95,10 @@ netweevil analyze trip --dataset groningen_2026_05 \
   --request examples/requests/trip_groningen.json \
   --out .netweevil/runs/trip.geojson
 ```
+
+`trip_cost_model_groningen.json` has a `cost_model` with the objective
+`cheapest`. The order then has the least money, and the result reports
+`total_money`.
 
 ### Transit
 

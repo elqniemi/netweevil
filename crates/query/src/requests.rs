@@ -424,6 +424,11 @@ pub struct FallbackPolicy {
 pub enum ServiceAreaThresholdMetric {
     DistanceM,
     TravelTimeS,
+    /// Money under the request's `cost_model`, without the start fee.
+    Money,
+    /// Generalized cost: the objective of the request's `cost_model`, or of
+    /// the profile without one.
+    GeneralizedCost,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -617,6 +622,13 @@ pub struct AccessibilityRequest {
     #[serde(default)]
     pub thresholds_s: Vec<f64>,
     pub max_travel_time_s: f64,
+    /// What `thresholds_s` and `max_travel_time_s` bound. With `money` or
+    /// `generalized_cost` they are in that unit, not in seconds.
+    #[serde(
+        default,
+        skip_serializing_if = "AccessibilityImpedance::is_travel_time"
+    )]
+    pub impedance: AccessibilityImpedance,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

@@ -166,7 +166,9 @@ and gives fares. See [H3 cells](../../docs/guides/h3-cells.md).
 cost and money. The model has a start fee, rates per kilometre and per
 minute, and a zone around the center with an entry charge. The result
 reports the money and its parts. `dispatch_cost_model.json` prices the
-trips of `dispatch.json` with a model. See
+trips of `dispatch.json` with a model. `accessibility_money.json` counts
+the destinations that each origin reaches for 5, 10 and 20 units of money
+(`POST /v1/accessibility`). See
 [Cost models](../../docs/guides/cost-models.md).
 
 ### Heights

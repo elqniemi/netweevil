@@ -61,6 +61,12 @@ pub struct WaypointResult {
     /// stops; `iterated_local_search` is the heuristic used for more than 16
     /// intermediate stops. `input_order` means no permutation was requested.
     pub optimization_method: String,
+    /// With a `cost_model`: the start fee, due once at the first location.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub money_start_fee: Option<f64>,
+    /// With a `cost_model`: the start fee plus the money of the legs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub total_money: Option<f64>,
 }
 
 pub(crate) fn execute_waypoints_with_graph(
@@ -145,6 +151,8 @@ pub(crate) fn execute_waypoints_with_graph(
             .map(|leg| leg.summary.total_generalized_cost)
             .sum(),
         optimization_method: optimization_method.into(),
+        money_start_fee: None,
+        total_money: None,
         legs,
     })
 }

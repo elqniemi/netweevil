@@ -3,6 +3,7 @@ mod automaton;
 mod avoid_engine;
 mod cch_query;
 mod cost_engine;
+mod cost_requests;
 mod exact;
 mod fallback;
 mod graph;
@@ -249,7 +250,9 @@ impl PreparedRoutingEngine {
         &self,
         request: &crate::TraceMatchRequest,
     ) -> Result<crate::TraceMatchResult> {
-        reject_cost_model("trace matching", [&request.temporal])?;
+        if let Some(result) = self.execute_trace_match_with_cost_model(request)? {
+            return Ok(result);
+        }
         if let Some(engine) = self.temporal_target(&request.temporal, EngineMode::Auto)? {
             return engine.execute_trace_match(request);
         }
@@ -264,7 +267,9 @@ impl PreparedRoutingEngine {
         &self,
         request: &crate::WaypointRequest,
     ) -> Result<crate::WaypointResult> {
-        reject_cost_model("waypoint", [&request.temporal])?;
+        if let Some(result) = self.execute_waypoints_with_cost_model(request)? {
+            return Ok(result);
+        }
         if let Some(engine) = self.temporal_target(&request.temporal, EngineMode::Auto)? {
             return engine.execute_waypoints(request);
         }
@@ -277,6 +282,9 @@ impl PreparedRoutingEngine {
     }
 
     pub fn execute_trip(&self, request: &crate::TripRequest) -> Result<crate::TripResult> {
+        if let Some(result) = self.execute_trip_with_cost_model(request)? {
+            return Ok(result);
+        }
         if let Some(engine) = self.request_target(
             &AvoidOptions::default(),
             request.vehicle.as_ref(),
@@ -298,6 +306,11 @@ impl PreparedRoutingEngine {
         &self,
         request: &crate::TripRequest,
     ) -> Result<crate::trip_solver::TourProblem> {
+        if let Some(engine) = self.trip_cost_target(request)? {
+            let mut inner = request.clone();
+            inner.cost_model = None;
+            return engine.trip_tour_problem(&inner);
+        }
         if let Some(engine) = self.request_target(
             &AvoidOptions::default(),
             request.vehicle.as_ref(),
@@ -644,8 +657,12 @@ impl PreparedRoutingEngine {
         request: &AccessibilityRequest,
         mode: EngineMode,
     ) -> Result<AccessibilityResult> {
+        if let Some(result) = self.execute_impedance_accessibility(request, mode)? {
+            return Ok(result);
+        }
         reject_cost_model(
-            "accessibility",
+            "accessibility by travel time",
+            "set impedance to money or generalized_cost",
             std::iter::once(&request.origins.temporal).chain(
                 request
                     .categories
@@ -725,7 +742,11 @@ impl PreparedRoutingEngine {
         &self,
         request: &ServiceAreaSequenceRequest,
     ) -> Result<ServiceAreaSequenceResult> {
-        reject_cost_model("service area", [&request.request.temporal])?;
+        reject_cost_model(
+            "service area sequences",
+            "use a service area with money or generalized_cost thresholds",
+            [&request.request.temporal],
+        )?;
         if let Some(engine) = self.temporal_target(&request.request.temporal, EngineMode::Auto)? {
             return engine.execute_service_area_sequence(request);
         }
@@ -781,7 +802,14 @@ impl PreparedRoutingEngine {
         request: &ServiceAreaRequest,
         mode: EngineMode,
     ) -> Result<ServiceAreaResult> {
-        reject_cost_model("service area", [&request.temporal])?;
+        if let Some(result) = self.execute_impedance_service_area(request, mode)? {
+            return Ok(result);
+        }
+        reject_cost_model(
+            "service areas with travel_time_s or distance_m thresholds",
+            "bound the area with money or generalized_cost thresholds",
+            [&request.temporal],
+        )?;
         if let Some(engine) = self.temporal_target(&request.temporal, mode)? {
             return engine.execute_service_area_with_mode(request, mode);
         }

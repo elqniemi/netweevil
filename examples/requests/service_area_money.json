@@ -1,0 +1,19 @@
+{
+  "analysis_id": "groningen_service_area_money",
+  "origins": [
+    { "id": "origin_a", "lon": 6.5665, "lat": 53.2194 }
+  ],
+  "thresholds": [
+    { "id": "five_euro", "limit": 5.0, "metric": "money" },
+    { "id": "ten_euro", "limit": 10.0, "metric": "money" }
+  ],
+  "snap": { "max_distance_m": 500.0 },
+  "output_mode": "both",
+  "boundary_mode": "cut_at_boundary",
+  "cost_model": {
+    "currency": "EUR",
+    "start_fee": 2.5,
+    "per_km": 1.4,
+    "per_minute": 0.3
+  }
+}

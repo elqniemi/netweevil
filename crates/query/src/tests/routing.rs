@@ -604,6 +604,7 @@ fn temporal_accessibility_prices_a_mid_edge_destination_at_edge_entry_time() {
     let topology = test_topology();
     let metrics = test_metrics();
     let mut request = crate::AccessibilityRequest {
+        impedance: Default::default(),
         origins: PointSetDocument {
             snap: snap_within(5.0),
             ..point_set(vec![point("origin", 6.0, 53.0)])

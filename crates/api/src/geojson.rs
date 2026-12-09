@@ -20,8 +20,9 @@ pub(crate) fn wants_geojson(query: &ResponseFormatQuery) -> bool {
 }
 
 pub(crate) fn geojson_response(value: Value) -> Result<Response, ApiError> {
-    let body = serde_json::to_vec(&value)
+    let mut body = serde_json::to_vec(&value)
         .map_err(|error| ApiError::bad_request(format!("serializing GeoJSON response: {error}")))?;
+    unwrap_raw_coordinates(&mut body);
     Ok((
         [(
             header::CONTENT_TYPE,
@@ -32,15 +33,83 @@ pub(crate) fn geojson_response(value: Value) -> Result<Response, ApiError> {
         .into_response())
 }
 
+/// Start of a string that carries the JSON text of a coordinate list (see
+/// [`raw_coordinates`]), as serialized. It is looked for only as the value
+/// of a `coordinates` member, which request data cannot write: a quote
+/// inside a string is escaped.
+const RAW_COORDINATES: &str = "\\u0000raw";
+
+/// The `coordinates` member of a line geometry, as JSON text inside a
+/// string that [`geojson_response`] unwraps. A `Value` tree of a line costs
+/// one allocation per vertex; the text costs one for the line and has the
+/// same bytes.
+fn raw_coordinates(coordinates: &[[f64; 3]]) -> Value {
+    let mut text = String::with_capacity(4 + coordinates.len() * 48);
+    text.push_str("\0raw");
+    let mut bytes = text.into_bytes();
+    serde_json::to_writer(&mut bytes, coordinates).expect("serializable coordinates");
+    Value::String(String::from_utf8(bytes).expect("JSON text is UTF-8"))
+}
+
+/// Replaces every `"coordinates":"<marker><text>"` of a serialized body with
+/// `"coordinates":<text>`, in place.
+fn unwrap_raw_coordinates(body: &mut Vec<u8>) {
+    let member = format!("\"coordinates\":\"{RAW_COORDINATES}");
+    let member = member.as_bytes();
+    // The marker is the only place such a body escapes a NUL, so a body
+    // without the escape is left alone after one scan for backslashes.
+    let find = |body: &[u8], from: usize| {
+        let mut at = from;
+        while let Some(offset) = body[at..].iter().position(|byte| *byte == b'\\') {
+            let escape = at + offset;
+            let start = (escape + RAW_COORDINATES.len()).checked_sub(member.len());
+            if let Some(start) = start
+                && start >= from
+                && body[start..].starts_with(member)
+            {
+                return Some(start);
+            }
+            at = escape + 1;
+        }
+        None
+    };
+    let Some(mut read) = find(body, 0) else {
+        return;
+    };
+    let mut write = read;
+    loop {
+        // Keep `"coordinates":`, skip the opening quote and the marker.
+        let key = member.len() - RAW_COORDINATES.len() - 1;
+        body.copy_within(read..read + key, write);
+        write += key;
+        read += member.len();
+        let text = body[read..]
+            .iter()
+            .position(|byte| *byte == b'"')
+            .expect("closed string");
+        body.copy_within(read..read + text, write);
+        write += text;
+        read += text + 1;
+        let next = find(body, read).unwrap_or(body.len());
+        body.copy_within(read..next, write);
+        write += next - read;
+        read = next;
+        if read == body.len() {
+            break;
+        }
+    }
+    body.truncate(write);
+}
+
 pub(crate) fn route_result_geojson(
     service: &ServiceRuntime,
     execution: &ExecutionContext,
     result: &RouteResult,
 ) -> Value {
     let coordinates = if let Some(geometry) = result.geometry.as_ref() {
-        geometry.clone()
+        raw_coordinates(geometry)
     } else {
-        result
+        let nodes = result
             .node_path
             .iter()
             .filter_map(|node_id| service.topology.nodes.get(*node_id as usize))
@@ -51,7 +120,8 @@ pub(crate) fn route_result_geojson(
                     if node.z().is_finite() { node.z() } else { 0.0 },
                 ]
             })
-            .collect()
+            .collect::<Vec<_>>();
+        raw_coordinates(&nodes)
     };
     let mut features = vec![json!({
         "type": "Feature",
@@ -99,7 +169,7 @@ pub(crate) fn route_result_geojson(
                 "type": "Feature",
                 "geometry": {
                     "type": "LineString",
-                    "coordinates": geometry,
+                    "coordinates": raw_coordinates(geometry),
                 },
                 "properties": {
                     "dataset_id": execution.dataset_id,
@@ -176,7 +246,7 @@ pub(crate) fn od_result_geojson(execution: &ExecutionContext, result: &OdResult)
             "type": "Feature",
             "geometry": pair.geometry.as_ref().map(|geometry| json!({
                 "type": "LineString",
-                "coordinates": geometry,
+                "coordinates": raw_coordinates(geometry),
             })).unwrap_or(Value::Null),
             "properties": {
                 "dataset_id": execution.dataset_id,
@@ -209,7 +279,7 @@ pub(crate) fn od_result_geojson(execution: &ExecutionContext, result: &OdResult)
                 "type": "Feature",
                 "geometry": alternative.geometry.as_ref().map(|geometry| json!({
                     "type": "LineString",
-                    "coordinates": geometry,
+                    "coordinates": raw_coordinates(geometry),
                 })).unwrap_or(Value::Null),
                 "properties": {
                     "dataset_id": execution.dataset_id,
@@ -253,7 +323,7 @@ pub(crate) fn matrix_result_geojson(execution: &ExecutionContext, result: &Matri
             "type": "Feature",
             "geometry": cell.geometry.as_ref().map(|geometry| json!({
                 "type": "LineString",
-                "coordinates": geometry,
+                "coordinates": raw_coordinates(geometry),
             })).unwrap_or(Value::Null),
             "properties": {
                 "dataset_id": execution.dataset_id,
@@ -285,7 +355,7 @@ pub(crate) fn matrix_result_geojson(execution: &ExecutionContext, result: &Matri
                 "type": "Feature",
                 "geometry": alternative.geometry.as_ref().map(|geometry| json!({
                     "type": "LineString",
-                    "coordinates": geometry,
+                    "coordinates": raw_coordinates(geometry),
                 })).unwrap_or(Value::Null),
                 "properties": {
                     "dataset_id": execution.dataset_id,

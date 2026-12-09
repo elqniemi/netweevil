@@ -718,6 +718,8 @@ fn service_area_threshold_metric_name(
     match metric {
         netweevil_query::ServiceAreaThresholdMetric::DistanceM => "distance_m",
         netweevil_query::ServiceAreaThresholdMetric::TravelTimeS => "travel_time_s",
+        netweevil_query::ServiceAreaThresholdMetric::Money => "money",
+        netweevil_query::ServiceAreaThresholdMetric::GeneralizedCost => "generalized_cost",
     }
 }
 

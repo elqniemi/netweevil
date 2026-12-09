@@ -22,6 +22,7 @@ pub(crate) async fn trip_handler(
     let profile = resolve_profile(&runtime, payload.profile_id.as_deref())?;
     let engine = Arc::clone(&profile.engine);
     let mut request = payload.request;
+    crate::cost_model::inline_cost_model(&state, request.cost_model.as_mut())?;
     if wants_geojson(&query) {
         request.returns.geometry = ReturnGeometry::Full;
     }
@@ -72,7 +73,7 @@ pub(crate) async fn trip_handler(
                 },
             }));
         }
-        return geojson_response(json!({
+        let mut collection = json!({
             "type": "FeatureCollection",
             "service": service,
             "trip_id": result.trip_id,
@@ -84,7 +85,13 @@ pub(crate) async fn trip_handler(
             "time_windows_met": result.time_windows_met,
             "optimization": result.optimization,
             "features": features,
-        }));
+        });
+        crate::cost_model::insert_money(
+            &mut collection,
+            result.money_start_fee,
+            result.total_money,
+        );
+        return geojson_response(collection);
     }
     Ok(Json(AnalysisResponse { service, result }).into_response())
 }

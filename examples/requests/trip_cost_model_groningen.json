@@ -1,0 +1,30 @@
+{
+  "trip_id": "groningen_deliveries_cheapest",
+  "mode": "roundtrip",
+  "snap": { "max_distance_m": 500.0 },
+  "stops": [
+    { "point": { "id": "depot", "lon": 6.5665, "lat": 53.2194 } },
+    { "point": { "id": "zernike", "lon": 6.5303, "lat": 53.2410 } },
+    { "point": { "id": "station", "lon": 6.5641, "lat": 53.2108 } },
+    { "point": { "id": "martini_hospital", "lon": 6.5513, "lat": 53.1993 } },
+    { "point": { "id": "beijum", "lon": 6.6080, "lat": 53.2435 } },
+    { "point": { "id": "hoogkerk", "lon": 6.5016, "lat": 53.2135 } }
+  ],
+  "returns": { "geometry": "none" },
+  "optimizer": { "seed": 0 },
+  "cost_model": {
+    "optimize": "cheapest",
+    "currency": "EUR",
+    "start_fee": 2.5,
+    "per_km": 1.4,
+    "per_minute": 0.3,
+    "zones": [
+      {
+        "id": "center",
+        "polygon": [[[6.555, 53.212], [6.575, 53.212], [6.575, 53.225],
+                     [6.555, 53.225], [6.555, 53.212]]],
+        "entry_charge": 4.0
+      }
+    ]
+  }
+}

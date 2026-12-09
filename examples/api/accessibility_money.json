@@ -1,0 +1,56 @@
+{
+  "profile_id": "car_research_v1",
+  "request": {
+    "origins": {
+      "points": [
+        {
+          "id": "centrum",
+          "lon": 6.5665,
+          "lat": 53.2194
+        },
+        {
+          "id": "zernike",
+          "lon": 6.5303,
+          "lat": 53.241
+        }
+      ],
+      "snap": {
+        "max_distance_m": 500.0
+      },
+      "cost_model": {
+        "currency": "EUR",
+        "per_km": 1.4,
+        "per_minute": 0.3
+      }
+    },
+    "categories": [
+      {
+        "category_id": "hospitals",
+        "destinations": {
+          "points": [
+            {
+              "id": "martini_hospital",
+              "lon": 6.5513,
+              "lat": 53.1993
+            },
+            {
+              "id": "umcg",
+              "lon": 6.577,
+              "lat": 53.2215
+            }
+          ],
+          "snap": {
+            "max_distance_m": 500.0
+          }
+        }
+      }
+    ],
+    "impedance": "money",
+    "thresholds_s": [
+      5.0,
+      10.0,
+      20.0
+    ],
+    "max_travel_time_s": 25.0
+  }
+}

@@ -157,6 +157,19 @@ All notable changes to NetWeevil are in this file.
 - Web console: **Indoor route** and **Door to door** tools with a site and
   level picker that shows the site's level on the map.
 
+- Cost models on more requests. `POST /v1/trip`, `POST /v1/waypoints` and
+  `analyze trip` accept `cost_model`: the stop order minimizes the objective
+  of the model, each leg reports `money`, and the result has
+  `money_start_fee` and `total_money`. `POST /v1/match` reports the money of
+  each matching in `components`. Service-area thresholds accept the metrics
+  `money` and `generalized_cost`, and accessibility requests accept
+  `impedance: money | generalized_cost` (CLI: `--impedance`). `analyze
+  service-area` and `analyze accessibility` take `--cost-model`. Requests
+  where a model has no defined effect are rejected with a message that
+  names the alternative: a model with time or distance thresholds, a model
+  with accessibility by travel time, and a model in a service area
+  sequence. See the cost models guide (`docs/guides/cost-models.md`).
+
 ### Fixed
 
 - Location-allocation: a capacitated `minimize_cost` problem with an
@@ -167,6 +180,11 @@ All notable changes to NetWeevil are in this file.
   and buses by default) stopped for the rest of the run at the first edge
   shorter than 7.5 m per PCU, and each vehicle stopped at an edge whose
   capacity factor left less than one vehicle of storage.
+
+- Traffic routes with a `cost_model` report `money` again, and the
+  time-dependent traffic search minimizes the objective of the model.
+  Before, both traffic searches dropped the money of the route, and the
+  time-dependent search used the objective of the profile.
 
 ### Changed
 
@@ -194,6 +212,25 @@ All notable changes to NetWeevil are in this file.
   paths.
 - QGIS plugin: plainer labels and tooltips; the connection dot shows only
   while not connected.
+- API: single routes, directions, waypoint routes and trips run on the
+  thread of the request without a `block_in_place` call per request. On a
+  Groningen import the median `/v1/route` latency fell from 0.67 ms to
+  0.56 ms (in-process 0.29 ms; an empty `/healthz` round trip takes
+  0.18 ms).
+- API: `/v1/matrix` and `/v1/od` write the JSON body on all cores and free
+  the per-cell results in parallel. A 1,000 x 1,000 matrix (541 MB of JSON)
+  fell from 5.3 s to 3.8 s. The response bytes do not change.
+- API: GeoJSON line coordinates of routes, OD pairs and matrix cells are
+  written as text and not as a value tree. A 40 x 40 matrix with
+  geometry (44 MB of GeoJSON) fell from 1.5 s to 0.9 s, and the median
+  route GeoJSON response from 1.3 ms to 1.0 ms. The response bytes do not
+  change.
+- Transit: the cost-aware search settles most label comparisons from the
+  arrival time, the boardings and the cost of a label, and computes the
+  length of each connection once per feed for `per_km` fares. On the
+  Groningen feed the p99 of 1,000 `pareto` requests fell from 63 ms to
+  39 ms. The journeys do not change.
+
 ## 0.4.0-alpha - 2026-10-28
 
 ### Breaking changes

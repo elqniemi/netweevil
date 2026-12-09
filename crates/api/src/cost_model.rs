@@ -36,3 +36,18 @@ pub(crate) fn inline_request_cost_model(
 ) -> Result<(), ApiError> {
     inline_cost_model(state, options.cost_model.as_mut())
 }
+
+/// Adds the money totals of a multi-stop result to its GeoJSON collection.
+/// Results without a cost model keep their members.
+pub(crate) fn insert_money(
+    collection: &mut serde_json::Value,
+    money_start_fee: Option<f64>,
+    total_money: Option<f64>,
+) {
+    if let Some(money_start_fee) = money_start_fee {
+        collection["money_start_fee"] = money_start_fee.into();
+    }
+    if let Some(total_money) = total_money {
+        collection["total_money"] = total_money.into();
+    }
+}
