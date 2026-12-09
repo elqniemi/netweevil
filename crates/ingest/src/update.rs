@@ -31,6 +31,7 @@ use rustc_hash::FxHashMap;
 use crate::acceleration::{
     PatchedOrder, build_with_order, nested_dissection_order, patch_edge_order,
 };
+use crate::compact::{CompactionOptions, ShapeNodeRemoval};
 use crate::dem::DemRaster;
 use crate::import::{
     DatasetBundleRefs, DatasetImportProgress, DatasetImportStage, emit_progress, emit_warnings,
@@ -52,6 +53,9 @@ pub enum DatasetUpdateInput {
     OsmChanges(Vec<PathBuf>),
     /// A newer OSM PBF extract of the same area, scanned in full.
     Source(PathBuf),
+    /// No source change: rebuild from the source snapshot with this
+    /// compaction (`None` restores every source node).
+    Compaction(Option<CompactionOptions>),
 }
 
 /// When an update runs a full nested-dissection ordering instead of
@@ -162,6 +166,19 @@ where
         );
     }
     let enrichment = verified_enrichment(snapshot.extras.enrichment())?;
+    // Updates keep the compaction of the dataset unless they change it.
+    let compaction = match &options.input {
+        DatasetUpdateInput::Compaction(compaction) => *compaction,
+        _ => manifest
+            .compaction
+            .as_ref()
+            .map(|compaction| CompactionOptions {
+                tolerance_m: compaction.tolerance_m,
+            }),
+    };
+    if let Some(compaction) = &compaction {
+        compaction.validate()?;
+    }
     let previous = PreviousBuild {
         topology_node_ids: snapshot.topology_node_ids.clone(),
         edges: topology
@@ -217,17 +234,40 @@ where
             timer.lap("scan source");
             (state, "source", vec![path.clone()], None)
         }
+        DatasetUpdateInput::Compaction(_) => {
+            let state = OsmSourceState::from_snapshot(snapshot, &topology)?;
+            drop(topology);
+            timer.lap("restore source");
+            (state, "compaction", Vec::new(), None)
+        }
     };
 
     let refs = DatasetBundleRefs::new(paths, &manifest.dataset_id);
-    let topology_node_ids = state.topology_node_ids();
+    let source_node_ids = state.topology_node_ids();
+    let removal = compaction.map(|options| {
+        emit_progress(
+            &mut progress,
+            DatasetImportStage::BuildTopology,
+            None,
+            format!(
+                "Selecting shape nodes to remove within {} m",
+                options.tolerance_m
+            ),
+        );
+        state.shape_node_removal(options)
+    });
+    let topology_node_ids = match &removal {
+        Some(removal) => removal.kept_ids(&source_node_ids),
+        None => source_node_ids.clone(),
+    };
     state.write_snapshot(
         Path::new(&refs.source.path),
         refs.topology.bundle_id.clone(),
         &topology_node_ids,
         &enrichment,
     )?;
-    let scan = state.into_scan_output(&topology_node_ids, enrichment.admin_boundaries.is_none());
+    let scan = state.into_scan_output(&source_node_ids, enrichment.admin_boundaries.is_none());
+    drop(source_node_ids);
     timer.lap("write source snapshot");
     let ordering = manifest.acceleration_ordering.clone().unwrap_or_else(|| {
         // Datasets without an ordering record measure against the build
@@ -249,6 +289,7 @@ where
         &previous,
         Path::new(&manifest.source_path),
         &enrichment,
+        removal.as_ref(),
         refs.topology.bundle_id.clone(),
         &ordering,
         options.reorder,
@@ -291,6 +332,7 @@ where
     manifest.elevation_bundle = elevation_bundle;
     manifest.source_snapshot_bundle = Some(refs.source);
     manifest.topology_meta = Some(rebuilt.meta);
+    manifest.compaction = rebuilt.compaction;
     manifest.acceleration_stats = Some(stats);
     manifest.last_update = Some(DatasetUpdateRecord {
         updated_at,
@@ -351,17 +393,20 @@ pub(crate) struct RebuiltDataset {
     pub(crate) patched: PatchedOrder,
     pub(crate) patched_shortcut_arc_count: u64,
     pub(crate) reordered: bool,
+    pub(crate) compaction: Option<netweevil_persist::manifest::DatasetCompaction>,
 }
 
 /// Builds the topology of `scan`, whose topology nodes have the OSM ids
-/// `topology_node_ids`, and its CCH from the previous build's order,
-/// reordering from scratch as `policy` decides.
+/// `topology_node_ids` (the scan's nodes without those of `removal`), and
+/// its CCH from the previous build's order, reordering from scratch as
+/// `policy` decides.
 pub(crate) fn rebuild_dataset(
     scan: ScanOutput,
     topology_node_ids: &[i64],
     previous: &PreviousBuild,
     source_path: &Path,
     enrichment: &EnrichmentInputs,
+    removal: Option<&ShapeNodeRemoval>,
     topology_bundle_id: CacheBundleId,
     ordering: &AccelerationOrdering,
     policy: ReorderPolicy,
@@ -373,9 +418,11 @@ pub(crate) fn rebuild_dataset(
         scan,
         SourceFormat::OsmPbf,
         enrichment,
+        removal,
         progress,
     )?;
     emit_warnings(&built.warnings, progress);
+    let compaction = built.compaction;
     let (topology, names, meta, dem) = (built.bundle, built.names, built.meta, built.dem);
     timer.lap("build topology");
 
@@ -431,6 +478,7 @@ pub(crate) fn rebuild_dataset(
         patched,
         patched_shortcut_arc_count,
         reordered,
+        compaction,
     })
 }
 

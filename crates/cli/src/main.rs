@@ -37,7 +37,8 @@ use crate::bench::{
 };
 use crate::cache::{CacheCommand, cache_list, cache_prune};
 use crate::dataset::{
-    DatasetCommand, dataset_audit, dataset_fetch, dataset_import, dataset_list, dataset_update,
+    DatasetCommand, dataset_audit, dataset_compact, dataset_fetch, dataset_import, dataset_list,
+    dataset_update,
 };
 use crate::experiment::{ExperimentCommand, experiment_run};
 use crate::h3::{H3Command, h3_command};
@@ -68,6 +69,7 @@ fn main() -> Result<()> {
             DatasetCommand::Fetch(args) => dataset_fetch(&paths, args),
             DatasetCommand::Audit(args) => dataset_audit(&paths, args),
             DatasetCommand::Update(args) => dataset_update(&paths, args),
+            DatasetCommand::Compact(args) => dataset_compact(&paths, args),
             DatasetCommand::List => dataset_list(&paths),
         },
         Command::Transit { command: transit } => match transit {

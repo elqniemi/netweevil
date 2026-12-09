@@ -587,6 +587,7 @@ fn prune_keeps_the_newest_compile_and_referenced_bundles() {
             source_snapshot_bundle: Some(bundle(&paths.source_bundles_dir, "source-a.bin")),
             acceleration_ordering: None,
             last_update: None,
+            compaction: None,
         },
     )
     .expect("dataset manifest");
@@ -642,4 +643,39 @@ fn prune_keeps_the_newest_compile_and_referenced_bundles() {
         1
     );
     std::fs::remove_dir_all(root).expect("temporary workspace removed");
+}
+
+#[test]
+fn dataset_manifests_without_compaction_still_parse_and_write_unchanged() {
+    use crate::manifest::{DatasetCompaction, DatasetManifest};
+
+    // A manifest written before compaction existed.
+    let json = serde_json::json!({
+        "dataset_id": "city",
+        "label": "city",
+        "source_path": "city.osm.pbf",
+        "source_size_bytes": 1,
+        "imported_at": "2026-01-01T00:00:00Z",
+        "build_stage": "topology_ready",
+    });
+    let mut manifest: DatasetManifest =
+        serde_json::from_value(json).expect("an older manifest parses");
+    assert!(manifest.compaction.is_none());
+    let written = serde_json::to_value(&manifest).expect("manifest serializes");
+    assert!(written.get("compaction").is_none());
+
+    manifest.compaction = Some(DatasetCompaction {
+        tolerance_m: 1.0,
+        source_node_count: 10,
+        source_edge_count: 18,
+        candidate_node_count: 6,
+        removed_node_count: 4,
+        removed_edge_count: 8,
+        crossing_restored_node_count: 0,
+        max_deviation_m: 0.7,
+    });
+    let written = serde_json::to_value(&manifest).expect("manifest serializes");
+    assert_eq!(written["compaction"]["tolerance_m"], 1.0);
+    let read: DatasetManifest = serde_json::from_value(written).expect("manifest parses");
+    assert_eq!(read.compaction, manifest.compaction);
 }

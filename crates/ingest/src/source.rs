@@ -258,7 +258,14 @@ impl OsmSourceState {
         source_path: &Path,
         progress: &mut impl FnMut(DatasetImportProgress),
     ) -> Result<Self> {
-        let mut pbf = PbfFile::open(source_path)?;
+        Self::scan_source(PbfFile::open(source_path)?, progress)
+    }
+
+    /// [`Self::scan_pbf`] of an opened extract, a file or bytes in memory.
+    pub(crate) fn scan_source(
+        mut pbf: PbfFile,
+        progress: &mut impl FnMut(DatasetImportProgress),
+    ) -> Result<Self> {
         let base = pbf.fingerprint().clone();
         let mut reporter = PercentReporter::starting_at_zero();
         emit_progress(
@@ -782,6 +789,33 @@ impl OsmSourceState {
             path,
             &self.to_snapshot(topology_bundle_id, topology_node_ids, enrichment),
         )
+    }
+
+    /// The shape nodes a compacted build of this state leaves out.
+    pub(crate) fn shape_node_removal(
+        &self,
+        options: crate::compact::CompactionOptions,
+    ) -> crate::compact::ShapeNodeRemoval {
+        let ways = self
+            .ways
+            .values()
+            .map(|way| way.node_ids.as_slice())
+            .collect::<Vec<_>>();
+        crate::compact::plan(crate::compact::PlanInput {
+            ways: &ways,
+            node_count: self.nodes.len(),
+            position: &|id| self.nodes.binary_search_by_key(&id, |node| node.id).ok(),
+            coord: &|position| {
+                let (lon, lat) = self.nodes[position].lon_lat();
+                (lon, lat, 0.0)
+            },
+            pinned: crate::compact::pinned_ids(
+                &self.traffic_signals,
+                self.junction_nodes.keys().copied(),
+                self.restrictions.values().flatten(),
+            ),
+            tolerance_m: options.tolerance_m,
+        })
     }
 
     /// OSM ids of the topology nodes the state builds, in topology node

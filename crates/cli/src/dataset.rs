@@ -6,7 +6,8 @@ use anyhow::Result;
 use clap::{Args, Subcommand, ValueEnum};
 use netweevil_core::SourceFormat;
 use netweevil_ingest::{
-    DEFAULT_MAX_FILL_GROWTH, DatasetImportOptions, DatasetImportProgress, DatasetImportStage,
+    CompactionOptions, DEFAULT_COMPACTION_TOLERANCE_M, DEFAULT_MAX_FILL_GROWTH,
+    DatasetImportOptions, DatasetImportProgress, DatasetImportStage,
     DatasetUpdateInput, DatasetUpdateOptions, DemImportOptions, ReorderPolicy,
     audit_geopackage_dataset, import_dataset, load_gpkg_mapping, update_dataset,
 };
@@ -25,6 +26,12 @@ pub(crate) enum DatasetCommand {
     ///
     /// The update reuses the CCH elimination order of the dataset.
     Update(DatasetUpdateArgs),
+    /// Rebuild an imported OSM dataset with shape nodes removed within a
+    /// tolerance, or with every source node restored.
+    ///
+    /// The rebuild reads the source snapshot of the dataset, not the
+    /// extract, and orders the CCH again.
+    Compact(DatasetCompactArgs),
     /// Compare a GeoPackage dataset with its source files.
     Audit(DatasetAuditArgs),
     /// List the imported datasets.
@@ -62,6 +69,29 @@ pub(crate) struct DatasetImportArgs {
     /// Vertical datum label recorded with DEM heights (for example `HKPD`).
     #[arg(long, requires = "dem")]
     dem_vertical_datum: Option<String>,
+    /// Remove shape nodes whose removal moves the geometry by at most
+    /// `--tolerance-m`, which makes the dataset smaller in memory and on
+    /// disk. Junctions, turn restrictions and edge lengths are kept.
+    #[arg(long)]
+    compact: bool,
+    /// Largest distance in metres that `--compact` may move the geometry
+    /// between two kept nodes.
+    #[arg(long, requires = "compact", default_value_t = DEFAULT_COMPACTION_TOLERANCE_M)]
+    tolerance_m: f64,
+}
+
+#[derive(Args, Debug)]
+pub(crate) struct DatasetCompactArgs {
+    /// Id of an imported OSM dataset.
+    #[arg(long)]
+    dataset: String,
+    /// Largest distance in metres that the geometry between two kept
+    /// nodes may move.
+    #[arg(long, default_value_t = DEFAULT_COMPACTION_TOLERANCE_M, conflicts_with = "restore")]
+    tolerance_m: f64,
+    /// Rebuild with every source node instead of compacting.
+    #[arg(long)]
+    restore: bool,
 }
 
 #[derive(Args, Debug)]
@@ -153,6 +183,9 @@ pub(crate) fn dataset_import(paths: &WorkspacePaths, args: DatasetImportArgs) ->
                 crs: args.dem_crs,
                 vertical_datum: args.dem_vertical_datum,
             }),
+            compaction: args.compact.then_some(CompactionOptions {
+                tolerance_m: args.tolerance_m,
+            }),
         },
         |event| render_import_progress(&event, &mut progress_line_len),
     )?;
@@ -177,6 +210,52 @@ pub(crate) fn dataset_import(paths: &WorkspacePaths, args: DatasetImportArgs) ->
         ));
     }
     println!("{summary}");
+    print_compaction(&manifest);
+    Ok(())
+}
+
+fn print_compaction(manifest: &netweevil_persist::manifest::DatasetManifest) {
+    if let Some(compaction) = manifest.compaction.as_ref() {
+        println!(
+            "compaction at {} m: removed {} of {} nodes and {} of {} directed edges; largest deviation {:.3} m; {} nodes kept to preserve crossings",
+            compaction.tolerance_m,
+            compaction.removed_node_count,
+            compaction.source_node_count,
+            compaction.removed_edge_count,
+            compaction.source_edge_count,
+            compaction.max_deviation_m,
+            compaction.crossing_restored_node_count,
+        );
+    }
+}
+
+pub(crate) fn dataset_compact(paths: &WorkspacePaths, args: DatasetCompactArgs) -> Result<()> {
+    let mut progress_line_len = 0_usize;
+    let report = update_dataset(
+        paths,
+        DatasetUpdateOptions {
+            dataset_id: args.dataset,
+            input: DatasetUpdateInput::Compaction((!args.restore).then_some(CompactionOptions {
+                tolerance_m: args.tolerance_m,
+            })),
+            // The edge set changes everywhere, so the previous order does
+            // not carry over.
+            reorder: ReorderPolicy::Always,
+        },
+        |event| render_import_progress(&event, &mut progress_line_len),
+    )?;
+    let manifest = &report.manifest;
+    let meta = manifest.topology_meta.as_ref();
+    println!(
+        "rebuilt dataset '{}' with {} nodes and {} directed edges",
+        manifest.dataset_id.0,
+        meta.map(|meta| meta.node_count).unwrap_or_default(),
+        meta.map(|meta| meta.edge_count).unwrap_or_default(),
+    );
+    print_compaction(manifest);
+    println!(
+        "compiled profiles for the previous build are stale: rerun `netweevil profile compile`, or POST /v1/workspace/reload to a running API"
+    );
     Ok(())
 }
 
@@ -278,6 +357,12 @@ pub(crate) fn dataset_audit(paths: &WorkspacePaths, args: DatasetAuditArgs) -> R
         .topology_bundle
         .as_ref()
         .ok_or_else(|| anyhow::anyhow!("dataset '{}' has no topology bundle", args.dataset))?;
+    if let Some(compaction) = manifest.compaction.as_ref() {
+        eprintln!(
+            "dataset '{}' was compacted at {} m: the audit reports its removed shape nodes as geometry drift",
+            args.dataset, compaction.tolerance_m
+        );
+    }
     let topology = read_topology_bundle(&bundle_ref.path)?;
     let mapping = load_gpkg_mapping(&args.mapping)?;
     let report = audit_geopackage_dataset(&topology, &args.against, &mapping)?;
@@ -326,8 +411,16 @@ fn render_import_progress(event: &DatasetImportProgress, last_line_len: &mut usi
 pub(crate) fn dataset_list(paths: &WorkspacePaths) -> Result<()> {
     for manifest in read_dataset_manifests(paths)? {
         println!(
-            "{}\t{}\t{:?}\t{}",
-            manifest.dataset_id.0, manifest.source_path, manifest.build_stage, manifest.imported_at
+            "{}\t{}\t{:?}\t{}{}",
+            manifest.dataset_id.0,
+            manifest.source_path,
+            manifest.build_stage,
+            manifest.imported_at,
+            manifest
+                .compaction
+                .as_ref()
+                .map(|compaction| format!("\tcompacted at {} m", compaction.tolerance_m))
+                .unwrap_or_default()
         );
     }
     Ok(())
