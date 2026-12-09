@@ -1,0 +1,50 @@
+name: Python
+
+# Builds the Python wheel, type-checks the package and runs the tests that
+# need no dataset. The tests against a road network are skipped here; run
+# them locally with NETWEEVIL_TEST_ROOT (see docs/guides/python.md).
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "bindings/python/**"
+      - "crates/**"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - ".github/workflows/python.yml"
+  pull_request:
+    paths:
+      - "bindings/python/**"
+      - "crates/**"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - ".github/workflows/python.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  wheel:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: bindings/python
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: "1.96.1"
+      - uses: astral-sh/setup-uv@v5
+      - name: Build the wheel
+        run: uvx maturin build --release
+      - name: Install
+        run: |
+          uv venv
+          uv pip install target/wheels/netweevil-*.whl pytest pyarrow h5py mypy
+      - name: Type-check
+        run: |
+          uv run --no-project mypy
+          uv run --no-project python -m mypy.stubtest netweevil._netweevil --ignore-disjoint-bases
+      - name: Test
+        run: uv run --no-project pytest
