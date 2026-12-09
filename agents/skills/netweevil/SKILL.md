@@ -1,6 +1,6 @@
 ---
 name: netweevil
-description: Run street routing and network analysis on local OpenStreetMap data with NetWeevil - routes, turn-by-turn directions, travel-time matrices, service areas (isochrones), accessibility counts, public transport trips from GTFS, stop-order optimisation, facility site selection, H3 cell summaries and traffic simulation. Use when the user asks how far or how long between coordinates, what is reachable within a time, which site serves demand best, or wants to import OSM or GTFS data, and a `netweevil` MCP server or the `netweevil` command is available.
+description: Run street routing and network analysis on local OpenStreetMap data with NetWeevil - routes, turn-by-turn directions, travel-time matrices, service areas (isochrones), accessibility counts, public transport trips from GTFS, stop-order optimisation, fleet routing (VRP), facility site selection, demand points from census polygons, H3 cell summaries and traffic simulation. Use when the user asks how far or how long between coordinates, what is reachable within a time, which site serves demand best, or wants to import OSM or GTFS data, and a `netweevil` MCP server or the `netweevil` command is available.
 license: MIT OR Apache-2.0
 compatibility: Needs the `netweevil` executable (or its MCP server) and a workspace with an imported dataset. No internet access is needed after the import.
 metadata:
@@ -81,6 +81,17 @@ otherwise.
 
 Where to open sites: `location_allocation` with `candidates`, `demand` (a
 `weight` per point is the demand), `facilities` and an `objective`.
+
+Several vehicles, capacities or time windows: `solve_vrp` with a `problem`
+(`fleet` and `jobs`). Report the unassigned jobs with their reason. The
+timetable is in the result file.
+
+Demand from census districts: `distribute_demand` with `features_file`,
+`value` (the property with the number) and `targets_file` (buildings). Pass
+the path of its result file as `demand_file` to `location_allocation`.
+
+Money: add `cost` to `route` or `optimize_trip`, or use `within_money` in
+`service_area` and `accessibility`.
 
 Long jobs: `start_simulation`, `import_dataset` and `activate_workspace`
 return an id. Follow it with `simulation_status` or `job_status` and
