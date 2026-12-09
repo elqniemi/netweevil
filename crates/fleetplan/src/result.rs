@@ -138,6 +138,17 @@ impl OutputFormat {
         })
     }
 
+    /// The name `parse` reads.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Json => "json",
+            Self::Vroom => "vroom",
+            Self::Geojson => "geojson",
+            Self::Csv => "csv",
+            Self::Sol => "sol",
+        }
+    }
+
     pub fn content_type(self) -> &'static str {
         match self {
             Self::Json | Self::Vroom => "application/json",

@@ -1379,6 +1379,7 @@ dependencies = [
  "mime_guess",
  "mvt",
  "netweevil-core",
+ "netweevil-fleetplan",
  "netweevil-h3",
  "netweevil-ingest",
  "netweevil-persist",

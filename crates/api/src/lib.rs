@@ -44,6 +44,7 @@ mod traffic;
 mod transit;
 mod transit_directions;
 mod trip;
+mod vrp;
 mod waypoints;
 mod workspace;
 
@@ -161,6 +162,7 @@ fn router(state: ApiState, console_dir: Option<&Path>) -> Router {
             "/v1/location-allocation",
             post(location_allocation::location_allocation_handler),
         )
+        .route("/v1/vrp", post(vrp::vrp_handler))
         .route("/v1/expansion", post(expansion::expansion_handler))
         .route("/v1/height", post(height::height_handler))
         .route("/v1/waypoints", post(waypoints::waypoints_handler))

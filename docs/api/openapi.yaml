@@ -73,6 +73,8 @@ tags:
     description: Origin-destination pairs and many-to-many matrices.
   - name: Service areas and accessibility
     description: Areas that a point can reach, and counts of reachable destinations.
+  - name: Vehicle routing
+    description: Routes for a fleet of vehicles that serve jobs and shipments.
   - name: Network analysis
     description: Edge betweenness and scenario batches that compare network changes.
   - name: Transit
@@ -736,6 +738,116 @@ paths:
             application/geo+json:
               schema:
                 $ref: '#/components/schemas/GeoJsonFeatureCollection'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '415':
+          $ref: '#/components/responses/UnsupportedMediaType'
+        '422':
+          $ref: '#/components/responses/UnprocessableBody'
+        '503':
+          $ref: '#/components/responses/SetupMode'
+
+  /v1/vrp:
+    post:
+      tags: [Vehicle routing]
+      operationId: planVehicleRoutes
+      summary: Plan routes for a fleet of vehicles
+      description: |
+        Assigns jobs and shipments to vehicles and orders the stops of each
+        route. The problem can have capacities in several dimensions, time
+        windows, service times, skills, breaks, shift and duration limits,
+        pickup and delivery pairs, optional jobs with prizes, alternative job
+        positions, several depots, open routes, reloads at depots and a mixed
+        fleet.
+
+        The service builds one set of travel time, distance and money
+        matrices for each street profile and cost model the fleet uses. The
+        values are those of `/v1/matrix` with the same profile and cost
+        model. `objective.minimize` sets what a leg costs: `time`, `distance`,
+        `money`, `generalized` (time plus money) or `cost` (the routing
+        objective of the profile or cost model). Routes report distance,
+        duration and money under every objective.
+
+        With `departure_time`, travel times are those of the traffic at that
+        instant, when the workspace has traffic for the profile. The same
+        travel times apply to the whole plan unless `traffic_slices_s` adds
+        later instants.
+
+        The body is `{"request": ...}` with a NetWeevil problem, or
+        `{"vroom": ...}` with a VROOM problem. A body that is a VROOM problem
+        itself (top-level `vehicles` with numeric ids) is also accepted; the
+        response is then a VROOM solution unless `format` says otherwise.
+
+        Set `async` to run the request as a job. The response then has a
+        `job_id`, and `GET /v1/workspace/jobs/{job_id}` has the response body
+        in its `result` when the job is done. For the `csv` and `sol` formats
+        the job result is `{format, content_type, text}`.
+      parameters:
+        - name: format
+          in: query
+          description: |
+            Response format. `json` is the full result. `vroom` is a VROOM
+            solution. `geojson` is a `FeatureCollection` of routes, stops and
+            unassigned jobs. `csv` is one row for each stop. `sol` is a
+            CVRPLIB solution. The value ignores case.
+          schema:
+            type: string
+            enum: [json, vroom, geojson, csv, sol]
+            default: json
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              oneOf:
+                - $ref: '#/components/schemas/VrpExecutionRequest'
+                - $ref: '#/components/schemas/VroomProblem'
+            example:
+              request:
+                analysis_id: morning-round
+                fleet:
+                  depots:
+                    - {id: hub, lon: 6.5665, lat: 53.2194}
+                  vehicle_types:
+                    - type_id: van
+                      depot: hub
+                      count: 3
+                      capacity: [40]
+                      shift: {earliest_s: 28800, latest_s: 61200}
+                jobs:
+                  - {id: order-1, lon: 6.5362, lat: 53.2405, delivery: [4], service_s: 120}
+                  - id: order-2
+                    lon: 6.5760
+                    lat: 53.2101
+                    delivery: [2]
+                    service_s: 120
+                    time_windows: [{earliest_s: 32400, latest_s: 36000}]
+                objective: {minimize: time}
+                options: {time_limit_s: 5}
+                output: {geometry: true}
+      responses:
+        '200':
+          description: |
+            The plan in the requested format. With `async`, the id of the
+            job.
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - $ref: '#/components/schemas/VrpResponse'
+                  - $ref: '#/components/schemas/VroomSolution'
+                  - $ref: '#/components/schemas/JobStarted'
+            application/geo+json:
+              schema:
+                $ref: '#/components/schemas/GeoJsonFeatureCollection'
+            text/csv:
+              schema:
+                type: string
+                description: 'One row for each stop, with the header `route,vehicle,vehicle_type,sequence,type,id,x,y,arrival_s,start_s,departure_s,waiting_s,service_s,distance_m,travel_time_s,money,load`. Unassigned jobs follow with the type `unassigned:<reason>`.'
+            text/plain:
+              schema:
+                type: string
+                description: 'A CVRPLIB solution: one `Route #n: ...` line for each route and a `Cost` line. With one depot a job has its position in `jobs` counted from 1. With more depots the depots are numbered first. Shipment pickups and deliveries follow the jobs.'
         '400':
           $ref: '#/components/responses/BadRequest'
         '415':
@@ -5757,6 +5869,547 @@ components:
           $ref: '#/components/schemas/ExecutionContext'
         result:
           $ref: '#/components/schemas/TraceMatchResult'
+    VrpExecutionRequest:
+      type: object
+      description: Give one of `request` and `vroom`.
+      additionalProperties: false
+      properties:
+        request:
+          $ref: '#/components/schemas/VrpRequest'
+        vroom:
+          $ref: '#/components/schemas/VroomProblem'
+        options:
+          allOf:
+            - $ref: '#/components/schemas/VrpSolveOptions'
+          description: Search controls of a `vroom` problem. A `request` has its own.
+        output:
+          allOf:
+            - $ref: '#/components/schemas/VrpOutputOptions'
+          description: Output options of a `vroom` problem.
+        departure_time:
+          type: string
+          format: date-time
+          description: Departure time of a `vroom` problem.
+        snap_max_distance_m:
+          type: number
+          exclusiveMinimum: 0
+          description: Snap distance of a `vroom` problem.
+        store_layer:
+          type: string
+          description: Store the plan as a cell layer with this id. The request must take jobs from `job_layers`. The layer has the columns `amount`, `served`, `unserved`, `route` (the route number from 1), `sequence` and `arrival_s`.
+        replace_layer:
+          type: boolean
+          default: false
+          description: Replace `store_layer` when it exists.
+        async:
+          type: boolean
+          default: false
+          description: Run the request as a job and return the job id.
+    VrpRequest:
+      type: object
+      required: [fleet]
+      additionalProperties: false
+      properties:
+        analysis_id: {type: string}
+        fleet:
+          $ref: '#/components/schemas/VrpFleet'
+        jobs:
+          type: array
+          items:
+            $ref: '#/components/schemas/VrpJob'
+        shipments:
+          type: array
+          items:
+            $ref: '#/components/schemas/VrpShipment'
+        job_layers:
+          type: array
+          description: Stored H3 cell layers whose cells become jobs at the cell centres.
+          items:
+            $ref: '#/components/schemas/VrpJobLayer'
+        objective:
+          $ref: '#/components/schemas/VrpObjective'
+        departure_time:
+          type: string
+          format: date-time
+          description: The instant that is second 0 of the plan. Travel times are those of the traffic at this instant when the workspace has traffic for the profile.
+        traffic_slices_s:
+          type: array
+          description: Seconds after `departure_time` at which travel times are read again. Each instant that falls in another traffic period adds one duration matrix. Needs `departure_time`.
+          items: {type: number, exclusiveMinimum: 0}
+        snap_max_distance_m:
+          type: number
+          exclusiveMinimum: 0
+          description: The largest distance from a position to the network. A job farther away is unassigned with the reason `unreachable`.
+        options:
+          $ref: '#/components/schemas/VrpSolveOptions'
+        initial_solution:
+          type: array
+          description: Routes to start the search from.
+          items:
+            type: object
+            required: [vehicle, stops]
+            additionalProperties: false
+            properties:
+              vehicle: {type: string, description: A vehicle id or a vehicle type id.}
+              stops:
+                type: array
+                description: Job and shipment ids in order. A shipment id appears twice, for its pickup and its delivery.
+                items: {type: string}
+        output:
+          $ref: '#/components/schemas/VrpOutputOptions'
+    VrpFleet:
+      type: object
+      description: The depots, vehicle types and vehicles. The same object can be kept in a file and given to `netweevil analyze vrp --fleet` and `netweevil h3 dispatch --fleet`.
+      required: [vehicle_types]
+      additionalProperties: false
+      properties:
+        depots:
+          type: array
+          items:
+            type: object
+            required: [id, lon, lat]
+            additionalProperties: false
+            properties:
+              id: {type: string}
+              lon: {type: number, minimum: -180, maximum: 180}
+              lat: {type: number, minimum: -90, maximum: 90}
+              time_window:
+                $ref: '#/components/schemas/VrpWindow'
+              service_s: {type: number, minimum: 0, default: 0, description: Time of one reload at this depot.}
+        vehicle_types:
+          type: array
+          minItems: 1
+          items:
+            $ref: '#/components/schemas/VrpVehicleType'
+        vehicles:
+          type: array
+          description: Vehicles at their positions. Each one starts where it stands. `vehicle_type` names a vehicle type; without it the vehicle is of the first type. The shape is that of the vehicles of `/v1/h3/dispatch`.
+          items:
+            type: object
+            required: [id, lon, lat]
+            additionalProperties: false
+            properties:
+              id: {type: string}
+              lon: {type: number, minimum: -180, maximum: 180}
+              lat: {type: number, minimum: -90, maximum: 90}
+              vehicle_type: {type: string}
+    VrpWindow:
+      type: object
+      description: Seconds after `departure_time`, or after any zero the request keeps to.
+      additionalProperties: false
+      properties:
+        earliest_s: {type: number, default: 0}
+        latest_s: {type: number, description: Without it the window has no end.}
+    VrpVehicleType:
+      type: object
+      required: [type_id]
+      additionalProperties: false
+      properties:
+        type_id: {type: string, description: The name of the type. A simulation fleet can use the same names.}
+        count: {type: integer, minimum: 0, description: 'Vehicles of the type that start at `depot`. Default 1 when the fleet lists no vehicles of the type, else 0.'}
+        profile_id: {type: string, description: The street profile. Default the default profile of the workspace.}
+        cost_model:
+          allOf:
+            - $ref: '#/components/schemas/CostModel'
+          description: Routes the legs under this cost model and gives each route its money.
+        depot: {type: string, description: The depot where the counted vehicles start and end.}
+        end_depot: {type: string, description: Another depot to end at.}
+        open_end: {type: boolean, default: false, description: The route ends at its last stop.}
+        capacity:
+          type: array
+          description: One value for each load dimension. Empty for no limit.
+          items: {type: number, minimum: 0}
+        fixed_cost: {type: number, minimum: 0, default: 0, description: Cost of using one vehicle, in the unit of the objective.}
+        cost_per_hour: {type: number, minimum: 0, default: 0, description: Cost of one hour of route duration, in the unit of the objective.}
+        shift:
+          $ref: '#/components/schemas/VrpWindow'
+        latest_start_s: {type: number}
+        max_duration_s: {type: number, exclusiveMinimum: 0}
+        max_overtime_s: {type: number, minimum: 0, default: 0, description: Time allowed after the end of the shift.}
+        overtime_cost_per_hour: {type: number, minimum: 0, default: 0}
+        max_distance_m: {type: number, exclusiveMinimum: 0, description: 'Needs `objective.minimize: distance`.'}
+        max_stops: {type: integer, minimum: 1}
+        skills:
+          type: array
+          items: {type: string}
+        breaks:
+          type: array
+          items:
+            type: object
+            required: [earliest_s, latest_s, duration_s]
+            additionalProperties: false
+            properties:
+              earliest_s: {type: number}
+              latest_s: {type: number}
+              duration_s: {type: number, minimum: 0}
+        reload_depots:
+          type: array
+          description: Depots where a vehicle of the type can reload and start another trip.
+          items: {type: string}
+        max_reloads: {type: integer, minimum: 0}
+        initial_load:
+          type: array
+          items: {type: number, minimum: 0}
+    VrpJob:
+      type: object
+      required: [id, lon, lat]
+      additionalProperties: false
+      properties:
+        id: {type: string}
+        lon: {type: number, minimum: -180, maximum: 180}
+        lat: {type: number, minimum: -90, maximum: 90}
+        delivery:
+          type: array
+          description: Amounts brought from the depot, one for each load dimension.
+          items: {type: number, minimum: 0}
+        pickup:
+          type: array
+          description: Amounts taken back to the depot.
+          items: {type: number, minimum: 0}
+        service_s: {type: number, minimum: 0, default: 0}
+        time_windows:
+          type: array
+          items:
+            $ref: '#/components/schemas/VrpWindow'
+        release_s: {type: number, minimum: 0, default: 0, description: The vehicle that serves the job leaves the depot no earlier than this.}
+        required: {type: boolean, default: true}
+        prize: {type: number, minimum: 0, default: 0, description: What serving a job that is not required is worth, in the unit of the objective.}
+        group: {type: string, description: Exactly one job of the jobs with the same group is served.}
+        skills:
+          type: array
+          items: {type: string}
+        vehicle_types:
+          type: array
+          description: The vehicle types that can serve the job. Without it, all.
+          items: {type: string}
+        soft_latest_s: {type: number, description: Service that starts after this costs `lateness_cost` for each second.}
+        lateness_cost: {type: number, minimum: 0, default: 0}
+    VrpShipment:
+      type: object
+      required: [id, pickup, delivery]
+      additionalProperties: false
+      properties:
+        id: {type: string}
+        pickup:
+          $ref: '#/components/schemas/VrpShipmentEnd'
+        delivery:
+          $ref: '#/components/schemas/VrpShipmentEnd'
+        amount:
+          type: array
+          items: {type: number, minimum: 0}
+        required: {type: boolean, default: true}
+        prize: {type: number, minimum: 0, default: 0}
+        skills:
+          type: array
+          items: {type: string}
+        vehicle_types:
+          type: array
+          items: {type: string}
+    VrpShipmentEnd:
+      type: object
+      required: [lon, lat]
+      additionalProperties: false
+      properties:
+        lon: {type: number, minimum: -180, maximum: 180}
+        lat: {type: number, minimum: -90, maximum: 90}
+        service_s: {type: number, minimum: 0, default: 0}
+        time_windows:
+          type: array
+          items:
+            $ref: '#/components/schemas/VrpWindow'
+    VrpJobLayer:
+      type: object
+      required: [layer_id]
+      additionalProperties: false
+      properties:
+        layer_id: {type: string}
+        column: {type: string, description: The column with the amount to deliver. Without it each cell is one job with no amount.}
+        pickup_column: {type: string, description: The column with the amount to pick up.}
+        dimension: {type: integer, minimum: 0, default: 0, description: The load dimension of the amounts.}
+        max_amount: {type: number, exclusiveMinimum: 0, description: 'A cell with more than this becomes several jobs with the ids `<cell>#1`, `<cell>#2` and so on.'}
+        service_s: {type: number, minimum: 0, default: 0}
+        service_s_per_unit: {type: number, minimum: 0, default: 0}
+        time_windows:
+          type: array
+          items:
+            $ref: '#/components/schemas/VrpWindow'
+        required: {type: boolean, default: true}
+        prize_per_unit: {type: number, minimum: 0, default: 0}
+        skills:
+          type: array
+          items: {type: string}
+        id_prefix: {type: string, default: '', description: Goes before the cell index in the job id.}
+    VrpObjective:
+      type: object
+      additionalProperties: false
+      properties:
+        minimize:
+          type: string
+          enum: [time, distance, money, generalized, cost]
+          default: time
+          description: |
+            What a leg costs. `time` is seconds of travel time. `distance` is
+            metres. `money` is the money of the cost model. `generalized` is
+            seconds of travel time plus the money at the value of time.
+            `cost` is the routing objective of the profile or cost model.
+            `money` and `generalized` need a `cost_model` on every vehicle
+            type.
+        value_of_time_per_hour: {type: number, exclusiveMinimum: 0, description: For `generalized`. Default the value of the cost model.}
+        makespan_cost: {type: number, minimum: 0, default: 0, description: Cost for each second of the longest route.}
+    VrpSolveOptions:
+      type: object
+      description: The search stops at the first limit it reaches. Without a limit it runs for a default number of iterations.
+      additionalProperties: false
+      properties:
+        seed: {type: integer, minimum: 0, default: 0}
+        threads: {type: integer, minimum: 1, description: Default the processors of the machine, at most 16.}
+        time_limit_s: {type: number, exclusiveMinimum: 0}
+        max_iterations: {type: integer, minimum: 1, description: Iterations for each thread.}
+        max_iterations_without_improvement: {type: integer, minimum: 1}
+        neighbours: {type: integer, minimum: 1, description: Size of the neighbourhood of each stop.}
+        target_cost: {type: number}
+        initial_routes:
+          type: array
+          description: Start routes by index. Use `initial_solution` of the request instead.
+          items: {type: object, additionalProperties: true}
+    VrpOutputOptions:
+      type: object
+      additionalProperties: false
+      properties:
+        geometry: {type: boolean, default: false, description: 'Route every leg again and give each route a `geometry`.'}
+        max_geometry_legs: {type: integer, minimum: 0, default: 20000, description: Beyond this number of legs the geometry is left out with a warning.}
+    VrpResponse:
+      type: object
+      required: [dataset_id, result]
+      properties:
+        dataset_id: {type: string}
+        result:
+          $ref: '#/components/schemas/VrpResult'
+        stored_layer:
+          $ref: '#/components/schemas/CellLayerSummary'
+    VrpResult:
+      type: object
+      required: [objective, locations, jobs, shipments, vehicles, feasible, summary, routes, unassigned, stats, matrices, warnings, timings]
+      properties:
+        analysis_id: {type: string}
+        objective:
+          type: object
+          required: [minimize, unit]
+          properties:
+            minimize: {type: string, enum: [time, distance, money, generalized, cost]}
+            unit: {type: string, description: 'The unit of every `cost`, of `fixed_cost` and of prizes.'}
+        departure_time: {type: string}
+        locations: {type: integer, description: Distinct positions of the problem.}
+        jobs: {type: integer}
+        shipments: {type: integer}
+        vehicles: {type: integer}
+        feasible: {type: boolean, description: False when a required job or shipment is unassigned.}
+        summary:
+          type: object
+          required: [routes, unassigned, distance_m, duration_s, travel_time_s, service_s, waiting_s, overtime_s, makespan_s, delivery, pickup, cost]
+          properties:
+            routes: {type: integer}
+            unassigned: {type: integer}
+            distance_m: {type: number}
+            duration_s: {type: number}
+            travel_time_s: {type: number}
+            service_s: {type: number}
+            waiting_s: {type: number}
+            overtime_s: {type: number}
+            makespan_s: {type: number, description: Duration of the longest route.}
+            delivery: {type: array, items: {type: number}}
+            pickup: {type: array, items: {type: number}}
+            money: {type: number, description: Present when a route has money.}
+            cost: {type: number, description: What the search minimized.}
+        routes:
+          type: array
+          items:
+            $ref: '#/components/schemas/VrpRoute'
+        unassigned:
+          type: array
+          items:
+            type: object
+            required: [type, id, index, reason]
+            properties:
+              type: {type: string, enum: [job, shipment]}
+              id: {type: string}
+              index: {type: integer}
+              location:
+                type: array
+                items: {type: number}
+                minItems: 2
+                maxItems: 2
+              reason:
+                type: string
+                enum: [no_compatible_vehicle, not_profitable, group_alternative, group_unserved, capacity, time, distance, unreachable]
+        stats:
+          type: object
+          required: [iterations, elapsed_s, best_found_at_s, best_found_at_iteration, threads, rounds, stop_reason, deterministic, simulated_moves]
+          properties:
+            iterations: {type: integer}
+            elapsed_s: {type: number}
+            best_found_at_s: {type: number}
+            best_found_at_iteration: {type: integer}
+            threads: {type: integer}
+            rounds: {type: integer}
+            stop_reason: {type: string, enum: [time_limit, max_iterations, no_improvement, target_cost, cancelled]}
+            deterministic: {type: boolean, description: True when the same request gives the same plan. A time limit makes it false.}
+            simulated_moves: {type: boolean}
+        matrices:
+          type: array
+          description: One entry for each street profile and cost model.
+          items:
+            type: object
+            required: [profile_id, cost_model, locations, unreachable_locations, time_slices, build_ms]
+            properties:
+              profile_id: {type: string}
+              cost_model: {type: boolean}
+              traffic: {type: string, description: The traffic set of the travel times. Absent without traffic.}
+              locations: {type: integer}
+              unreachable_locations: {type: integer}
+              time_slices: {type: integer}
+              build_ms: {type: number}
+        warnings:
+          type: array
+          items: {type: string}
+        timings:
+          type: object
+          required: [resolve_ms, matrices_ms, solve_ms, geometry_ms, total_ms]
+          properties:
+            resolve_ms: {type: number}
+            matrices_ms: {type: number}
+            solve_ms: {type: number}
+            geometry_ms: {type: number}
+            total_ms: {type: number}
+    VrpRoute:
+      type: object
+      required: [vehicle, vehicle_type, vehicle_type_index, vehicle_index, profile, stops, distance_m, duration_s, travel_time_s, service_s, waiting_s, overtime_s, start_s, end_s, trips, stop_count, delivery, pickup, cost]
+      properties:
+        vehicle: {type: string, description: 'The vehicle id. Counted vehicles of a type are `<type_id>-1`, `<type_id>-2` and so on, or `<type_id>` when the count is 1.'}
+        vehicle_type: {type: string}
+        vehicle_type_index: {type: integer}
+        vehicle_index: {type: integer}
+        profile: {type: string}
+        stops:
+          type: array
+          items:
+            $ref: '#/components/schemas/VrpStop'
+        distance_m: {type: number}
+        duration_s: {type: number, description: 'Driving, service, waiting and breaks.'}
+        travel_time_s: {type: number}
+        service_s: {type: number}
+        waiting_s: {type: number}
+        overtime_s: {type: number}
+        start_s: {type: number}
+        end_s: {type: number}
+        trips: {type: integer, description: More than 1 when the vehicle reloads.}
+        stop_count: {type: integer}
+        delivery: {type: array, items: {type: number}}
+        pickup: {type: array, items: {type: number}}
+        money: {type: number, description: 'With a cost model: the money of the legs and the start fee once.'}
+        cost: {type: number, description: What the search minimized for this route.}
+        geometry:
+          type: array
+          description: '`[lon, lat]` positions along the streets, with `output.geometry`.'
+          items:
+            type: array
+            items: {type: number}
+            minItems: 2
+            maxItems: 2
+    VrpStop:
+      type: object
+      required: [type, id, arrival_s, start_s, departure_s, waiting_s, service_s, load, distance_m, travel_time_s]
+      properties:
+        type: {type: string, enum: [start, job, pickup, delivery, reload, break, end]}
+        id: {type: string, description: The id of the job, shipment or depot. Empty for a break and for the end of an open route.}
+        job: {type: integer}
+        shipment: {type: integer}
+        depot: {type: integer}
+        location_index: {type: integer}
+        location:
+          type: array
+          description: '`[lon, lat]`.'
+          items: {type: number}
+          minItems: 2
+          maxItems: 2
+        arrival_s: {type: number}
+        start_s: {type: number, description: Start of service, after any waiting.}
+        departure_s: {type: number}
+        waiting_s: {type: number}
+        service_s: {type: number}
+        load:
+          type: array
+          description: The load on board when the vehicle leaves.
+          items: {type: number}
+        distance_m: {type: number, description: Distance of the route up to this stop.}
+        travel_time_s: {type: number, description: Driving time of the route up to this stop.}
+        money: {type: number, description: Money of the route up to this stop.}
+    VroomProblem:
+      type: object
+      description: |
+        A problem in the input format of VROOM. Supported: `jobs`,
+        `shipments`, `vehicles` with `start`, `end`, `capacity`, `skills`,
+        `time_window`, `breaks`, `max_tasks`, `speed_factor`, `costs` and
+        `profile`, job `priority`, and custom `matrices`. A `profile` names a
+        loaded street profile; a name that is not loaded uses the default
+        profile with a warning. Not applied: `max_travel_time`, `steps`,
+        `max_load` on breaks, and `max_distance` when the cost is travel
+        time. The `warnings` of the result name each member of the problem
+        that was not applied. `setup` is added to the service time of every
+        job.
+      required: [vehicles]
+      additionalProperties: true
+      properties:
+        vehicles:
+          type: array
+          minItems: 1
+          items:
+            type: object
+            required: [id]
+            additionalProperties: true
+            properties:
+              id: {type: integer}
+              profile: {type: string}
+              start: {type: array, items: {type: number}, minItems: 2, maxItems: 2}
+              end: {type: array, items: {type: number}, minItems: 2, maxItems: 2}
+              capacity: {type: array, items: {type: integer}}
+        jobs:
+          type: array
+          items:
+            type: object
+            required: [id]
+            additionalProperties: true
+            properties:
+              id: {type: integer}
+              location: {type: array, items: {type: number}, minItems: 2, maxItems: 2}
+        shipments:
+          type: array
+          items: {type: object, additionalProperties: true}
+        matrices:
+          type: object
+          additionalProperties: true
+        options:
+          type: object
+          description: '`g: true` asks for route geometry, as the `-g` flag of VROOM does.'
+          additionalProperties: true
+    VroomSolution:
+      type: object
+      description: A solution in the output format of VROOM.
+      required: [code, summary, unassigned, routes]
+      properties:
+        code: {type: integer, description: 0 for a solution.}
+        summary:
+          type: object
+          additionalProperties: true
+        unassigned:
+          type: array
+          items: {type: object, additionalProperties: true}
+        routes:
+          type: array
+          items:
+            type: object
+            description: 'With geometry, `geometry` is an encoded polyline of precision 5.'
+            additionalProperties: true
     LocationAllocationExecutionRequest:
       type: object
       required: [request]
