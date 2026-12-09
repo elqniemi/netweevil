@@ -82,6 +82,11 @@ fn envelope(problem: Value) -> Result<Map<String, Value>, ToolError> {
         object.remove("async");
         return Ok(object);
     }
+    if object.contains_key("vehicle_types") {
+        return Err(ToolError::new(
+            "This is a fleet without work. Give {\"fleet\": <this object>, \"jobs\": [...]}.",
+        ));
+    }
     let mut body = Map::new();
     if object.contains_key("vehicles") && !object.contains_key("fleet") {
         // A bare VROOM problem asks for geometry with `options.g`.
@@ -366,6 +371,8 @@ mod tests {
 
         let wrapped = envelope(json!({"request": native, "async": true})).unwrap();
         assert_eq!(wrapped.keys().collect::<Vec<_>>(), ["request"]);
+        let fleet = envelope(json!({"vehicle_types": [], "vehicles": []})).unwrap_err();
+        assert!(fleet.message.contains("fleet"), "{}", fleet.message);
         let refused = envelope(json!({"request": {}, "store_layer": "plan"})).unwrap_err();
         assert!(
             refused.message.contains("store_layer"),

@@ -231,7 +231,7 @@ fn run(ctx: &ToolContext, args: Value) -> ToolFuture<'_> {
                     "id": chosen["id"],
                     "location": [round(chosen["lon"].as_f64().unwrap_or(0.0), 5), round(chosen["lat"].as_f64().unwrap_or(0.0), 5)],
                     "demand_points": load["demand_count"],
-                    "demand_weight": load["weight"],
+                    "demand_weight": load["weight"].as_f64().map(|weight| round(weight, 2)),
                     "mean_s": seconds(&load["mean_impedance"]),
                     "max_s": seconds(&load["max_impedance"]),
                 });
@@ -241,8 +241,9 @@ fn run(ctx: &ToolContext, args: Value) -> ToolFuture<'_> {
                 row
             })
             .collect::<Vec<_>>();
-        let total = stats["total_weight"].as_f64().unwrap_or(0.0);
-        let covered = stats["covered_weight"].as_f64();
+        let weight = |value: &Value| value.as_f64().map(|weight| round(weight, 2));
+        let total = weight(&stats["total_weight"]).unwrap_or(0.0);
+        let covered = weight(&stats["covered_weight"]);
         let median = stats["percentiles"]
             .as_array()
             .and_then(|rows| rows.iter().find(|row| row["percentile"] == 50.0))
@@ -263,7 +264,7 @@ fn run(ctx: &ToolContext, args: Value) -> ToolFuture<'_> {
             "demand_count": result["demand_count"],
             "candidate_count": result["candidate_count"],
             "total_weight": total,
-            "served_weight": stats["served_weight"],
+            "served_weight": weight(&stats["served_weight"]),
             "covered_weight": covered,
             "covered_share": covered.filter(|_| total > 0.0).map(|covered| round(covered / total, 3)),
             "mean_s": seconds(&stats["mean_impedance"]),
@@ -304,7 +305,7 @@ fn run(ctx: &ToolContext, args: Value) -> ToolFuture<'_> {
                 duration_text(stats["max_impedance"].as_f64().unwrap_or(0.0))
             ));
         }
-        let unserved = stats["unserved_weight"].as_f64().unwrap_or(0.0);
+        let unserved = weight(&stats["unserved_weight"]).unwrap_or(0.0);
         if unserved > 0.0 {
             summary.push_str(&format!(
                 " {unserved} demand weight reaches no chosen site within {}.",
