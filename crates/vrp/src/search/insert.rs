@@ -2,7 +2,7 @@
 
 use crate::problem::Kind;
 use crate::search::local::Search;
-use crate::search::state::{EPS, Move, NONE, Piece, Plan, VIOL_LOAD};
+use crate::search::state::{EPS, Move, NONE, Piece, Plan};
 
 /// Longest stretch between the two stops of a shipment that insertion
 /// considers.
@@ -360,70 +360,5 @@ impl Search<'_> {
             }
         }
         true
-    }
-
-    /// Adds depot visits to overloaded routes and drops visits that no
-    /// longer pay for their detour.
-    pub(crate) fn improve_reloads(&mut self) {
-        let p = self.st.p;
-        let dirty: Vec<u32> = self.st.dirty_routes().to_vec();
-        for r in dirty {
-            let vt = self.st.vt(r);
-            if vt.reloads.is_empty() {
-                continue;
-            }
-            for _ in 0..64 {
-                let len = self.st.routes[r as usize].len();
-                if len <= 2 {
-                    break;
-                }
-                let mut changed = false;
-                let mut reloads = 0;
-                for pos in 1..len - 1 {
-                    if p.is_act(self.st.routes[r as usize].nodes[pos as usize]) {
-                        continue;
-                    }
-                    reloads += 1;
-                    let mv = Move::one(
-                        Plan::new(r)
-                            .with(Piece::Pre(pos - 1))
-                            .with(Piece::Suf(r, pos + 1)),
-                    );
-                    if self.st.eval(&mv, -EPS).is_some() {
-                        self.st.apply(&mv);
-                        changed = true;
-                        break;
-                    }
-                }
-                if changed {
-                    continue;
-                }
-                if self.st.routes[r as usize].eval.flags & VIOL_LOAD == 0
-                    || reloads >= vt.max_reloads
-                {
-                    break;
-                }
-                let mut best = -EPS;
-                let mut best_mv = None;
-                for pos in 1..len - 2 {
-                    for depot in &vt.reloads {
-                        let mv = Move::one(
-                            Plan::new(r)
-                                .with(Piece::Pre(pos))
-                                .with(Piece::Node(*depot))
-                                .with(Piece::Suf(r, pos + 1)),
-                        );
-                        if let Some(delta) = self.st.eval(&mv, best) {
-                            best = delta;
-                            best_mv = Some(mv);
-                        }
-                    }
-                }
-                match best_mv {
-                    Some(mv) => self.st.apply(&mv),
-                    None => break,
-                }
-            }
-        }
     }
 }

@@ -202,3 +202,118 @@ fn iterations_keep_the_state_consistent() {
     iterate(&random_problem(12, 60, true, true, 0), 2, 150);
     iterate(&random_problem(13, 20, true, false, 12), 3, 150);
 }
+
+fn with_reloads(mut request: VrpProblem, vehicles: usize) -> VrpProblem {
+    request.vehicle_types[0].count = vehicles;
+    request.vehicle_types[0].capacity = vec![20.0];
+    request.vehicle_types[0].reload_depots = vec![0];
+    request
+}
+
+#[test]
+fn iterations_keep_multi_trip_routes_consistent() {
+    iterate(
+        &with_reloads(random_problem(21, 60, false, false, 0), 4),
+        1,
+        150,
+    );
+    iterate(
+        &with_reloads(random_problem(22, 50, true, false, 0), 8),
+        2,
+        150,
+    );
+    let mut limited = with_reloads(random_problem(23, 50, false, false, 0), 8);
+    limited.vehicle_types[0].max_reloads = Some(1);
+    let p = Problem::compile(&limited, 10).unwrap();
+    let mut island = Island::new(&p, 3, 0);
+    let started = std::time::Instant::now();
+    island.construct(None, started);
+    let horizon = Horizon {
+        deadline: None,
+        time_limit_s: None,
+        progress: 0.0,
+        progress_per_iteration: 1.0 / 150.0,
+    };
+    island.run(150, &horizon, started);
+    for route in &island.search.st.routes {
+        let reloads = route.nodes[1..route.nodes.len() - 1]
+            .iter()
+            .filter(|node| !p.is_act(**node))
+            .count();
+        assert!(reloads <= 1, "a route reloads {reloads} times");
+    }
+}
+
+/// Depot at 0 and clients on a line; one vehicle of capacity 3 that may
+/// reload.
+fn line_with_reload(offsets: &[f64]) -> VrpProblem {
+    let size = offsets.len() + 1;
+    let at = |index: usize| if index == 0 { 0.0 } else { offsets[index - 1] };
+    let matrix = Matrix::from_fn(size, |a, b| (at(a) - at(b)).abs());
+    VrpProblem {
+        profiles: vec![Profile {
+            name: String::new(),
+            distances: matrix.clone(),
+            durations: matrix,
+            time_slices: Vec::new(),
+        }],
+        depots: vec![Depot::default()],
+        vehicle_types: vec![VehicleType {
+            count: 2,
+            capacity: vec![3.0],
+            reload_depots: vec![0],
+            ..VehicleType::default()
+        }],
+        clients: (1..size)
+            .map(|location| Client {
+                location,
+                delivery: vec![1.0],
+                ..Client::default()
+            })
+            .collect(),
+        ..VrpProblem::default()
+    }
+}
+
+#[test]
+fn a_reload_slides_to_the_gap_between_clusters() {
+    let request = line_with_reload(&[10.0, 11.0, -10.0, -11.0, -12.0]);
+    let p = Problem::compile(&request, 10).unwrap();
+    let mut island = Island::new(&p, 1, 0);
+    let depot = p.n_act as u32;
+    let vt = &p.vtypes[0];
+    // The reload sits one stop too late: 32 + 10 + 24 against 22 + 24.
+    let st = &mut island.search.st;
+    st.set_route(0, vec![vt.start, 0, 1, 2, depot, 3, 4, vt.end]);
+    assert!((st.cost() - 66.0).abs() < 1e-9, "{}", st.cost());
+    island.search.improve_reloads();
+    let st = &island.search.st;
+    assert_eq!(
+        st.routes[0].nodes,
+        vec![vt.start, 0, 1, depot, 2, 3, 4, vt.end]
+    );
+    assert!((st.cost() - 46.0).abs() < 1e-9, "{}", st.cost());
+    st.check();
+}
+
+#[test]
+fn trip_moves_keep_the_state_consistent() {
+    // Whatever the trip moves do here, the state must stay consistent
+    // and the cost must not rise.
+    let request = line_with_reload(&[10.0, 11.0, 12.0, -10.0, -11.0, -12.0, 30.0]);
+    let p = Problem::compile(&request, 10).unwrap();
+    let mut island = Island::new(&p, 1, 0);
+    let depot = p.n_act as u32;
+    let vt = &p.vtypes[0];
+    let st = &mut island.search.st;
+    st.set_route(0, vec![vt.start, 0, 1, 2, depot, 3, 4, 5, vt.end]);
+    st.set_route(1, vec![vt.start, 6, vt.end]);
+    let before = st.cost();
+    island.search.improve_reloads();
+    let st = &mut island.search.st;
+    st.check();
+    let after = st.cost();
+    st.reprice();
+    assert!((st.cost() - after).abs() < 1e-9);
+    assert!(after <= before + 1e-9);
+}
