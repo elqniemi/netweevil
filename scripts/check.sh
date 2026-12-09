@@ -10,7 +10,8 @@
 #             include the OpenAPI/router comparison, the crate graph and the
 #             CLI reference page (crates/cli/tests/repo_policy.rs).
 #   python    scripts/test_*.py: QGIS Qt 5/6 lint, tracked files, commit
-#             subjects, and the plugin package.
+#             subjects, a CHANGELOG.md entry for user-facing changes, and the
+#             plugin package.
 #   frontend  web console typecheck and tests.
 #   docs      strict MkDocs build.
 set -euo pipefail

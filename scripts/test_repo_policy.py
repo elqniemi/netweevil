@@ -22,6 +22,20 @@ VERSIONED_QT_MODULES = ("PyQt5", "PyQt6", "PySide2", "PySide6", "sip")
 # `Qt`, `Qgis` and classes such as `QMessageBox` or `QgsWkbTypes`.
 QT_NAMESPACE = re.compile(r"^(Qt|Qgis|Q[A-Z]\w*)$")
 MAX_TRACKED_BYTES = 2 * 1024 * 1024
+# A change under one of these paths is visible to users.
+USER_FACING = re.compile(
+    r"^(crates/[^/]+/src/|qgis_plugin/netweevil_qgis/|frontend/src/)"
+)
+NO_CHANGELOG_TRAILER = "Changelog: none"
+
+
+def needs_changelog(changed_files, commit_messages):
+    """Return the user-facing files that changed without a changelog entry."""
+    if "CHANGELOG.md" in changed_files:
+        return []
+    if any(NO_CHANGELOG_TRAILER.lower() in message.lower() for message in commit_messages):
+        return []
+    return sorted(name for name in changed_files if USER_FACING.match(name))
 
 
 def qt_compat_problems(source, filename="<source>"):
@@ -174,6 +188,38 @@ class CommitMessageTests(unittest.TestCase):
         found = check_commit_messages.range_problems(revision_range)
         self.assertEqual(
             [], found, "amend these commit subjects (see check_commit_messages.py)"
+        )
+
+
+class ChangelogTests(unittest.TestCase):
+    """A branch that changes what users see adds a CHANGELOG.md entry."""
+
+    def test_rule(self):
+        source = ["crates/api/src/lib.rs", "docs/index.md"]
+        self.assertEqual(["crates/api/src/lib.rs"], needs_changelog(source, []))
+        self.assertEqual([], needs_changelog(source + ["CHANGELOG.md"], []))
+        self.assertEqual([], needs_changelog(source, ["Rename a module\n\nChangelog: none"]))
+        self.assertEqual([], needs_changelog(["crates/cli/tests/x.rs", "scripts/check.sh"], []))
+
+    def test_this_branch(self):
+        revision_range = check_commit_messages.default_range()
+        if revision_range is None:
+            self.skipTest("no main branch to compare with")
+        base = check_commit_messages.git("merge-base", *revision_range.split(".."))
+        if base.returncode != 0:
+            self.skipTest("no merge base with main")
+        # Committed and uncommitted changes since the branch left main.
+        changed = check_commit_messages.git("diff", "--name-only", base.stdout.strip())
+        messages = check_commit_messages.git("log", "--format=%B%x00", revision_range)
+        missing = needs_changelog(
+            changed.stdout.split("\n"), messages.stdout.split("\0")
+        )
+        self.assertEqual(
+            [],
+            missing,
+            "these changes are visible to users: add an entry under 'Unreleased' in "
+            "CHANGELOG.md, or put the line '{}' in a commit message when users see "
+            "no difference".format(NO_CHANGELOG_TRAILER),
         )
 
 

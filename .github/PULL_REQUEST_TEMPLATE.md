@@ -13,7 +13,4 @@ hardware, before/after) for performance claims. -->
 
 ## Checklist
 
-CI runs `scripts/check.sh`. These items need your judgment:
-
-- [ ] Docs and `examples/` updated for user-facing CLI or API changes
-- [ ] Routing changes preserve exactness (equivalence-tested against the exact engine where applicable)
+CI runs `scripts/check.sh`.
