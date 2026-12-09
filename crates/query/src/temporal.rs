@@ -1003,26 +1003,26 @@ pub(crate) struct TemporalCandidatePath {
 
 pub(crate) const EXACT_TEMPORAL_ROUTE_WARNING: &str = "Time-dependent route used the exact multi-label edge search; static CCH acceleration was intentionally bypassed.";
 
-#[cfg(test)]
 thread_local! {
     static EXHAUSTIVE_LABEL_SEARCH: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 /// Runs `run` with the goal-directed label search switched off on this
-/// thread, so that tests have the exhaustive search as a reference.
-#[cfg(test)]
-pub(crate) fn with_exhaustive_label_search<R>(run: impl FnOnce() -> R) -> R {
-    let previous = EXHAUSTIVE_LABEL_SEARCH.replace(true);
-    let result = run();
-    EXHAUSTIVE_LABEL_SEARCH.set(previous);
-    result
+/// thread: time-dependent routes then use the exhaustive label search.
+/// Tests and `netweevil bench verify timed` use it as the reference.
+pub fn with_exhaustive_label_search<R>(run: impl FnOnce() -> R) -> R {
+    struct Restore(bool);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            EXHAUSTIVE_LABEL_SEARCH.set(self.0);
+        }
+    }
+    let _restore = Restore(EXHAUSTIVE_LABEL_SEARCH.replace(true));
+    run()
 }
 
 fn exhaustive_label_search_forced() -> bool {
-    #[cfg(test)]
-    return EXHAUSTIVE_LABEL_SEARCH.get();
-    #[cfg(not(test))]
-    false
+    EXHAUSTIVE_LABEL_SEARCH.get()
 }
 
 /// The warning of an exact route from the goal-directed label search.
@@ -1130,7 +1130,13 @@ pub(crate) fn execute_temporal_route_with_graph(
         .as_ref()
         .map(|options| options.epsilon);
     let mut goal_directed = false;
+    // The goal-directed route is kept although the network changed within
+    // its time window (`approximation.epsilon` above 0).
+    let mut bound_unproven = false;
     let mut candidate = None;
+    // Without `approximation`, and with `epsilon` 0, the cost must equal
+    // that of the exhaustive search.
+    let exact_wanted = epsilon.is_none_or(|epsilon| epsilon == 0.0);
     if let (Some(departure), Some(bounds), Some(weights)) = (
         request.temporal.departure_time.as_deref(),
         bounds.as_deref(),
@@ -1152,12 +1158,20 @@ pub(crate) fn execute_temporal_route_with_graph(
             )?,
             request.temporal.max_labels_per_state,
             epsilon.unwrap_or(0.0),
+            exact_wanted,
             context,
         );
         match found {
-            Ok(found) => {
+            // A schedule, restriction or speed changes while the route is
+            // under way: the two searches can differ, so the exhaustive
+            // one answers.
+            Ok((_, true)) if exact_wanted => {
+                obstacle = Some(approximate::TIME_VARIATION_OBSTACLE);
+            }
+            Ok((found, varies)) => {
                 candidate = found;
                 goal_directed = true;
+                bound_unproven = varies;
             }
             // The option promises its search. Without it, the exhaustive
             // search decides: its labels come in another order, so the
@@ -1206,7 +1220,9 @@ pub(crate) fn execute_temporal_route_with_graph(
         bail!("a scenario or temporal overlay requires departure_time or arrive_by");
     };
     let approximation = request.temporal.approximation.as_ref().map(|options| {
-        if goal_directed {
+        if goal_directed && bound_unproven {
+            approximate::unproven_route_approximation(options)
+        } else if goal_directed {
             approximate::applied_route_approximation(options)
         } else {
             approximate::exact_route_approximation(

@@ -1,7 +1,8 @@
-//! Bounded-suboptimal time-dependent routes (the `approximation` request
-//! option).
+//! The goal-directed label search for time-dependent routes: the default
+//! for routes with `departure_time` (exact), and the bounded-suboptimal
+//! search of the `approximation` request option.
 //!
-//! The search is the multi-label search of the exact engine with two
+//! The search is the multi-label search of the exhaustive engine with two
 //! changes. Labels are ordered by `cost + (1 + epsilon) * potential`, and a
 //! replay of the static hierarchy route gives the first upper bound. The
 //! potential is the hierarchy distance to the destination under a
@@ -12,6 +13,30 @@
 //! cost of the returned route is at most `(1 + epsilon)` times the optimum of
 //! the exact search. The search stops at once when the replayed static route
 //! is already within the bound.
+//!
+//! # When the search equals the exhaustive one
+//!
+//! Both searches drop a label that another label of the same state beats in
+//! cost and in arrival time. That rule is only sound while an earlier
+//! arrival can do whatever a later one can. A street that is closed for a
+//! window (without waiting), a turn restriction that lifts, or a traffic
+//! speed that changes breaks it: the later label can pass where the earlier
+//! one could not, or pay less. The two searches then keep different labels
+//! and can return different routes. The exhaustive search runs one search
+//! per pair of snap candidates and takes its first upper bound from an
+//! earliest-arrival search; this search runs all candidates together and
+//! takes it from the static route.
+//!
+//! [`TimeVariation`] therefore records, for every edge and turn the search
+//! evaluates, when its time-dependent behaviour first changes after the
+//! departure. A label that matters costs less than the returned route, so
+//! it arrives before `departure + cost / time weight` (when every edge
+//! costs at least its travel time times the time weight). When no evaluated
+//! edge or turn changes before that instant, every label that matters saw a
+//! network that does not depend on time, both searches are exact on it, and
+//! their costs are equal. Otherwise the caller runs the exhaustive search
+//! (`epsilon` 0) or reports that the bound is not proven (`epsilon` above
+//! 0).
 
 use std::sync::{Arc, Mutex};
 
@@ -454,6 +479,213 @@ pub(crate) fn applied_route_approximation(options: &ApproximationOptions) -> Rou
     }
 }
 
+/// How far ahead of the departure [`TimeVariation`] looks for the first
+/// change of an edge or a turn.
+const VARIATION_SCAN: Duration = Duration::hours(12);
+
+/// When the time-dependent behaviour of the edges and turns that a search
+/// evaluated first changes after the departure.
+struct TimeVariation {
+    departure: OffsetDateTime,
+    scan_until: OffsetDateTime,
+    edges: rustc_hash::FxHashSet<usize>,
+    turns: rustc_hash::FxHashSet<(usize, usize)>,
+    /// The first change of any evaluated edge or turn within the scan.
+    first_change: Option<OffsetDateTime>,
+    /// An evaluated edge or turn can change after the scan.
+    changes_later: bool,
+    /// The search stopped because a change lies within its time window.
+    stopped: bool,
+}
+
+impl TimeVariation {
+    fn new(departure: OffsetDateTime) -> Self {
+        Self {
+            departure,
+            scan_until: departure + VARIATION_SCAN,
+            edges: Default::default(),
+            turns: Default::default(),
+            first_change: None,
+            changes_later: false,
+            stopped: false,
+        }
+    }
+
+    fn record(&mut self, change: Option<OffsetDateTime>) {
+        match change {
+            Some(change) => {
+                self.first_change =
+                    Some(self.first_change.map_or(change, |first| first.min(change)));
+            }
+            None => self.changes_later = true,
+        }
+    }
+
+    /// The minutes after the departure up to the end of the scan; rules and
+    /// live closures change on whole minutes only.
+    fn minutes(&self) -> impl Iterator<Item = OffsetDateTime> + use<> {
+        let first = self.departure
+            - Duration::seconds(i64::from(self.departure.second()))
+            - Duration::nanoseconds(i64::from(self.departure.nanosecond()))
+            + Duration::minutes(1);
+        let until = self.scan_until;
+        std::iter::successors(Some(first), |minute| Some(*minute + Duration::minutes(1)))
+            .take_while(move |minute| *minute <= until)
+    }
+
+    /// Records when the schedule, the traffic speed or an overlay value of
+    /// `edge_index` first differs from its state at the departure.
+    fn note_edge(
+        &mut self,
+        topology: &TopologyBundle,
+        metrics: &CompiledProfileBundle,
+        context: &TemporalContext,
+        edge_index: usize,
+    ) {
+        let feature = || topology.edge_source_way_id(edge_index);
+        let rule_set = imported_rule_set(topology, metrics, edge_index);
+        let scenario = if context.scenario_features.is_empty() {
+            None
+        } else {
+            context.scenario_features.get(&feature())
+        };
+        let traffic = context
+            .traffic
+            .as_ref()
+            .filter(|traffic| traffic.affects_edge(edge_index));
+        if rule_set.is_none()
+            && scenario.is_none()
+            && traffic.is_none()
+            && context.overlays.is_empty()
+        {
+            return;
+        }
+        if !self.edges.insert(edge_index) {
+            return;
+        }
+        let mode_bit = metrics.mode.access_bit();
+        if has_time_varying_rules(rule_set, scenario, mode_bit)
+            || traffic.is_some_and(|traffic| traffic.has_closure(edge_index))
+        {
+            let zone = context.timezones(topology).edge_zone(topology, edge_index);
+            let rules = |timestamp| {
+                if traffic.is_some_and(|traffic| traffic.closed_at(edge_index, timestamp)) {
+                    return RuleEvaluation::Unavailable;
+                }
+                evaluate_rules(
+                    rule_set,
+                    scenario,
+                    mode_bit,
+                    topology.edge_source_direction(edge_index),
+                    timestamp,
+                    zone,
+                    &context.holidays,
+                )
+            };
+            let at_departure = rules(self.departure);
+            let change = self.minutes().find(|minute| rules(*minute) != at_departure);
+            self.record(change);
+        }
+        if let (Some(traffic), Some(metric)) = (traffic, metrics.edge_metrics.get(edge_index)) {
+            match traffic.first_speed_change(
+                topology,
+                metric,
+                edge_index,
+                self.departure,
+                self.scan_until,
+            ) {
+                Ok(Some(change)) => self.record(Some(change)),
+                Ok(None) => {}
+                Err(()) => self.record(None),
+            }
+        }
+        if !context.overlays.is_empty() {
+            let feature = feature();
+            let (from, until) = (
+                self.departure.unix_timestamp(),
+                self.scan_until.unix_timestamp(),
+            );
+            // Any interval boundary counts, whatever its values.
+            for boundary in context
+                .overlays
+                .iter()
+                .filter_map(|series| series.by_feature.get(&feature))
+                .flatten()
+                .flat_map(|interval| [interval.start_unix_s, interval.end_unix_s])
+                .filter(|boundary| *boundary > from)
+            {
+                self.record(
+                    (boundary <= until)
+                        .then(|| OffsetDateTime::from_unix_timestamp(boundary).ok())
+                        .flatten(),
+                );
+            }
+        }
+    }
+
+    /// Records when a time-conditional restriction on the turn first
+    /// starts or lifts.
+    fn note_turn(
+        &mut self,
+        topology: &TopologyBundle,
+        metrics: &CompiledProfileBundle,
+        context: &TemporalContext,
+        turns: &crate::ConditionalTurns,
+        from_edge: usize,
+        to_edge: usize,
+    ) {
+        if turns.is_empty()
+            || turns.rule_sets(from_edge, to_edge).next().is_none()
+            || !self.turns.insert((from_edge, to_edge))
+        {
+            return;
+        }
+        let restricted = |timestamp| {
+            turn_restricted_at(
+                topology, metrics, context, turns, from_edge, to_edge, timestamp,
+            )
+        };
+        let at_departure = restricted(self.departure);
+        let change = self
+            .minutes()
+            .find(|minute| restricted(*minute) != at_departure);
+        self.record(change);
+    }
+
+    /// Whether an evaluated edge or turn changes within the time window of
+    /// the labels that cost less than `cost`: up to `horizon_s(cost)` after
+    /// the departure, or at any time when there is no such bound.
+    fn within(&self, horizon_s: Option<f64>) -> bool {
+        match horizon_s {
+            Some(horizon_s) => {
+                let end = self.departure + Duration::seconds_f64(horizon_s);
+                self.first_change.is_some_and(|change| change <= end)
+                    || (self.changes_later && end > self.scan_until)
+            }
+            None => self.first_change.is_some() || self.changes_later,
+        }
+    }
+}
+
+/// Why a request that passed every other check still got the exhaustive
+/// search, or a route without a proven bound.
+pub(crate) const TIME_VARIATION_OBSTACLE: &str = "a schedule, turn restriction, overlay or traffic speed on the searched roads changes while the route is under way";
+
+/// The `approximation` report of a goal-directed route whose bound is not
+/// proven, because the network changed within the time window of the
+/// search.
+pub(crate) fn unproven_route_approximation(options: &ApproximationOptions) -> RouteApproximation {
+    RouteApproximation {
+        applied: true,
+        epsilon: options.epsilon,
+        max_cost_ratio: None,
+        method: APPROXIMATE_TEMPORAL_ROUTE_METHOD.to_string(),
+        reason: Some(format!(
+            "{TIME_VARIATION_OBSTACLE}; the cost bound is not proven for this route"
+        )),
+    }
+}
+
 struct WeightedHeapEntry {
     label_id: usize,
     key: f64,
@@ -562,10 +794,14 @@ fn joint_search_candidates<'a>(
 /// hierarchy; `bounds` belongs to it.
 ///
 /// One search serves all candidates together when it can
-/// ([`joint_search_candidates`]). Its labels are those of the single
-/// searches of the pairs under the same dominance rule, so its optimum is
-/// the cheapest pair optimum. Otherwise, and when that search runs into the
-/// label guard, each pair gets its own search.
+/// ([`joint_search_candidates`]). Otherwise, and when that search runs into
+/// the label guard, each pair gets its own search.
+///
+/// The flag of the result tells whether an edge or turn that the search
+/// evaluated changes within the time window of the route (see the module
+/// documentation). The result then need not equal the exhaustive search.
+/// With `stop_on_variation` the search ends as soon as that is certain and
+/// returns no route with the flag.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn approximate_temporal_route_between_candidates(
     topology: &TopologyBundle,
@@ -580,8 +816,9 @@ pub(crate) fn approximate_temporal_route_between_candidates(
     departure: OffsetDateTime,
     max_labels_per_state: usize,
     epsilon: f64,
+    stop_on_variation: bool,
     context: &TemporalContext,
-) -> Result<Option<TemporalCandidatePath>> {
+) -> Result<(Option<TemporalCandidatePath>, bool)> {
     let search = GoalDirectedSearch {
         topology,
         metrics,
@@ -595,6 +832,14 @@ pub(crate) fn approximate_temporal_route_between_candidates(
         max_labels_per_state,
         epsilon,
         context,
+        stop_on_variation,
+        variation: std::cell::RefCell::new(TimeVariation::new(departure)),
+    };
+    // Whether the network changed within the time window of `found`.
+    let varies = |found: Option<&FoundRoute>| {
+        let variation = search.variation.borrow();
+        variation.stopped
+            || variation.within(found.and_then(|found| search.horizon_s(found.generalized_cost)))
     };
     let candidate_path = |found: FoundRoute| {
         let origin = &origin_candidates[found.origin];
@@ -618,7 +863,11 @@ pub(crate) fn approximate_temporal_route_between_candidates(
         connectivity,
     ) && let Ok(found) = search.joint_route(weights, &origins, &destinations)
     {
-        return Ok(found.and_then(candidate_path));
+        let varies = varies(found.as_ref());
+        return Ok((found.and_then(candidate_path), varies));
+    }
+    if search.variation.borrow().stopped {
+        return Ok((None, true));
     }
 
     let mut best = None::<FoundRoute>;
@@ -689,12 +938,19 @@ pub(crate) fn approximate_temporal_route_between_candidates(
                     if found.generalized_cost < cutoff {
                         best = Some(found);
                     }
+                    if search.variation.borrow().stopped {
+                        break;
+                    }
                 }
                 Ok(())
             },
         )?;
+        if search.variation.borrow().stopped {
+            return Ok((None, true));
+        }
     }
-    Ok(best.and_then(candidate_path))
+    let varies = varies(best.as_ref());
+    Ok((best.and_then(candidate_path), varies))
 }
 
 /// The request of one goal-directed route search.
@@ -708,9 +964,40 @@ struct GoalDirectedSearch<'a> {
     max_labels_per_state: usize,
     epsilon: f64,
     context: &'a TemporalContext,
+    /// End the search when a change of the network lies within its time
+    /// window for certain.
+    stop_on_variation: bool,
+    variation: std::cell::RefCell<TimeVariation>,
 }
 
 impl GoalDirectedSearch<'_> {
+    /// The longest time after the departure at which a label that costs
+    /// less than `cost` can arrive; `None` when the cost does not bound it.
+    fn horizon_s(&self, cost: f64) -> Option<f64> {
+        let time_weight = self.metrics.turn_costs.cost_time_weight;
+        (self.bounds.cost_bounds_time && cost.is_finite()).then(|| 1.01 * cost / time_weight + 1.0)
+    }
+
+    fn note_edge(&self, edge_index: usize) {
+        self.variation.borrow_mut().note_edge(
+            self.topology,
+            self.metrics,
+            self.context,
+            edge_index,
+        );
+    }
+
+    fn note_turn(&self, from_edge: usize, to_edge: usize) {
+        self.variation.borrow_mut().note_turn(
+            self.topology,
+            self.metrics,
+            self.context,
+            &self.bounds.graph.conditional_turns,
+            from_edge,
+            to_edge,
+        );
+    }
+
     /// [`TemporalBounds::window_lower_bound_weights`] for routes that cost
     /// less than `upper_bound`.
     fn window_weights(&self, upper_bound: f64) -> Option<Arc<LowerBoundWeights>> {
@@ -801,6 +1088,7 @@ impl GoalDirectedSearch<'_> {
             && origin_fraction <= destination_fraction
         {
             let fraction = destination_fraction - origin_fraction;
+            self.note_edge(origin_edge as usize);
             let Some(cost) = evaluate_edge_at(
                 self.topology,
                 self.metrics,
@@ -876,6 +1164,14 @@ impl GoalDirectedSearch<'_> {
             || !path_respects_restriction_sequences(&self.bounds.graph, &edges)
         {
             return Ok(None);
+        }
+        // The replayed route can be the result, so its edges and turns
+        // count as evaluated.
+        for (position, &edge) in edges.iter().enumerate() {
+            self.note_edge(edge);
+            if position > 0 {
+                self.note_turn(edges[position - 1], edge);
+            }
         }
         let first = edges[0];
         let last_position = edges.len() - 1;
@@ -1020,6 +1316,7 @@ impl GoalDirectedSearch<'_> {
                     },
                     active: true,
                 };
+                self.note_edge(edge_index);
                 targets_of(edge_index, &mut targets);
                 for &(destination_index, fraction) in &targets {
                     let fraction = seed_fraction(Some(fraction), full_fraction);
@@ -1094,6 +1391,16 @@ impl GoalDirectedSearch<'_> {
             if !labels[entry.label_id].active {
                 continue;
             }
+            // The returned route costs at least the smaller of this key
+            // and the best cost. A change of the network within the time
+            // window of that cost stays within the final one.
+            if self.stop_on_variation {
+                let mut variation = self.variation.borrow_mut();
+                if variation.within(self.horizon_s(entry.key.min(best_cost))) {
+                    variation.stopped = true;
+                    return Ok(None);
+                }
+            }
             let current_state = labels[entry.label_id].state;
             let current_arrival = labels[entry.label_id].arrival;
             let current_cost = labels[entry.label_id].generalized_cost;
@@ -1119,6 +1426,8 @@ impl GoalDirectedSearch<'_> {
                     }
                     potential
                 };
+                self.note_turn(current_state.edge_index, next_edge);
+                self.note_edge(next_edge);
                 if turn_restricted_at(
                     topology,
                     metrics,
@@ -1139,7 +1448,7 @@ impl GoalDirectedSearch<'_> {
                         .automaton
                         .transition(current_state.automaton_state, next_edge),
                 };
-                let mut next_label = |fraction: f64| {
+                let next_label = |fraction: f64| {
                     let cost = evaluate_edge_at(
                         topology,
                         metrics,
