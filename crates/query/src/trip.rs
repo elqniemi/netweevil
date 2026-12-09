@@ -104,6 +104,10 @@ pub struct TripRequest {
     /// block, as for routes.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub vehicle: Option<netweevil_core::VehicleParams>,
+    /// Money rates, cost zones and the optimization target, as for routes.
+    /// The order minimizes the objective of the model.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cost_model: Option<CostModel>,
 }
 
 /// Arrival and service at one stop of the trip.
@@ -162,6 +166,12 @@ pub struct TripResult {
     /// Stops whose service starts after their window closes.
     pub late_stops: Vec<usize>,
     pub optimization: TripOptimization,
+    /// With a `cost_model`: the start fee, due once at the first stop.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub money_start_fee: Option<f64>,
+    /// With a `cost_model`: the start fee plus the money of the legs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub total_money: Option<f64>,
 }
 
 pub(crate) fn execute_trip_with_graph(
@@ -237,6 +247,8 @@ pub(crate) fn execute_trip_with_graph(
         stop_order,
         legs,
         visits,
+        money_start_fee: None,
+        total_money: None,
     })
 }
 

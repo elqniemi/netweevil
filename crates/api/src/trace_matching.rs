@@ -26,11 +26,11 @@ pub(crate) async fn trace_match_handler(
         batch_engine: "bounded_distance_dijkstra".into(),
         acceleration: "spatial_index+edge_phantoms+turn_automaton".into(),
     };
-    let result = execute_on_routing_worker(&runtime, move || {
-        engine.execute_trace_match(&payload.request)
-    })
-    .await
-    .map_err(ApiError::from_execution_error)?;
+    let mut request = payload.request;
+    crate::cost_model::inline_request_cost_model(&state, &mut request.temporal)?;
+    let result = execute_on_routing_worker(&runtime, move || engine.execute_trace_match(&request))
+        .await
+        .map_err(ApiError::from_execution_error)?;
     if wants_geojson(&query) {
         return geojson_response(trace_match_geojson(&service, &result));
     }
@@ -50,7 +50,7 @@ fn trace_match_geojson(service: &ExecutionContext, result: &TraceMatchResult) ->
             } else {
                 json!({"type":"LineString", "coordinates": matching.geometry})
             };
-            json!({
+            let mut feature = json!({
                 "type": "Feature", "geometry": geometry,
                 "properties": {
                     "trace_id": result.trace_id, "matching_index": index,
@@ -61,7 +61,11 @@ fn trace_match_geojson(service: &ExecutionContext, result: &TraceMatchResult) ->
                     "score": matching.score, "confidence": matching.confidence,
                     "confidence_method": result.confidence_method,
                 }
-            })
+            });
+            if !matching.components.is_empty() {
+                feature["properties"]["components"] = json!(matching.components);
+            }
+            feature
         })
         .collect::<Vec<_>>();
     json!({

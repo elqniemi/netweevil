@@ -17,7 +17,7 @@ const BLOCK_M: u32 = 90;
 
 /// A 6x6 two-way street grid with varied travel times, turn penalties
 /// charged to the cost, and a toll on every seventh block.
-fn grid() -> (TopologyBundle, CompiledProfileBundle) {
+pub(super) fn grid() -> (TopologyBundle, CompiledProfileBundle) {
     let nodes = (0..GRID * GRID)
         .map(|id| {
             (
@@ -50,11 +50,11 @@ fn grid() -> (TopologyBundle, CompiledProfileBundle) {
     (topology("cost-grid", &nodes, &edges), metrics)
 }
 
-fn grid_point(id: &str, x: f64, y: f64) -> crate::LabeledPoint {
+pub(super) fn grid_point(id: &str, x: f64, y: f64) -> crate::LabeledPoint {
     point(id, 6.0 + x * STEP_DEG, 53.0 + y * STEP_DEG)
 }
 
-fn model(value: serde_json::Value) -> CostModel {
+pub(super) fn model(value: serde_json::Value) -> CostModel {
     serde_json::from_value(value).expect("cost model parses")
 }
 
@@ -71,7 +71,7 @@ fn route(
 }
 
 /// A rectangle in grid coordinates as a polygon ring.
-fn rectangle(west: f64, south: f64, east: f64, north: f64) -> serde_json::Value {
+pub(super) fn rectangle(west: f64, south: f64, east: f64, north: f64) -> serde_json::Value {
     let lon = |x: f64| 6.0 + x * STEP_DEG;
     let lat = |y: f64| 53.0 + y * STEP_DEG;
     json!([[
@@ -258,7 +258,7 @@ fn random_reference(random: &mut Lcg) -> Reference {
     }
 }
 
-fn money(result: &RouteResult) -> f64 {
+pub(super) fn money(result: &RouteResult) -> f64 {
     result.summary.components[MONEY_COMPONENT]
 }
 

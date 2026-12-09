@@ -445,16 +445,18 @@ pub(crate) fn ensure_no_cost_model<'a>(
     Ok(())
 }
 
-/// Rejects a cost model on a request type that does not price paths.
+/// Rejects a cost model on a request that does not price paths. `hint`
+/// names what does.
 pub(crate) fn reject_cost_model<'a>(
     analysis: &str,
+    hint: &str,
     options: impl IntoIterator<Item = &'a TemporalRequestOptions>,
 ) -> Result<()> {
     ensure!(
         options
             .into_iter()
             .all(|options| options.cost_model.is_none()),
-        "cost_model is not supported by {analysis} requests; use route, od or matrix"
+        "cost_model is not supported by {analysis}; {hint}"
     );
     Ok(())
 }
@@ -636,7 +638,7 @@ struct ZoneEdge {
 }
 
 /// A cost model resolved against the network of one engine.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct ResolvedCostModel {
     model: CostModel,
     zones: Vec<ResolvedZone>,
@@ -647,6 +649,9 @@ pub struct ResolvedCostModel {
     min_cost_scale: f64,
     /// Edges per zone, in model order.
     zone_edge_counts: Vec<usize>,
+    /// On an impedance engine (see `impedance`): travel-time units of that
+    /// engine per unit of money. One elsewhere.
+    pub(crate) impedance_scale: f64,
 }
 
 /// A resolved model with the metric it derives.
@@ -808,6 +813,29 @@ impl ResolvedCostModel {
             self.finish_components(&mut pair.components, time_s, Some(start_fee));
             self.finish_batch_alternatives(&mut pair.alternatives, start_fee);
         }
+    }
+
+    /// Money of the legs of a multi-stop result. A trip is one hire: the
+    /// start fee is due once, at `start`, and the legs report the money
+    /// they accrue without it. Returns the start fee and the total.
+    pub(crate) fn finish_legs(&self, legs: &mut [RouteResult], start: &LabeledPoint) -> (f64, f64) {
+        let start_fee = self.start_fee_at(start.lon, start.lat);
+        let mut total = start_fee;
+        for leg in legs {
+            let time_s = leg.summary.total_travel_time_s;
+            self.finish_components(&mut leg.summary.components, time_s, None);
+            for segment in leg.segments.iter_mut().flatten() {
+                let time_s = segment.travel_time_s;
+                self.finish_components(&mut segment.components, time_s, None);
+            }
+            total += leg
+                .summary
+                .components
+                .get(MONEY_COMPONENT)
+                .copied()
+                .unwrap_or(0.0);
+        }
+        (start_fee, total)
     }
 
     pub(crate) fn finish_matrix(&self, result: &mut MatrixResult, origins: &PointSetDocument) {
@@ -1130,6 +1158,7 @@ pub(crate) fn resolve_cost_model(
             time_weight,
             money_weight,
             min_cost_scale,
+            impedance_scale: 1.0,
         },
         metrics: derived,
     })

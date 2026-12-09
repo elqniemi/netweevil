@@ -107,6 +107,8 @@ pub(crate) struct TripArgs {
     /// Trip request (.json, .yml or .yaml).
     #[arg(long)]
     request: PathBuf,
+    #[command(flatten)]
+    cost: CostModelArgs,
     /// `.json` writes the full result; `.geojson` writes legs and stops.
     #[arg(long)]
     out: Option<PathBuf>,
@@ -329,12 +331,25 @@ pub(crate) struct AccessibilityArgs {
     /// Longest travel time in seconds to search from each origin.
     #[arg(long, default_value_t = 1200.0)]
     max_travel_time_s: f64,
+    /// What the thresholds bound. With `money` or `generalized-cost` the
+    /// thresholds and the longest travel time are in that unit.
+    #[arg(long, value_enum, default_value_t = ImpedanceArg::TravelTime)]
+    impedance: ImpedanceArg,
     #[command(flatten)]
     temporal: TemporalOverrideArgs,
+    #[command(flatten)]
+    cost: CostModelArgs,
     /// Result file. The extension selects the format. Omit it to write
     /// JSON to the runs directory.
     #[arg(long)]
     out: Option<PathBuf>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub(crate) enum ImpedanceArg {
+    TravelTime,
+    Money,
+    GeneralizedCost,
 }
 
 #[derive(Args, Debug)]
@@ -350,6 +365,8 @@ pub(crate) struct ServiceAreaArgs {
     request: PathBuf,
     #[command(flatten)]
     temporal: TemporalOverrideArgs,
+    #[command(flatten)]
+    cost: CostModelArgs,
     /// Result file. The extension selects the format. Omit it to write
     /// JSON to the runs directory.
     #[arg(long)]
@@ -487,10 +504,18 @@ impl CostModelArgs {
         paths: &WorkspacePaths,
         temporal: &mut TemporalRequestOptions,
     ) -> Result<()> {
+        self.apply_to_model(paths, &mut temporal.cost_model)
+    }
+
+    fn apply_to_model(
+        &self,
+        paths: &WorkspacePaths,
+        model: &mut Option<netweevil_query::CostModel>,
+    ) -> Result<()> {
         if let Some(path) = &self.cost_model {
-            temporal.cost_model = Some(netweevil_query::load_cost_model(path)?);
+            *model = Some(netweevil_query::load_cost_model(path)?);
         }
-        inline_cost_model_layers(paths, temporal.cost_model.as_mut())
+        inline_cost_model_layers(paths, model.as_mut())
     }
 }
 
@@ -693,6 +718,7 @@ pub(crate) fn analyze_trip(paths: &WorkspacePaths, args: TripArgs) -> Result<()>
     let profile = load_profile(&args.profile)?;
     profile.validate()?;
     let mut request = load_trip_request(&args.request)?;
+    args.cost.apply_to_model(paths, &mut request.cost_model)?;
     let geojson = args
         .out
         .as_deref()
@@ -937,8 +963,16 @@ pub(crate) fn analyze_accessibility(paths: &WorkspacePaths, args: AccessibilityA
     profile.validate()?;
     let mut origins = load_point_set(&args.origins)?;
     args.temporal.apply_to(&mut origins.temporal)?;
+    args.cost.apply_to(paths, &mut origins.temporal)?;
     let categories = load_accessibility_categories(&args.destinations)?;
     let request = AccessibilityRequest {
+        impedance: match args.impedance {
+            ImpedanceArg::TravelTime => netweevil_query::AccessibilityImpedance::TravelTime,
+            ImpedanceArg::Money => netweevil_query::AccessibilityImpedance::Money,
+            ImpedanceArg::GeneralizedCost => {
+                netweevil_query::AccessibilityImpedance::GeneralizedCost
+            }
+        },
         origins,
         categories,
         thresholds_s: args.thresholds_s,
@@ -971,6 +1005,7 @@ pub(crate) fn analyze_service_area(paths: &WorkspacePaths, args: ServiceAreaArgs
     profile.validate()?;
     let mut request = load_service_area_request(&args.request)?;
     args.temporal.apply_to(&mut request.temporal)?;
+    args.cost.apply_to(paths, &mut request.temporal)?;
     if args.out.as_deref().is_some_and(output_needs_geometry) {
         request.returns.geometry = true;
     }

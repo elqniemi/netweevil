@@ -387,6 +387,7 @@ fn betweenness_result(
 
 fn accessibility_result(status: BatchItemStatus, count: usize) -> AccessibilityResult {
     AccessibilityResult {
+        impedance: Default::default(),
         departure_time: None,
         arrive_by: None,
         scenario_id: None,

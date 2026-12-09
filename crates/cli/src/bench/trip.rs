@@ -76,6 +76,7 @@ struct TripBenchRow {
 
 fn trip_request(rows: &[&CorpusRow]) -> TripRequest {
     TripRequest {
+        cost_model: None,
         trip_id: format!("bench-{}", rows.len()),
         stops: rows
             .iter()

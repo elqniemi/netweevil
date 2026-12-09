@@ -104,6 +104,10 @@ pub struct TraceMatching {
     /// exp(-score / (2 * observation_count - 1)). This measures model fit;
     /// it is not a posterior probability and does not measure road ambiguity.
     pub confidence: f64,
+    /// With a `cost_model`: cost components of the matched path, `money`
+    /// among them, at the travel times of the profile.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub components: std::collections::BTreeMap<String, f64>,
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
@@ -670,6 +674,7 @@ fn finish_matching(
         total_distance_m: distance,
         score,
         confidence: (-score / (2 * layers.len() - 1) as f64).exp(),
+        components: Default::default(),
     });
     layers.clear();
 }

@@ -652,6 +652,13 @@ pub struct AccessibilityResult {
     pub destination_count: usize,
     pub max_travel_time_s: f64,
     pub thresholds_s: Vec<f64>,
+    /// The unit of the thresholds and of `nearest_travel_time_s` when it is
+    /// not travel time.
+    #[serde(
+        default,
+        skip_serializing_if = "AccessibilityImpedance::is_travel_time"
+    )]
+    pub impedance: AccessibilityImpedance,
     pub row_count: usize,
     pub succeeded_count: usize,
     pub failed_count: usize,

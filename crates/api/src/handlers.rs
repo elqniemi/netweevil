@@ -460,7 +460,11 @@ pub(crate) async fn accessibility_handler(
     let service = execution_context(runtime.as_ref(), profile, effective_engine);
     let engine = Arc::clone(&profile.engine);
     let engine_mode = payload.engine_mode;
-    let request = payload.request;
+    let mut request = payload.request;
+    crate::cost_model::inline_request_cost_model(&state, &mut request.origins.temporal)?;
+    for category in &mut request.categories {
+        crate::cost_model::inline_request_cost_model(&state, &mut category.destinations.temporal)?;
+    }
     let result = run_analysis(&state, "accessibility", None, move || {
         engine.execute_accessibility_with_mode(&request, engine_mode)
     })
@@ -492,6 +496,7 @@ pub(crate) async fn service_area_handler(
         "request"
     );
     let mut request = payload.request;
+    crate::cost_model::inline_request_cost_model(&state, &mut request.temporal)?;
     if wants_geojson(&query) {
         request.returns.geometry = true;
     }

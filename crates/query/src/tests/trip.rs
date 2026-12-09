@@ -92,6 +92,7 @@ fn stop(id: &str, (lon, lat): (f64, f64)) -> TripStop {
 
 fn trip(stops: Vec<TripStop>, mode: TripMode) -> TripRequest {
     TripRequest {
+        cost_model: None,
         trip_id: "trip".into(),
         stops,
         mode,
