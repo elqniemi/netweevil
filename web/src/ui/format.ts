@@ -67,6 +67,7 @@ export function fmtValue(key: string, value: unknown, context?: TransitTimeConte
     if (field.endsWith("_unix_s")) return new Date(value * 1000).toISOString();
     if (/_time_s$|^time_s$|_s$/.test(key) && !/^(id|z)$/.test(key)) return `${fmtDuration(value)} (${fmtNumber(value)})`;
     if (/_m$/.test(key)) return fmtDistance(value);
+    if (/^(lon|lat|center_lon|center_lat|longitude|latitude)$/.test(field)) return value.toFixed(5);
     return fmtNumber(value);
   }
   if (typeof value === "boolean") return value ? "yes" : "no";

@@ -983,6 +983,59 @@ select.mini {
   bottom: var(--space-3);
 }
 
+/* Map legend: top left of the map, never interactive. */
+.legend {
+  position: absolute;
+  top: var(--space-3);
+  left: var(--space-3);
+  z-index: 4;
+  min-width: 132px;
+  max-width: 220px;
+  padding: var(--space-2) var(--space-3);
+  border-radius: var(--radius-2);
+  background: var(--surface);
+  box-shadow: var(--shadow-1);
+  font-size: var(--text-1);
+  pointer-events: none;
+}
+
+.legend-title {
+  margin-bottom: var(--space-1);
+  color: var(--text-2);
+}
+
+.legend-ramp {
+  height: 8px;
+  border-radius: 2px;
+}
+
+.legend-ends {
+  display: flex;
+  justify-content: space-between;
+  margin-top: 2px;
+  font-variant-numeric: tabular-nums;
+}
+
+.legend-list {
+  display: grid;
+  gap: 2px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.legend-list li {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  font-variant-numeric: tabular-nums;
+}
+
+.legend-list .swatch {
+  flex: none;
+  border-radius: 2px;
+}
+
 .hover-card {
   position: absolute;
   z-index: 5;
@@ -1324,8 +1377,14 @@ select.mini {
   font-weight: var(--weight-strong);
 }
 
+/* Tables run edge to edge; the first and last cells carry the panel's inset. */
 .table-wrap {
-  margin: calc(-1 * var(--space-3)) calc(-1 * var(--space-4));
+  margin: 0 calc(-1 * var(--space-4));
+}
+
+.results-body-table {
+  padding-top: 0;
+  padding-bottom: 0;
 }
 
 .table {
@@ -1336,17 +1395,13 @@ select.mini {
 
 .table th {
   position: sticky;
-  top: calc(-1 * var(--space-3));
+  top: 0;
   z-index: 1;
   padding: 0;
   background: var(--surface);
   box-shadow: inset 0 -1px 0 var(--line);
   text-align: left;
   white-space: nowrap;
-}
-
-.table-wrap .table th {
-  top: 0;
 }
 
 .table th button {
@@ -1389,9 +1444,17 @@ select.mini {
   padding-left: var(--space-4);
 }
 
-.table-more,
+.table th:last-child button,
+.table td:last-child {
+  padding-right: var(--space-4);
+}
+
+.table-more {
+  padding: var(--space-2) 0;
+}
+
 .table-pick {
-  padding: var(--space-2) var(--space-4);
+  padding: var(--space-3) 0 var(--space-2);
 }
 
 .table-pick {
@@ -1670,11 +1733,62 @@ select.mini {
     max-width: 96px;
   }
 
-  .results {
+  /* An open result takes the place of the form, below the map, so the map
+     stays in view; collapsed, it is a chip on the map. */
+  .results:not(.results-closed) {
+    position: fixed;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    height: calc((100% - var(--topbar-height)) * 0.52);
+    max-height: none;
+    border-top: 1px solid var(--line);
+    border-radius: 0;
+    box-shadow: none;
+  }
+
+  .results-closed {
     left: var(--space-2);
-    right: var(--space-2);
     bottom: var(--space-2);
-    max-height: 70%;
+  }
+
+  .results-head {
+    padding: 0 var(--space-1);
+  }
+
+  .results-title span {
+    max-width: 120px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .export-label,
+  .results-fit {
+    display: none;
+  }
+
+  /* The Data panel below the map offers the same two actions. */
+  .welcome-first {
+    display: none;
+  }
+
+  .dialog .fields {
+    grid-template-columns: 1fr;
+  }
+
+  .results-title {
+    flex: 0 1 auto;
+    min-width: 0;
+  }
+
+  .results-head .tabs {
+    gap: 0;
+  }
+
+  .legend {
+    top: var(--space-2);
+    left: var(--space-2);
   }
 
   .tabs button {

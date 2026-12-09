@@ -408,7 +408,7 @@ function envelope(ctx: BuildContext, request: unknown, withEngine = true) {
 }
 
 function needPoints(ctx: BuildContext, slot: string, min: number, label: string): string | null {
-  return ctx.points(slot).length >= min ? null : `Place ${min === 1 ? "a" : `at least ${min}`} ${label} on the map`;
+  return ctx.points(slot).length >= min ? null : `Place ${min === 1 ? (/^[aeiou]/.test(label) ? "an" : "a") : `at least ${min}`} ${label} on the map`;
 }
 
 function needRoute(ctx: BuildContext): string | null {

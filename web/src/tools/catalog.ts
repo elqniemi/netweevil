@@ -361,8 +361,12 @@ const NOT_OFFERED: ToolId[] = ["transit_editor", "indoor_route", "door_to_door",
 /** Ids that only label a request go to a group of their own, out of the way of the options that change the result. */
 const LABEL_IDS = new Set(["route_id", "trip_id", "analysis_id", "sequence_id", "batch_id", "scenario_id"]);
 
+const DESCRIPTIONS: Partial<Record<ToolId, string>> = {
+  simulation: "Agent-based traffic simulation: agents travel between random or chosen places. Play their movement back and see which roads carry the load.",
+};
+
 function tidy(tool: ToolDef): ToolDef {
-  return { ...tool, fields: tool.fields.map((field) => (!field.group && LABEL_IDS.has(field.key) ? { ...field, group: "Request label" } : field)) };
+  return { ...tool, description: DESCRIPTIONS[tool.id] ?? tool.description, fields: tool.fields.map((field) => (!field.group && LABEL_IDS.has(field.key) ? { ...field, group: "Request label" } : field)) };
 }
 
 export const TOOLS: ToolDef[] = [

@@ -1,7 +1,8 @@
 import maplibregl, { type ExpressionSpecification, type GeoJSONSource, type Map as MapLibreMap, type MapLayerMouseEvent, type MapMouseEvent, type MapTouchEvent, type StyleSpecification } from "maplibre-gl";
 import "maplibre-gl/dist/maplibre-gl.css";
 import { useEffect, useMemo, useRef } from "react";
-import { PALETTE, SLOT_COLORS, featureBounds, routeColor, type Feature, type FeatureCollection } from "../geo/features";
+import { PALETTE, SLOT_COLORS, featureBounds, routeColor, setMapDark, type Feature, type FeatureCollection } from "../geo/features";
+import { restyleResult } from "../state/run";
 import {
   addPoint,
   getPoints,
@@ -23,7 +24,7 @@ import { TOOL_BY_ID } from "../tools/catalog";
 
 const GLYPHS = "https://tiles.openfreemap.org/fonts/{fontstack}/{range}.pbf";
 
-/** Key-free basemaps. Positron is a vector style; the others are raster. */
+/** Key-free basemaps. Positron and dark are vector styles; OpenStreetMap is raster. */
 function basemapStyle(basemap: Basemap): string | StyleSpecification {
   const raster = (tiles: string[], attribution: string): StyleSpecification => ({
     version: 8,
@@ -32,9 +33,7 @@ function basemapStyle(basemap: Basemap): string | StyleSpecification {
     layers: [{ id: "base", type: "raster", source: "base" }],
   });
   if (basemap === "positron") return "https://tiles.openfreemap.org/styles/positron";
-  if (basemap === "dark") {
-    return raster(["https://a.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}@2x.png", "https://b.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}@2x.png"], "© OpenStreetMap contributors © CARTO");
-  }
+  if (basemap === "dark") return "https://tiles.openfreemap.org/styles/dark";
   return raster(["https://tile.openstreetmap.org/{z}/{x}/{y}.png"], "© OpenStreetMap contributors");
 }
 
@@ -147,7 +146,7 @@ function inputFeatures(): FeatureCollection {
     for (const slot of tool.slots) {
       const points = getPoints(slot.id);
       const small = points.length > 40 ? 1 : 0;
-      const color = SLOT_COLORS[slot.id] ?? (slot.id === "depot" || slot.id === "existing" ? PALETTE.ink : slot.id === "candidates" ? PALETTE.ochre : slot.id === "demand" ? PALETTE.blue : PALETTE.violet);
+      const color = SLOT_COLORS[slot.id] ?? PALETTE.violet;
       points.forEach((point, index) => push(point.lon, point.lat, { ref: `slot:${slot.id}:${index}`, color, label: slot.max === 1 ? slot.label[0] : points.length > 26 ? String(index + 1) : stopLetter(index), small }));
     }
   }
@@ -219,6 +218,7 @@ export function MapView() {
   useEffect(() => {
     if (!containerRef.current || mapRef.current) return;
     const initial = getState();
+    setMapDark(resolvedBasemap(initial) === "dark");
     const map = new maplibregl.Map({
       container: containerRef.current,
       style: basemapStyle(resolvedBasemap(initial)),
@@ -371,6 +371,9 @@ export function MapView() {
     if (!map || shownBasemap.current === basemap) return;
     shownBasemap.current = basemap;
     ready.current = false;
+    // Data colours follow the map background, so results stay legible on it.
+    setMapDark(basemap === "dark");
+    restyleResult();
     map.setStyle(basemapStyle(basemap));
   }, [basemap]);
 

@@ -30,12 +30,20 @@ import { selectedModes } from "../state/transitModes";
 import { fmtNumber } from "./format";
 import { Icon } from "./icons";
 
-function coordinate(point: InputPoint): string {
-  return `${point.lat.toFixed(5)}, ${point.lon.toFixed(5)}`;
+function coordinate(point: InputPoint, digits = 5): string {
+  return `${point.lat.toFixed(digits)}, ${point.lon.toFixed(digits)}`;
+}
+
+/** Fields whose label, options or hint need the full width to stay on one line. */
+function isWide(field: Field, service: ServiceInfo | null): boolean {
+  if (field.label.length > 24 || (field.hint?.length ?? 0) > 48) return true;
+  const options = typeof field.options === "function" ? field.options(service) : (field.options ?? []);
+  return options.some((option) => option.label.length > 18);
 }
 
 function FieldControl({ tool, field, value, service }: { tool: ToolDef; field: Field; value: unknown; service: ServiceInfo | null }) {
   const set = (next: unknown) => setForm(tool.id, field.key, next);
+  const width = isWide(field, service) ? "field field-wide" : "field";
   const hint = field.hint ? <small className="hint">{field.hint}</small> : null;
   if (field.type === "multiselect") {
     const options = typeof field.options === "function" ? field.options(service) : (field.options ?? []);
@@ -72,7 +80,7 @@ function FieldControl({ tool, field, value, service }: { tool: ToolDef; field: F
   if (field.type === "select") {
     const options = typeof field.options === "function" ? field.options(service) : (field.options ?? []);
     return (
-      <label className="field">
+      <label className={width}>
         <span>{field.label}</span>
         <select value={String(value ?? "")} onChange={(event) => set(event.target.value)}>
           {options.map((option) => (
@@ -93,7 +101,7 @@ function FieldControl({ tool, field, value, service }: { tool: ToolDef; field: F
       error = (cause as Error).message;
     }
     return (
-      <label className="field">
+      <label className={width}>
         <span>{field.label}</span>
         <input type="text" inputMode="numeric" value={String(value ?? "")} placeholder="HH:MM" aria-invalid={!!error} onChange={(event) => set(event.target.value)} />
         {error ? <small className="hint hint-error">{error}</small> : hint}
@@ -110,10 +118,10 @@ function FieldControl({ tool, field, value, service }: { tool: ToolDef; field: F
     );
   }
   return (
-    <label className="field">
+    <label className={width}>
       <span>{field.label}</span>
       <input
-        type={field.type === "number" ? "number" : field.type === "datetime" ? "datetime-local" : "text"}
+        type={field.type === "number" ? "number" : "text"}
         value={value === undefined || value === null ? "" : String(value)}
         step={field.step}
         min={field.min}
@@ -266,7 +274,9 @@ function SlotEditor({ tool, slot, active, multiple }: { tool: ToolDef; slot: Slo
       {shown.map((point, index) => (
         <div className="point-row" key={point.id}>
           <span className="index">{slot.max === 1 ? "" : points.length > 26 ? index + 1 : stopLetter(index)}</span>
-          <span className="coord">{coordinate(point)}</span>
+          <span className="coord" title={coordinate(point)}>
+            {coordinate(point, slot.timed ? 3 : slot.weighted ? 4 : 5)}
+          </span>
           {slot.weighted && <input className="mini" type="number" aria-label="Weight" title="Weight" value={point.weight ?? 1} min={0} step={1} onChange={(event) => updatePoint(slot.id, index, { weight: event.target.value === "" ? undefined : Number(event.target.value) })} />}
           {slot.timed && (
             <>

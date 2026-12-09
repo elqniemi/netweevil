@@ -6,6 +6,7 @@
 import type { NetworkEdgesMeta, ServiceInfo, SimulationFrame, SimulationFramesResponse, SimulationInfo } from "../api/types";
 import { planMatrix, type MatrixPlan } from "../engine/budget";
 import { EngineError, EngineFailure, type EngineReply, type Progress } from "../engine/client";
+import { fmtNumber } from "../ui/format";
 import { PALETTE, cleanFeatures, extractFeatures, ramp, routeColor, styleFeatures, type Feature, type FeatureCollection } from "../geo/features";
 import { styleNetworkFeatures, type NetworkLegend } from "../geo/network";
 import { addTransitConnections } from "../geo/transitConnections";
@@ -158,7 +159,7 @@ function cellFeatures(data: unknown): FeatureCollection {
   const features = collection.features.map((feature, index) => ({
     ...feature,
     id: index,
-    properties: { ...feature.properties, ...base, _kind: "cells", _synthetic: true, _color: ramp(key ? Math.sqrt(values[index] / max) : 0.5), _fill: 0.55, _width: 0.5, _value_key: key ?? null },
+    properties: { ...feature.properties, ...base, _kind: "cells", _synthetic: true, _color: ramp(key ? Math.sqrt(values[index] / max) : 0.5), _t: key ? Math.sqrt(values[index] / max) : 0.5, _fill: 0.55, _width: 0.5, _value_key: key ?? null },
   }));
   return { type: "FeatureCollection", features };
 }
@@ -168,40 +169,32 @@ function sitingFeatures(data: unknown, body: unknown): FeatureCollection {
   const result = (data as { result?: Record<string, unknown> } | null)?.result;
   if (!result) return EMPTY;
   const features: Feature[] = [];
-  const demand = new Map<string, { lon: number; lat: number }>();
   const request = (body as { request?: { demand?: { points?: { id: string; lon: number; lat: number }[] } } } | null)?.request;
-  for (const point of request?.demand?.points ?? []) demand.set(String(point.id), point);
-  const sites = new Map<string, { lon: number; lat: number; index: number }>();
-  const chosen = (result.sites ?? result.chosen ?? []) as Record<string, unknown>[];
-  chosen.forEach((site, index) => {
-    const lon = Number(site.lon ?? (site.location as { lon?: number } | undefined)?.lon);
-    const lat = Number(site.lat ?? (site.location as { lat?: number } | undefined)?.lat);
-    if (!Number.isFinite(lon) || !Number.isFinite(lat)) return;
-    sites.set(String(site.id ?? site.site_id ?? index), { lon, lat, index });
-  });
-  const allocations = (result.allocations ?? result.assignments ?? []) as Record<string, unknown>[];
-  for (const allocation of allocations) {
-    const from = demand.get(String(allocation.demand_id ?? allocation.demand));
-    const to = sites.get(String(allocation.site_id ?? allocation.site ?? allocation.facility_id));
+  const demand = request?.demand?.points ?? [];
+  const sites = new Map<number, { lon: number; lat: number; index: number }>();
+  const placed = (result.sites ?? []) as { candidate: number; id: string; lon: number; lat: number }[];
+  placed.forEach((site, index) => sites.set(site.candidate, { lon: site.lon, lat: site.lat, index }));
+  const solution = (result.solution ?? {}) as { allocation?: Record<string, unknown>[]; facilities?: Record<string, unknown>[] };
+  for (const row of solution.allocation ?? []) {
+    const from = demand[Number(row.demand)];
+    const to = typeof row.facility === "number" ? sites.get(row.facility) : undefined;
     if (!from || !to) continue;
     features.push({
       type: "Feature",
       id: features.length,
       geometry: { type: "LineString", coordinates: [[from.lon, from.lat], [to.lon, to.lat]] },
-      properties: { ...scalarOnly(allocation), ...base, _kind: "allocations", _synthetic: true, _color: routeColor(to.index), _width: 1.5, _opacity: 0.7 },
+      properties: { demand: from.id, site: to.index + 1, weight: row.weight, time_s: row.time_s, distance_m: row.distance_m, ...base, _kind: "allocations", _synthetic: true, _color: routeColor(to.index), _ci: to.index, _width: 1.5, _opacity: 0.75, _row: to.index },
     });
   }
-  chosen.forEach((site, index) => {
-    const placed = sites.get(String(site.id ?? site.site_id ?? index));
-    if (!placed) return;
+  placed.forEach((site, index) => {
+    const facility = (solution.facilities ?? []).find((entry) => entry.candidate === site.candidate) ?? {};
     features.push({
       type: "Feature",
       id: features.length,
-      geometry: { type: "Point", coordinates: [placed.lon, placed.lat] },
-      properties: { ...scalarOnly(site), ...base, _kind: "sites", _synthetic: true, _color: routeColor(index), _radius: 9, _label: String(index + 1) },
+      geometry: { type: "Point", coordinates: [site.lon, site.lat] },
+      properties: { site: index + 1, id: site.id, ...scalarOnly(facility), ...base, _kind: "sites", _synthetic: true, _color: routeColor(index), _ci: index, _label: String(index + 1) },
     });
   });
-  if (!features.length) return styleFeatures(extractFeatures(data), { tool: "location_allocation", mapStyle: getState().mapStyle });
   return { type: "FeatureCollection", features };
 }
 
@@ -230,7 +223,7 @@ function synthesizeFeatures(toolId: ToolId, response: unknown): FeatureCollectio
         type: "Feature",
         id: index,
         geometry: { type: "LineString", coordinates: [[origin.lon, origin.lat], [destination.lon, destination.lat]] },
-        properties: { ...scalarOnly(cell), ...base, _kind: "cells", _synthetic: true, _color: ok ? ramp(((cell.total_travel_time_s as number) - min) / span) : PALETTE.grey, _width: 2, _opacity: 0.8, _radius: 4, _dash: ok ? 0 : 1 },
+        properties: { ...scalarOnly(cell), ...base, _kind: "cells", _synthetic: true, _color: ok ? ramp(((cell.total_travel_time_s as number) - min) / span) : PALETTE.grey, ...(ok ? { _t: ((cell.total_travel_time_s as number) - min) / span } : {}), _width: 2, _opacity: 0.8, _radius: 4, _dash: ok ? 0 : 1 },
       });
     });
   } else if (toolId === "accessibility" && Array.isArray(result.rows)) {
@@ -244,7 +237,7 @@ function synthesizeFeatures(toolId: ToolId, response: unknown): FeatureCollectio
         type: "Feature",
         id: index,
         geometry: { type: "Point", coordinates: [origin.lon, origin.lat] },
-        properties: { ...scalarOnly(row), ...thresholdCounts(row), ...base, _kind: "rows", _synthetic: true, _color: ramp(0.3 + 0.7 * (counts[index] / max)), _opacity: 0.9, _radius: 6 + 10 * (counts[index] / max) },
+        properties: { ...scalarOnly(row), ...thresholdCounts(row), ...base, _kind: "rows", _synthetic: true, _color: ramp(0.3 + 0.7 * (counts[index] / max)), _t: 0.3 + 0.7 * (counts[index] / max), _opacity: 0.9, _radius: 6 + 10 * (counts[index] / max) },
       });
     });
   }
@@ -314,6 +307,11 @@ export async function runTool(toolId: ToolId, options: RunOptions = {}): Promise
   const plan = currentPlan(toolId);
   const path = requestPath(tool, formatFor(tool));
   liveSignature = planSignature(toolId, plan);
+  // A live update still waiting to start would only repeat this run.
+  if (liveTimer !== null) {
+    clearTimeout(liveTimer);
+    liveTimer = null;
+  }
   if (plan.error || !plan.requests.length) {
     if (!options.live) setState({ result: failureRecord(toolId, path, plan.error ?? "There is nothing to run yet."), selectedRun: null, resultsOpen: true });
     return;
@@ -342,7 +340,7 @@ export async function runTool(toolId: ToolId, options: RunOptions = {}): Promise
     if (toolId === "directions" || toolId === "transit_directions") resultsTab = resultsTab === "summary" ? "steps" : resultsTab;
     else if (resultsTab === "steps") resultsTab = "summary";
     setState({
-      result: allFailed ? { ...record, error: record.runs[0].error } : record,
+      result: allFailed ? { ...record, error: record.runs[0].error, problem: record.problem ?? explainRunError(record.runs[0].error ?? "") ?? undefined } : record,
       selectedRun: previous.selectedRun !== null && previous.selectedRun < record.runs.length ? previous.selectedRun : null,
       resultsTab,
       resultsOpen: options.live ? previous.resultsOpen : true,
@@ -468,7 +466,7 @@ async function runVrp(tool: ToolDef, request: PlannedRequest, signal: AbortSigna
       legs.push({
         route: routeIndex,
         body: {
-          request: { route_id: `v${routeIndex}_${index}`, origin: { id: "a", lon: from.lon, lat: from.lat }, destination: { id: "b", lon: to.lon, lat: to.lat } },
+          request: { route_id: `v${routeIndex}_${index}`, origin: { id: "a", lon: from.lon, lat: from.lat }, destination: { id: "b", lon: to.lon, lat: to.lat }, returns: { geometry: "full" } },
           ...(body.profile_id ? { profile_id: body.profile_id } : {}),
         },
       });
@@ -478,16 +476,19 @@ async function runVrp(tool: ToolDef, request: PlannedRequest, signal: AbortSigna
   if (legs.length) {
     onProgress({ stage: "Geometry", message: "Drawing the routes", percent: null, memoryBytes: 0 });
     const replies = await engine()
-      .callAll(legs.map((leg) => ({ method: "POST", path: "/v1/route", body: leg.body })), { signal })
+      .callAll(legs.map((leg) => ({ method: "POST", path: "/v1/route", body: leg.body })), { signal, skipFailed: true })
       .catch(() => [] as EngineReply[]);
     replies.forEach((legReply, index) => {
+      if (!legReply) return;
       const route = legs[index].route;
       for (const feature of extractFeatures(legReply.data).features) {
         if (feature.geometry.type !== "LineString" && feature.geometry.type !== "MultiLineString") continue;
+        const kind = String(feature.properties._kind ?? "");
+        if (kind === "off_network_connection" || kind === "snap_link") continue;
         features.push({
           ...feature,
           id: features.length,
-          properties: { ...base, _kind: "routes", _synthetic: true, _color: routeColor(route), _width: 4, _opacity: 0.9, _sort: route, vehicle: route + 1, _row: route },
+          properties: { ...base, _kind: "routes", _synthetic: true, _color: routeColor(route), _ci: route, _width: 4, _opacity: 0.9, _sort: route, vehicle: route + 1, _row: route },
         });
       }
     });
@@ -509,6 +510,7 @@ async function runVrp(tool: ToolDef, request: PlannedRequest, signal: AbortSigna
           _kind: "trip_stops",
           _synthetic: true,
           _color: routeColor(routeIndex),
+          _ci: routeIndex,
           _label: String(order),
           vehicle: routeIndex + 1,
           stop: location.id ?? visit.location,
@@ -529,7 +531,7 @@ async function runVrp(tool: ToolDef, request: PlannedRequest, signal: AbortSigna
         cost: solution.cost,
         vehicles_used: solution.routes.filter((route) => route.visits.some((visit) => visit.activity.type !== "start" && visit.activity.type !== "end")).length,
         unassigned: solution.unassigned.length,
-        ...scalarOnly(solution.summary ?? {}),
+        ...withUnits(scalarOnly(solution.summary ?? {})),
         unreachable_pairs: reply.data.unreachable_pairs,
       },
       routes: solution.routes.map((route, index) => ({
@@ -551,12 +553,17 @@ async function runVrp(tool: ToolDef, request: PlannedRequest, signal: AbortSigna
   return { tool: tool.id, path: "vrp", runs: [run], features: mergeRunFeatures([run]), wallMs: 0, live: false };
 }
 
+/** The solver's summary names quantities without their unit; the interface formats by the unit in the name. */
+function withUnits(summary: Record<string, unknown>): Record<string, unknown> {
+  const units: Record<string, string> = { distance: "distance_m", duration: "duration_s", makespan: "makespan_s", waiting: "waiting_s", overtime: "overtime_s" };
+  return Object.fromEntries(Object.entries(summary).map(([key, value]) => [units[key] ?? key, value]));
+}
+
 // --- Simulation -------------------------------------------------------------------------
 
 let simulationFrames: SimulationFrame[] = [];
 let playTimer: ReturnType<typeof setInterval> | null = null;
 
-const FLEET_COLORS = [PALETTE.blue, PALETTE.crimson, PALETTE.green, PALETTE.ochre, PALETTE.violet, PALETTE.pink];
 
 function frameFeatures(frame: SimulationFrame, fleets: string[]): FeatureCollection {
   const features: Feature[] = [];
@@ -566,7 +573,7 @@ function frameFeatures(frame: SimulationFrame, fleets: string[]): FeatureCollect
       type: "Feature",
       id: index,
       geometry: { type: "Point", coordinates: [agents.lon[index], agents.lat[index]] },
-      properties: { id: agents.id[index], fleet: agents.fleet[index], speed_kph: Math.round(agents.speed_mps[index] * 3.6), _color: FLEET_COLORS[Math.max(0, fleets.indexOf(agents.fleet[index])) % FLEET_COLORS.length] },
+      properties: { id: agents.id[index], fleet: agents.fleet[index], speed_kph: Math.round(agents.speed_mps[index] * 3.6), _color: routeColor(Math.max(0, fleets.indexOf(agents.fleet[index])) + 1) },
     });
   }
   return { type: "FeatureCollection", features };
@@ -649,9 +656,43 @@ function styleSimulationEdges(collection: FeatureCollection): FeatureCollection 
     type: "FeatureCollection",
     features: collection.features.map((feature, index) => {
       const share = Math.sqrt(values[index] / max);
-      return { ...feature, properties: { ...scalarOnly(feature.properties), ...base, _kind: "edges", _synthetic: true, _color: ramp(share), _width: 1 + 4 * share, _opacity: 0.85, _sort: values[index] } };
+      return { ...feature, properties: { ...scalarOnly(feature.properties), ...base, _kind: "edges", _synthetic: true, _color: ramp(share), _t: share, _width: 1 + 4 * share, _opacity: 0.85, _sort: values[index] } };
     }),
   };
+}
+
+/**
+ * Says what a refused request means and what to change. The engine's messages
+ * name request fields; a person placing points on a map needs the cause.
+ */
+export function explainRunError(message: string): JobProblem | null {
+  const snap = /point '([^']+)' has no traversable candidate node or edge within ([\d.]+) m/.exec(message);
+  if (snap) {
+    const who = snap[1] === "o" ? "The start point" : snap[1] === "d" ? "The end point" : `Point ${snap[1]}`;
+    return {
+      kind: "error",
+      title: `${who} is more than ${fmtNumber(Number(snap[2]))} m from any road this travel profile can use.`,
+      remedies: ["Move the point closer to a road inside the imported area.", "Raise the search distance under Snapping.", "Try another travel profile; some roads are closed to this one."],
+      detail: message,
+    };
+  }
+  if (/no route found|no path|unreachable|disconnected/i.test(message)) {
+    return {
+      kind: "error",
+      title: "No route connects these points for this travel profile.",
+      remedies: ["Move a point; it may sit on a road that is cut off from the rest of the network.", "Under Connectivity, allow routing between separate parts of the network.", "Try another travel profile."],
+      detail: message,
+    };
+  }
+  if (/no (itinerary|journey|trip)|outside.*service|no service/i.test(message)) {
+    return {
+      kind: "error",
+      title: "No public transport trip was found for this time.",
+      remedies: ["Choose a departure inside the days the timetable was imported for.", "Raise the walking limits under Street access."],
+      detail: message,
+    };
+  }
+  return null;
 }
 
 // --- Restyle, live updating, export ------------------------------------------------------
@@ -662,10 +703,27 @@ export function restyleResult(): void {
   if (!result) return;
   const tool = TOOL_BY_ID[result.tool];
   const runs = result.runs.map((run) => {
-    if (run.error || run.features.features.some((feature) => feature.properties._synthetic)) return run;
+    if (run.error) return run;
+    if (run.features.features.some((feature) => feature.properties._synthetic)) return { ...run, features: recolor(run.features) };
     return { ...run, features: featuresFor(tool, run.response, run.requestBody, run.colorIndex, result.runs.length) };
   });
-  setState({ result: { ...result, runs, features: mergeRunFeatures(runs) } });
+  setState((prev) => ({
+    result: { ...result, runs, features: mergeRunFeatures(runs) },
+    simulation: { ...prev.simulation, edges: prev.simulation.edges ? recolor(prev.simulation.edges) : null },
+  }));
+}
+
+/** Features drawn by this file carry their place on a ramp (`_t`) or their series (`_ci`), so they can take the colours of another map background. */
+function recolor(collection: FeatureCollection): FeatureCollection {
+  return {
+    ...collection,
+    features: collection.features.map((feature) => {
+      const { _t, _ci } = feature.properties;
+      if (typeof _t === "number") return { ...feature, properties: { ...feature.properties, _color: ramp(_t) } };
+      if (typeof _ci === "number") return { ...feature, properties: { ...feature.properties, _color: routeColor(_ci) } };
+      return feature;
+    }),
+  };
 }
 
 let liveTimer: ReturnType<typeof setTimeout> | null = null;

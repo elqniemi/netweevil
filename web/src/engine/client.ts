@@ -89,6 +89,9 @@ type Outgoing = DistributiveOmit<Exclude<WorkerRequest, { type: "init" }>, "id">
 
 let workerSequence = 0;
 
+/** A reader with nothing to do for this long is ended. */
+const READER_IDLE_MS = 45_000;
+
 class EngineWorker {
   readonly id = `w${Date.now().toString(36)}${workerSequence++}`;
   readonly worker: Worker;
@@ -97,6 +100,8 @@ class EngineWorker {
   alive = true;
   /** Requests sent and not yet answered. */
   load = 0;
+  /** When the worker last had a request. */
+  lastBusy = Date.now();
   /** The dataset selection this worker has loaded, as JSON. */
   loaded: string | null = null;
   private pending = new Map<number, Pending>();
@@ -126,6 +131,7 @@ class EngineWorker {
         const pending = this.pending.get(message.id);
         this.pending.delete(message.id);
         this.load = this.pending.size;
+        this.lastBusy = Date.now();
         pending?.resolve(message);
       } else if (message.type === "progress") {
         this.memoryBytes = message.memoryBytes;
@@ -164,6 +170,7 @@ class EngineWorker {
     return new Promise((resolve, reject) => {
       this.pending.set(id, { resolve, reject, onProgress });
       this.load = this.pending.size;
+      this.lastBusy = Date.now();
       this.worker.postMessage({ ...message, id } as WorkerRequest, transfer);
     });
   }
@@ -304,6 +311,13 @@ export class EngineClient {
   /** Loads a dataset with its profiles and feeds; later calls use it. */
   async activate(activation: Activation, onProgress?: (progress: Progress) => void): Promise<unknown> {
     this.dropReaders();
+    // A worker that already holds a dataset would hold both while it swaps,
+    // and its memory never shrinks afterwards: start from an empty one.
+    if (this.writer?.alive && this.writer.loaded && this.writer.load === 0) {
+      this.writer.end(new EngineFailure("cancelled", "the dataset is being loaded again", 0, 0));
+      this.writer = null;
+      this.activation = null;
+    }
     const writer = await this.getWriter();
     const result = await this.activateOn(writer, activation, onProgress);
     this.activation = activation;
@@ -313,6 +327,29 @@ export class EngineClient {
 
   currentActivation(): Activation | null {
     return this.activation;
+  }
+
+  private reaper: ReturnType<typeof setInterval> | null = null;
+
+  /** Ends readers that have had nothing to do for a while, so their memory goes back to the system. */
+  private watchIdleReaders(): void {
+    if (this.reaper !== null) return;
+    this.reaper = setInterval(() => {
+      const now = Date.now();
+      const before = this.readers.length;
+      this.readers = this.readers.filter((reader) => {
+        if (!reader.alive) return false;
+        if (reader.load > 0) reader.lastBusy = now;
+        if (now - reader.lastBusy < READER_IDLE_MS) return true;
+        reader.end(new EngineFailure("cancelled", "idle", 0, 0));
+        return false;
+      });
+      if (this.readers.length !== before) this.changed();
+      if (!this.readers.length && this.reaper !== null) {
+        clearInterval(this.reaper);
+        this.reaper = null;
+      }
+    }, 5000);
   }
 
   private dropReaders(): void {
@@ -349,6 +386,7 @@ export class EngineClient {
         const reader = await this.spawn("reader", ceiling);
         await this.activateOn(reader, this.activation!);
         this.readers.push(reader);
+        this.watchIdleReaders();
         this.changed();
         return reader;
       } catch {
@@ -391,7 +429,7 @@ export class EngineClient {
   }
 
   /** Runs the requests on every worker that has the dataset, in order of results. */
-  async callAll<T = unknown>(requests: { method: string; path: string; body: unknown }[], options: CallOptions = {}): Promise<EngineReply<T>[]> {
+  async callAll<T = unknown>(requests: { method: string; path: string; body: unknown }[], options: CallOptions & { skipFailed?: boolean } = {}): Promise<EngineReply<T>[]> {
     const writer = await this.getWriter();
     const workers: EngineWorker[] = [writer];
     if (requests.length > 1) {
@@ -409,7 +447,14 @@ export class EngineClient {
         const index = next++;
         const request = requests[index];
         const target = worker.alive ? worker : await this.getWriter();
-        results[index] = await this.dispatch<T>(target, { type: "call", method: request.method, path: request.path, body: JSON.stringify(request.body) }, { signal: options.signal });
+        const sent = this.dispatch<T>(target, { type: "call", method: request.method, path: request.path, body: JSON.stringify(request.body) }, { signal: options.signal });
+        // With `skipFailed` a request the engine refuses leaves a hole; the rest still run.
+        results[index] = options.skipFailed
+          ? await sent.catch((error) => {
+              if (error instanceof EngineError && error.status >= 400 && error.status < 500) return undefined as unknown as EngineReply<T>;
+              throw error;
+            })
+          : await sent;
         done++;
         options.onProgress?.({ stage: "Running", message: `${done} of ${requests.length}`, percent: (done / requests.length) * 100, memoryBytes: this.usedBytes() });
       }

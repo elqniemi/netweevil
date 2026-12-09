@@ -176,6 +176,8 @@ export interface JobEntry {
   finishedAt: number | null;
   /** Memory of the job's worker, shown while it is a relevant share. */
   memoryBytes: number;
+  /** The most memory the job's worker held. */
+  peakBytes: number;
   ceilingBytes: number;
   problem: JobProblem | null;
   cancellable: boolean;
@@ -656,6 +658,7 @@ export function startJob(job: Pick<JobEntry, "label" | "kind" | "cancellable"> &
     startedAt: Date.now(),
     finishedAt: null,
     memoryBytes: 0,
+    peakBytes: 0,
     ceilingBytes: 0,
     problem: null,
     ...job,
@@ -666,7 +669,7 @@ export function startJob(job: Pick<JobEntry, "label" | "kind" | "cancellable"> &
 }
 
 export function updateJob(id: number, patch: Partial<JobEntry>) {
-  setState((prev) => ({ jobs: prev.jobs.map((job) => (job.id === id ? { ...job, ...patch } : job)) }));
+  setState((prev) => ({ jobs: prev.jobs.map((job) => (job.id === id ? { ...job, ...patch, peakBytes: Math.max(job.peakBytes, patch.memoryBytes ?? 0) } : job)) }));
 }
 
 export function finishJob(id: number, patch: Partial<JobEntry> = {}) {

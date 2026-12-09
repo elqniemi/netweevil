@@ -32,8 +32,10 @@ export interface FeatureCollection {
 
 export const EMPTY_COLLECTION: FeatureCollection = { type: "FeatureCollection", features: [] };
 
-// Categorical palette (validated for CVD separation on a light surface).
-export const PALETTE = {
+// Data colours come in two sets, one for each map background. The light
+// set is the console's (validated for CVD separation on a light surface);
+// the dark set keeps the same hues at a lightness that reads on a dark map.
+const LIGHT_PALETTE = {
   crimson: "#C8102E",
   blue: "#1F5FBF",
   green: "#0E8A6A",
@@ -44,21 +46,71 @@ export const PALETTE = {
   grey: "#6B7A87",
 };
 
-export const SLOT_COLORS: Record<string, string> = {
-  origin: PALETTE.crimson,
-  destination: PALETTE.blue,
-  origins: PALETTE.crimson,
-  destinations: PALETTE.blue,
-  points: PALETTE.violet,
-  waypoints: PALETTE.ochre,
-  od: PALETTE.crimson,
-  zones: PALETTE.green,
-  stops: PALETTE.blue,
-  probe: PALETTE.ochre,
-  traffic_ways: PALETTE.crimson,
-  indoor_origin: PALETTE.crimson,
-  indoor_destination: PALETTE.blue,
+const DARK_PALETTE: typeof LIGHT_PALETTE = {
+  crimson: "#FF6B7F",
+  blue: "#62A8FF",
+  green: "#3DCFA0",
+  ochre: "#EDBE45",
+  violet: "#BB93F2",
+  pink: "#F6A6C6",
+  ink: "#E6EDF2",
+  grey: "#9AA8B4",
 };
+
+export const PALETTE = { ...LIGHT_PALETTE };
+
+const SLOT_KEYS: Record<string, keyof typeof LIGHT_PALETTE> = {
+  origin: "crimson",
+  destination: "blue",
+  origins: "crimson",
+  destinations: "blue",
+  points: "violet",
+  waypoints: "ochre",
+  od: "crimson",
+  zones: "green",
+  stops: "blue",
+  probe: "ochre",
+  traffic_ways: "crimson",
+  indoor_origin: "crimson",
+  indoor_destination: "blue",
+  depot: "ink",
+  existing: "ink",
+  demand: "blue",
+  candidates: "ochre",
+  cell_points: "violet",
+};
+
+export const SLOT_COLORS: Record<string, string> = {};
+
+let darkMap = false;
+
+/** Whether the data colours are the set for a dark map. */
+export function isMapDark(): boolean {
+  return darkMap;
+}
+
+/**
+ * Switches the data colours to the set that reads on the map background.
+ * Sequential ramps turn around with it: the strong end is the dark one on
+ * a light map and the light one on a dark map.
+ */
+export function setMapDark(dark: boolean): void {
+  darkMap = dark;
+  Object.assign(PALETTE, dark ? DARK_PALETTE : LIGHT_PALETTE);
+  for (const [slot, key] of Object.entries(SLOT_KEYS)) SLOT_COLORS[slot] = PALETTE[key];
+  ORDINAL.splice(0, ORDINAL.length, PALETTE.crimson, PALETTE.blue, PALETTE.green, PALETTE.ochre, PALETTE.violet, PALETTE.pink);
+  Object.assign(TRANSIT_MODE_COLORS, {
+    bus: PALETTE.green,
+    rail: PALETTE.crimson,
+    tram: PALETTE.ochre,
+    subway: PALETTE.blue,
+    ferry: PALETTE.violet,
+    coach: PALETTE.green,
+    cable_car: PALETTE.pink,
+    gondola: PALETTE.pink,
+    funicular: PALETTE.pink,
+  });
+}
 
 const GEOMETRY_TYPES = new Set(["Point", "LineString", "Polygon", "MultiPoint", "MultiLineString", "MultiPolygon"]);
 
@@ -235,18 +287,18 @@ export interface StyleContext {
   mapStyle?: MapStyle;
 }
 
-/** Sequential green ramp (light to dark). */
+/** Sequential green ramp; t = 1 is the strong end. */
 export function greenRamp(t: number): string {
-  const a = hexToRgb("#d9f0e3");
-  const b = hexToRgb("#065a3f");
+  const a = hexToRgb(darkMap ? "#12503c" : "#d9f0e3");
+  const b = hexToRgb(darkMap ? "#cdf2df" : "#065a3f");
   const u = Math.max(0, Math.min(1, t));
   return rgbToHex([a[0] + (b[0] - a[0]) * u, a[1] + (b[1] - a[1]) * u, a[2] + (b[2] - a[2]) * u]);
 }
 
-/** Sequential grey ramp (light to dark). */
+/** Sequential grey ramp; t = 1 is the strong end. */
 export function greyRamp(t: number): string {
-  const a = hexToRgb("#e3e7eb");
-  const b = hexToRgb("#2b3640");
+  const a = hexToRgb(darkMap ? "#3d4a55" : "#e3e7eb");
+  const b = hexToRgb(darkMap ? "#e6eaee" : "#2b3640");
   const u = Math.max(0, Math.min(1, t));
   return rgbToHex([a[0] + (b[0] - a[0]) * u, a[1] + (b[1] - a[1]) * u, a[2] + (b[2] - a[2]) * u]);
 }
@@ -267,17 +319,7 @@ export function bandColor(style: MapStyle, t: number): string {
   }
 }
 
-const TRANSIT_MODE_COLORS: Record<string, string> = {
-  bus: PALETTE.green,
-  rail: PALETTE.crimson,
-  tram: PALETTE.ochre,
-  subway: PALETTE.blue,
-  ferry: PALETTE.violet,
-  coach: PALETTE.green,
-  cable_car: PALETTE.pink,
-  gondola: PALETTE.pink,
-  funicular: PALETTE.pink,
-};
+const TRANSIT_MODE_COLORS: Record<string, string> = {};
 
 function hexToRgb(hex: string): [number, number, number] {
   const n = parseInt(hex.slice(1), 16);
@@ -288,21 +330,27 @@ function rgbToHex(rgb: [number, number, number]): string {
   return `#${rgb.map((c) => Math.max(0, Math.min(255, Math.round(c))).toString(16).padStart(2, "0")).join("")}`;
 }
 
-/** Single-hue sequential ramp (light to dark blue). */
+/** Single-hue sequential blue ramp; t = 1 is the strong end. */
 export function ramp(t: number): string {
-  const a = hexToRgb("#cfe0f5");
-  const b = hexToRgb("#0b2f6f");
+  const a = hexToRgb(darkMap ? "#23426f" : "#cfe0f5");
+  const b = hexToRgb(darkMap ? "#d4e5fb" : "#0b2f6f");
   const u = Math.max(0, Math.min(1, t));
   return rgbToHex([a[0] + (b[0] - a[0]) * u, a[1] + (b[1] - a[1]) * u, a[2] + (b[2] - a[2]) * u]);
 }
 
 /** Warm sequential ramp for load/score style magnitudes. */
 export function heatRamp(t: number): string {
-  const stops: [number, string][] = [
-    [0, "#ffe8a3"],
-    [0.5, "#e8632b"],
-    [1, "#6b0f1a"],
-  ];
+  const stops: [number, string][] = darkMap
+    ? [
+        [0, "#6b1722"],
+        [0.5, "#e8632b"],
+        [1, "#ffe8a3"],
+      ]
+    : [
+        [0, "#ffe8a3"],
+        [0.5, "#e8632b"],
+        [1, "#6b0f1a"],
+      ];
   const u = Math.max(0, Math.min(1, t));
   for (let i = 1; i < stops.length; i++) {
     if (u <= stops[i][0]) {
@@ -317,7 +365,7 @@ export function heatRamp(t: number): string {
   return stops[stops.length - 1][1];
 }
 
-export const ORDINAL = [PALETTE.crimson, PALETTE.blue, PALETTE.green, PALETTE.ochre, PALETTE.violet, PALETTE.pink];
+export const ORDINAL: string[] = [];
 
 /** Colour of the n-th placed route (markers and result lines agree). */
 export function routeColor(index: number): string {
@@ -551,3 +599,5 @@ export function cleanFeatures(collection: FeatureCollection): FeatureCollection 
     }),
   };
 }
+
+setMapDark(false);

@@ -352,7 +352,7 @@ function Stored() {
                 <span className="item-title">{dataset.dataset_id}</span>
                 <span className="meta">
                   {dataset.edge_count !== null ? `${fmtNumber(dataset.edge_count)} road segments · ` : ""}
-                  {formatBytes(dataset.source_size_bytes)} source
+                  {formatBytes(dataset.source_size_bytes)} file
                 </span>
               </div>
               {dataset.active ? (
@@ -412,7 +412,7 @@ function Stored() {
               <div className="item-main">
                 <span className="item-title">{feed.feed_id}</span>
                 <span className="meta">
-                  {fmtNumber(feed.stop_count)} stops · {fmtNumber(feed.trip_count)} trips · from {feed.service_start_date}, {feed.service_days} days
+                  {fmtNumber(feed.stop_count)} stops · {fmtNumber(feed.trip_count)} trips · from {feed.service_start_date}, {feed.service_days} {feed.service_days === 1 ? "day" : "days"}
                 </span>
               </div>
               {feed.loaded ? (

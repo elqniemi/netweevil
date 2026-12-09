@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { MapView } from "./map/MapView";
+import { Legend } from "./ui/Legend";
 import { chooseFiles, classifyFile } from "./state/engine";
 import { readPointsFile } from "./state/points";
 import { setPoints, setState, useStore } from "./state/store";
@@ -64,7 +65,7 @@ function Welcome() {
   }
   if (service || jobs || pending > 0 || (workspace && workspace.datasets.length > 0)) return null;
   return (
-    <div className="welcome">
+    <div className="welcome welcome-first">
       <h1>Open a street network</h1>
       <p>Drop an OpenStreetMap extract (.osm.pbf) here, or choose one. Routes, travel time matrices, service areas, transit, vehicle routing and simulation then run on this computer.</p>
       <div className="row-actions">
@@ -162,6 +163,7 @@ export function App() {
           <MapView />
           <Welcome />
           <AreaBanner />
+          <Legend />
           <HoverCard />
           <JobsPanel />
           <ResultsPanel />

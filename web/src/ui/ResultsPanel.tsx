@@ -34,7 +34,9 @@ function summaryEntries(response: unknown): [string, unknown][] {
   if (isObject(result.summary) && isObject(result.summary.components)) {
     for (const [key, value] of Object.entries(result.summary.components)) entries.set(`component ${key}`, value);
   }
-  for (const key of ["route_id", "trip_id", "request_id", "dataset_id", "file"]) entries.delete(key);
+  // Settings the form already shows are not findings.
+  for (const key of [...entries.keys()]) if (/_mode$/.test(key) || key === "direction" || key === "threshold_count") entries.delete(key);
+  for (const key of ["route_id", "trip_id", "request_id", "dataset_id", "analysis_id", "batch_id", "scenario_id", "file"]) entries.delete(key);
   return [...entries.entries()].slice(0, 24);
 }
 
@@ -69,8 +71,13 @@ function flatten(row: Record<string, unknown>): Record<string, unknown> {
   return out;
 }
 
+/** GeoJSON features tabulate as their properties. */
+function unwrapFeature(row: Record<string, unknown>): Record<string, unknown> {
+  return row.type === "Feature" && isObject(row.properties) ? row.properties : row;
+}
+
 function toTable(rows: Record<string, unknown>[]): TableData {
-  const flat = rows.map(flatten);
+  const flat = rows.map((row) => flatten(unwrapFeature(row)));
   const columns: string[] = [];
   for (const row of flat.slice(0, 200)) for (const key of Object.keys(row)) if (!columns.includes(key)) columns.push(key);
   return { columns, rows: flat };
@@ -128,11 +135,11 @@ function DataTable({ table, context }: { table: TableData; context: ReturnType<t
 }
 
 /** The figures a reader looks for first; the others follow in a compact list. */
-const LEAD = [/^(total_)?distance_m$/, /^(total_)?travel_time_s$/, /^(total_)?duration_s$/, /^(total_)?generalized_cost$/, /^cost$/, /^feasible$/, /^vehicles_used$/, /^unassigned$/, /^cells$/, /^succeeded$/, /^failed$/, /^agents$/, /^arrived$/, /^state$/, /^simulated_s$/, /_count$/, /^objective/];
+const LEAD = [/^(total_)?distance_m$/, /^(total_)?travel_time_s$/, /^(total_)?duration_s$/, /^(total_)?generalized_cost$/, /^cost$/, /^feasible$/, /^vehicles_used$/, /^unassigned$/, /^cells$/, /^succeeded$/, /^failed$/, /^agents$/, /^arrived$/, /^state$/, /^simulated_s$/, /^objective/];
 
 function splitFigures(entries: [string, unknown][]): { lead: [string, unknown][]; rest: [string, unknown][] } {
   const lead = entries.filter(([key]) => LEAD.some((pattern) => pattern.test(key))).slice(0, 6);
-  if (!lead.length) return { lead: entries.slice(0, 6), rest: entries.slice(6) };
+  if (!lead.length) return { lead: [], rest: entries };
   return { lead, rest: entries.filter((entry) => !lead.includes(entry)) };
 }
 
@@ -141,6 +148,34 @@ function plainValue(key: string, value: unknown, context: ReturnType<typeof tran
   // The summary shows durations as durations; the table and the JSON have the seconds.
   if (typeof value === "number" && /_s$/.test(key) && !/(departure|arrival|start|end)_s$/.test(key)) return fmtDuration(value);
   return fmtValue(key, value, context);
+}
+
+/** Tables short enough to read at a glance go in the summary itself. */
+const INLINE_TABLES: Record<string, string[]> = {
+  summaries: ["origin_id", "threshold_limit", "reachable_network_length_m", "reachable_edge_count", "reachable_node_count", "area_m2"],
+  routes: ["vehicle", "stops", "distance_m", "duration_s", "order"],
+  sites: ["id", "lon", "lat"],
+};
+
+function inlineTable(run: RunRecord): TableData | null {
+  if (run.error) return null;
+  for (const candidate of findTables(run.response)) {
+    const wanted = INLINE_TABLES[candidate.key];
+    if (!wanted || candidate.rows.length > 8) continue;
+    const table = toTable(candidate.rows);
+    const columns = wanted.filter((column) => table.rows.some((row) => row[column] !== undefined && row[column] !== null));
+    if (columns.length < 2) continue;
+    if (candidate.key !== "summaries") return { columns, rows: table.rows };
+    // A threshold reads as "10 min" or "2 km", as in the legend.
+    const rows = table.rows.map((row) => {
+      const limit = Number(row.threshold_limit);
+      const metric = String(row.threshold_metric ?? "");
+      return { ...row, threshold: /distance/.test(metric) ? fmtDistance(limit) : /time/.test(metric) ? fmtDuration(limit) : fmtNumber(limit) };
+    });
+    const single = new Set(rows.map((row) => (row as Record<string, unknown>).origin_id)).size <= 1;
+    return { columns: columns.map((column) => (column === "threshold_limit" ? "threshold" : column)).filter((column) => !(single && column === "origin_id")), rows };
+  }
+  return null;
 }
 
 function keyFigures(run: RunRecord): { distance?: number; time?: number } {
@@ -154,6 +189,7 @@ function SummaryTab({ result, run }: { result: ResultRecord; run: RunRecord }) {
   const entries = summaryEntries(run.response);
   const context = transitTimeContext(run.response);
   const { lead, rest } = splitFigures(entries);
+  const inline = useMemo(() => inlineTable(run), [run]);
   return (
     <div className="summary">
       {result.runs.length > 1 && (
@@ -198,6 +234,7 @@ function SummaryTab({ result, run }: { result: ResultRecord; run: RunRecord }) {
           ))}
         </dl>
       )}
+      {inline && <DataTable table={inline} context={context} />}
       {rest.length > 0 && (
         <dl className="pairs details">
           {rest.map(([key, value]) => (
@@ -208,7 +245,7 @@ function SummaryTab({ result, run }: { result: ResultRecord; run: RunRecord }) {
           ))}
         </dl>
       )}
-      {!entries.length && !run.error && !result.file && <p className="placeholder">The reply has no summary figures. See the table or the JSON.</p>}
+      {!entries.length && !inline && !run.error && !result.file && <p className="placeholder">The reply has no summary figures. See the table or the JSON.</p>}
     </div>
   );
 }
@@ -358,9 +395,9 @@ function ExportMenu({ result, table }: { result: ResultRecord; table: TableData 
   );
   return (
     <div className="menu-anchor" onBlur={(event) => !event.currentTarget.contains(event.relatedTarget) && setOpen(false)}>
-      <button type="button" className="btn btn-small" aria-haspopup="menu" aria-expanded={open} onClick={() => setOpen(!open)}>
+      <button type="button" className="btn btn-small" aria-label="Export the result" aria-haspopup="menu" aria-expanded={open} onClick={() => setOpen(!open)}>
         <Icon name="download" size={14} />
-        Export
+        <span className="export-label">Export</span>
       </button>
       {open && (
         <div className="menu" role="menu">
@@ -457,7 +494,7 @@ export function ResultsPanel() {
           </div>
         )}
         {!failed && result.features.features.length > 0 && (
-          <button type="button" className="icon-btn" aria-label="Zoom the map to the result" title="Zoom to the result" onClick={() => requestFit(selectedRun)}>
+          <button type="button" className="icon-btn results-fit" aria-label="Zoom the map to the result" title="Zoom to the result" onClick={() => requestFit(selectedRun)}>
             <Icon name="fit" />
           </button>
         )}
@@ -468,7 +505,7 @@ export function ResultsPanel() {
       </header>
       {open && result.tool === "simulation" && !failed && <SimulationBar />}
       {open && (
-        <div className="results-body">
+        <div className={`results-body${!failed && current === "table" ? " results-body-table" : ""}`}>
           {failed ? (
             <Problem result={result} />
           ) : current === "summary" ? (

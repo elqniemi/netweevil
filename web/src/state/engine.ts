@@ -9,7 +9,8 @@
 import type { ServiceInfo } from "../api/types";
 import { defaultBudget, estimateGtfsImport, estimateOsmImport, formatBytes, judge, type ImportEstimate, type MemoryBudget, type Verdict } from "../engine/budget";
 import { EngineClient, EngineError, EngineFailure, type Activation, type Progress } from "../engine/client";
-import { finishJob, getState, setState, startJob, updateJob, type JobProblem, type PendingFile, type WorkspaceInfo } from "./store";
+import { finishJob, getState, setState, startJob, updateJob, type AppState, type JobProblem, type PendingFile, type WorkspaceInfo } from "./store";
+import { TRANSIT_ANALYSIS_TOOLS, datetimeInServiceWindow } from "./transitDefaults";
 
 export interface ProfileTemplate {
   template_id: string;
@@ -98,6 +99,7 @@ export async function refreshService(): Promise<ServiceInfo | null> {
     const service = reply.data;
     setState((prev) => ({
       service,
+      form: transitDates(prev.form, service),
       profileId: service.loaded_profiles.some((profile) => profile.profile_id === prev.profileId) ? prev.profileId : service.default_profile_id,
       feedId: service.loaded_transit_feeds.some((feed) => feed.feed_id === prev.feedId) ? prev.feedId : (service.loaded_transit_feeds[0]?.feed_id ?? null),
     }));
@@ -106,6 +108,31 @@ export async function refreshService(): Promise<ServiceInfo | null> {
     setState({ service: null });
     return null;
   }
+}
+
+/** The UTC offset of a time zone on a date, as `+02:00`. */
+export function zoneOffset(timeZone: string, date: string): string {
+  try {
+    const noon = new Date(`${date}T12:00:00Z`);
+    const parts = new Intl.DateTimeFormat("en-US", { timeZone, timeZoneName: "longOffset" }).formatToParts(noon);
+    const name = parts.find((part) => part.type === "timeZoneName")?.value ?? "GMT";
+    const match = /GMT([+-]\d{2}):?(\d{2})?/.exec(name);
+    return match ? `${match[1]}:${match[2] ?? "00"}` : "+00:00";
+  } catch {
+    return "+00:00";
+  }
+}
+
+/** Transit forms ask about a day the loaded timetable covers: its first service day at 08:30. */
+function transitDates(form: AppState["form"], service: ServiceInfo): AppState["form"] {
+  const feed = service.loaded_transit_feeds[0];
+  if (!feed) return form;
+  const next = { ...form };
+  for (const tool of TRANSIT_ANALYSIS_TOOLS) {
+    if (datetimeInServiceWindow(next[tool]?.datetime, feed)) continue;
+    next[tool] = { ...(next[tool] ?? {}), datetime: `${feed.service_start_date}T08:30:00${zoneOffset(feed.agency_timezone, feed.service_start_date)}` };
+  }
+  return next;
 }
 
 export async function profileTemplates(): Promise<ProfileTemplate[]> {
