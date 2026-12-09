@@ -4,9 +4,9 @@
 use serde_json::{Map, Value, json};
 
 use crate::input::{
-    check_bounds, copy_fields, departure_schema, detail_schema, flag, integer, is_detailed, number,
-    object_schema, parse_point, parse_points, point_schema, points_schema, profile_schema,
-    snap_options, snap_schema, text,
+    check_bounds, copy_fields, cost_model, cost_schema, departure_schema, detail_schema, flag,
+    integer, is_detailed, number, object_schema, parse_point, parse_points, point_schema,
+    points_schema, profile_schema, snap_options, snap_schema, text,
 };
 use crate::output::{compact_line, distance_text, duration_text, fit_rows, out_schema, round};
 use crate::tools::{Access, Tool, ToolContext, ToolError, ToolFuture, ToolOutput};
@@ -19,77 +19,59 @@ pub(crate) fn tool() -> Tool {
     Tool {
         name: "route",
         title: "Calculate a route",
-        description: "Calculates the best route from `origin` to `destination` for a travel \
-                      mode and returns distance (metres) and travel time (seconds). Options: \
-                      `via` points in fixed order, turn-by-turn `directions`, `alternatives`, \
-                      `avoid` (road types, points, areas), a `cost` model that prices the route \
-                      in money including tolls, `vehicle` dimensions for trucks, and a \
-                      `departure_time` for traffic. Geometry is left out unless \
-                      `include_geometry` is true. For many origin-destination pairs use \
-                      `travel_matrix`; to find the best visiting order use `optimize_trip`; for \
-                      public transport use `transit_trip`.",
+        description: "Calculates the best route for a travel mode: distance and travel time, with \
+                      options for stops in a fixed order (`via`), directions, alternatives, \
+                      avoidances, money costs and tolls, truck dimensions and traffic. For many \
+                      origin-destination pairs use `travel_matrix`, for the best stop order \
+                      `optimize_trip`, for public transport `transit_trip`.",
         input_schema: object_schema(
             &["origin", "destination"],
             json!({
-                "origin": point_schema("Start of the route."),
-                "destination": point_schema("End of the route."),
-                "via": points_schema("Intermediate stops, visited in this order. Id prefix `via`.", MAX_VIA),
+                "origin": point_schema("Start"),
+                "destination": point_schema("End"),
+                "via": points_schema("Stops in order", MAX_VIA),
                 "profile": profile_schema(),
                 "departure_time": departure_schema(),
-                "directions": {"type": "boolean", "description": "Add turn-by-turn instructions. Default false."},
-                "language": {"type": "string", "description": "BCP 47 language of the instructions, for example `en`, `nl`, `de`. Default `en`."},
-                "alternatives": {"type": "integer", "minimum": 0, "maximum": 3, "description": "Number of alternative routes besides the best one. Default 0."},
+                "directions": {"type": "boolean", "description": "Add turn-by-turn instructions."},
+                "language": {"type": "string", "description": "Of the directions: `en` (default), `nl`, `de`, ..."},
+                "alternatives": {"type": "integer", "minimum": 0, "maximum": 3, "description": "Extra routes besides the best one."},
                 "avoid": {
                     "type": "object",
                     "additionalProperties": false,
-                    "description": "What the route stays away from.",
                     "properties": {
                         "road_types": {
                             "type": "array",
                             "items": {"type": "string", "enum": ["motorways", "tolls", "ferries", "tracks"]},
-                            "description": "Road types to avoid. `motorways`, `tracks` and `ferries` are not used at all. `tolls` get the lowest preference, which is not a ban. The first call with a new combination compiles a profile and takes about a second."
+                            "description": "`tolls` is a preference; the others are excluded."
                         },
-                        "points": points_schema("Locations to stay away from. Id prefix `avoid`.", 50),
-                        "point_radius_m": {"type": "number", "minimum": 1, "maximum": 5000, "description": "Radius around each avoid point in metres. Default 50."},
+                        "points": points_schema("Places to avoid", 50),
+                        "point_radius_m": {"type": "number", "minimum": 1, "maximum": 5000, "description": "Around each point. Default 50."},
                         "areas": {
                             "type": "array",
                             "maxItems": 20,
-                            "description": "Polygons to stay out of. Each polygon is one closed ring of [lon, lat] pairs.",
+                            "description": "Polygons, each one closed ring of [lon, lat].",
                             "items": {"type": "array", "minItems": 4, "items": {"type": "array", "minItems": 2, "maxItems": 2, "items": {"type": "number"}}}
                         }
                     }
                 },
-                "cost": {
-                    "type": "object",
-                    "additionalProperties": false,
-                    "description": "Money model. The result then has `money` with the total and its parts. To get the toll of a route, set `toll_per_km` to the toll rate.",
-                    "properties": {
-                        "currency": {"type": "string", "description": "Label of the money unit, for example `EUR`."},
-                        "start_fee": {"type": "number", "description": "Money due once per trip. Default 0."},
-                        "per_km": {"type": "number", "description": "Money per kilometre. Default 0."},
-                        "per_minute": {"type": "number", "description": "Money per minute of travel time. Default 0."},
-                        "toll_per_km": {"type": "number", "description": "Money per kilometre on toll roads, added to `per_km`. Default 0."},
-                        "optimize": {"type": "string", "enum": ["fastest", "cheapest", "generalized"], "description": "`fastest` (default) keeps the fastest route and prices it. `cheapest` minimizes money. `generalized` minimizes time valued at `value_of_time_per_hour` plus money."},
-                        "value_of_time_per_hour": {"type": "number", "description": "Money that one hour is worth. Required for `generalized`."}
-                    }
-                },
+                "cost": cost_schema("Money model. The result then has `money`."),
                 "vehicle": {
                     "type": "object",
                     "additionalProperties": false,
-                    "description": "Vehicle values that replace those of the profile. Roads with a restriction that the vehicle violates are not used.",
+                    "description": "Replaces values of the profile. Roads too small for the vehicle are not used.",
                     "properties": {
                         "height_m": {"type": "number"},
                         "width_m": {"type": "number"},
                         "length_m": {"type": "number"},
-                        "weight_t": {"type": "number", "description": "Gross weight in metric tonnes."},
+                        "weight_t": {"type": "number", "description": "Gross weight."},
                         "axle_load_t": {"type": "number"},
                         "hazmat": {"type": "boolean"}
                     }
                 },
-                "include_geometry": {"type": "boolean", "description": "Write the route line to a GeoJSON result file and, when it is short, return it inline as [lon, lat] pairs. Default false."},
-                "include_elevation": {"type": "boolean", "description": "Add ascent and descent in metres. Needs a dataset imported with a DEM. Default false."},
+                "include_geometry": {"type": "boolean", "description": "Write the line to a GeoJSON file; a short line is also inline."},
+                "include_elevation": {"type": "boolean", "description": "Add ascent and descent. Needs a DEM."},
                 "max_snap_distance_m": snap_schema(),
-                "detail": detail_schema()
+                "detail": detail_schema("road types, snap distances and engine")
             }),
         ),
         output_schema: out_schema(json!({
@@ -99,10 +81,10 @@ pub(crate) fn tool() -> Tool {
             "outcome": {"type": "string", "description": "`legal` for a normal route."},
             "departure_time": {"type": "string"},
             "arrival_time": {"type": "string"},
-            "snap_distance_m": {"type": "object", "description": "Distance from each requested point to the network, in metres.", "properties": {"origin": {"type": "number"}, "destination": {"type": "number"}}},
+            "snap_distance_m": {"type": "object", "properties": {"origin": {"type": "number"}, "destination": {"type": "number"}}},
             "money": {
                 "type": "object",
-                "description": "Present with `cost`. `total` is the sum of the other amounts.",
+                "description": "With `cost`. `total` is the sum of the parts.",
                 "properties": {
                     "currency": {"type": "string"},
                     "total": {"type": "number"},
@@ -110,19 +92,20 @@ pub(crate) fn tool() -> Tool {
                     "distance": {"type": "number"},
                     "time": {"type": "number"},
                     "start_fee": {"type": "number"},
-                    "toll_distance_m": {"type": "number", "description": "Length of the toll roads on the route."}
+                    "toll_distance_m": {"type": "number"},
+                    "zones": {"type": "object", "description": "Money per cost zone."}
                 }
             },
             "road_types": {
                 "type": "array",
-                "description": "Length of the route by road class, longest first.",
+                "description": "Length by road class.",
                 "items": {"type": "object", "required": ["road_class", "distance_m"], "properties": {"road_class": {"type": "string"}, "distance_m": {"type": "number"}, "duration_s": {"type": "number"}}}
             },
             "elevation": {"type": "object", "properties": {"ascent_m": {"type": "number"}, "descent_m": {"type": "number"}, "min_m": {"type": ["number", "null"]}, "max_m": {"type": ["number", "null"]}}},
             "legs": {
                 "type": "array",
-                "description": "Present with `via`: one row per leg.",
-                "items": {"type": "object", "required": ["from", "to", "distance_m", "duration_s"], "properties": {"from": {"type": "string"}, "to": {"type": "string"}, "distance_m": {"type": "number"}, "duration_s": {"type": "number"}}}
+                "description": "With `via`.",
+                "items": {"type": "object", "required": ["from", "to", "distance_m", "duration_s"], "properties": {"from": {"type": "string"}, "to": {"type": "string"}, "distance_m": {"type": "number"}, "duration_s": {"type": "number"}, "money_total": {"type": "number"}}}
             },
             "alternatives": {
                 "type": "array",
@@ -132,7 +115,7 @@ pub(crate) fn tool() -> Tool {
                 "type": "array",
                 "items": {"type": "object", "required": ["instruction", "distance_m"], "properties": {"instruction": {"type": "string"}, "distance_m": {"type": "number"}, "duration_s": {"type": "number"}, "location": {"type": "array", "items": {"type": "number"}}}}
             },
-            "geometry": {"type": "array", "description": "Route line as [lon, lat] pairs.", "items": {"type": "array", "items": {"type": "number"}}},
+            "geometry": {"type": "array", "items": {"type": "array", "items": {"type": "number"}}},
             "geometry_points": {"type": "integer"},
             "engine": {"type": "object"}
         })),
@@ -245,6 +228,18 @@ fn money(components: &Value, cost: &Value) -> Option<Value> {
             money[name] = json!(round(amount, 2));
         }
     }
+    let zones = components
+        .as_object()
+        .into_iter()
+        .flatten()
+        .filter_map(|(key, amount)| {
+            let zone = key.strip_prefix("money_zone.")?;
+            Some((zone.to_string(), json!(round(amount.as_f64()?, 2))))
+        })
+        .collect::<Map<_, _>>();
+    if !zones.is_empty() {
+        money["zones"] = Value::Object(zones);
+    }
     let toll_rate = cost
         .get("toll_per_km")
         .and_then(Value::as_f64)
@@ -255,6 +250,26 @@ fn money(components: &Value, cost: &Value) -> Option<Value> {
         money["toll_distance_m"] = json!(round(toll / toll_rate * 1000.0, 0));
     }
     Some(money)
+}
+
+/// The money of a route with via points: the parts summed over the legs,
+/// and the start fee once.
+fn waypoint_money(result: &Value, cost: &Value) -> Option<Value> {
+    let mut components = Map::new();
+    for leg in result["legs"].as_array()? {
+        for (key, amount) in leg["summary"]["components"].as_object()? {
+            if key.starts_with("money") {
+                let sum = components.get(key).and_then(Value::as_f64).unwrap_or(0.0);
+                components.insert(key.clone(), json!(sum + amount.as_f64().unwrap_or(0.0)));
+            }
+        }
+    }
+    components.insert("money".to_string(), result["total_money"].clone());
+    components.insert(
+        "money_start_fee".to_string(),
+        result["money_start_fee"].clone(),
+    );
+    money(&Value::Object(components), cost)
 }
 
 fn road_types(breakdowns: &Value) -> Option<Value> {
@@ -300,14 +315,13 @@ fn run(ctx: &ToolContext, args: Value) -> ToolFuture<'_> {
             .unwrap_or_default();
         let mut overrides: Option<Value> = None;
         let has_type_avoidance = !avoided_types.is_empty();
-        let cost = args.get("cost").cloned();
+        let cost = cost_model(&args);
         let breakdown = detailed || !avoided_types.is_empty();
 
         if !via.is_empty() {
             let unsupported = [
                 (want_directions, "directions"),
                 (alternatives > 0, "alternatives"),
-                (cost.is_some(), "cost"),
                 (has_type_avoidance, "avoid.road_types"),
             ]
             .iter()
@@ -356,6 +370,12 @@ fn run(ctx: &ToolContext, args: Value) -> ToolFuture<'_> {
             request.insert("avoid".to_string(), Value::Object(avoid_options));
         }
 
+        if let Some(cost) = &cost {
+            let mut model = cost.clone();
+            model["breakdown"] = json!(true);
+            request.insert("cost_model".to_string(), model);
+        }
+
         let mut out = json!({});
         let mut geometry = Value::Null;
         let reply;
@@ -368,11 +388,6 @@ fn run(ctx: &ToolContext, args: Value) -> ToolFuture<'_> {
                     "alternatives".to_string(),
                     json!({"max_routes": alternatives + 1}),
                 );
-            }
-            if let Some(cost) = &cost {
-                let mut model = cost.as_object().cloned().unwrap_or_default();
-                model.insert("breakdown".to_string(), json!(true));
-                request.insert("cost_model".to_string(), Value::Object(model));
             }
             let mut body = json!({"profile_id": profile, "request": request});
             if has_type_avoidance {
@@ -522,14 +537,23 @@ fn run(ctx: &ToolContext, args: Value) -> ToolFuture<'_> {
                     if let Some(points) = leg["geometry"].as_array() {
                         line.extend(points.iter().cloned());
                     }
-                    json!({
+                    let mut row = json!({
                         "from": leg["origin"]["point_id"],
                         "to": leg["destination"]["point_id"],
                         "distance_m": leg["summary"]["total_distance_m"],
                         "duration_s": seconds(&leg["summary"]["total_travel_time_s"]),
-                    })
+                    });
+                    if let Some(total) = leg["summary"]["components"]["money"].as_f64() {
+                        row["money_total"] = json!(round(total, 2));
+                    }
+                    row
                 })
                 .collect();
+            if let Some(cost) = &cost
+                && let Some(money) = waypoint_money(result, cost)
+            {
+                out["money"] = money;
+            }
             if !line.is_empty() {
                 geometry = Value::Array(line);
             }

@@ -19,6 +19,7 @@ use crate::server::{McpServer, Notifier};
 mod accessibility;
 mod api_call;
 mod cells;
+mod demand;
 mod describe;
 mod elevation;
 mod indoor;
@@ -50,6 +51,7 @@ pub(crate) fn registry() -> Vec<Tool> {
         trip::tool(),
         vrp::tool(),
         location_allocation::tool(),
+        demand::tool(),
         trace::tool(),
         elevation::tool(),
         indoor::tool(),
@@ -106,22 +108,75 @@ impl Tool {
             "name": self.name,
             "title": self.title,
             "description": self.description,
-            "inputSchema": portable(self.input_schema.clone()),
-            "outputSchema": portable(advertised_output_schema(&self.output_schema)),
-            "annotations": {
-                "readOnlyHint": self.access == Access::Read,
-                "destructiveHint": self.access == Access::Destructive,
-                "idempotentHint": self.idempotent,
-                // Everything runs on local data; no tool reaches the internet.
-                "openWorldHint": false,
-            },
+            "inputSchema": advertised_input_schema(&self.input_schema),
+            "outputSchema": advertised_output_schema(&self.output_schema),
+            "annotations": annotations(self.access, self.idempotent),
         })
     }
+}
+
+/// The MCP tool annotations. The protocol gives `destructiveHint` and
+/// `idempotentHint` a meaning only for tools that are not read-only.
+pub(crate) fn annotations(access: Access, idempotent: bool) -> Value {
+    // Everything runs on local data; no tool reaches the internet.
+    if access == Access::Read {
+        return json!({"readOnlyHint": true, "openWorldHint": false});
+    }
+    json!({
+        "readOnlyHint": false,
+        "destructiveHint": access == Access::Destructive,
+        "idempotentHint": idempotent,
+        "openWorldHint": false,
+    })
+}
+
+/// The input schema as `tools/list` shows it: without the bounds that no
+/// caller gets wrong by accident, and with the usual forms of a point only.
+/// A schema with an `x-brief` text is shown as that text. Arguments are
+/// checked against the full [`Tool::input_schema`], and the error names what
+/// is wrong.
+pub(crate) fn advertised_input_schema(schema: &Value) -> Value {
+    fn walk(value: &mut Value) {
+        match value {
+            Value::Object(object) => {
+                if let Some(Value::String(brief)) = object.get("x-brief") {
+                    let kind = object["type"].clone();
+                    *value = json!({"type": kind, "description": brief});
+                    return;
+                }
+                if object.get("type") == Some(&json!(crate::input::POINT_TYPES)) {
+                    if object.contains_key("description") {
+                        object.insert("type".to_string(), json!("array"));
+                        object.insert("items".to_string(), json!({"type": "number"}));
+                    } else {
+                        object.insert("type".to_string(), json!(["array", "object"]));
+                    }
+                }
+                object.retain(|key, value| match key.as_str() {
+                    "required" => !value.as_array().is_some_and(Vec::is_empty),
+                    "additionalProperties" => !value.is_boolean(),
+                    "minItems" => !value.as_u64().is_some_and(|count| count <= 1),
+                    "minimum" => !value.is_number(),
+                    "maximum" => !value.as_f64().is_some_and(|bound| bound > 1000.0),
+                    _ => true,
+                });
+                object.values_mut().for_each(walk);
+            }
+            Value::Array(items) => items.iter_mut().for_each(walk),
+            _ => {}
+        }
+    }
+    let mut out = schema.clone();
+    walk(&mut out);
+    out["additionalProperties"] = json!(false);
+    portable(out)
 }
 
 /// The output schema as `tools/list` shows it. Nested objects are reduced
 /// to their field names, which keeps the tool list small. The full schema
 /// stays in [`Tool::output_schema`]; the tests check every result against it.
+/// A field that can be null has no type here, because clients may check a
+/// result against this schema.
 pub(crate) fn advertised_output_schema(schema: &Value) -> Value {
     let mut out = schema.clone();
     if let Some(properties) = out["properties"].as_object_mut() {
@@ -133,7 +188,19 @@ pub(crate) fn advertised_output_schema(schema: &Value) -> Value {
             } else {
                 None
             };
-            let Some(nested) = nested else { continue };
+            let Some(nested) = nested else {
+                if property["type"].is_array()
+                    && let Some(property) = property.as_object_mut()
+                {
+                    property.remove("type");
+                }
+                if property["items"]["type"] != "string"
+                    && let Some(property) = property.as_object_mut()
+                {
+                    property.remove("items");
+                }
+                continue;
+            };
             let fields = nested
                 .as_object()
                 .map(|fields| fields.keys().cloned().collect::<Vec<_>>().join(", "))
@@ -144,13 +211,13 @@ pub(crate) fn advertised_output_schema(schema: &Value) -> Value {
             };
             let is_array = property["type"] == "array";
             *property = if is_array {
-                json!({"type": "array", "items": {"type": "object"}, "description": description})
+                json!({"type": "array", "description": description})
             } else {
                 json!({"type": "object", "description": description})
             };
         }
     }
-    out
+    portable(out)
 }
 
 /// Rewrites `"type": [a, b]` to `anyOf` branches with one type each. Both

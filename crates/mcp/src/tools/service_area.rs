@@ -3,10 +3,12 @@
 use serde_json::{Map, Value, json};
 
 use crate::input::{
-    check_bounds, departure_schema, detail_schema, flag, is_detailed, object_schema, parse_points,
-    points_schema, profile_schema, snap_options, snap_schema, text,
+    brief_cost_schema, check_bounds, cost_model, departure_schema, detail_schema, flag,
+    is_detailed, object_schema, parse_points, points_schema, profile_schema, snap_options,
+    snap_schema, text,
 };
 use crate::output::{distance_text, duration_text, out_schema, round};
+use crate::tools::accessibility::limits;
 use crate::tools::{Access, Tool, ToolContext, ToolError, ToolFuture, ToolOutput};
 
 const MAX_ORIGINS: usize = 50;
@@ -17,32 +19,31 @@ pub(crate) fn tool() -> Tool {
     Tool {
         name: "service_area",
         title: "Area reachable within a limit",
-        description: "Calculates the isochrone: the area that can be reached from the origins \
-                      within each travel time (`within_minutes`) or network distance \
-                      (`within_meters`). Returns the area in km2 and the reachable road length \
-                      for each limit, and writes the polygons to a GeoJSON result file. Use it \
-                      for catchment areas, delivery zones and coverage maps. `direction: \
-                      \"to_origins\"` gives the area from which the origins can be reached. To \
-                      count known points inside the reach, use `accessibility`. For public \
-                      transport, use `transit_reach`.",
+        description: "Isochrones: the area that the origins reach within a travel time, a distance \
+                      or an amount of money. Returns the area and the road length for each limit and \
+                      writes the polygons to a GeoJSON file. To count points inside the reach use \
+                      `accessibility`, for public transport `transit_reach`.",
         input_schema: object_schema(
             &["origins"],
             json!({
-                "origins": points_schema("Centre points. Id prefix `o`.", MAX_ORIGINS),
-                "within_minutes": {"type": "array", "minItems": 1, "maxItems": 8, "items": {"type": "number", "minimum": 0.5, "maximum": 600}, "description": "Travel time limits in minutes, for example [5, 10, 15]. Give this or `within_meters`."},
-                "within_meters": {"type": "array", "minItems": 1, "maxItems": 8, "items": {"type": "number", "minimum": 50, "maximum": 500000}, "description": "Network distance limits in metres."},
+                "origins": points_schema("Centres", MAX_ORIGINS),
+                "within_minutes": {"type": "array", "minItems": 1, "maxItems": 8, "items": {"type": "number", "minimum": 0.5, "maximum": 600}, "description": "Time limits, e.g. [5, 10]. Give one of the `within_` lists."},
+                "within_meters": {"type": "array", "minItems": 1, "maxItems": 8, "items": {"type": "number", "minimum": 50, "maximum": 500000}},
+                "within_money": {"type": "array", "minItems": 1, "maxItems": 8, "items": {"type": "number", "minimum": 0.01}, "description": "Money limits under `cost`, without the start fee."},
+                "within_generalized_cost": {"type": "array", "minItems": 1, "maxItems": 8, "items": {"type": "number", "minimum": 0.01}, "description": "Limits of the generalized cost of `cost` or else the profile. Not for a profile with `destination_only_penalty_s`."},
+                "cost": brief_cost_schema("Money model, for the last two."),
                 "profile": profile_schema(),
-                "direction": {"type": "string", "enum": ["from_origins", "to_origins"], "description": "Default `from_origins`."},
-                "separate_origins": {"type": "boolean", "description": "One area per origin instead of one merged area. Default false."},
+                "direction": {"type": "string", "enum": ["from_origins", "to_origins"], "description": "Default `from_origins`. `to_origins`: the area from which the origins are reached."},
+                "separate_origins": {"type": "boolean", "description": "One area per origin instead of a merged one."},
                 "departure_time": departure_schema(),
-                "include_geometry": {"type": "boolean", "description": "Also return the polygons inline when they are small. They are always in the result file. Default false."},
+                "include_geometry": {"type": "boolean", "description": "Also return small polygons inline."},
                 "max_snap_distance_m": snap_schema(),
-                "detail": detail_schema()
+                "detail": detail_schema("the number of skipped origins")
             }),
         ),
         output_schema: out_schema(json!({
             "profile": {"type": "string"},
-            "metric": {"type": "string", "enum": ["minutes", "meters"]},
+            "metric": {"type": "string", "enum": ["minutes", "meters", "money", "generalized_cost"]},
             "areas": {
                 "type": "array",
                 "items": {
@@ -50,8 +51,8 @@ pub(crate) fn tool() -> Tool {
                     "required": ["limit", "area_km2", "reachable_road_km"],
                     "properties": {
                         "limit": {"type": "number", "description": "In the unit of `metric`."},
-                        "origin": {"type": "string", "description": "Present with `separate_origins`."},
-                        "area_km2": {"type": "number", "description": "Area of the polygon. With several limits each area includes the smaller ones."},
+                        "origin": {"type": "string", "description": "With `separate_origins`."},
+                        "area_km2": {"type": "number", "description": "Includes the areas of the smaller limits."},
                         "reachable_road_km": {"type": "number"},
                         "polygon": {"type": "object", "description": "GeoJSON geometry, with `include_geometry`."}
                     }
@@ -146,24 +147,17 @@ fn run(ctx: &ToolContext, args: Value) -> ToolFuture<'_> {
         let detailed = is_detailed(&args);
         let origins = parse_points(args.get("origins"), "o", "origins")?;
         check_bounds(ctx, &origins).await?;
-        let minutes = args["within_minutes"]
-            .as_array()
-            .cloned()
-            .unwrap_or_default();
-        let meters = args["within_meters"]
-            .as_array()
-            .cloned()
-            .unwrap_or_default();
-        let (limits, by_time) = match (minutes.is_empty(), meters.is_empty()) {
-            (false, true) => (minutes, true),
-            (true, false) => (meters, false),
-            _ => {
-                return Err(ToolError::new(
-                    "Give exactly one of `within_minutes` (for example [5, 10]) and \
-                     `within_meters` (for example [1000, 2000]).",
-                ));
-            }
-        };
+        let limits = limits(
+            &args,
+            &[
+                "within_minutes",
+                "within_meters",
+                "within_money",
+                "within_generalized_cost",
+            ],
+        )?;
+        let metric = limits.metric;
+        let by_time = metric == "minutes";
         let profile = ctx.resolve_profile(&args).await?;
         let separate = flag(&args, "separate_origins");
         let mut request = Map::new();
@@ -175,16 +169,23 @@ fn run(ctx: &ToolContext, args: Value) -> ToolFuture<'_> {
         request.insert(
             "thresholds".to_string(),
             limits
+                .values
                 .iter()
-                .filter_map(Value::as_f64)
                 .map(|limit| {
                     json!({
-                        "limit": if by_time { limit * 60.0 } else { limit },
-                        "metric": if by_time { "travel_time_s" } else { "distance_m" },
+                        "limit": if by_time { limit * 60.0 } else { *limit },
+                        "metric": match metric {
+                            "minutes" => "travel_time_s",
+                            "meters" => "distance_m",
+                            other => other,
+                        },
                     })
                 })
                 .collect(),
         );
+        if let Some(cost) = cost_model(&args) {
+            request.insert("cost_model".to_string(), cost);
+        }
         request.insert("snap".to_string(), snap_options(&args));
         request.insert("output_mode".to_string(), json!("polygon"));
         request.insert("band_mode".to_string(), json!("cumulative"));
@@ -262,7 +263,7 @@ fn run(ctx: &ToolContext, args: Value) -> ToolFuture<'_> {
                     "geometry": geometry,
                     "properties": {
                         "limit": limit,
-                        "metric": if by_time { "minutes" } else { "meters" },
+                        "metric": metric,
                         "origin": feature["origin_id"],
                         "area_km2": area_km2,
                         "reachable_road_km": road_km,
@@ -292,10 +293,11 @@ fn run(ctx: &ToolContext, args: Value) -> ToolFuture<'_> {
                         .as_str()
                         .map(|origin| format!("{origin} "))
                         .unwrap_or_default(),
-                    if by_time {
-                        duration_text(limit * 60.0)
-                    } else {
-                        distance_text(limit)
+                    match metric {
+                        "minutes" => duration_text(limit * 60.0),
+                        "meters" => distance_text(limit),
+                        "money" => format!("money {limit}"),
+                        _ => format!("generalized cost {limit}"),
                     },
                     area["area_km2"],
                     distance_text(area["reachable_road_km"].as_f64().unwrap_or(0.0) * 1000.0),
@@ -315,7 +317,7 @@ fn run(ctx: &ToolContext, args: Value) -> ToolFuture<'_> {
                 if text_rows.len() > 6 { "; ..." } else { "" }
             ),
             "profile": profile_id,
-            "metric": if by_time { "minutes" } else { "meters" },
+            "metric": metric,
             "areas": areas,
         });
         let skipped = result["skipped_origin_count"].as_u64().unwrap_or(0);

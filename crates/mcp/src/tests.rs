@@ -63,6 +63,7 @@ fn fake_rest(with_vrp: bool) -> Router {
         .route("/v1/workspace", get(|| async { axum::Json(json!({"loaded": true, "datasets": [{"dataset_id": "demo"}], "profiles": [], "transit_feeds": [], "jobs": []})) }))
         .route("/v1/profiles", get(|| async { axum::Json(json!([{"profile_id": "car_v1"}])) }))
         .route("/v1/height", post(|| async { axum::Json(json!({"result": {"heights": [1.0, 3.5, 2.0]}, "service": {"vertical_datum": "NAP"}})) }))
+        .route("/v1/demand/distribute", post(|| async { axum::Json(json!({"report": {"features": 2, "skipped": 0, "source_total": 1500.0, "output_total": 1500.0, "polygons_without_targets": 1, "targets_outside": 0}, "points": [{"id": "A", "lon": 6.5, "lat": 53.2, "weight": 300.0, "zone": "A"}, {"id": "B", "lon": 6.6, "lat": 53.3, "weight": 1200.0}]})) }))
         // A job that never finishes, for the cancellation test.
         .route("/v1/workspace/jobs/{job_id}", get(|| async { axum::Json(json!({"job_id": "j1", "kind": "import", "label": "Import", "state": "running", "stage": "parse", "message": "reading", "percent": 10.0, "started_at": "2026-01-01T00:00:00Z"})) }))
         .route("/v1/workspace/jobs", get(|| async { axum::Json(json!([])) }))
@@ -251,16 +252,12 @@ async fn tool_list_is_well_formed_and_read_only_by_default() {
             json!(["summary"]),
             "{name}"
         );
-        for hint in [
-            "readOnlyHint",
-            "destructiveHint",
-            "idempotentHint",
-            "openWorldHint",
-        ] {
-            assert!(tool["annotations"][hint].is_boolean(), "{name} {hint}");
-        }
-        assert_eq!(
-            tool["annotations"]["destructiveHint"], false,
+        let annotations = &tool["annotations"];
+        assert_eq!(annotations["openWorldHint"], false, "{name}");
+        // Without the hint a client assumes a tool that is not read-only
+        // to be destructive.
+        assert!(
+            annotations["readOnlyHint"] == true || annotations["destructiveHint"] == false,
             "{name}: no destructive tool on a read-only server"
         );
         // Every property of the input has a description or is self-evident by type.
@@ -281,6 +278,7 @@ async fn tool_list_is_well_formed_and_read_only_by_default() {
         "transit_trip",
         "start_simulation",
         "h3_cells",
+        "distribute_demand",
         "api_reference",
     ] {
         assert!(names.contains(expected), "{expected} is offered");
@@ -305,7 +303,7 @@ async fn tool_list_is_well_formed_and_read_only_by_default() {
     // The whole list must stay small enough to sit in a model context.
     let text = serde_json::to_string(tools).unwrap();
     let size = text.len();
-    assert!(size < 56_000, "tools/list has {size} characters");
+    assert!(size < 42_000, "tools/list has {size} characters");
     // Clients with a single-`type` schema dialect do not accept type arrays.
     assert!(
         !text.contains("\"type\":["),
@@ -339,7 +337,71 @@ async fn write_tools_and_route_dependent_tools_appear_when_enabled() {
         "with writes, call_api can delete"
     );
     assert_eq!(find("route")["annotations"]["readOnlyHint"], true);
+    // `store_layer` of this tool replaces a column of a cell layer.
+    assert_eq!(
+        find("distribute_demand")["annotations"]["destructiveHint"],
+        true
+    );
     find("solve_vrp");
+}
+
+#[tokio::test]
+async fn a_read_only_server_stores_no_cell_layer() {
+    let features = json!({"type": "FeatureCollection", "features": []});
+    let refused = |reply: &Value| {
+        let text = reply["result"]["content"][0]["text"].as_str().unwrap();
+        reply["result"]["isError"] == true
+            && text.contains("store_layer")
+            && text.contains("--allow-write")
+    };
+    let store = json!({"features": features, "resolution": 9, "store_layer": {"layer_id": "x"}});
+    let through_api = json!({"method": "POST", "path": "/v1/demand/distribute", "body": store});
+    let (server, _workspace) = server();
+    let reply = call(&server, "distribute_demand", store.clone()).await;
+    assert!(refused(&reply), "{reply}");
+    let reply = call(&server, "call_api", through_api.clone()).await;
+    assert!(refused(&reply), "{reply}");
+    // The same request without `store_layer` only computes.
+    let reply = call(
+        &server,
+        "call_api",
+        json!({"method": "POST", "path": "/v1/demand/distribute", "body": {"features": features}}),
+    )
+    .await;
+    assert_eq!(reply["result"]["isError"], false, "{reply}");
+
+    let config = McpConfig {
+        allow_write: true,
+        ..McpConfig::default()
+    };
+    let (server, _workspace) = server_with(config, false);
+    for (tool, arguments) in [("distribute_demand", store), ("call_api", through_api)] {
+        let reply = call(&server, tool, arguments).await;
+        assert_eq!(reply["result"]["isError"], false, "{reply}");
+    }
+}
+
+#[tokio::test]
+async fn distributed_points_are_a_demand_file() {
+    let (server, _workspace) = server();
+    let reply = call(
+        &server,
+        "distribute_demand",
+        json!({"features": {"type": "FeatureCollection", "features": []}}),
+    )
+    .await;
+    let out = &reply["result"]["structuredContent"];
+    assert_eq!(out["point_count"], 2);
+    assert_eq!(out["largest"][0]["id"], "B");
+    let path = out["files"][0]["path"].as_str().unwrap();
+    let points = crate::files::read_points(&server.0, path, "d", 10).unwrap();
+    assert_eq!(
+        points
+            .iter()
+            .map(|point| (point.id.as_str(), point.weight))
+            .collect::<Vec<_>>(),
+        [("A", Some(300.0)), ("B", Some(1200.0))]
+    );
 }
 
 #[tokio::test]

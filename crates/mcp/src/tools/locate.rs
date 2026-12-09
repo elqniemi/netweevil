@@ -15,20 +15,17 @@ pub(crate) fn tool() -> Tool {
     Tool {
         name: "locate",
         title: "Snap points to the network",
-        description: "Finds the nearest road for each point: the snapped position, the distance \
-                      to it in metres, and the road name, class and speed for the profile. Use \
-                      it to check that a coordinate is on a usable road before routing, to \
-                      explain a failed route (a point too far from the network, or on a road the \
-                      mode cannot use), or to get the name of the road at a location. This is \
-                      not a geocoder: it takes coordinates, not addresses.",
+        description: "Finds the nearest road for each point: snapped position, distance, road name, \
+                      class and speed for the profile. Use it to check coordinates or to explain a \
+                      failed route. It is not a geocoder: it takes coordinates, not addresses.",
         input_schema: object_schema(
             &["points"],
             json!({
-                "points": points_schema("The points to snap. Id prefix `p`.", MAX_POINTS),
+                "points": points_schema("Points to snap", MAX_POINTS),
                 "profile": profile_schema(),
-                "candidates": {"type": "integer", "minimum": 1, "maximum": 5, "description": "Nearest roads to return for each point. Default 1."},
+                "candidates": {"type": "integer", "minimum": 1, "maximum": 5, "description": "Roads per point. Default 1."},
                 "max_snap_distance_m": snap_schema(),
-                "detail": detail_schema()
+                "detail": detail_schema("the usable roads near each point")
             }),
         ),
         output_schema: out_schema(json!({

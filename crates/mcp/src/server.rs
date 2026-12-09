@@ -145,6 +145,16 @@ impl McpServer {
         }))
     }
 
+    /// Where `result` breaks the full output schema of `tool`, for tests
+    /// that run the tools against the real REST router.
+    #[doc(hidden)]
+    pub fn output_problems(&self, tool: &str, result: &Value) -> Vec<String> {
+        match self.0.tools.iter().find(|known| known.name == tool) {
+            Some(tool) => schema::validate(&tool.output_schema, result),
+            None => vec![format!("no tool is named `{tool}`")],
+        }
+    }
+
     pub fn config(&self) -> &McpConfig {
         &self.0.config
     }
@@ -369,6 +379,11 @@ impl McpServer {
                         // With writes on, the generic API call can delete.
                         if tool.name == "call_api" && self.0.config.allow_write {
                             definition["annotations"]["destructiveHint"] = json!(true);
+                        }
+                        // `store_layer` replaces a column of a cell layer.
+                        if tool.name == "distribute_demand" && self.0.config.allow_write {
+                            definition["annotations"] =
+                                tools::annotations(Access::Destructive, true);
                         }
                         definition
                     })

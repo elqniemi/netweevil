@@ -29,12 +29,15 @@ const POINT_FORMS: &str = "a point as [lon, lat], as {\"lon\": 6.57, \"lat\": 53
                            \"optional_name\"} or as the string \"lon,lat\" (WGS84 degrees, \
                            longitude first)";
 
+/// The JSON types of a point argument.
+pub(crate) const POINT_TYPES: [&str; 3] = ["array", "object", "string"];
+
 /// Schema of one point argument. `parse_point` checks the value and
 /// explains the accepted forms, so the schema stays short.
 pub(crate) fn point_schema(description: &str) -> Value {
     json!({
         "type": ["array", "object", "string"],
-        "description": format!("{description} [lon, lat]; also {{lon, lat, id}} or \"lon,lat\"."),
+        "description": format!("{description}, [lon, lat]."),
     })
 }
 
@@ -44,8 +47,7 @@ pub(crate) fn points_schema(description: &str, max_items: usize) -> Value {
         "type": "array",
         "minItems": 1,
         "maxItems": max_items,
-        "description": format!(
-    "{description} Items: [lon, lat] or {{lon, lat, id}}."),
+        "description": format!("{description}: [lon, lat] or {{lon, lat, id}}."),
         "items": {"type": ["array", "object", "string"]}
     })
 }
@@ -53,16 +55,16 @@ pub(crate) fn points_schema(description: &str, max_items: usize) -> Value {
 pub(crate) fn profile_schema() -> Value {
     json!({
         "type": "string",
-        "description": "Profile id or travel mode (`car`, `bicycle`, `foot`, `truck`). Default: \
-                        the server default."
+        "description": "Profile id or mode: car, bicycle, foot, truck."
     })
 }
 
-pub(crate) fn detail_schema() -> Value {
+/// Schema of `detail`. `adds` names what `detailed` adds to the result.
+pub(crate) fn detail_schema(adds: &str) -> Value {
     json!({
         "type": "string",
         "enum": ["concise", "detailed"],
-        "description": "`detailed` adds ids, snap distances and diagnostics. Default `concise`."
+        "description": format!("`detailed` adds {adds}."),
     })
 }
 
@@ -71,16 +73,50 @@ pub(crate) fn snap_schema() -> Value {
         "type": "number",
         "minimum": 0,
         "maximum": 100000,
-        "description": "Largest distance in metres from a point to the network. Default 500."
+        "description": "Farthest road from a point. Default 500."
     })
 }
 
 pub(crate) fn departure_schema() -> Value {
     json!({
         "type": "string",
-        "description": "RFC 3339 departure time, e.g. `2026-10-05T17:30:00+02:00`. Used with \
-                        traffic or timed restrictions."
+        "description": "RFC 3339 time, for traffic and timed restrictions."
     })
+}
+
+/// Schema of `cost`, the cost model of a street request.
+pub(crate) fn cost_schema(description: &str) -> Value {
+    json!({
+        "type": "object",
+        "additionalProperties": false,
+        "description": description,
+        "properties": {
+            "optimize": {"type": "string", "enum": ["fastest", "cheapest", "generalized"], "description": "`fastest` (default) only adds the price. `cheapest` minimizes money. `generalized` minimizes money plus time at `value_of_time_per_hour`."},
+            "value_of_time_per_hour": {"type": "number"},
+            "start_fee": {"type": "number"},
+            "per_km": {"type": "number"},
+            "per_minute": {"type": "number"},
+            "toll_per_km": {"type": "number", "description": "On toll roads, added to `per_km`."},
+            "currency": {"type": "string"},
+            "zones": {"type": "array", "items": {"type": "object"}, "description": "Areas with charges: {id, polygon: [ring of [lon, lat]] or layer: {layer_id}, entry_charge, per_km, per_minute, cost_factor}."}
+        }
+    })
+}
+
+/// [`cost_schema`] for the tools other than `route`, which list the fields
+/// only.
+pub(crate) fn brief_cost_schema(description: &str) -> Value {
+    let mut schema = cost_schema(description);
+    schema["x-brief"] = json!(format!(
+        "{description} {{optimize: fastest|cheapest|generalized, start_fee, per_km, per_minute, \
+         toll_per_km, value_of_time_per_hour, currency, zones}}, as in `route`."
+    ));
+    schema
+}
+
+/// The `cost_model` of the REST API from `cost`.
+pub(crate) fn cost_model(args: &Value) -> Option<Value> {
+    args.get("cost").filter(|cost| cost.is_object()).cloned()
 }
 
 /// An object schema that rejects unknown fields.
@@ -216,14 +252,11 @@ pub(crate) fn parse_points(
     Ok(points)
 }
 
-/// Schema of the file alternative to an inline point list.
-pub(crate) fn points_file_schema(what: &str) -> Value {
+/// Schema of the file alternative to the inline point list `inline`.
+pub(crate) fn points_file_schema(inline: &str) -> Value {
     json!({
         "type": "string",
-        "description": format!(
-            "File with {what} instead of the list: GeoJSON points, JSON array or CSV (lon, lat, \
-             id, weight columns). Relative to the workspace root."
-        )
+        "description": format!("CSV (lon, lat, id, weight) or GeoJSON file instead of `{inline}`.")
     })
 }
 

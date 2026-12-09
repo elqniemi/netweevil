@@ -20,44 +20,39 @@ pub(crate) fn tool() -> Tool {
     Tool {
         name: "travel_matrix",
         title: "Travel times between many points",
-        description: "Calculates travel time (seconds) and distance (metres) from every origin \
-                      to every destination, or pair by pair with `pairwise`. Use it to compare \
-                      candidates (which depot is nearest to each customer), to rank \
-                      destinations by travel time, or to get the numbers for your own \
-                      optimisation. `nearest` keeps only the n nearest destinations of each \
-                      origin. A small matrix is returned inline as two tables; a large one is \
-                      written to a result file and summarised per origin. To count how many \
-                      destinations each origin reaches within a time limit, `accessibility` is \
-                      shorter.",
+        description: "Travel times and distances from every origin to every destination, or pair by \
+                      pair. Use it to compare or rank places. A small matrix is inline, a large one \
+                      goes to a file with one summary row per origin. To count destinations within a \
+                      limit use `accessibility`.",
         input_schema: object_schema(
             &[],
             json!({
-                "origins": points_schema("Start points. Id prefix `o`.", 200),
-                "origins_file": points_file_schema("the origins"),
-                "destinations": points_schema("End points. Id prefix `d`. Default: the origins, which gives a square matrix.", 200),
-                "destinations_file": points_file_schema("the destinations"),
-                "pairwise": {"type": "boolean", "description": "Calculate only origins[i] to destinations[i]. Both lists need the same length. Default false."},
-                "nearest": {"type": "integer", "minimum": 1, "maximum": 50, "description": "Return only this many nearest destinations (by travel time) for each origin."},
+                "origins": points_schema("Start points", 200),
+                "origins_file": points_file_schema("origins"),
+                "destinations": points_schema("End points, by default the origins", 200),
+                "destinations_file": points_file_schema("destinations"),
+                "pairwise": {"type": "boolean", "description": "Only origins[i] to destinations[i]."},
+                "nearest": {"type": "integer", "minimum": 1, "maximum": 50, "description": "Return only this many nearest destinations per origin."},
                 "profile": profile_schema(),
                 "departure_time": departure_schema(),
                 "max_snap_distance_m": snap_schema(),
-                "detail": detail_schema()
+                "detail": detail_schema("the engine")
             }),
         ),
         output_schema: out_schema(json!({
             "profile": {"type": "string"},
-            "origins": {"type": "array", "items": {"type": "string"}, "description": "Row ids of the tables."},
-            "destinations": {"type": "array", "items": {"type": "string"}, "description": "Column ids of the tables."},
-            "duration_s": {"type": "array", "description": "duration_s[i][j] is the travel time from origins[i] to destinations[j] in seconds. Null when there is no route.", "items": {"type": "array", "items": {"type": ["number", "null"]}}},
-            "distance_m": {"type": "array", "description": "Same layout as `duration_s`, in metres.", "items": {"type": "array", "items": {"type": ["number", "null"]}}},
+            "origins": {"type": "array", "items": {"type": "string"}},
+            "destinations": {"type": "array", "items": {"type": "string"}},
+            "duration_s": {"type": "array", "description": "[origin][destination]; null without a route.", "items": {"type": "array", "items": {"type": ["number", "null"]}}},
+            "distance_m": {"type": "array", "items": {"type": "array", "items": {"type": ["number", "null"]}}},
             "pairs": {
                 "type": "array",
-                "description": "Present with `pairwise`.",
+                "description": "With `pairwise`.",
                 "items": {"type": "object", "required": ["origin", "destination"], "properties": {"origin": {"type": "string"}, "destination": {"type": "string"}, "duration_s": {"type": ["number", "null"]}, "distance_m": {"type": ["number", "null"]}, "error": {"type": "string"}}}
             },
             "rows": {
                 "type": "array",
-                "description": "Present with `nearest` or for a large matrix: one row per origin.",
+                "description": "With `nearest` or for a large matrix.",
                 "items": {
                     "type": "object",
                     "required": ["origin", "reachable"],

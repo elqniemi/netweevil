@@ -9,28 +9,25 @@ use crate::input::{
 use crate::output::{fit_rows, out_schema, round};
 use crate::tools::{Access, Tool, ToolContext, ToolError, ToolFuture, ToolOutput};
 
-const RESOLUTION: &str = "H3 resolution 0 to 15. Cell edge length is about 1.4 km at 7, 530 m at 8, 200 m at 9 and 75 m at 10.";
+const RESOLUTION: &str = "Cell edge: 1.4 km at 7, 530 m at 8, 200 m at 9, 75 m at 10.";
 
 pub(crate) fn read_tool() -> Tool {
     Tool {
         name: "h3_cells",
         title: "H3 cell layers and summaries",
-        description: "Works with H3 hexagon cells. `action` selects one of: `list_layers` (the \
-                      stored cell layers with their columns), `get_layer` (the cells and values \
-                      of one layer), `network_summary` (node count, edge count and road length \
-                      of the loaded dataset per cell of one resolution) and `aggregate_points` \
-                      (count points and sum their weights per cell). Returns the cells with the \
-                      largest values inline and all cells in a result file. Stored layers can \
-                      feed other analyses, for example demand weights.",
+        description: "H3 hexagon cells. `list_layers` and `get_layer` read the stored cell layers, \
+                      `network_summary` gives road length and node counts per cell, \
+                      `aggregate_points` counts points and sums their weights per cell. The largest \
+                      cells are inline, all cells in a file.",
         input_schema: object_schema(
             &["action"],
             json!({
                 "action": {"type": "string", "enum": ["list_layers", "get_layer", "network_summary", "aggregate_points"]},
                 "layer_id": {"type": "string", "description": "For `get_layer`."},
-                "resolution": {"type": "integer", "minimum": 0, "maximum": 15, "description": format!("For `network_summary` and `aggregate_points`. {RESOLUTION}")},
-                "points": points_schema("For `aggregate_points`: the points; a point can have a `weight`.", 5000),
-                "points_file": points_file_schema("the points to aggregate"),
-                "sort_by": {"type": "string", "description": "Column that orders the inline rows, largest first. Defaults: `edge_length_m` for `network_summary`, `weight` for `aggregate_points`, the first column for `get_layer`."},
+                "resolution": {"type": "integer", "minimum": 0, "maximum": 15, "description": RESOLUTION},
+                "points": points_schema("For `aggregate_points`, with an optional `weight`", 5000),
+                "points_file": points_file_schema("points"),
+                "sort_by": {"type": "string", "description": "Column that orders the inline rows."},
                 "limit": {"type": "integer", "minimum": 1, "maximum": 500, "description": "Inline rows. Default 25."}
             }),
         ),
@@ -40,8 +37,8 @@ pub(crate) fn read_tool() -> Tool {
             "resolution": {"type": "integer"},
             "cell_count": {"type": "integer"},
             "columns": {"type": "array", "items": {"type": "string"}},
-            "totals": {"type": "object", "description": "Sum of each column over all cells."},
-            "cells": {"type": "array", "items": {"type": "object"}, "description": "Rows with `cell` (H3 id) and one field per column."}
+            "totals": {"type": "object", "description": "Sum of each column."},
+            "cells": {"type": "array", "items": {"type": "object"}, "description": "`cell` and one field per column."}
         })),
         access: Access::Read,
         idempotent: true,
@@ -291,38 +288,36 @@ pub(crate) fn edit_tool() -> Tool {
     Tool {
         name: "edit_h3_layer",
         title: "Create or paint an H3 cell layer",
-        description: "Changes a stored H3 cell layer. `action: \"create\"` makes a layer from \
-                      `cells` (cell id plus values) or from a point table in `csv` aggregated \
-                      at `resolution`; `merge` extends and `replace` overwrites a layer with the \
-                      same id. `action: \"paint\"` sets, adds, multiplies or clears one column \
-                      on the cells given by `cells`, `bbox`, `polygon` or `points`. Layers are \
-                      files under `.netweevil/`. To delete a layer use `delete_workspace_item`.",
+        description: "Changes a stored H3 cell layer. `create` makes one from `cells` or from CSV \
+                      points aggregated at `resolution`. `paint` changes one column on the cells of \
+                      `cells`, `bbox`, `polygon` or `points`. To delete a layer use \
+                      `delete_workspace_item`.",
         input_schema: object_schema(
             &["action", "layer_id"],
             json!({
                 "action": {"type": "string", "enum": ["create", "paint"]},
-                "layer_id": {"type": "string", "description": "ASCII letters, digits, `_` and `-`."},
+                "layer_id": {"type": "string", "description": "Letters, digits, `_`, `-`."},
                 "label": {"type": "string"},
                 "description": {"type": "string"},
-                "merge": {"type": "boolean", "description": "create: keep the cells and columns of the stored layer."},
-                "replace": {"type": "boolean", "description": "create: replace a stored layer that has the same id."},
+                "merge": {"type": "boolean", "description": "create: extend a stored layer."},
+                "replace": {"type": "boolean", "description": "create: overwrite a stored layer."},
                 "cells": {"type": "array", "description": "create: objects `{cell, values: {column: number}}`. paint: H3 cell ids.", "items": {"type": ["object", "string"]}},
-                "csv": {"type": "string", "description": "create: a cell table or a point table as CSV text."},
-                "csv_file": {"type": "string", "description": "create: path of a CSV file, instead of `csv`. Relative to the workspace root."},
-                "resolution": {"type": "integer", "minimum": 0, "maximum": 15, "description": format!("create: aggregate the CSV rows as points at this resolution. paint: resolution of the cells of `bbox`, `polygon` and `points`. {RESOLUTION}")},
-                "lon_column": {"type": "string", "description": "create: default `lon`."},
-                "lat_column": {"type": "string", "description": "create: default `lat`."},
-                "columns": {"type": "array", "description": "create: objects `{source, name, aggregation}`; aggregation is one of sum, mean, min, max, count, last.", "items": {"type": "object"}},
+                "csv": {"type": "string", "description": "create: CSV text of a cell or point table."},
+                "csv_file": {"type": "string", "description": "create: CSV file, instead of `csv`."},
+                "resolution": {"type": "integer", "minimum": 0, "maximum": 15, "description": format!("Of the CSV points or the painted shape. {RESOLUTION}")},
+                "lon_column": {"type": "string", "description": "Default `lon`."},
+                "lat_column": {"type": "string", "description": "Default `lat`."},
+                "columns": {"type": "array", "description": "create: {source, name, aggregation: sum|mean|min|max|count|last}.", "items": {"type": "object"}},
                 "column": {"type": "string", "description": "paint: the column to change."},
                 "op": {"type": "string", "enum": ["set", "add", "multiply", "clear"], "description": "paint: default `set`."},
                 "value": {"type": "number", "description": "paint: default 0."},
-                "bbox": {"type": "array", "minItems": 4, "maxItems": 4, "items": {"type": "number"}, "description": "paint: [min_lon, min_lat, max_lon, max_lat]."},
-                "polygon": {"type": "array", "items": {"type": "array", "items": {"type": "number"}}, "description": "paint: outer ring of [lon, lat] positions."},
-                "points": {"type": "array", "items": {"type": "array", "items": {"type": "number"}}, "description": "paint: [lon, lat] positions; the cell of each is painted once."}
+                "bbox": {"type": "array", "minItems": 4, "maxItems": 4, "items": {"type": "number"}, "description": "paint: [west, south, east, north]."},
+                "polygon": {"type": "array", "items": {"type": "array", "items": {"type": "number"}}, "description": "paint: one ring of [lon, lat]."},
+                "points": {"type": "array", "items": {"type": "array", "items": {"type": "number"}}, "description": "paint: the cells at [lon, lat]."}
             }),
         ),
         output_schema: out_schema(json!({
-            "layer": {"type": "object", "description": "The layer summary after the change."},
+            "layer": {"type": "object"},
             "changed_cells": {"type": ["integer", "null"]}
         })),
         access: Access::Write,

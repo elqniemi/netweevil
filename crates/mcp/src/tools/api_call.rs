@@ -13,7 +13,7 @@ use crate::tools::{Access, Tool, ToolContext, ToolError, ToolFuture, ToolOutput}
 
 /// `POST` routes that only compute. Every other non-GET request changes
 /// state and needs `--allow-write`.
-const COMPUTE_POST_ROUTES: [&str; 26] = [
+const COMPUTE_POST_ROUTES: [&str; 27] = [
     "/v1/route",
     "/v1/route/barebones",
     "/v1/route/barebones/batch",
@@ -22,6 +22,7 @@ const COMPUTE_POST_ROUTES: [&str; 26] = [
     "/v1/trip",
     "/v1/vrp",
     "/v1/location-allocation",
+    "/v1/demand/distribute",
     "/v1/match",
     "/v1/locate",
     "/v1/expansion",
@@ -43,8 +44,11 @@ const COMPUTE_POST_ROUTES: [&str; 26] = [
 ];
 const COMPUTE_POST_ROUTES_EXTRA: [&str; 2] = ["/v1/door-to-door/route", "/v1/simulation"];
 
-fn is_compute_post(path: &str) -> bool {
-    COMPUTE_POST_ROUTES.contains(&path) || COMPUTE_POST_ROUTES_EXTRA.contains(&path)
+/// Whether a `POST` only computes. A compute request that also stores its
+/// result as a cell layer does not.
+fn is_compute_post(path: &str, body: &Value) -> bool {
+    (COMPUTE_POST_ROUTES.contains(&path) || COMPUTE_POST_ROUTES_EXTRA.contains(&path))
+        && body.get("store_layer").is_none_or(Value::is_null)
 }
 
 static OPENAPI: OnceLock<Value> = OnceLock::new();
@@ -69,25 +73,22 @@ pub(crate) fn reference_tool() -> Tool {
     Tool {
         name: "api_reference",
         title: "Look up the REST API reference",
-        description: "Reads the OpenAPI reference of the NetWeevil REST API. Without arguments \
-                      it lists every operation. `query` filters the list by words. `operation` \
-                      (for example `POST /v1/route`) returns one operation with its parameters, \
-                      request schema and an example; `schema` returns one named schema. Use it \
-                      before `call_api`, `solve_vrp` or `start_simulation`, and to find request \
-                      fields that the task-level tools do not expose.",
+        description: "Reads the reference of the REST API: the list of operations, one operation \
+                      with its request schema and an example, or one named schema. Use it before \
+                      `call_api` and for request fields that the other tools do not show.",
         input_schema: object_schema(
             &[],
             json!({
-                "query": {"type": "string", "description": "Words to look for in paths, summaries and descriptions."},
-                "operation": {"type": "string", "description": "`METHOD /path`, for example `POST /v1/matrix`."},
-                "schema": {"type": "string", "description": "Name of a schema under `components.schemas`, for example `RouteRequest`."}
+                "query": {"type": "string", "description": "Words that filter the list of operations."},
+                "operation": {"type": "string", "description": "For example `POST /v1/matrix`."},
+                "schema": {"type": "string", "description": "For example `RouteRequest`."}
             }),
         ),
         output_schema: out_schema(json!({
-            "operations": {"type": "array", "items": {"type": "string"}, "description": "`METHOD /path: summary`."},
+            "operations": {"type": "array", "items": {"type": "string"}},
             "operation": {"type": "object"},
             "schema": {"type": "object"},
-            "referenced_schemas": {"type": "array", "items": {"type": "string"}, "description": "Schemas that were not expanded; read them with `schema`."}
+            "referenced_schemas": {"type": "array", "items": {"type": "string"}, "description": "Not expanded; read them with `schema`."}
         })),
         access: Access::Read,
         idempotent: true,
@@ -349,28 +350,23 @@ pub(crate) fn call_tool() -> Tool {
     Tool {
         name: "call_api",
         title: "Call a REST API operation",
-        description: "Calls one operation of the NetWeevil REST API in process and returns the \
-                      response. Use it for analyses without a task-level tool (betweenness, \
-                      scenario batches, expansion, service-area sequences, dispatch, transit \
-                      stops and routes, network edges) and for request fields that the other \
-                      tools do not expose. Read the operation with `api_reference` first. A \
-                      response above the size limit is written to a result file and a preview \
-                      is returned. GET requests and the POST requests that only compute are \
-                      always allowed; requests that change state need a server started with \
-                      `--allow-write`.",
+        description: "Calls one REST API operation. Use it for analyses without a tool (betweenness, \
+                      scenario batches, expansion, dispatch, transit stops, network edges) and for \
+                      fields that a tool does not have. Read the operation with `api_reference` \
+                      first. Requests that change state need a server started with `--allow-write`.",
         input_schema: object_schema(
             &["method", "path"],
             json!({
                 "method": {"type": "string", "enum": ["GET", "POST", "PUT", "PATCH", "DELETE"]},
-                "path": {"type": "string", "description": "Path with an optional query string, for example `/v1/transit-feeds/groningen_ov/stops?limit=20`."},
-                "body": {"type": "object", "description": "JSON request body."},
-                "save_to_file": {"type": "boolean", "description": "Always write the response to a result file and return only a preview. Default false."}
+                "path": {"type": "string", "description": "For example `/v1/transit-feeds/ov/stops?limit=20`."},
+                "body": {"type": "object"},
+                "save_to_file": {"type": "boolean", "description": "Write the response to a file, also when it is small."}
             }),
         ),
         output_schema: out_schema(json!({
-            "status": {"type": "integer", "description": "HTTP status code."},
-            "response": {"description": "The response body when it fits."},
-            "preview": {"type": "string", "description": "The first characters of a response that did not fit."},
+            "status": {"type": "integer"},
+            "response": {"description": "When it fits."},
+            "preview": {"type": "string", "description": "Start of a response that did not fit."},
             "response_chars": {"type": "integer"}
         })),
         // With `--allow-write` this tool can change and delete state; the
@@ -395,12 +391,18 @@ fn call(ctx: &ToolContext, args: Value) -> ToolFuture<'_> {
         if bare.starts_with("/mcp") {
             return Err(ToolError::new("`call_api` does not call the MCP endpoint."));
         }
-        let read_only = method == "GET" || (method == "POST" && is_compute_post(bare));
+        let read_only =
+            method == "GET" || (method == "POST" && is_compute_post(bare, &args["body"]));
         if !read_only && !ctx.server.0.config.allow_write {
             return Err(ToolError::new(format!(
-                "`{method} {bare}` changes state and this server is read-only. Ask the operator \
+                "`{method} {bare}`{} changes state and this server is read-only. Ask the operator \
                  to restart it with `--allow-write`. GET requests and compute requests such as \
-                 `POST /v1/route` work without it."
+                 `POST /v1/route` work without it.",
+                if args["body"]["store_layer"].is_null() {
+                    ""
+                } else {
+                    " with `store_layer`"
+                }
             )));
         }
         let reply = ctx

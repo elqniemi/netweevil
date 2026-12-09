@@ -14,9 +14,8 @@ use crate::output::out_schema;
 use crate::tools::jobs::{job_output, job_properties, wait_for_job, wait_schema};
 use crate::tools::{Access, Tool, ToolContext, ToolError, ToolFuture, ToolOutput};
 
-const SOURCE_NOTE: &str = "Path relative to the workspace root, or the name of a file in \
-                           `.netweevil/uploads/`. Files outside the workspace are refused \
-                           unless the operator allowed their directory with `--import-dir`.";
+const SOURCE_NOTE: &str = "A path in the workspace or an allowed import directory, or a name in \
+                           `.netweevil/uploads/`.";
 
 /// A source file made visible in the uploads directory. Removes its link on
 /// drop when it made one.
@@ -104,7 +103,7 @@ async fn run_job(
     body: &Value,
     wait_s: u64,
     staged: Vec<Staged>,
-) -> Result<Value, ToolError> {
+) -> Result<ToolOutput, ToolError> {
     let started = ctx.api("POST", path, Some(body)).await?;
     let job_id = started["job_id"].as_str().unwrap_or("").to_string();
     let job = wait_for_job(ctx, &job_id, wait_s).await?;
@@ -113,29 +112,26 @@ async fn run_job(
         staged.into_iter().for_each(|mut staged| staged.link = None);
     }
     ctx.forget_service();
-    Ok(job_output(&job))
+    Ok(job_output(ctx, &job))
 }
 
 pub(crate) fn import_dataset_tool() -> Tool {
     Tool {
         name: "import_dataset",
         title: "Import a street dataset",
-        description: "Imports a street network into the workspace as a new dataset: an OSM PBF \
-                      extract, Overture GeoParquet files or GeoPackage files. This is a long \
-                      job (about a minute for a province, longer for a country) that writes \
-                      bundles under `.netweevil/`. The tool reports progress and waits up to \
-                      `wait_seconds`; after that the job continues and `job_status` follows \
-                      it. The import does not load the dataset: call `activate_workspace` \
-                      next. It fails when a dataset with the same `name` exists.",
+        description: "Imports a street network as a new dataset: an OSM PBF extract, Overture \
+                      GeoParquet or GeoPackage files. A long job, about a minute for a province. \
+                      Call `activate_workspace` afterwards to load the dataset.",
         input_schema: object_schema(
             &["sources", "name"],
             json!({
-                "sources": {"type": "array", "minItems": 1, "maxItems": 64, "items": {"type": "string"}, "description": format!("Source files. One OSM PBF, or one or more Overture parquet or GeoPackage files. {SOURCE_NOTE}")},
-                "name": {"type": "string", "description": "Dataset id: letters, digits, `_` and `-`."},
-                "format": {"type": "string", "description": "Source format when the file name does not show it, for example `osm_pbf`."},
-                "mapping": {"type": "string", "description": "Ingest mapping file; GeoPackage sources need one."},
-                "admin_boundaries": {"type": "string", "description": "GeoJSON or OSM PBF file with administrative boundaries."},
-                "dem": {"type": "string", "description": "Elevation raster (ESRI ASCII grid or GeoTIFF) for node heights and grades."},
+                "sources": {"type": "array", "minItems": 1, "maxItems": 64, "items": {"type": "string"}, "description": format!("One OSM PBF, or Overture or GeoPackage files. {SOURCE_NOTE}")},
+                "name": {"type": "string", "description": "New dataset id."},
+                "format": {"type": "string", "description": "When the file name does not show it, e.g. `osm_pbf`."},
+                "mapping": {"type": "string", "description": "Mapping file; GeoPackage needs one."},
+                "admin_boundaries": {"type": "string", "description": "GeoJSON or OSM PBF file."},
+                "dem": {"type": "string", "description": "Elevation raster: ESRI ASCII grid or GeoTIFF."},
+                "compaction": {"type": "object", "additionalProperties": false, "description": "Leave out shape nodes. Makes the dataset smaller; distances and times stay.", "properties": {"tolerance_m": {"type": "number", "minimum": 0, "maximum": 100, "description": "How far the geometry may move. Default 1."}}},
                 "wait_seconds": wait_schema(300)
             }),
         ),
@@ -177,16 +173,19 @@ fn import_dataset(ctx: &ToolContext, args: Value) -> ToolFuture<'_> {
             body["dem"] = json!({"source": file.name});
             staged.push(file);
         }
+        if args["compaction"].is_object() {
+            body["compaction"] = args["compaction"].clone();
+        }
         let wait = integer(&args, "wait_seconds").unwrap_or(300);
         let mut out = run_job(ctx, "/v1/workspace/datasets/import", &body, wait, staged).await?;
-        if out["state"] == "done" {
-            out["hint"] = json!(format!(
+        if out.structured["state"] == "done" {
+            out.structured["hint"] = json!(format!(
                 "The dataset is imported but not loaded. Call `activate_workspace` with \
                  dataset_id `{}` and a profile to use it.",
                 args["name"].as_str().unwrap_or("")
             ));
         }
-        Ok(ToolOutput::new(out))
+        Ok(out)
     })
 }
 
@@ -194,18 +193,15 @@ pub(crate) fn import_transit_tool() -> Tool {
     Tool {
         name: "import_transit_feed",
         title: "Import a GTFS transit feed",
-        description: "Imports a GTFS zip file as a transit feed for a service window that \
-                      starts at `service_start` and has `service_days` days. Trips outside the \
-                      window cannot be planned, so pick dates that the feed covers. Writes a \
-                      bundle under `.netweevil/`. The feed is not loaded by the import: call \
-                      `activate_workspace` with the feed id in `transit_feeds`.",
+        description: "Imports a GTFS zip file for a window of service days. Trips outside the window \
+                      cannot be planned. Call `activate_workspace` afterwards to load the feed.",
         input_schema: object_schema(
             &["source", "name", "service_start"],
             json!({
                 "source": {"type": "string", "description": format!("GTFS zip file. {SOURCE_NOTE}")},
-                "name": {"type": "string", "description": "Feed id: letters, digits, `_` and `-`."},
-                "service_start": {"type": "string", "description": "First service date, `YYYY-MM-DD`."},
-                "service_days": {"type": "integer", "minimum": 1, "maximum": 366, "description": "Days in the service window. Default 7."},
+                "name": {"type": "string", "description": "New feed id."},
+                "service_start": {"type": "string", "description": "First date, `YYYY-MM-DD`."},
+                "service_days": {"type": "integer", "minimum": 1, "maximum": 366, "description": "Default 7."},
                 "wait_seconds": wait_schema(300)
             }),
         ),
@@ -232,13 +228,13 @@ fn import_transit(ctx: &ToolContext, args: Value) -> ToolFuture<'_> {
             vec![file],
         )
         .await?;
-        if out["state"] == "done" {
-            out["hint"] = json!(
+        if out.structured["state"] == "done" {
+            out.structured["hint"] = json!(
                 "The feed is imported but not loaded. Call `activate_workspace` with the feed \
                  id in `transit_feeds`."
             );
         }
-        Ok(ToolOutput::new(out))
+        Ok(out)
     })
 }
 
@@ -246,20 +242,17 @@ pub(crate) fn activate_tool() -> Tool {
     Tool {
         name: "activate_workspace",
         title: "Load a dataset, profiles and feeds",
-        description: "Loads a dataset with its routing profiles, transit feeds and optional \
-                      traffic set into the server, replacing what is loaded now for every \
-                      client. Profiles that are not compiled for the dataset are compiled first \
-                      (tens of seconds each for a province). The selection is saved for the \
-                      next start. `describe_workspace` lists the dataset ids, profile files \
-                      and feed ids that exist.",
+        description: "Loads a dataset with profiles, transit feeds and traffic, replacing what is \
+                      loaded now for every client. Profiles that are not compiled are compiled first \
+                      (tens of seconds each). `describe_workspace` lists the ids.",
         input_schema: object_schema(
             &["dataset_id", "default_profile"],
             json!({
                 "dataset_id": {"type": "string"},
-                "default_profile": {"type": "string", "description": "Profile file: a name in `.netweevil/profiles/` or `examples/profiles/<file>.yml`."},
-                "profiles": {"type": "array", "items": {"type": "string"}, "description": "More profile files to load, for example one per travel mode."},
-                "transit_feeds": {"type": "array", "items": {"type": "string"}, "description": "Ids of imported transit feeds to load."},
-                "traffic": {"type": "string", "description": "Id of an imported historical traffic set."},
+                "default_profile": {"type": "string", "description": "File in `.netweevil/profiles/` or `examples/profiles/<file>.yml`."},
+                "profiles": {"type": "array", "items": {"type": "string"}, "description": "More profile files."},
+                "transit_feeds": {"type": "array", "items": {"type": "string"}},
+                "traffic": {"type": "string", "description": "Traffic set id."},
                 "wait_seconds": wait_schema(600)
             }),
         ),
@@ -294,7 +287,7 @@ fn activate(ctx: &ToolContext, args: Value) -> ToolFuture<'_> {
             Vec::new(),
         )
         .await?;
-        Ok(ToolOutput::new(out))
+        Ok(out)
     })
 }
 
@@ -302,17 +295,14 @@ pub(crate) fn delete_tool() -> Tool {
     Tool {
         name: "delete_workspace_item",
         title: "Delete a dataset, feed, layer or simulation",
-        description: "Permanently deletes one item: an imported `dataset` with its bundles \
-                      (not the loaded one), a `transit_feed` with its bundle, an `h3_layer`, a \
-                      `simulation` with its in-memory data, or all `result_files` that the \
-                      tools wrote. This cannot be undone; a deleted dataset must be imported \
-                      again. `confirm` must be true.",
+        description: "Permanently deletes a dataset that is not loaded, a transit feed, an H3 layer, \
+                      a simulation, or all result files. This cannot be undone.",
         input_schema: object_schema(
             &["kind", "confirm"],
             json!({
                 "kind": {"type": "string", "enum": ["dataset", "transit_feed", "h3_layer", "simulation", "result_files"]},
-                "id": {"type": "string", "description": "Id of the item. Not used for `result_files`."},
-                "confirm": {"type": "boolean", "description": "Must be true. Ask the user first when the delete was not their explicit request."}
+                "id": {"type": "string", "description": "Not for `result_files`."},
+                "confirm": {"type": "boolean", "description": "Must be true. Ask the user first unless they requested the delete."}
             }),
         ),
         output_schema: out_schema(json!({

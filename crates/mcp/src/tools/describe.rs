@@ -10,21 +10,21 @@ pub(crate) fn tool() -> Tool {
     Tool {
         name: "describe_workspace",
         title: "Describe the workspace",
-        description: "Start here. Returns the loaded street dataset with its bounding box, the \
-                      loaded routing profiles (one per travel mode), the loaded GTFS transit \
-                      feeds with their service dates, traffic, H3 cell layers, indoor sites and \
-                      running simulations, and whether write tools are enabled. Also lists the \
-                      imported datasets, profile files and feeds that are not loaded. Use the \
-                      bounds to choose valid coordinates and the profile ids or modes for the \
-                      `profile` argument of the other tools.",
-        input_schema: object_schema(&[], json!({"detail": detail_schema()})),
+        description: "Start here. Lists what is loaded: the street dataset with its bounds, the \
+                      routing profiles (one per travel mode), transit feeds with service dates, \
+                      traffic, H3 layers, indoor sites and simulations. Also lists imported items \
+                      that are not loaded.",
+        input_schema: object_schema(
+            &[],
+            json!({"detail": detail_schema("profile files, engine and paths")}),
+        ),
         output_schema: out_schema(json!({
-            "status": {"type": "string", "enum": ["ready", "setup", "load_failed"], "description": "`setup` means no dataset is loaded and analyses cannot run."},
+            "status": {"type": "string", "enum": ["ready", "setup", "load_failed"], "description": "`setup`: no dataset is loaded."},
             "dataset": {
                 "type": "object",
                 "properties": {
                     "id": {"type": "string"},
-                    "bounds": {"type": "array", "items": {"type": "number"}, "description": "[min_lon, min_lat, max_lon, max_lat]"},
+                    "bounds": {"type": "array", "items": {"type": "number"}, "description": "[west, south, east, north]"},
                     "center": {"type": "array", "items": {"type": "number"}, "description": "[lon, lat]"},
                     "node_count": {"type": ["integer", "null"]},
                     "edge_count": {"type": ["integer", "null"]},
@@ -67,7 +67,6 @@ pub(crate) fn tool() -> Tool {
             "write_enabled": {"type": "boolean"},
             "not_loaded": {
                 "type": "object",
-                "description": "Imported items that are on disk but not loaded.",
                 "properties": {
                     "datasets": {"type": "array", "items": {"type": "string"}},
                     "profile_files": {"type": "array", "items": {"type": "string"}},

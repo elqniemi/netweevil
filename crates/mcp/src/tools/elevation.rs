@@ -10,21 +10,18 @@ pub(crate) fn tool() -> Tool {
     Tool {
         name: "elevation",
         title: "Heights at points or along a line",
-        description: "Samples the elevation raster of the dataset at points, or along the line \
-                      through them at a fixed interval with `resample_distance_m`. Returns \
-                      heights in metres, the minimum and maximum, and the ascent and descent \
-                      along the line. Works only when the dataset was imported with a DEM; \
-                      otherwise it returns an error that says so. For the climb of a route, \
-                      `route` with `include_elevation` is shorter.",
+        description: "Samples heights at points, or along the line through them, with the minimum, \
+                      maximum, ascent and descent. Needs a dataset imported with a DEM. For the \
+                      climb of a route use `route` with `include_elevation`.",
         input_schema: object_schema(
             &["points"],
             json!({
-                "points": points_schema("The points, or the vertices of a line in order. Id prefix `p`.", 500),
-                "resample_distance_m": {"type": "number", "minimum": 1, "maximum": 100000, "description": "Treat the points as a line and sample it at this interval."}
+                "points": points_schema("Points, or the line in order", 500),
+                "resample_distance_m": {"type": "number", "minimum": 1, "maximum": 100000, "description": "Sample the line through the points at this interval."}
             }),
         ),
         output_schema: out_schema(json!({
-            "heights_m": {"type": "array", "items": {"type": ["number", "null"]}, "description": "One height per point (or per sample). Null outside the raster."},
+            "heights_m": {"type": "array", "items": {"type": ["number", "null"]}, "description": "Null outside the raster."},
             "min_m": {"type": ["number", "null"]},
             "max_m": {"type": ["number", "null"]},
             "ascent_m": {"type": "number"},

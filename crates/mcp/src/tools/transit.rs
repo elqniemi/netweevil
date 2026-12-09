@@ -12,23 +12,23 @@ use crate::tools::{Access, Tool, ToolContext, ToolError, ToolFuture, ToolOutput}
 
 fn time_properties() -> Value {
     json!({
-        "depart_at": {"type": "string", "description": "Earliest departure, RFC 3339 with UTC offset, for example `2026-12-10T08:30:00+01:00`. The date must be inside the service days of the feed (see `describe_workspace`). Give this or `arrive_by`."},
-        "arrive_by": {"type": "string", "description": "Latest arrival, same format."},
-        "feed": {"type": "string", "description": "Transit feed id. Default: the loaded feed when there is exactly one."},
-        "access": {"type": "string", "enum": ["walk", "bicycle", "car"], "description": "How to get to the first stop. Default `walk`."},
-        "max_access_distance_m": {"type": "number", "minimum": 50, "maximum": 50000, "description": "Largest straight-line distance to the first and from the last stop. Default 1000 for walk, 5000 for bicycle, 15000 for car."},
+        "depart_at": {"type": "string", "description": "Earliest departure with UTC offset, e.g. `2026-12-10T08:30:00+01:00`, on a service day of the feed."},
+        "arrive_by": {"type": "string", "description": "Latest arrival, instead of `depart_at`."},
+        "feed": {"type": "string", "description": "Feed id, when several are loaded."},
+        "access": {"type": "string", "enum": ["walk", "bicycle", "car"], "description": "To the first stop. Default `walk`."},
+        "max_access_distance_m": {"type": "number", "minimum": 50, "maximum": 50000, "description": "Straight line to the first and from the last stop. Default 1000 for walk, 5000 bicycle, 15000 car."},
         "max_transfers": {"type": "integer", "minimum": 0, "maximum": 8, "description": "Default 4."}
     })
 }
 
 pub(crate) fn tool() -> Tool {
     let mut properties = json!({
-        "origin": point_schema("Start of the journey."),
-        "destination": point_schema("End of the journey."),
-        "alternatives": {"type": "integer", "minimum": 0, "maximum": 3, "description": "Other journeys to return besides the best one. Default 0."},
-        "search_window_minutes": {"type": "number", "minimum": 5, "maximum": 1440, "description": "The whole trip must fit in this many minutes after `depart_at` (or before `arrive_by`). Default 240."},
-        "include_geometry": {"type": "boolean", "description": "Write the journey lines to a GeoJSON result file. Default false."},
-        "detail": detail_schema()
+        "origin": point_schema("Start"),
+        "destination": point_schema("End"),
+        "alternatives": {"type": "integer", "minimum": 0, "maximum": 3, "description": "Extra journeys besides the best one."},
+        "search_window_minutes": {"type": "number", "minimum": 5, "maximum": 1440, "description": "The trip must fit in this time. Default 240."},
+        "include_geometry": {"type": "boolean", "description": "Write the lines to a GeoJSON file."},
+        "detail": detail_schema("trip ids and leg details")
     });
     if let (Some(target), Value::Object(time)) = (properties.as_object_mut(), time_properties()) {
         target.extend(time);
@@ -36,21 +36,18 @@ pub(crate) fn tool() -> Tool {
     Tool {
         name: "transit_trip",
         title: "Plan a public transport journey",
-        description: "Finds the earliest-arriving public transport journey between two points \
-                      at a given time, from the loaded GTFS timetable: walk (or cycle or drive) \
-                      to a stop, ride, transfer, walk to the destination. Returns departure and \
-                      arrival clock times, the duration, the transfers and one row per leg with \
-                      the line and the stop names. Needs a loaded transit feed; \
-                      `describe_workspace` lists the feeds and their service dates.",
+        description: "Finds the earliest-arriving public transport journey between two points in the \
+                      loaded GTFS timetable, with the legs, lines, stops, clock times and transfers. \
+                      `describe_workspace` gives the feeds and their service dates.",
         input_schema: object_schema(&["origin", "destination"], properties),
         output_schema: out_schema(json!({
             "feed": {"type": "string"},
-            "found": {"type": "boolean", "description": "False when no journey exists in the search window."},
-            "departure": {"type": "string", "description": "Local clock time HH:MM."},
+            "found": {"type": "boolean", "description": "False without a journey in the window."},
+            "departure": {"type": "string", "description": "Local HH:MM."},
             "arrival": {"type": "string"},
             "duration_s": {"type": "number"},
             "transfers": {"type": "integer"},
-            "walk_s": {"type": "number", "description": "Time on access, egress and transfer legs."},
+            "walk_s": {"type": "number"},
             "wait_s": {"type": "number"},
             "fare": {"type": "object"},
             "legs": {
@@ -87,11 +84,11 @@ pub(crate) fn tool() -> Tool {
 
 pub(crate) fn reach_tool() -> Tool {
     let mut properties = json!({
-        "origin": point_schema("Start point."),
-        "within_minutes": {"type": "number", "minimum": 1, "maximum": 240, "description": "Total travel time limit, including the walk to the first stop and waiting."},
-        "include_area": {"type": "boolean", "description": "Also calculate the area that can be walked to from the reached stops within the remaining time, and write it to a GeoJSON result file. Slower. Default false."},
-        "max_stops": {"type": "integer", "minimum": 1, "maximum": 200, "description": "Stops to list, nearest in time first. Default 15."},
-        "detail": detail_schema()
+        "origin": point_schema("Start"),
+        "within_minutes": {"type": "number", "minimum": 1, "maximum": 240, "description": "Total time, access and waiting included."},
+        "include_area": {"type": "boolean", "description": "Add the area that can be walked to from the stops, and write it to a GeoJSON file. Slower."},
+        "max_stops": {"type": "integer", "minimum": 1, "maximum": 200, "description": "Stops to list, nearest first. Default 15."},
+        "detail": detail_schema("stop ids and positions")
     });
     if let (Some(target), Value::Object(time)) = (properties.as_object_mut(), time_properties()) {
         target.extend(time);
@@ -100,11 +97,9 @@ pub(crate) fn reach_tool() -> Tool {
     Tool {
         name: "transit_reach",
         title: "Stops reachable by public transport",
-        description: "Lists the public transport stops that can be reached from a point within \
-                      a total travel time when leaving at `depart_at`, with the travel time to \
-                      each stop and the number of boardings. With `include_area` it also gives \
-                      the area in km2 that can be reached on foot from those stops. Use it for \
-                      public transport catchments. For car, bicycle and foot use `service_area`.",
+        description: "Lists the public transport stops that can be reached from a point within a \
+                      total travel time, with the time and boardings to each. For car, bicycle and \
+                      foot use `service_area`.",
         input_schema: object_schema(&["origin", "within_minutes", "depart_at"], properties),
         output_schema: out_schema(json!({
             "feed": {"type": "string"},

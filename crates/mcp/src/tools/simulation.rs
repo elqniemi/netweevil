@@ -13,12 +13,12 @@ use crate::tools::{Access, Tool, ToolContext, ToolError, ToolFuture, ToolOutput}
 fn status_properties() -> Value {
     json!({
         "simulation_id": {"type": "string"},
-        "state": {"type": "string", "description": "One of pending, dispatching, running, paused, completed, cancelled, failed."},
+        "state": {"type": "string", "description": "`running`, `completed`, `failed`, `cancelled`, ..."},
         "sim_time_s": {"type": ["number", "null"]},
         "duration_s": {"type": ["number", "null"]},
-        "agents": {"type": "object", "description": "Counts: total, active, arrived, pending, failed."},
+        "agents": {"type": "object", "description": "Counts by state."},
         "fleets": {"type": "array", "items": {"type": "object"}},
-        "result": {"type": "object", "description": "Run totals, after the run completes."},
+        "result": {"type": "object", "description": "Run totals."},
         "busiest_edges": {"type": "array", "items": {"type": "object"}},
         "simulations": {"type": "array", "items": {"type": "object"}},
         "error": {"type": "string"}
@@ -29,21 +29,14 @@ pub(crate) fn start_tool() -> Tool {
     Tool {
         name: "start_simulation",
         title: "Start a traffic simulation",
-        description: "Starts an agent-based traffic simulation of the loaded dataset in the \
-                      background and returns its `simulation_id`. `scenario` has `scenario` \
-                      (id, seed), `time` (`duration_s`, `tick_s`), `fleets` (each with \
-                      `fleet_id`, `profile_id` of a loaded profile, `agent_count`, `demand` \
-                      with `origins` and `destinations`, `departures`) and optional `zones`. \
-                      Read the full schema with `api_reference` (operation \
-                      `POST /v1/simulation`) before the first call. The run uses memory and \
-                      CPU in the server but stores nothing. Follow it with \
-                      `simulation_status`.",
+        description: "Starts an agent-based traffic simulation in the background and returns its \
+                      `simulation_id`. Follow it with `simulation_status`.",
         input_schema: object_schema(
             &[],
             json!({
-                "scenario": {"type": "object", "description": "The simulation scenario."},
-                "scenario_file": {"type": "string", "description": "Path of a JSON or YAML scenario file, instead of `scenario`. Relative to the workspace root."},
-                "wait_seconds": {"type": "integer", "minimum": 0, "maximum": MAX_WAIT_S, "description": "Wait up to this many seconds for the run to complete. Default 0: return at once."}
+                "scenario": {"type": "object", "description": "{scenario: {id, seed}, time: {duration_s, tick_s}, fleets: [{fleet_id, profile_id, agent_count, demand: {origins, destinations}, departures}], zones}. Read `POST /v1/simulation` with `api_reference` first."},
+                "scenario_file": {"type": "string", "description": "JSON or YAML file, instead of `scenario`."},
+                "wait_seconds": {"type": "integer", "minimum": 0, "maximum": MAX_WAIT_S, "description": "Longest wait for the run. Default 0."}
             }),
         ),
         output_schema: out_schema(status_properties()),
@@ -111,20 +104,15 @@ pub(crate) fn status_tool() -> Tool {
     Tool {
         name: "simulation_status",
         title: "Status and result of a simulation",
-        description: "Reports a simulation: state, simulated time, agent counts per fleet and, \
-                      after completion, the run totals (arrived, unfinished, reroutes). Without \
-                      `simulation_id` it lists the simulations of this server process. \
-                      `wait_seconds` waits for completion with progress. `include_congestion` \
-                      adds the busiest road edges and writes the edge usage of the whole run \
-                      to a GeoJSON file. `cancel` stops a run that is active; its data stays \
-                      until the server stops.",
+        description: "Reports a simulation: state, simulated time, agent counts and, when it is \
+                      complete, the run totals. Without `simulation_id` it lists all.",
         input_schema: object_schema(
             &[],
             json!({
-                "simulation_id": {"type": "string", "description": "Leave it out to list the simulations."},
-                "wait_seconds": {"type": "integer", "minimum": 0, "maximum": MAX_WAIT_S, "description": "Wait up to this many seconds for the run to complete. Default 0."},
-                "include_congestion": {"type": "boolean", "description": "Completed runs only. Default false."},
-                "cancel": {"type": "boolean", "description": "Stop the run. Default false."}
+                "simulation_id": {"type": "string", "description": "Leave it out to list all."},
+                "wait_seconds": {"type": "integer", "minimum": 0, "maximum": MAX_WAIT_S, "description": "Longest wait for the run. Default 0."},
+                "include_congestion": {"type": "boolean", "description": "Completed runs: add the busiest roads and write the road usage to a GeoJSON file."},
+                "cancel": {"type": "boolean", "description": "Stop the run."}
             }),
         ),
         output_schema: out_schema(status_properties()),

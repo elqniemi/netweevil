@@ -8,42 +8,48 @@ use crate::tools::{Access, Tool, ToolContext, ToolError, ToolFuture, ToolOutput}
 
 pub(crate) fn tool() -> Tool {
     let observation = json!({
-        "speed_kph": {"type": "number", "minimum": 0, "description": "Observed speed in km/h. It replaces the historical speed and the profile speed."},
-        "closed": {"type": "boolean", "description": "Close the road. Default false."},
-        "clear": {"type": "boolean", "description": "Remove the live state instead of setting one."},
-        "ttl_s": {"type": "number", "minimum": 1, "description": "Validity in seconds. The default is 900."},
-        "expires_at": {"type": "string", "description": "RFC 3339 end of validity, instead of `ttl_s`."}
+        "speed_kph": {"type": "number", "minimum": 0, "description": "Observed speed."},
+        "closed": {"type": "boolean", "description": "Close the road."},
+        "clear": {"type": "boolean", "description": "Remove the entry."},
+        "ttl_s": {"type": "number", "minimum": 1, "description": "Validity. Default 900."},
+        "expires_at": {"type": "string", "description": "Instead of `ttl_s`."}
     });
     let mut feature = observation.clone();
-    feature["feature_id"] = json!({"type": "integer", "description": "Source feature id (OSM way id). `locate` returns it for the road at a point."});
-    feature["direction"] = json!({"type": "string", "enum": ["forward", "backward", "both"], "description": "Relative to the source geometry. Default both."});
+    feature["feature_id"] =
+        json!({"type": "integer", "description": "OSM way id; `locate` returns it."});
+    feature["direction"] = json!({"type": "string", "enum": ["forward", "backward", "both"], "description": "Default both."});
     let mut cells = observation;
-    cells["cells"] = json!({"type": "array", "minItems": 1, "items": {"type": "string"}, "description": "H3 cell ids. Every motorized road with an edge midpoint in a cell is covered."});
-    cells["road_classes"] = json!({"type": "array", "items": {"type": "string"}, "description": "Limit the update to these road classes, for example `motorway`, `primary`. Empty covers all."});
+    for property in cells
+        .as_object_mut()
+        .into_iter()
+        .flat_map(|o| o.values_mut())
+    {
+        // `updates` describes the same fields.
+        property.as_object_mut().map(|o| o.remove("description"));
+    }
+    cells["cells"] = json!({"type": "array", "minItems": 1, "items": {"type": "string"}, "description": "H3 cell ids."});
+    cells["road_classes"] = json!({"type": "array", "items": {"type": "string"}, "description": "Only these, e.g. `primary`."});
     Tool {
         name: "update_live_traffic",
         title: "Set or clear live traffic",
-        description: "Changes the live traffic state that time-dependent routing uses: an \
-                      observed speed or a closure for single roads (`updates`) or for every \
-                      motorized road in H3 cells (`cell_updates`). Entries expire after `ttl_s` \
-                      (900 s by default). `clear_all` removes every live entry. The state is in \
-                      memory only and affects all clients of this server. A route sees an entry \
-                      when it has a `departure_time` inside the validity of the entry. The \
-                      call returns when the change is published.",
+        description: "Sets observed speeds or closures for single roads (`updates`) or for every \
+                      motorized road in H3 cells (`cell_updates`), or clears them. The state is in \
+                      memory and affects all clients. A route sees it when its `departure_time` is \
+                      inside the validity.",
         input_schema: object_schema(
             &[],
             json!({
                 "updates": {"type": "array", "maxItems": 5000, "items": {"type": "object", "required": ["feature_id"], "additionalProperties": false, "properties": feature}},
                 "cell_updates": {"type": "array", "maxItems": 500, "items": {"type": "object", "required": ["cells"], "additionalProperties": false, "properties": cells}},
-                "replace": {"type": "boolean", "description": "Replace all live entries with these. Default false: merge."},
-                "clear_all": {"type": "boolean", "description": "Remove every live entry. Do not combine with updates."}
+                "replace": {"type": "boolean", "description": "Replace all entries instead of merging."},
+                "clear_all": {"type": "boolean", "description": "Remove every entry."}
             }),
         ),
         output_schema: out_schema(json!({
-            "accepted": {"type": ["integer", "null"], "description": "Number of road updates in the published change. A cell update gives one per road and direction."},
-            "live_entry_count": {"type": ["integer", "null"], "description": "Live entries after the change."},
-            "active_entry_count": {"type": ["integer", "null"], "description": "Entries that are valid now."},
-            "version": {"type": ["integer", "null"], "description": "Version of the live state."}
+            "accepted": {"type": ["integer", "null"], "description": "Road updates, one per direction."},
+            "live_entry_count": {"type": ["integer", "null"]},
+            "active_entry_count": {"type": ["integer", "null"]},
+            "version": {"type": ["integer", "null"]}
         })),
         access: Access::Write,
         idempotent: true,

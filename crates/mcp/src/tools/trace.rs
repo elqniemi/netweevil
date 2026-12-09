@@ -15,22 +15,19 @@ pub(crate) fn tool() -> Tool {
     Tool {
         name: "match_trace",
         title: "Match a GPS trace to roads",
-        description: "Map matching: takes GPS positions in travel order and finds the roads \
-                      that were driven, cycled or walked. Returns the matched distance, how \
-                      many positions matched, the gaps and a confidence value, and writes the \
-                      matched line to a GeoJSON result file. Use it to clean a recorded track \
-                      or to measure the distance actually travelled. The positions are in \
-                      order; noise of some tens of metres is fine.",
+        description: "Map matching: finds the roads behind a GPS log. Returns the matched distance, \
+                      the gaps and a confidence, and writes the line to a GeoJSON file. Noise of \
+                      some tens of metres is fine.",
         input_schema: object_schema(
             &[],
             json!({
-                "points": points_schema("GPS positions in travel order. Id prefix `p`.", 500),
-                "points_file": points_file_schema("the GPS positions in travel order"),
-                "timestamps_s": {"type": "array", "items": {"type": "number"}, "description": "Time of each position in seconds on one axis, same length as the points. Improves the match."},
-                "gps_accuracy_m": {"type": "number", "minimum": 1, "maximum": 200, "description": "Typical position error in metres. Default 10."},
+                "points": points_schema("GPS positions in travel order", 500),
+                "points_file": points_file_schema("points"),
+                "timestamps_s": {"type": "array", "items": {"type": "number"}, "description": "Time of each position. Improves the match."},
+                "gps_accuracy_m": {"type": "number", "minimum": 1, "maximum": 200, "description": "Typical error. Default 10."},
                 "profile": profile_schema(),
-                "include_geometry": {"type": "boolean", "description": "Also return the matched line inline when it is short. Default false."},
-                "detail": detail_schema()
+                "include_geometry": {"type": "boolean", "description": "Also return a short line inline."},
+                "detail": detail_schema("matching statistics")
             }),
         ),
         output_schema: out_schema(json!({
@@ -38,8 +35,8 @@ pub(crate) fn tool() -> Tool {
             "matched_points": {"type": "integer"},
             "point_count": {"type": "integer"},
             "distance_m": {"type": "number"},
-            "confidence": {"type": "number", "description": "Model fit between 0 and 1. It is not a probability."},
-            "parts": {"type": "integer", "description": "Number of separate matched stretches. More than 1 means the trace has gaps."},
+            "confidence": {"type": "number", "description": "Model fit, 0 to 1."},
+            "parts": {"type": "integer", "description": "Separate matched stretches."},
             "gaps": {"type": "array", "items": {"type": "object", "properties": {"before_point": {"type": "integer"}, "reason": {"type": "string"}}}},
             "geometry": {"type": "array", "items": {"type": "array", "items": {"type": "number"}}}
         })),
