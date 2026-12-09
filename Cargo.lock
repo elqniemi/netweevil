@@ -1433,6 +1433,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "netweevil-facility"
+version = "0.4.0-alpha"
+dependencies = [
+ "anyhow",
+ "rayon",
+ "rustc-hash",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "netweevil-h3"
 version = "0.4.0-alpha"
 dependencies = [
@@ -1611,6 +1622,17 @@ dependencies = [
  "serde_json",
  "time",
  "zip",
+]
+
+[[package]]
+name = "netweevil-vrp"
+version = "0.4.0-alpha"
+dependencies = [
+ "anyhow",
+ "rayon",
+ "rustc-hash",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

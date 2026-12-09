@@ -3,6 +3,7 @@ members = [
     "crates/api",
     "crates/cli",
     "crates/core",
+    "crates/facility",
     "crates/h3",
     "crates/indoor",
     "crates/ingest",
@@ -13,6 +14,7 @@ members = [
     "crates/simulate",
     "crates/site",
     "crates/transit",
+    "crates/vrp",
 ]
 resolver = "2"
 
