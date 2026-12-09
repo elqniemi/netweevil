@@ -3,6 +3,7 @@ members = [
     "crates/api",
     "crates/cli",
     "crates/core",
+    "crates/demand",
     "crates/facility",
     "crates/h3",
     "crates/indoor",

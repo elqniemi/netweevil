@@ -8,6 +8,7 @@ mod api;
 mod bench;
 mod cache;
 mod dataset;
+mod demand;
 mod experiment;
 mod h3;
 mod indoor;
@@ -39,6 +40,7 @@ use crate::cache::{CacheCommand, cache_list, cache_prune};
 use crate::dataset::{
     DatasetCommand, dataset_audit, dataset_fetch, dataset_import, dataset_list, dataset_update,
 };
+use crate::demand::{DemandCommand, demand_command};
 use crate::experiment::{ExperimentCommand, experiment_run};
 use crate::h3::{H3Command, h3_command};
 use crate::indoor::{IndoorCommand, indoor_command};
@@ -83,6 +85,7 @@ fn main() -> Result<()> {
         Command::Traffic { command } => traffic_command(&paths, command),
         Command::Indoor { command } => indoor_command(&paths, command),
         Command::H3 { command } => h3_command(&paths, command),
+        Command::Demand { command } => demand_command(&paths, command),
         Command::Profile { command: profile } => match profile {
             ProfileCommand::Validate { profile } => profile_validate(&profile),
             ProfileCommand::Compile { dataset, profile } => {
@@ -180,6 +183,12 @@ enum Command {
     H3 {
         #[command(subcommand)]
         command: H3Command,
+    },
+    /// Build demand, candidate-site and environment layers from OSM,
+    /// Overture and custom data.
+    Demand {
+        #[command(subcommand)]
+        command: DemandCommand,
     },
     /// Validate routing profiles and compile them for a dataset.
     Profile {

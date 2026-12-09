@@ -20,6 +20,7 @@ mod api_docs;
 mod barebones;
 mod console;
 mod cost_model;
+mod demand;
 mod dto;
 mod dynamic_profiles;
 mod error;
@@ -195,6 +196,10 @@ fn router(state: ApiState, console_dir: Option<&Path>) -> Router {
         .route("/v1/scenario-batch", post(handlers::scenario_batch_handler))
         .route("/v1/h3/network", get(h3::h3_network_handler))
         .route("/v1/h3/aggregate", post(h3::h3_aggregate_handler))
+        .route(
+            "/v1/demand/distribute",
+            post(demand::distribute_handler).layer(DefaultBodyLimit::max(256 * 1024 * 1024)),
+        )
         .route(
             "/v1/h3/layers",
             get(h3::layers::list_layers)

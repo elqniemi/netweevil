@@ -23,6 +23,7 @@ This folder contains request bodies for the NetWeevil HTTP API. The
 | `expansion_route.json` | `POST /v1/expansion` | Groningen | `car_research_v1` |
 | `traffic_live_updates.json` | `POST /v1/traffic/live` | Groningen | any |
 | `traffic_live_cells.json` | `POST /v1/traffic/live` | Groningen | any |
+| `demand_distribute.json` | `POST /v1/demand/distribute` | none | none |
 | `h3_layer_points.json` | `POST /v1/h3/layers` | none | none |
 | `h3_layer_paint.json` | `POST /v1/h3/layers/city/paint` | none | none |
 | `h3_surge.json` | `POST /v1/h3/surge` | none | none |

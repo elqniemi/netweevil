@@ -1,0 +1,37 @@
+[package]
+name = "netweevil-demand"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+description = "Demand, candidate-site and environment layers from OSM, Overture and custom point and polygon data for NetWeevil"
+repository.workspace = true
+keywords.workspace = true
+categories.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+arrow-array.workspace = true
+arrow-json.workspace = true
+arrow-schema.workspace = true
+csv.workspace = true
+h3o.workspace = true
+netweevil-core = { path = "../core" }
+netweevil-h3 = { path = "../h3" }
+netweevil-ingest = { path = "../ingest" }
+parquet.workspace = true
+proj4rs.workspace = true
+rayon.workspace = true
+rusqlite.workspace = true
+rustc-hash.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+serde_yaml.workspace = true
+
+[dev-dependencies]
+arrow-array.workspace = true
+netweevil-query = { path = "../query" }
+netweevil-simulate = { path = "../simulate" }
+
+[lints]
+workspace = true

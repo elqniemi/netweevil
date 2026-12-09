@@ -135,7 +135,7 @@ pub(crate) fn assemble_boundaries(
 
 /// Joins way node sequences end to end into closed rings. `None` when any
 /// chain cannot be closed.
-fn close_rings(ways: Vec<Vec<i64>>) -> Option<Vec<Vec<i64>>> {
+pub(crate) fn close_rings(ways: Vec<Vec<i64>>) -> Option<Vec<Vec<i64>>> {
     let mut pending = ways
         .into_iter()
         .filter(|way| way.len() >= 2)

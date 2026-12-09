@@ -6,6 +6,21 @@ All notable changes to NetWeevil are in this file.
 
 ### Added
 
+- Demand and environment layers from OSM, Overture and custom data:
+  `netweevil demand extract`, `demand distribute`, `demand zones` and
+  `demand presets`, the crate `netweevil-demand` and
+  `POST /v1/demand/distribute`. `demand extract` reads an OSM PBF or
+  Overture GeoParquet once and builds layers from presets (residential
+  floor area of buildings, activity from non-residential buildings and
+  POIs, schools, healthcare, retail, parking, charging, parks, green,
+  water, landuse, pedestrian areas, low-emission zones) or from tag
+  filters. `demand distribute` reads points and polygons from GeoJSON, CSV
+  (coordinates or WKT), GeoPackage or GeoParquet, in WGS84 or a projected
+  CRS, and distributes a value column onto H3 cells by area share or onto
+  target points such as buildings. The distributed total equals the source
+  total. The outputs are weighted point tables, cell tables, stored cell
+  layer columns, and zones for cost models and simulation scenarios. See
+  the guide "Demand data".
 - Approximate time-dependent routes, as an option. The request field
   `approximation: {"epsilon": 0.05}` (CLI: `--approximation-epsilon`) lets
   routes, OD pairs and matrix cells with `departure_time` use a

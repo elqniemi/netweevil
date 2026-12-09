@@ -20,6 +20,7 @@ pub mod indoor;
 mod mapping;
 mod opening_hours;
 mod osm_change;
+mod osm_features;
 mod osm_points;
 mod overture;
 mod pbf;
@@ -47,6 +48,10 @@ pub use mapping::{
     GeoPackageLayerMapping, GeoPackageMapping, LayerDefaults, RetainMode, load_gpkg_mapping,
 };
 pub use opening_hours::parse_access_schedule;
+pub use osm_features::{
+    OsmFeature, OsmFeatureGeometry, OsmFeatureQuery, OsmFeatureScan, OsmTagFilter,
+    scan_osm_features,
+};
 pub use osm_points::{OsmTaggedPoint, scan_osm_tagged_points};
 pub use traffic::{
     ImportedTraffic, TrafficAssignmentSource, TrafficBindingStats, TrafficCellAssignmentSource,
