@@ -10,7 +10,8 @@ use the same address, for example `http://127.0.0.1:8080/`.
 ![Car routes across Hong Kong with travel times](../assets/images/hero-hong-kong-car-routes.jpg)
 
 The console uses Vite, React 19, TanStack Query and MapLibre GL. The basemaps
-(OpenFreeMap Positron, CARTO dark and OpenStreetMap) need no access key.
+(OpenFreeMap Positron, OpenFreeMap Dark and OpenStreetMap) need no access key.
+The console itself loads no fonts or scripts from the network.
 
 ## Start the console
 
@@ -157,15 +158,42 @@ zooms to the result.
   profiles. Each profile has its own colour and a row in the results table.
 - Form fields are in groups: snapping, connectivity, fallback, returns,
   alternatives, time and request-defined profiles.
-- **Request** shows the method, the endpoint and the request JSON. An edit of
+- **Request**, the last group of the form, shows the method, the endpoint and
+  the request JSON. An edit of
   this JSON overrides the form until you click **Use the form** or **Reset**.
 - **Copy curl** copies a shell command for the same request.
 - Endpoints that support `?format=geojson` let you select JSON or GeoJSON for
-  each run.
+  each run. The selector is in the **Request** section.
+- The run button stays at the bottom of the settings when the form scrolls.
 - The arrow button next to the tool title hides the settings. The arrow tab on
   the map edge hides the panel.
+- Drag the right edge of the panel to change its width. With the keyboard,
+  move the focus to the edge and press the Left or Right arrow key.
+  Double-click the edge to go back to the default width. The console
+  remembers the width.
 - The dataset name in the header opens the dataset details. The API address
   is there too: click **Change** to use an API at another address.
+
+### Theme and basemap
+
+The console has a light and a dark theme. The button at the right end of the
+header selects **System**, **Light** or **Dark**. **System** follows the
+setting of the operating system. The console remembers the choice.
+
+The basemap selector is next to it:
+
+| Basemap | Contents |
+|---|---|
+| Auto | The light basemap in the light theme and the dark basemap in the dark theme. |
+| Light | OpenFreeMap Positron. |
+| Dark | OpenFreeMap Dark. |
+| OSM | The standard OpenStreetMap tiles. |
+
+The colours of results follow the basemap, not the theme. On a light basemap
+a larger value is darker. On a dark basemap a larger value is brighter. The
+legend shows the colours in use. The categorical colours (routes, legs, point
+slots) are a fixed set of six that stays distinct for the common forms of
+colour-vision deficiency.
 
 ### Results
 
@@ -175,11 +203,15 @@ The results panel has these tabs:
 |---|---|
 | Directions | Turn-by-turn steps of the directions tool. Click a step to go to it. |
 | Summary | Key values. With more than one route, a table with one row for each route. |
-| Table | Each row set of the result. You can sort the rows and export CSV. |
+| Table | Each row set of the result. You can sort the rows and export CSV. The table shows all rows. |
 | JSON | The full result. |
 
-You can export the result JSON, the map GeoJSON, the server GeoJSON and the
-request body.
+The header of the results has two buttons. The frame button zooms the map to
+the result. **Download** saves the response JSON, the map features as
+GeoJSON, the GeoJSON from the API or the request JSON.
+
+While a request runs, a bar moves along the top edge of the results. Before
+the first run, the panel says which input is missing.
 
 The map corner has these buttons:
 
@@ -193,7 +225,7 @@ The map corner has these buttons:
 | Key | Action |
 |---|---|
 | Enter | Run the request |
-| Escape | Cancel the request |
+| Escape | Close the open menu, panel or dialog. Without one, cancel the request |
 | Delete | Remove the last point of the active route |
 
 ### Performance readout
@@ -342,7 +374,8 @@ The **Cells** tool shows the H3 cell layers of the workspace. It uses the
 1. Select a layer, or type an id and click **Create** to make an empty layer.
 2. Select a column. To paint a new column, type its name and click **Use**.
 3. Read the map. The colour of a cell shows its value in the column, from the
-   column minimum (light) to the maximum (dark). A cell without a value in the
+   column minimum (light) to the maximum (dark) on a light basemap, and from
+   dark to bright on a dark basemap. A cell without a value in the
    column has an outline only. Hover a cell to see all its values.
 
 **CSV** downloads the layer. **Delete** removes the layer.
@@ -378,7 +411,8 @@ the layer again. A cell without values in all columns disappears.
 
 Select a demand column and a supply column of the layer, and turn on
 **Surge**. The console sends `POST /v1/h3/surge`. The map colours each cell
-by its surge multiplier: grey at 1×, dark red at the maximum. Turn off
+by its surge multiplier: grey at 1×, dark red at the maximum (pale
+yellow on a dark basemap). Turn off
 **Surge** to show the values again.
 
 ## 3D view
@@ -442,7 +476,11 @@ permissive CORS headers.
 bundle from a static host. Set the API base URL in the header.
 
 In development, `window.__netweevil` gives access to the store and run helpers
-from the browser console.
+from the browser console. `window.__netweevilProfile` holds the number of
+React commits and the render time since the page loaded.
+
+The design tokens and the patterns for panels, forms, tables and empty states
+are in `frontend/README.md`. Use them when you add a panel.
 
 Run the checks before you commit a change:
 

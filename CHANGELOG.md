@@ -147,6 +147,20 @@ All notable changes to NetWeevil are in this file.
   **+ Add** is **Add route**, and the Setup steps are **Folders** and
   **Load**. Table headers and clickable rows work with the keyboard. The
   layout works at phone widths.
+- Web console: design pass. One set of design tokens for colour, type,
+  spacing, radius, elevation and motion. A dark theme next to the light one:
+  the header button selects **System**, **Light** or **Dark**. The basemap
+  selector has **Auto**, which follows the theme, and the dark basemap is
+  now OpenFreeMap Dark (the CARTO tiles showed a key notice). Result colours
+  follow the basemap: ordered ramps and a fixed set of six categorical
+  colours for each tone. The run button stays visible when the form scrolls.
+  The export buttons are one **Download** menu, and the JSON or GeoJSON
+  selector moved into the **Request** section. Tables show all rows (the
+  limit of 300 is gone) and draw only the rows in view. The panel width can
+  be changed by a drag of its edge. Menus, the style panel, the dataset
+  details and Setup close on Escape, and Setup keeps the focus inside the
+  dialog. Setup, the request timings, the simulation panel and the GTFS
+  editor load on first use.
 - Run reports (`netweevil report render --out *.html`) use system fonts,
   plain sections and a dark scheme, and keep monospace for identifiers and
   paths.
