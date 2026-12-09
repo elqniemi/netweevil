@@ -117,6 +117,22 @@ impl Service {
             (None, None) => None,
             _ => anyhow::bail!("a dataset and a default profile must be given together"),
         };
+        // Profile paths are written relative to the workspace root; a
+        // process that embeds the service may run in any directory.
+        let selection = selection.map(|mut selection| {
+            let anchor = |path: &mut String| {
+                let relative = std::path::Path::new(path.as_str());
+                if relative.is_relative() && !relative.exists() {
+                    let anchored = options.root.join(relative);
+                    if anchored.exists() {
+                        *path = anchored.display().to_string();
+                    }
+                }
+            };
+            anchor(&mut selection.default_profile);
+            selection.profiles.iter_mut().for_each(anchor);
+            selection
+        });
         let runtime = selection
             .as_ref()
             .map(|selection| load_service_runtime(&paths, selection, |_| {}))
