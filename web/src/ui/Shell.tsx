@@ -165,6 +165,10 @@ export function CommandPalette() {
     if (!command) return;
     close();
     command.run();
+    // Keyboard users continue in the panel the command opened.
+    if (command.id.startsWith("tool:") || command.id === "data") {
+      requestAnimationFrame(() => document.querySelector<HTMLElement>("#panel select, #panel button:not([role=tab])")?.focus());
+    }
   };
   let lastGroup = "";
   return (

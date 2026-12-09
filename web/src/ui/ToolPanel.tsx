@@ -1,7 +1,8 @@
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { ServiceInfo } from "../api/types";
 import { formatBytes } from "../engine/budget";
 import { routeColor } from "../geo/features";
+import { engine } from "../state/engine";
 import { readPointsFile } from "../state/points";
 import { abortRun, currentBody, currentPlan, matrixPlanFor, runTool } from "../state/run";
 import {
@@ -23,7 +24,7 @@ import {
   type InputPoint,
   type RouteInput,
 } from "../state/store";
-import { GROUP_LABELS, GROUP_ORDER, TOOLS, TOOL_BY_ID, commonFields, fieldGroups, needsFeed } from "../tools/catalog";
+import { GROUP_LABELS, GROUP_ORDER, TOOLS, TOOL_BY_ID, commonFields, fieldGroups, isHeavy, needsFeed } from "../tools/catalog";
 import { formatClock, parseClock, stopLetter } from "../tools/clock";
 import { fieldDefaults, type Field, type SlotDef, type ToolDef } from "../tools/registry";
 import { selectedModes } from "../state/transitModes";
@@ -401,6 +402,11 @@ export function ToolPanel() {
   const live = useStore((s) => s.live);
   useStore((s) => s.points);
   useStore((s) => s.routes);
+  // Heavy analyses run in a second worker; it loads the dataset while the form is filled in.
+  const loaded = service !== null;
+  useEffect(() => {
+    if (loaded && isHeavy(tool)) engine().warm();
+  }, [tool, loaded]);
   useStore((s) => s.raw[tool.id]);
   const form = { ...fieldDefaults(tool), ...(stored ?? {}) };
   const plan = service ? currentPlan(tool.id) : null;

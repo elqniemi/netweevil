@@ -63,7 +63,12 @@ export function estimateOsmImport(fileBytes: number): ImportEstimate {
   };
 }
 
-/** Calibrated against the Groningen extract; see docs/guides/browser-app.md. */
+/**
+ * Calibrated against the Groningen extract (56.8 MB): the import peaked at
+ * 433 MB and the loaded dataset with one car profile held 483 MB, so these
+ * factors leave a margin of about a third. One region is a thin basis;
+ * docs/guides/browser-app.md says how to measure another.
+ */
 export const IMPORT_PEAK_PER_BYTE = 10;
 export const LOADED_PER_BYTE = 10;
 export const STORED_PER_BYTE = 2.2;

@@ -91,6 +91,8 @@ let workerSequence = 0;
 
 /** A reader with nothing to do for this long is ended. */
 const READER_IDLE_MS = 45_000;
+/** The last reader is kept longer: starting one again costs a dataset load. */
+const LAST_READER_IDLE_MS = 300_000;
 
 class EngineWorker {
   readonly id = `w${Date.now().toString(36)}${workerSequence++}`;
@@ -325,6 +327,14 @@ export class EngineClient {
     return result;
   }
 
+  /**
+   * Starts a reader ahead of a heavy analysis, when memory has room, so the
+   * first run does not wait for the dataset to load a second time.
+   */
+  warm(): void {
+    if (this.activation && this.writer?.loaded) void this.getReader(true).catch(() => null);
+  }
+
   currentActivation(): Activation | null {
     return this.activation;
   }
@@ -337,10 +347,14 @@ export class EngineClient {
     this.reaper = setInterval(() => {
       const now = Date.now();
       const before = this.readers.length;
+      let kept = 0;
       this.readers = this.readers.filter((reader) => {
         if (!reader.alive) return false;
         if (reader.load > 0) reader.lastBusy = now;
-        if (now - reader.lastBusy < READER_IDLE_MS) return true;
+        if (now - reader.lastBusy < (kept === 0 ? LAST_READER_IDLE_MS : READER_IDLE_MS)) {
+          kept++;
+          return true;
+        }
         reader.end(new EngineFailure("cancelled", "idle", 0, 0));
         return false;
       });

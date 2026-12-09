@@ -61,6 +61,8 @@ function DatasetImportForm({ file }: { file: PendingFile }) {
     });
   }, []);
   const bbox = scope === "area" ? (area?.bbox ?? null) : null;
+  // Read so the check below is redone when the limit changes in Settings.
+  useStore((s) => s.memoryLimit);
   const check = checkImport(file.kind === "overture" ? "overture" : "osm", file.size, scope === "area" ? 0.25 : 1);
   const nameTaken = existing.some((dataset) => dataset.dataset_id === name);
   const nameValid = /^[a-z0-9][a-z0-9_-]*$/.test(name);
@@ -166,6 +168,7 @@ function FeedImportForm({ file }: { file: PendingFile }) {
   const [start, setStart] = useState(today);
   const [days, setDays] = useState(7);
   const [busy, setBusy] = useState(false);
+  useStore((s) => s.memoryLimit);
   const check = checkImport("gtfs", file.size);
   const nameTaken = existing.some((feed) => feed.feed_id === name);
   const nameValid = /^[a-z0-9][a-z0-9_-]*$/.test(name);
