@@ -150,7 +150,7 @@ fn status_name(status: SolveStatus) -> &'static str {
 }
 
 impl SitingOutcome {
-    fn solution_of(&self, scenario: Option<&str>) -> Result<&Solution> {
+    pub(crate) fn solution_of(&self, scenario: Option<&str>) -> Result<&Solution> {
         match scenario {
             None => Ok(&self.result.solution),
             Some(name) => self

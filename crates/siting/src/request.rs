@@ -8,6 +8,8 @@ use netweevil_query::CostModel;
 use netweevil_transit::{TransitFareOptions, TransitModeOptions};
 use serde::{Deserialize, Serialize};
 
+use crate::interchange::PointColumns;
+
 /// Travel-time limit of a mode that sets none, in seconds.
 pub const DEFAULT_CUTOFF_S: f64 = 1800.0;
 
@@ -76,6 +78,21 @@ pub enum Direction {
 pub enum DemandSource {
     /// Weighted points.
     Points { points: Vec<DemandInput> },
+    /// A GeoJSON feature collection of points. `weight`, `segment` and
+    /// `id` come from the properties named in `columns`; other numeric
+    /// properties become weight fields.
+    Geojson {
+        geojson: serde_json::Value,
+        #[serde(default)]
+        columns: PointColumns,
+    },
+    /// A CSV table of points with a header row, read like `geojson`.
+    /// Positions come from `lon` and `lat` columns or a `wkt` column.
+    Csv {
+        csv: String,
+        #[serde(default)]
+        columns: PointColumns,
+    },
     /// The cells of a stored H3 layer, at their centres. Either one weight
     /// `column`, or one column per population segment.
     Layer {
@@ -126,6 +143,20 @@ pub struct DemandInput {
 pub enum CandidateSource {
     Points {
         points: Vec<SitePoint>,
+    },
+    /// A GeoJSON feature collection of points with the properties `id`,
+    /// `role`, `capacity`, `fixed_cost` and `attractiveness`, or the ones
+    /// named in `columns`.
+    Geojson {
+        geojson: serde_json::Value,
+        #[serde(default)]
+        columns: PointColumns,
+    },
+    /// A CSV table of points with a header row, read like `geojson`.
+    Csv {
+        csv: String,
+        #[serde(default)]
+        columns: PointColumns,
     },
     /// The cells of a stored H3 layer, at their centres.
     Layer {

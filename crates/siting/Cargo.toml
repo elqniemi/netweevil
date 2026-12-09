@@ -16,6 +16,7 @@ netweevil-h3 = { path = "../h3" }
 netweevil-query = { path = "../query" }
 netweevil-transit = { path = "../transit" }
 rayon.workspace = true
+rusqlite.workspace = true
 rustc-hash.workspace = true
 serde.workspace = true
 serde_json.workspace = true

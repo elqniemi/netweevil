@@ -9,6 +9,7 @@ use netweevil_h3::{
 };
 use rustc_hash::FxHashMap;
 
+use crate::interchange::{demand_from_rows, points_from_csv, points_from_geojson, sites_from_rows};
 use crate::request::*;
 
 /// A demand point or candidate site on the map.
@@ -61,8 +62,25 @@ pub(crate) fn resolve(
     let mut demand_points = Vec::new();
     let mut demand = Vec::new();
     let mut fields = BTreeMap::<String, Vec<f64>>::new();
+    let demand_table = match &request.demand {
+        DemandSource::Geojson { geojson, columns } => Some(
+            points_from_geojson(geojson)
+                .and_then(|rows| demand_from_rows(rows, columns))
+                .context("demand GeoJSON")?,
+        ),
+        DemandSource::Csv { csv, columns } => Some(
+            points_from_csv(csv, columns)
+                .and_then(|rows| demand_from_rows(rows, columns))
+                .context("demand CSV")?,
+        ),
+        _ => None,
+    };
     match &request.demand {
-        DemandSource::Points { points } => {
+        DemandSource::Points { .. } | DemandSource::Geojson { .. } | DemandSource::Csv { .. } => {
+            let points = match &request.demand {
+                DemandSource::Points { points } => points,
+                _ => demand_table.as_ref().expect("read above"),
+            };
             for point in points {
                 for name in point.fields.keys() {
                     fields.entry(name.clone()).or_default();
@@ -206,6 +224,22 @@ pub(crate) fn resolve(
                 sites.add(point, None)?;
             }
         }
+        CandidateSource::Geojson { geojson, columns } => {
+            for point in points_from_geojson(geojson)
+                .and_then(|rows| sites_from_rows(rows, columns))
+                .context("candidate GeoJSON")?
+            {
+                sites.add(&point, None)?;
+            }
+        }
+        CandidateSource::Csv { csv, columns } => {
+            for point in points_from_csv(csv, columns)
+                .and_then(|rows| sites_from_rows(rows, columns))
+                .context("candidate CSV")?
+            {
+                sites.add(&point, None)?;
+            }
+        }
         CandidateSource::Layer {
             layer_id,
             column,
@@ -312,7 +346,10 @@ pub(crate) fn resolve(
         sites.sites.len() <= MAX_GENERATED_CANDIDATES
             || matches!(
                 request.candidates,
-                CandidateSource::Points { .. } | CandidateSource::Layer { .. }
+                CandidateSource::Points { .. }
+                    | CandidateSource::Geojson { .. }
+                    | CandidateSource::Csv { .. }
+                    | CandidateSource::Layer { .. }
             ),
         "{} generated candidate sites exceed the limit of {MAX_GENERATED_CANDIDATES}",
         sites.sites.len()

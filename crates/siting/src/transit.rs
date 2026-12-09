@@ -216,7 +216,14 @@ fn stop_times(
         .map(|stops| {
             stops
                 .into_iter()
-                .map(|stop| (stop.stop_index, stop.travel_time_s, stop.boardings, stop.fare))
+                .map(|stop| {
+                    (
+                        stop.stop_index,
+                        stop.travel_time_s,
+                        stop.boardings,
+                        stop.fare,
+                    )
+                })
                 .collect()
         })
         .collect())

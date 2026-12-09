@@ -11,7 +11,36 @@ fn query(format: Option<&str>) -> Query<LocationAllocationQuery> {
         format: format.map(str::to_string),
         scenario: None,
         max_lines: None,
+        table: None,
     })
+}
+
+fn table_query(format: &str, table: Option<&str>) -> Query<LocationAllocationQuery> {
+    Query(LocationAllocationQuery {
+        format: Some(format.to_string()),
+        scenario: None,
+        max_lines: Some(2),
+        table: table.map(str::to_string),
+    })
+}
+
+async fn csv(state: &ApiState, table: Option<&str>, payload: Value) -> String {
+    let payload = serde_json::from_value(payload).expect("payload parses");
+    let response = location_allocation_handler(
+        State(state.clone()),
+        table_query("csv", table),
+        Json(payload),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        response.headers()[axum::http::header::CONTENT_TYPE],
+        "text/csv; charset=utf-8"
+    );
+    let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
+        .await
+        .unwrap();
+    String::from_utf8(bytes.to_vec()).unwrap()
 }
 
 async fn post(state: &ApiState, format: Option<&str>, payload: Value) -> Result<Value, ApiError> {
@@ -134,4 +163,114 @@ async fn rejects_unknown_modes_and_runs_as_a_job() {
     let record = serde_json::to_value(record).unwrap();
     assert_eq!(record["state"], "done", "{record}");
     assert_eq!(record["result"]["result"]["demand_count"], 3);
+}
+
+/// Demand and candidates arrive as GeoJSON and CSV, and each table of the
+/// solution leaves as GeoJSON and CSV; an exported point table is accepted
+/// as input again.
+#[tokio::test]
+async fn reads_and_writes_interchange_tables() {
+    let state = state();
+    let mut request = request();
+    request["demand"] = json!({"type": "geojson", "columns": {"weight": "people"}, "geojson": {
+        "type": "FeatureCollection",
+        "features": [
+            {"type": "Feature", "id": "a", "properties": {"people": 3.0},
+             "geometry": {"type": "Point", "coordinates": [6.0001, 53.0]}},
+            {"type": "Feature", "properties": {"id": "b", "people": 1.0},
+             "geometry": {"type": "Point", "coordinates": [6.0010, 53.0]}},
+            {"type": "Feature", "properties": {"id": "c", "people": 2.0},
+             "geometry": {"type": "Point", "coordinates": [6.0019, 53.0]}}
+        ]
+    }});
+    request["candidates"] = json!({
+        "type": "csv",
+        "csv": "id,wkt,capacity\nwest,POINT (6.0001 53.0),4\neast,POINT (6.0019 53.0),\n"
+    });
+    let payload = json!({"request": request});
+    let reference = post(&state, None, payload.clone()).await.unwrap();
+    assert_eq!(reference["result"]["demand_count"], 3);
+    assert_eq!(reference["result"]["candidate_count"], 2);
+    assert_eq!(reference["result"]["sites"][0]["id"], "west");
+
+    let table = |name: &'static str| {
+        let (state, payload) = (state.clone(), payload.clone());
+        async move {
+            let payload = serde_json::from_value(payload).unwrap();
+            let response = location_allocation_handler(
+                State(state),
+                table_query("geojson", Some(name)),
+                Json(payload),
+            )
+            .await
+            .unwrap();
+            body(response).await
+        }
+    };
+    let sites = table("sites").await;
+    assert_eq!(sites["name"], "sites");
+    assert_eq!(sites["features"].as_array().unwrap().len(), 1);
+    assert_eq!(sites["features"][0]["geometry"]["type"], "Point");
+    assert_eq!(sites["features"][0]["properties"]["id"], "west");
+    assert_eq!(sites["features"][0]["properties"]["weight"], 6.0);
+    // The heaviest lines within `max_lines`.
+    let lines = table("allocation").await;
+    let lines = lines["features"].as_array().unwrap();
+    assert_eq!(lines.len(), 2);
+    assert_eq!(lines[0]["geometry"]["type"], "LineString");
+    assert_eq!(lines[0]["properties"]["demand_id"], "a");
+    assert_eq!(lines[0]["properties"]["mode"], "car");
+    let demand = table("demand").await;
+    assert_eq!(demand["features"].as_array().unwrap().len(), 3);
+    assert_eq!(demand["features"][1]["properties"]["facility_id"], "west");
+    let candidates = table("candidates").await;
+    assert_eq!(candidates["features"][0]["properties"]["chosen"], true);
+    assert_eq!(candidates["features"][1]["properties"]["chosen"], false);
+    assert_eq!(candidates["features"][0]["properties"]["capacity"], 4.0);
+
+    let allocation = csv(&state, None, payload.clone()).await;
+    assert!(allocation.starts_with("demand_id,demand_lon,demand_lat,weight,facility_id,"));
+    assert_eq!(allocation.lines().count(), 4);
+    let demand_csv = csv(&state, Some("demand"), payload.clone()).await;
+    assert!(demand_csv.starts_with("id,lon,lat,weight,segment,facility_id,"));
+    let candidates_csv = csv(&state, Some("candidates"), payload.clone()).await;
+    assert!(candidates_csv.starts_with("id,lon,lat,candidate,role,capacity,"));
+
+    // The exported tables are inputs again and give the same solution.
+    let mut again = self::request();
+    again["demand"] = json!({"type": "csv", "csv": demand_csv});
+    again["candidates"] = json!({"type": "geojson", "geojson": candidates});
+    let again = post(&state, None, json!({"request": again})).await.unwrap();
+    assert_eq!(
+        again["result"]["solution"]["chosen"],
+        reference["result"]["solution"]["chosen"]
+    );
+    assert_eq!(
+        again["result"]["solution"]["objective"]["value"],
+        reference["result"]["solution"]["objective"]["value"]
+    );
+
+    for (format, table, message) in [
+        ("geojson", Some("streets"), "unknown table"),
+        ("json", Some("sites"), "table needs format"),
+    ] {
+        let error = location_allocation_handler(
+            State(state.clone()),
+            table_query(format, table),
+            Json(serde_json::from_value(payload.clone()).unwrap()),
+        )
+        .await
+        .unwrap_err();
+        assert!(format!("{error:?}").contains(message), "{error:?}");
+    }
+    let mut job = payload.clone();
+    job["async"] = json!(true);
+    let error = location_allocation_handler(
+        State(state.clone()),
+        table_query("csv", None),
+        Json(serde_json::from_value(job).unwrap()),
+    )
+    .await
+    .unwrap_err();
+    assert!(format!("{error:?}").contains("not available with async"));
 }

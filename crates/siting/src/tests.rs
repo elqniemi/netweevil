@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use netweevil_facility::{CostMatrix, SolveStatus};
+use netweevil_facility::{CostMatrix, SiteRole, SolveStatus};
 use netweevil_h3::{CellLayer, PaintOp, cell_at, parse_resolution};
 use netweevil_query::testing::{accelerated_engine, edge, metrics, topology};
 use netweevil_query::{
@@ -739,10 +739,6 @@ fn run_rejects_inconsistent_requests() {
     assert_eq!(outcome.result.modes[0].cutoff_s, DEFAULT_CUTOFF_S);
 }
 
-fn gtfs_dir() -> PathBuf {
-    gtfs_dir_with(false)
-}
-
 /// The fixture feed; with `fares`, stops A and B are in zone `west`, C and
 /// D in zone `east`, and GTFS Fares V1 prices rides by their zones.
 fn gtfs_dir_with(fares: bool) -> PathBuf {
@@ -1224,4 +1220,139 @@ fn transit_fares_windows_and_fusion() {
         .expect("someone rides");
     assert_eq!(by_bus.demand, 0);
     assert_eq!(by_bus.facility, Some(0));
+}
+
+#[test]
+fn point_tables_read_csv_wkt_and_geojson() {
+    let columns = PointColumns {
+        weight: Some("people".into()),
+        ..PointColumns::default()
+    };
+    let csv = "\u{feff}id,x,y,people,segment,elderly,note\r\n\
+               a,6.5,53.2,4,\"car, mostly\",1,\"two\nlines\"\r\n\
+               b,6.6,53.3,2.5,,0,\r\n";
+    let demand = demand_from_rows(points_from_csv(csv, &columns).unwrap(), &columns).unwrap();
+    assert_eq!(demand.len(), 2);
+    assert_eq!(demand[0].id.as_deref(), Some("a"));
+    assert_eq!((demand[0].lon, demand[0].lat), (6.5, 53.2));
+    assert_eq!(demand[0].weight, 4.0);
+    assert_eq!(demand[0].segment.as_deref(), Some("car, mostly"));
+    assert_eq!(demand[0].fields.get("elderly"), Some(&1.0));
+    assert!(!demand[0].fields.contains_key("note"));
+    assert_eq!(demand[1].weight, 2.5);
+    assert_eq!(demand[1].segment, None);
+
+    // The layout QGIS writes: a WKT column and no coordinates.
+    let wkt =
+        "WKT,id,capacity,role\n\"POINT (6.5 53.2)\",w,10,required\n\"POINT Z (6.6 53.3 1)\",e,,\n";
+    let sites = sites_from_rows(
+        points_from_csv(wkt, &PointColumns::default()).unwrap(),
+        &PointColumns::default(),
+    )
+    .unwrap();
+    assert_eq!(sites[0].id.as_deref(), Some("w"));
+    assert_eq!(sites[0].capacity, Some(10.0));
+    assert_eq!(sites[0].role, SiteRole::Required);
+    assert_eq!((sites[1].lon, sites[1].lat), (6.6, 53.3));
+    assert_eq!(sites[1].capacity, None);
+    assert_eq!(sites[1].role, SiteRole::Candidate);
+
+    let geojson = serde_json::json!({"type": "FeatureCollection", "features": [
+        {"type": "Feature", "properties": {"id": 7, "weight": 3},
+         "geometry": {"type": "Point", "coordinates": [6.5, 53.2]}}
+    ]});
+    let demand = demand_from_rows(
+        points_from_geojson(&geojson).unwrap(),
+        &PointColumns::default(),
+    )
+    .unwrap();
+    assert_eq!(demand[0].id.as_deref(), Some("7"));
+    assert_eq!(demand[0].weight, 3.0);
+
+    // A named weight column has to hold a value; a table needs positions.
+    assert!(demand_from_rows(points_from_geojson(&geojson).unwrap(), &columns).is_err());
+    assert!(points_from_csv("id,weight\na,1\n", &PointColumns::default()).is_err());
+    assert!(points_from_csv("id,lon,lat\na,east,53\n", &PointColumns::default()).is_err());
+}
+
+#[test]
+fn outcome_tables_round_trip_through_csv_geojson_and_geopackage() {
+    let host = street_host();
+    let demand = [
+        at("d0", 0.0, 0.0),
+        at("d1", 1.0, 0.0),
+        at("d2", 5.0, 3.0),
+        at("d3", 5.0, 4.0),
+    ];
+    let outcome = run(
+        &host,
+        &request(serde_json::json!({
+            "demand": {"type": "points", "points": demand_json(&demand)},
+            "candidates": {"type": "points", "points": [
+                {"id": "west", "lon": at("w", 0.0, 0.0).lon, "lat": at("w", 0.0, 0.0).lat, "capacity": 9},
+                {"id": "east", "lon": at("e", 5.0, 3.0).lon, "lat": at("e", 5.0, 3.0).lat},
+                {"id": "far", "lon": at("f", 6.0, 6.0).lon, "lat": at("f", 6.0, 6.0).lat}
+            ]},
+            "modes": [{"type": "street", "name": "car", "cutoff_s": 3600}],
+            "problem": {"objective": {"type": "minimize_impedance"}, "facilities": 2}
+        })),
+    )
+    .unwrap();
+
+    let sites = outcome.feature_table(Table::Sites, None).unwrap();
+    let allocation = outcome.feature_table(Table::Allocation, None).unwrap();
+    let candidates = outcome.feature_table(Table::Candidates, None).unwrap();
+    let demand_table = outcome.feature_table(Table::Demand, None).unwrap();
+    assert_eq!(sites.rows.len(), 2);
+    assert_eq!(allocation.rows.len(), 4);
+    assert_eq!(candidates.rows.len(), 3);
+    assert_eq!(demand_table.rows.len(), 4);
+    assert!(outcome.feature_table(Table::Sites, Some("nope")).is_err());
+
+    let lines = allocation.to_geojson();
+    assert_eq!(lines["features"][0]["geometry"]["type"], "LineString");
+    assert_eq!(lines["features"][0]["properties"]["demand_id"], "d0");
+    assert_eq!(lines["features"][0]["properties"]["facility_id"], "west");
+    let csv = candidates.to_csv();
+    assert!(csv.starts_with("id,lon,lat,candidate,role,"), "{csv}");
+    assert_eq!(csv.lines().count(), 4);
+
+    // The candidates table is a candidate source again, from each format.
+    let columns = PointColumns::default();
+    let from_csv = sites_from_rows(points_from_csv(&csv, &columns).unwrap(), &columns).unwrap();
+    let from_geojson = sites_from_rows(
+        points_from_geojson(&candidates.to_geojson()).unwrap(),
+        &columns,
+    )
+    .unwrap();
+    let path = std::env::temp_dir().join(format!(
+        "netweevil-siting-{}-{}.gpkg",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    let written = outcome.write_geopackage(&path, None);
+    let from_package = points_from_geopackage(&path, Some("candidates"));
+    let demand_back = points_from_geopackage(&path, Some("demand"));
+    // Four feature tables, so a layer has to be named.
+    let unnamed = points_from_geopackage(&path, None);
+    let lines_as_points = points_from_geopackage(&path, Some("allocation"));
+    let _ = std::fs::remove_file(&path);
+    written.unwrap();
+    let from_package = sites_from_rows(from_package.unwrap(), &columns).unwrap();
+    for sites in [&from_csv, &from_geojson, &from_package] {
+        assert_eq!(sites.len(), 3);
+        assert_eq!(sites[0].id.as_deref(), Some("west"));
+        assert_eq!(sites[0].capacity, Some(9.0));
+        assert_eq!(sites[1].capacity, None);
+        assert!((sites[2].lon - at("f", 6.0, 6.0).lon).abs() < 1e-9);
+        assert!((sites[2].lat - at("f", 6.0, 6.0).lat).abs() < 1e-9);
+    }
+    let demand_back = demand_from_rows(demand_back.unwrap(), &columns).unwrap();
+    assert_eq!(demand_back.len(), 4);
+    assert_eq!(demand_back[2].id.as_deref(), Some("d2"));
+    assert!(unnamed.is_err());
+    assert!(lines_as_points.is_err());
 }

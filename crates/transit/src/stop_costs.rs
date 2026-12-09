@@ -126,9 +126,7 @@ impl RideBuilder<'_, '_> {
     /// Fare of the rides and whether every ride was priced.
     fn price(&self) -> (f32, bool) {
         let (total, steps) = self.engine.price_rides(&self.rides);
-        let priced = steps
-            .iter()
-            .all(|step| step.detail != StepDetail::Unpriced);
+        let priced = steps.iter().all(|step| step.detail != StepDetail::Unpriced);
         (from_milli(self.engine.capped(total)) as f32, priced)
     }
 }
