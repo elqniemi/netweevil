@@ -1,0 +1,65 @@
+{
+  "analysis_id": "fixture-round",
+  "fleet": {
+    "depots": [
+      {
+        "id": "hub",
+        "lon": 6.5,
+        "lat": 53.2
+      }
+    ],
+    "vehicle_types": [
+      {
+        "type_id": "van",
+        "depot": "hub",
+        "count": 2,
+        "capacity": [
+          3
+        ]
+      }
+    ]
+  },
+  "jobs": [
+    {
+      "id": "near",
+      "lon": 6.5015,
+      "lat": 53.2,
+      "delivery": [
+        1
+      ],
+      "service_s": 30
+    },
+    {
+      "id": "mid",
+      "lon": 6.503,
+      "lat": 53.2,
+      "delivery": [
+        1
+      ],
+      "service_s": 30,
+      "time_windows": [
+        {
+          "earliest_s": 0,
+          "latest_s": 3600
+        }
+      ]
+    },
+    {
+      "id": "far",
+      "lon": 6.5045,
+      "lat": 53.2,
+      "delivery": [
+        2
+      ],
+      "service_s": 30
+    }
+  ],
+  "objective": {
+    "minimize": "time"
+  },
+  "options": {
+    "seed": 1,
+    "threads": 1,
+    "max_iterations": 100
+  }
+}

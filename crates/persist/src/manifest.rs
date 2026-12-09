@@ -167,6 +167,8 @@ pub enum RunKind {
     Accessibility,
     /// Facility siting (`analyze location-allocation`).
     LocationAllocation,
+    /// Vehicle routing (`analyze vrp`).
+    VehicleRouting,
     ServiceArea,
     ServiceAreaSequence,
     Betweenness,

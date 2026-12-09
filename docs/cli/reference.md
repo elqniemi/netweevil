@@ -877,6 +877,9 @@ Options:
       --request <REQUEST>
           Dispatch request (JSON) with `vehicles` and `requests`
 
+      --fleet <FLEET>
+          Fleet file as `analyze vrp --fleet` reads it. Its `vehicles` replace those of the request
+
       --surge-demand <SURGE_DEMAND>
           Surge demand: `layer:column`, or a cell table
 
@@ -1132,6 +1135,7 @@ Commands:
   transit-batch          Find a public transit journey for each request in a batch file
   trip                   Put stops in the best visiting order and route the legs
   location-allocation    Choose facility sites for a demand surface over one or more travel modes (p-median, coverage, p-center and related problems)
+  vrp                    Plan routes for a fleet of vehicles that serve jobs and shipments (capacities, time windows, pickup and delivery, reloads)
   indoor-route           Route inside an imported indoor site
   door-to-door           Route from a street point or an indoor point to another, through the best pair of site entrances
   help                   Print this message or the help of the given subcommand(s)
@@ -1682,6 +1686,106 @@ Options:
 
       --write <TABLE=FILE>
           Another result file as `TABLE=FILE`, where TABLE is `sites`, `allocation`, `demand` or `candidates` and FILE ends in `.geojson`, `.csv` or `.gpkg`. Repeat it
+
+  -h, --help
+          Print help (see a summary with '-h')
+```
+
+#### `netweevil analyze vrp` { #netweevil-analyze-vrp }
+
+```text
+Plan routes for a fleet of vehicles that serve jobs and shipments (capacities, time windows, pickup and delivery, reloads)
+
+Usage: netweevil analyze vrp [OPTIONS]
+
+Options:
+      --dataset <DATASET>
+          Id of an imported dataset. Not needed for a benchmark instance, nor for a VROOM problem that has its own matrices
+
+      --profile <PROFILE>
+          Routing profile file (YAML or TOML). Repeat it for every profile a vehicle type uses; a type names a profile by its id and the first is the default
+
+      --request <REQUEST>
+          The problem: a vehicle routing request (.json, .yml or .yaml), as the `request` of `POST /v1/vrp` or the whole payload; a VROOM problem (.json); a VRPLIB instance (.vrp); or a Solomon instance (.txt). The flags below replace parts of a request
+
+      --input-format <INPUT_FORMAT>
+          Format of `--request`. `auto` tells by the file name and content
+
+          Possible values:
+          - auto:      By extension and content
+          - netweevil: A NetWeevil vehicle routing request
+          - vroom:     A VROOM problem
+          - vrplib:    A VRPLIB/TSPLIB instance
+          - solomon:   A Solomon instance
+          
+          [default: auto]
+
+      --fleet <FLEET>
+          Fleet file (.json, .yml or .yaml) with `depots`, `vehicle_types` and `vehicles`; replaces the fleet of the request. `h3 dispatch --fleet` reads the same file
+
+      --jobs <JOBS>
+          Jobs: CSV with `lon`, `lat` and optional `id`, `delivery`, `pickup`, `service_s`, `earliest_s`, `latest_s`, `prize` and `group` columns, or GeoJSON points with those properties. Replaces the jobs of the request
+
+      --jobs-layer <JOBS_LAYER>
+          Jobs from the cells of a stored layer; replaces the job layers of the request
+
+      --jobs-column <JOBS_COLUMN>
+          Column of `--jobs-layer` with the amount to deliver
+
+      --minimize <MINIMIZE>
+          What a leg costs; replaces the objective of the request
+          
+          [possible values: time, distance, money, generalized, cost]
+
+      --departure-time <DEPARTURE_TIME>
+          Instant that is second 0 of the plan (RFC 3339). Travel times are those of this instant where the API has traffic; the CLI loads no traffic and uses the travel times of the profile
+
+      --time-limit <SECONDS>
+          Wall-clock limit of the search in seconds
+
+      --max-iterations <MAX_ITERATIONS>
+          Iteration limit of the search, per thread
+
+      --seed <SEED>
+          Seed of the search
+
+      --threads <THREADS>
+          Search threads. Default: the processors of the machine, at most 16
+
+      --geometry
+          Route every leg again and store the path of each route
+
+      --round <ROUND>
+          How a benchmark instance turns coordinates into distances
+
+          Possible values:
+          - exact:   Full precision
+          - nearest: Nearest integer, as CVRPLIB does for the X instances
+          - dimacs:  Truncated to one decimal, as DIMACS does for Solomon and Gehring-Homberger instances
+          
+          [default: exact]
+
+      --initial-solution <INITIAL_SOLUTION>
+          Routes to start from, for a benchmark instance: a CVRPLIB solution (.sol), a CSV of stops (.csv) or a VROOM solution (.json)
+
+      --store-layer <STORE_LAYER>
+          Store the plan as this cell layer. Needs jobs from a cell layer
+
+      --export-problem <FILE>
+          Also write the problem that was solved, with its matrices: a VRPLIB instance (.vrp) or a Solomon instance (.txt)
+
+      --output-format <OUTPUT_FORMAT>
+          Format of the result. Default: by the extension of `--out` (.json, .geojson, .csv, .sol), else `json`
+
+          Possible values:
+          - json:    The full result
+          - vroom:   A VROOM solution
+          - geojson: Routes, stops and unassigned jobs as features
+          - csv:     One row per stop
+          - sol:     A CVRPLIB solution
+
+      --out <OUT>
+          Result file. Omit it to write to the runs directory
 
   -h, --help
           Print help (see a summary with '-h')

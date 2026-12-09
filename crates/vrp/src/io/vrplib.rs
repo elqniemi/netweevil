@@ -413,3 +413,487 @@ pub fn parse_vrplib_solution(text: &str) -> Result<(Vec<Vec<usize>>, Option<f64>
     }
     Ok((routes, cost))
 }
+
+/// How [`write_vrplib`] states the travel costs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum VrplibWeights {
+    /// `EUC_2D` coordinates when the instance has them and its distances
+    /// are their Euclidean distances under one of the rounding
+    /// conventions; an explicit matrix otherwise.
+    #[default]
+    Auto,
+    /// Always an explicit `FULL_MATRIX` of the distances.
+    Explicit,
+    /// An explicit matrix of the durations, for readers that minimize
+    /// travel time.
+    Durations,
+}
+
+/// An instance as VRPLIB text, with what the format could not carry.
+#[derive(Debug, Clone, PartialEq)]
+pub struct VrplibText {
+    pub text: String,
+    /// Parts of the problem the file does not state.
+    pub dropped: Vec<String>,
+}
+
+fn row(values: impl IntoIterator<Item = f64>) -> String {
+    values
+        .into_iter()
+        .map(|value| value.to_string())
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// Writes an instance in the VRPLIB dialect [`parse_vrplib`] reads.
+///
+/// Nodes are numbered depots first, then clients, or (for a problem of
+/// shipments only) the pickup and the delivery of each shipment. Several
+/// clients at one matrix location become several nodes. The format has
+/// one weight per node pair, one time window per node and no skills,
+/// breaks, groups or shifts; such parts are listed in `dropped`.
+pub fn write_vrplib(instance: &Instance, weights: VrplibWeights) -> Result<VrplibText> {
+    let p = &instance.problem;
+    ensure!(!p.profiles.is_empty(), "the problem has no profile");
+    ensure!(!p.depots.is_empty(), "the problem has no depot");
+    let mut dropped = Vec::new();
+    let pairs = !p.shipments.is_empty();
+    if pairs && !p.clients.is_empty() {
+        dropped.push("clients (a file holds clients or shipments, not both)".to_owned());
+    }
+    // Node -> matrix location.
+    let mut locations: Vec<usize> = p.depots.iter().map(|depot| depot.location).collect();
+    let depots = locations.len();
+    if pairs {
+        for shipment in &p.shipments {
+            locations.push(shipment.pickup.location);
+            locations.push(shipment.delivery.location);
+        }
+    } else {
+        locations.extend(p.clients.iter().map(|client| client.location));
+    }
+    let size = locations.len();
+    let profile = &p.profiles[0];
+    if p.profiles.len() > 1 {
+        dropped.push("profiles after the first".to_owned());
+    }
+    let matrix = match weights {
+        VrplibWeights::Durations => &profile.durations,
+        _ => &profile.distances,
+    };
+    if profile.durations != profile.distances {
+        dropped.push(match weights {
+            VrplibWeights::Durations => "distances (durations are the weights)".to_owned(),
+            _ => "durations (distances are the weights)".to_owned(),
+        });
+    }
+    if !profile.time_slices.is_empty() {
+        dropped.push("time-dependent travel".to_owned());
+    }
+    let has_coordinates = !instance.coordinates.is_empty();
+    let node_coordinates: Vec<(f64, f64)> = if has_coordinates {
+        locations
+            .iter()
+            .map(|location| instance.coordinates[*location])
+            .collect()
+    } else {
+        Vec::new()
+    };
+    let weight = |from: usize, to: usize| {
+        let value = matrix.get(locations[from], locations[to]);
+        if value.is_finite() && value >= 0.0 {
+            value
+        } else {
+            // No way through: larger than any route.
+            1e9
+        }
+    };
+    let euclidean_as = (weights == VrplibWeights::Auto && has_coordinates)
+        .then(|| {
+            [
+                Rounding::Exact,
+                Rounding::Nearest,
+                Rounding::TruncateOneDecimal,
+                Rounding::ThreeDecimals,
+            ]
+            .into_iter()
+            .find(|rounding| {
+                let values = euclidean(&node_coordinates, *rounding);
+                (0..size).all(|from| {
+                    (0..size).all(|to| (values[from * size + to] - weight(from, to)).abs() < 1e-9)
+                })
+            })
+        })
+        .flatten();
+
+    let mut text = String::new();
+    let name = if instance.name.is_empty() {
+        "netweevil"
+    } else {
+        &instance.name
+    };
+    text.push_str(&format!("NAME : {name}\n"));
+    match euclidean_as {
+        Some(rounding) => text.push_str(&format!(
+            "COMMENT : written by netweevil; distances are Euclidean, {}\n",
+            match rounding {
+                Rounding::Exact => "not rounded",
+                Rounding::Nearest => "rounded to the nearest integer",
+                Rounding::TruncateOneDecimal => "truncated to one decimal",
+                Rounding::ThreeDecimals => "rounded to three decimals",
+            }
+        )),
+        None => text.push_str("COMMENT : written by netweevil\n"),
+    }
+    let uniform = |value: &dyn Fn(&crate::model::VehicleType) -> Vec<f64>| {
+        let first = value(&p.vehicle_types[0]);
+        p.vehicle_types
+            .iter()
+            .all(|vehicle| value(vehicle) == first)
+            .then_some(first)
+    };
+    ensure!(!p.vehicle_types.is_empty(), "the problem has no vehicles");
+    let fleet: usize = p.vehicle_types.iter().map(|vehicle| vehicle.count).sum();
+    text.push_str(if pairs {
+        "TYPE : PDPTW\n"
+    } else {
+        "TYPE : CVRP\n"
+    });
+    text.push_str(&format!("DIMENSION : {size}\n"));
+    text.push_str(&format!("VEHICLES : {fleet}\n"));
+    let capacity = uniform(&|vehicle| vehicle.capacity.clone());
+    if let Some(capacity) = &capacity
+        && capacity.len() == 1
+    {
+        text.push_str(&format!("CAPACITY : {}\n", capacity[0]));
+    }
+    if let Some(value) = uniform(&|vehicle| vehicle.shift_duration.into_iter().collect())
+        && let Some(value) = value.first()
+    {
+        text.push_str(&format!("VEHICLES_MAX_DURATION : {value}\n"));
+    } else if p
+        .vehicle_types
+        .iter()
+        .any(|vehicle| vehicle.shift_duration.is_some())
+    {
+        dropped.push("shift durations that differ between vehicle types".to_owned());
+    }
+    if let Some(value) = uniform(&|vehicle| vehicle.max_distance.into_iter().collect())
+        && let Some(value) = value.first()
+    {
+        text.push_str(&format!("VEHICLES_MAX_DISTANCE : {value}\n"));
+    } else if p
+        .vehicle_types
+        .iter()
+        .any(|vehicle| vehicle.max_distance.is_some())
+    {
+        dropped.push("distance limits that differ between vehicle types".to_owned());
+    }
+    if let Some(value) = uniform(&|vehicle| {
+        vehicle
+            .max_reloads
+            .map(|count| count as f64)
+            .into_iter()
+            .collect()
+    }) && let Some(value) = value.first()
+    {
+        text.push_str(&format!("VEHICLES_MAX_RELOADS : {value}\n"));
+    }
+    for vehicle in &p.vehicle_types {
+        for (what, used) in [
+            ("skills", !vehicle.skills.is_empty()),
+            ("breaks", !vehicle.breaks.is_empty()),
+            (
+                "shifts",
+                vehicle.shift.is_some() || vehicle.latest_start.is_some(),
+            ),
+            ("overtime", vehicle.max_overtime > 0.0),
+            ("duration costs", vehicle.unit_duration_cost != 0.0),
+            ("stop limits", vehicle.max_stops.is_some()),
+            (
+                "initial loads",
+                vehicle.initial_load.iter().any(|load| *load != 0.0),
+            ),
+            (
+                "open routes and separate end depots",
+                vehicle.start_depot.is_none() || vehicle.end_depot != vehicle.start_depot,
+            ),
+        ] {
+            let what = what.to_owned();
+            if used && !dropped.contains(&what) {
+                dropped.push(what);
+            }
+        }
+    }
+    if !p.groups.is_empty() {
+        dropped.push("client groups".to_owned());
+    }
+    if p.objective.makespan_cost != 0.0 {
+        dropped.push("the makespan term".to_owned());
+    }
+    match euclidean_as {
+        Some(_) => text.push_str("EDGE_WEIGHT_TYPE : EUC_2D\n"),
+        None => {
+            text.push_str("EDGE_WEIGHT_TYPE : EXPLICIT\nEDGE_WEIGHT_FORMAT : FULL_MATRIX\n");
+        }
+    }
+    if has_coordinates {
+        text.push_str("NODE_COORD_SECTION\n");
+        for (node, (x, y)) in node_coordinates.iter().enumerate() {
+            text.push_str(&format!("{} {x} {y}\n", node + 1));
+        }
+    }
+    if euclidean_as.is_none() {
+        text.push_str("EDGE_WEIGHT_SECTION\n");
+        for from in 0..size {
+            text.push_str(&row((0..size).map(|to| weight(from, to))));
+            text.push('\n');
+        }
+    }
+    let depot_window = |depot: &crate::model::Depot| {
+        let window = depot.time_window.unwrap_or_default();
+        (window.earliest, window.latest)
+    };
+    let horizon = p
+        .depots
+        .iter()
+        .filter_map(|depot| depot_window(depot).1)
+        .fold(0.0f64, f64::max);
+    let single_window = |windows: &[TimeWindow], what: &str, dropped: &mut Vec<String>| {
+        if windows.len() > 1 {
+            let note = format!("all but the first time window of {what}");
+            if !dropped.contains(&note) {
+                dropped.push(note);
+            }
+        }
+        windows.first().copied().unwrap_or_default()
+    };
+    // Largest finite time of the file: the stand-in for "no deadline".
+    let open_end = {
+        let mut latest = horizon;
+        for client in &p.clients {
+            for window in &client.time_windows {
+                latest = latest
+                    .max(window.latest.unwrap_or(0.0))
+                    .max(window.earliest);
+            }
+        }
+        if latest > 0.0 {
+            latest.max(horizon)
+        } else {
+            1e9
+        }
+    };
+    let section = |text: &mut String, name: &str, rows: Vec<String>| {
+        text.push_str(name);
+        text.push('\n');
+        for (node, values) in rows.iter().enumerate() {
+            text.push_str(&format!("{} {values}\n", node + 1));
+        }
+    };
+    if pairs {
+        let mut rows = Vec::with_capacity(size);
+        for depot in &p.depots {
+            let (early, late) = depot_window(depot);
+            rows.push(row([0.0, early, late.unwrap_or(1e9), 0.0, 0.0, 0.0]));
+        }
+        for (index, shipment) in p.shipments.iter().enumerate() {
+            if shipment.amount.len() > 1 {
+                dropped.push("load dimensions after the first".to_owned());
+            }
+            if !shipment.required || shipment.prize != 0.0 {
+                dropped.push("optional shipments and prizes".to_owned());
+            }
+            let amount = shipment.amount.first().copied().unwrap_or(0.0);
+            let (pickup, delivery) = (depots + 2 * index + 1, depots + 2 * index + 2);
+            for (stop, demand, from, to) in [
+                (&shipment.pickup, amount, 0, delivery),
+                (&shipment.delivery, -amount, pickup, 0),
+            ] {
+                let window = single_window(&stop.time_windows, "a shipment stop", &mut dropped);
+                rows.push(row([
+                    demand,
+                    window.earliest,
+                    window.latest.unwrap_or(1e9),
+                    stop.service_duration,
+                    from as f64,
+                    to as f64,
+                ]));
+            }
+        }
+        dropped.dedup();
+        section(&mut text, "PICKUP_AND_DELIVERY_SECTION", rows);
+    } else {
+        let dims = p
+            .clients
+            .iter()
+            .map(|client| client.delivery.len())
+            .max()
+            .unwrap_or(0)
+            .max(1);
+        let padded = |values: &[f64], width: usize| {
+            let mut values = values.to_vec();
+            values.resize(width, 0.0);
+            values
+        };
+        let mut rows: Vec<String> = (0..depots).map(|_| row(vec![0.0; dims])).collect();
+        rows.extend(
+            p.clients
+                .iter()
+                .map(|client| row(padded(&client.delivery, dims))),
+        );
+        section(&mut text, "DEMAND_SECTION", rows);
+        if p.clients
+            .iter()
+            .any(|client| client.pickup.iter().any(|amount| *amount != 0.0))
+        {
+            let dims = p
+                .clients
+                .iter()
+                .map(|client| client.pickup.len())
+                .max()
+                .unwrap_or(1);
+            let mut rows: Vec<String> = (0..depots).map(|_| row(vec![0.0; dims])).collect();
+            rows.extend(
+                p.clients
+                    .iter()
+                    .map(|client| row(padded(&client.pickup, dims))),
+            );
+            section(&mut text, "BACKHAUL_SECTION", rows);
+        }
+        let timed = p.depots.iter().any(|depot| depot.time_window.is_some())
+            || p.clients
+                .iter()
+                .any(|client| !client.time_windows.is_empty());
+        if timed {
+            let mut rows = Vec::with_capacity(size);
+            for depot in &p.depots {
+                let (early, late) = depot_window(depot);
+                rows.push(row([early, late.unwrap_or(open_end)]));
+            }
+            for client in &p.clients {
+                let window = if client.time_windows.is_empty() {
+                    TimeWindow {
+                        earliest: 0.0,
+                        latest: Some(open_end),
+                    }
+                } else {
+                    single_window(&client.time_windows, "a client", &mut dropped)
+                };
+                rows.push(row([window.earliest, window.latest.unwrap_or(open_end)]));
+            }
+            section(&mut text, "TIME_WINDOW_SECTION", rows);
+        }
+        let column = |text: &mut String, name: &str, value: &dyn Fn(&Client) -> f64| {
+            if p.clients.iter().any(|client| value(client) != 0.0) {
+                let mut rows: Vec<String> = (0..depots).map(|_| "0".to_owned()).collect();
+                rows.extend(p.clients.iter().map(|client| value(client).to_string()));
+                section(text, name, rows);
+            }
+        };
+        column(&mut text, "SERVICE_TIME_SECTION", &|client| {
+            client.service_duration
+        });
+        column(&mut text, "RELEASE_TIME_SECTION", &|client| {
+            client.release_time
+        });
+        column(&mut text, "PRIZE_SECTION", &|client| {
+            if client.required { 0.0 } else { client.prize }
+        });
+        for client in &p.clients {
+            for (what, used) in [
+                ("skills", !client.skills.is_empty()),
+                (
+                    "vehicle type restrictions",
+                    client.allowed_vehicle_types.is_some(),
+                ),
+                ("soft deadlines", client.soft_latest.is_some()),
+                (
+                    "optional clients without a prize",
+                    !client.required && client.prize == 0.0,
+                ),
+            ] {
+                let what = what.to_owned();
+                if used && !dropped.contains(&what) {
+                    dropped.push(what);
+                }
+            }
+        }
+    }
+    if p.depots.iter().any(|depot| depot.service_duration != 0.0) {
+        dropped.push("depot service durations".to_owned());
+    }
+    // Per-vehicle sections, one row per vehicle.
+    let per_vehicle =
+        |text: &mut String, name: &str, value: &dyn Fn(&crate::model::VehicleType) -> String| {
+            text.push_str(name);
+            text.push('\n');
+            let mut number = 1;
+            for vehicle in &p.vehicle_types {
+                for _ in 0..vehicle.count {
+                    text.push_str(&format!("{number} {}\n", value(vehicle)));
+                    number += 1;
+                }
+            }
+        };
+    if capacity.as_ref().is_none_or(|capacity| capacity.len() != 1)
+        && p.vehicle_types
+            .iter()
+            .any(|vehicle| !vehicle.capacity.is_empty())
+    {
+        per_vehicle(&mut text, "CAPACITY_SECTION", &|vehicle| {
+            row(vehicle.capacity.clone())
+        });
+    }
+    let home = |vehicle: &crate::model::VehicleType| vehicle.start_depot.unwrap_or(0) + 1;
+    if p.vehicle_types.iter().any(|vehicle| home(vehicle) != 1) {
+        per_vehicle(&mut text, "VEHICLES_DEPOT_SECTION", &|vehicle| {
+            home(vehicle).to_string()
+        });
+    }
+    if p.vehicle_types
+        .iter()
+        .any(|vehicle| vehicle.fixed_cost != 0.0)
+    {
+        per_vehicle(&mut text, "VEHICLES_FIXED_COST_SECTION", &|vehicle| {
+            vehicle.fixed_cost.to_string()
+        });
+    }
+    if p.vehicle_types
+        .iter()
+        .any(|vehicle| vehicle.unit_distance_cost != 1.0)
+    {
+        per_vehicle(
+            &mut text,
+            "VEHICLES_UNIT_DISTANCE_COST_SECTION",
+            &|vehicle| vehicle.unit_distance_cost.to_string(),
+        );
+    }
+    if p.vehicle_types
+        .iter()
+        .any(|vehicle| !vehicle.reload_depots.is_empty())
+    {
+        if p.vehicle_types
+            .iter()
+            .any(|vehicle| vehicle.reload_depots.is_empty())
+        {
+            dropped.push("vehicles without reload depots reload at their own depot".to_owned());
+        }
+        per_vehicle(&mut text, "VEHICLES_RELOAD_DEPOT_SECTION", &|vehicle| {
+            if vehicle.reload_depots.is_empty() {
+                home(vehicle).to_string()
+            } else {
+                row(vehicle
+                    .reload_depots
+                    .iter()
+                    .map(|depot| (*depot + 1) as f64))
+            }
+        });
+    }
+    text.push_str("DEPOT_SECTION\n");
+    for depot in 0..depots {
+        text.push_str(&format!("{}\n", depot + 1));
+    }
+    text.push_str("-1\nEOF\n");
+    Ok(VrplibText { text, dropped })
+}

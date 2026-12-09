@@ -93,6 +93,10 @@ pub enum UnassignedReason {
     Capacity,
     Time,
     Distance,
+    /// No way to or from its location. The solver sees such a job as one
+    /// that breaks the distance limit; callers that built the matrices
+    /// from a network set this reason.
+    Unreachable,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

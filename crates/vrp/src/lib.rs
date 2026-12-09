@@ -21,6 +21,12 @@
 //! solution found so far. Limits may be broken during the search at a
 //! penalty that adapts to how often they are.
 //!
+//! Multi-trip routes have their own moves: a depot visit is added to an
+//! overloaded route, dropped when it does not pay, slid along the route
+//! (which hands the stops it passes to the neighbouring trip) or moved
+//! to another depot, and whole trips move and swap between and within
+//! routes.
+//!
 //! A run stopped by an iteration limit is a function of the request,
 //! the seed and the thread count. A run stopped by the clock or by the
 //! progress callback is not reproducible.

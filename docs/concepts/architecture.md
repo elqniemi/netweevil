@@ -20,7 +20,8 @@ the API give the same result for the same request.
 | `crates/simulate` | `netweevil-simulate` | Agent-based traffic simulation. |
 | `crates/facility` | `netweevil-facility` | The location-allocation solver: p-median, coverage, p-center, fixed-cost, attendance and market share problems on sparse cost matrices. It has no routing. |
 | `crates/siting` | `netweevil-siting` | Location-allocation on the engines: demand and candidate inputs, street and transit cost layers, mode combination, and tables for GeoJSON, CSV and GeoPackage. |
-| `crates/vrp` | `netweevil-vrp` | The vehicle routing solver. |
+| `crates/vrp` | `netweevil-vrp` | Vehicle routing solver over matrices it is given, and the interchange formats: VRPLIB, Solomon, VROOM JSON, GeoJSON and CSV. |
+| `crates/fleetplan` | `netweevil-fleetplan` | Vehicle routing on the street network: matrices for each profile and cost model, jobs from points and cell layers, and the result formats. |
 | `crates/report` | `netweevil-report` | Report rendering and local exports. |
 | `crates/api` | `netweevil-api` | The Axum HTTP API and the embedded web console. |
 | `crates/cli` | `netweevil-cli` | The `netweevil` binary. |

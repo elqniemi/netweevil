@@ -1,6 +1,18 @@
-//! Readers for the classic benchmark file formats.
+//! Interchange formats: problems and solutions to and from other
+//! software.
+//!
+//! Problems are read and written as VRPLIB (`.vrp`, the CVRPLIB and
+//! PyVRP dialect) and Solomon text, and read as VROOM JSON. A solution
+//! is first joined with its problem into a [`Plan`], which serializes
+//! as NetWeevil JSON and is written as a CVRPLIB `.sol` file, a VROOM
+//! JSON solution, GeoJSON or a flat CSV of stops. `.sol`, VROOM
+//! solutions and the CSV are read back as routes to start a search
+//! from.
 
+mod export;
+mod plan;
 mod solomon;
+pub mod vroom;
 mod vrplib;
 
 use std::path::Path;
@@ -9,8 +21,16 @@ use anyhow::{Context, Result};
 
 use crate::model::VrpProblem;
 
-pub use solomon::parse_solomon;
-pub use vrplib::{parse_vrplib, parse_vrplib_solution};
+pub use export::{
+    STOPS_CSV_HEADER, SolutionFile, plan_geojson, read_stops_csv, read_vrplib_solution,
+    write_stops_csv, write_vrplib_solution,
+};
+pub use plan::{
+    Plan, PlanContext, PlanRoute, PlanStop, PlanSummary, PlanUnassigned, ProfileLegs, StopType,
+    build_plan, client_id, shipment_id,
+};
+pub use solomon::{parse_solomon, write_solomon};
+pub use vrplib::{VrplibText, VrplibWeights, parse_vrplib, parse_vrplib_solution, write_vrplib};
 
 /// How Euclidean distances are turned into matrix entries.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]

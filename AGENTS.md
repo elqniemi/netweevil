@@ -25,7 +25,8 @@ The main production surfaces are:
 - `crates/simulate`: agent-based traffic simulation.
 - `crates/facility`: the location-allocation solver: p-median, coverage, p-center, fixed-cost, attendance and market share problems on sparse cost matrices. It has no routing.
 - `crates/siting`: location-allocation on the engines: demand and candidate inputs, street and transit cost layers, mode combination, and tables for GeoJSON, CSV and GeoPackage.
-- `crates/vrp`: the vehicle routing solver.
+- `crates/vrp`: vehicle routing solver over given matrices, and its interchange formats (VRPLIB, Solomon, VROOM JSON, GeoJSON, CSV).
+- `crates/fleetplan`: vehicle routing bound to the routing engines: per-profile matrices, jobs from points and cell layers, `POST /v1/vrp` and `analyze vrp` call it.
 - `crates/api`: HTTP handlers, the router, and the OpenAPI document server (`docs/api/openapi.yaml` must match the router; a test checks it).
 - `crates/cli`: the `netweevil` command and its subcommands.
 - `frontend/`: the React web console, embedded into the executable at build time.

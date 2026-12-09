@@ -5,6 +5,7 @@ members = [
     "crates/core",
     "crates/demand",
     "crates/facility",
+    "crates/fleetplan",
     "crates/h3",
     "crates/indoor",
     "crates/ingest",

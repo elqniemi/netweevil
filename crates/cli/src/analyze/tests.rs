@@ -574,3 +574,283 @@ fn publish_street_dataset(paths: &WorkspacePaths, id: &str) {
     manifest.edge_name_bundle = Some(names_ref);
     netweevil_persist::write_dataset_manifest(paths, &manifest).unwrap();
 }
+
+#[test]
+fn vrp_run_reads_and_writes_every_format() {
+    let root = std::env::temp_dir().join(format!(
+        "netweevil-cli-vrp-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    let paths = WorkspacePaths::discover(&root).expect("workspace");
+    publish_street_dataset(&paths, "street");
+    let profile_path = repository().join("examples/profiles/car_research_v1.yml");
+    crate::profile::profile_compile(&paths, "street", &profile_path).expect("profile compiles");
+    let fleet_path = root.join("fleet.json");
+    std::fs::write(
+        &fleet_path,
+        serde_json::json!({
+            "depots": [{"id": "hub", "lon": 6.5, "lat": 53.2}],
+            "vehicle_types": [{"type_id": "van", "depot": "hub", "count": 2, "capacity": [3]}],
+            "vehicles": []
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let jobs_path = root.join("jobs.csv");
+    std::fs::write(
+        &jobs_path,
+        "id,lon,lat,delivery,service_s,earliest_s,latest_s\n\
+         near,6.5015,53.2,1,30,,\n\
+         mid,6.5030,53.2,1,30,0,3600\n\
+         far,6.5045,53.2,2,30,,\n",
+    )
+    .unwrap();
+    // The file asks for distance; the flag replaces it.
+    let request_path = root.join("vrp.json");
+    std::fs::write(
+        &request_path,
+        serde_json::json!({"request": {
+            "analysis_id": "cli-vrp",
+            "fleet": {"vehicle_types": [{"type_id": "none"}]},
+            "objective": {"minimize": "distance"},
+            "options": {"seed": 1, "threads": 1, "max_iterations": 100}
+        }})
+        .to_string(),
+    )
+    .unwrap();
+    let read_json = |path: &Path| -> serde_json::Value {
+        serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap()
+    };
+    let parse = |args: &[&str]| {
+        let AnalyzeCommand::Vrp(args) = parse_analyze(args) else {
+            panic!("expected analyze vrp command");
+        };
+        args
+    };
+    let run = |out: &str, extra: &[&str]| {
+        let out = root.join(out);
+        let mut args = vec![
+            "vrp",
+            "--dataset",
+            "street",
+            "--profile",
+            profile_path.to_str().unwrap(),
+            "--request",
+            request_path.to_str().unwrap(),
+            "--fleet",
+            fleet_path.to_str().unwrap(),
+            "--jobs",
+            jobs_path.to_str().unwrap(),
+            "--out",
+            out.to_str().unwrap(),
+        ];
+        args.extend(extra);
+        vrp::run_vrp_analysis(&paths, &parse(&args)).map(|(_, stored)| stored)
+    };
+    let problem_path = root.join("problem.vrp");
+    let outcome = (|| -> Result<_> {
+        let json = run(
+            "result.json",
+            &[
+                "--minimize",
+                "time",
+                "--geometry",
+                "--export-problem",
+                problem_path.to_str().unwrap(),
+            ],
+        )?;
+        let geojson = run("result.geojson", &[])?;
+        let csv = run("result.csv", &[])?;
+        let sol = run("result.sol", &[])?;
+        let vroom = run("vroom.json", &["--output-format", "vroom"])?;
+        // The exported problem is solved again without the network,
+        // from the routes just written.
+        let again = root.join("again.sol");
+        let (replayed, _) = vrp::run_vrp_analysis(
+            &paths,
+            &parse(&[
+                "vrp",
+                "--request",
+                problem_path.to_str().unwrap(),
+                "--initial-solution",
+                sol.result_path.to_str().unwrap(),
+                "--max-iterations",
+                "50",
+                "--threads",
+                "1",
+                "--out",
+                again.to_str().unwrap(),
+            ]),
+        )?;
+        // The VROOM answer is a problem's worth of ids; a VROOM problem
+        // runs on the same network.
+        let vroom_problem = root.join("vroom-problem.json");
+        std::fs::write(
+            &vroom_problem,
+            serde_json::json!({
+                "vehicles": [{"id": 1, "start": [6.5, 53.2], "end": [6.5, 53.2]}],
+                "jobs": [{"id": 5, "location": [6.5030, 53.2]}, {"id": 6, "location": [6.5015, 53.2]}]
+            })
+            .to_string(),
+        )?;
+        let (from_vroom, _) = vrp::run_vrp_analysis(
+            &paths,
+            &parse(&[
+                "vrp",
+                "--dataset",
+                "street",
+                "--profile",
+                profile_path.to_str().unwrap(),
+                "--input",
+                vroom_problem.to_str().unwrap(),
+                "--max-iterations",
+                "50",
+                "--out",
+                root.join("from-vroom.json").to_str().unwrap(),
+                "--output-format",
+                "vroom",
+            ]),
+        )?;
+        Ok((
+            read_json(&json.result_path),
+            read_json(&json.manifest_path),
+            read_json(&geojson.result_path),
+            std::fs::read_to_string(&csv.result_path)?,
+            std::fs::read_to_string(&sol.result_path)?,
+            read_json(&vroom.result_path),
+            std::fs::read_to_string(&problem_path)?,
+            replayed,
+            std::fs::read_to_string(&again)?,
+            from_vroom,
+            read_json(&root.join("from-vroom.json")),
+            run("result.txt", &[]).is_err(),
+            run("result.json", &["--minimize", "money"])
+                .unwrap_err()
+                .to_string(),
+        ))
+    })();
+    let _ = std::fs::remove_dir_all(&root);
+    let (
+        result,
+        manifest,
+        geojson,
+        csv,
+        sol,
+        vroom,
+        problem,
+        replayed,
+        again,
+        from_vroom,
+        vroom_answer,
+        bad_extension,
+        bad_objective,
+    ) = outcome.expect("vehicle routing runs succeed");
+
+    assert_eq!(result["analysis_id"], "cli-vrp");
+    assert_eq!(result["objective"]["minimize"], "time");
+    assert_eq!(result["feasible"], true, "{result}");
+    assert_eq!(result["jobs"], 3);
+    assert_eq!(result["vehicles"], 2);
+    // Capacity 3 for demand 4: two routes.
+    assert_eq!(result["routes"].as_array().unwrap().len(), 2);
+    assert!(result["routes"][0]["geometry"].is_array());
+    assert_eq!(manifest["run_kind"], "vehicle_routing");
+    assert_eq!(manifest["dataset_id"], "street");
+    assert_eq!(
+        manifest["effective_request"]["fleet"]["depots"][0]["id"],
+        "hub"
+    );
+    assert!(manifest["effective_request"]["jobs"]["file"].is_string());
+
+    let features = geojson["features"].as_array().unwrap();
+    assert_eq!(
+        features
+            .iter()
+            .filter(|feature| feature["properties"]["feature_type"] == "route")
+            .count(),
+        2
+    );
+    assert!(csv.starts_with("route,vehicle,"));
+    assert!(csv.contains(",far,"));
+    assert_eq!(
+        sol.lines()
+            .filter(|line| line.starts_with("Route #"))
+            .count(),
+        2
+    );
+    assert_eq!(vroom["code"], 0);
+    assert_eq!(vroom["routes"].as_array().unwrap().len(), 2);
+    assert!(problem.contains("EDGE_WEIGHT_FORMAT"), "{problem}");
+    let cost = result["summary"]["cost"].as_f64().unwrap();
+    assert!((replayed.result.plan.summary.cost - cost).abs() < 0.01 * cost.max(1.0));
+    assert!(again.lines().last().unwrap().starts_with("Cost "));
+    assert!(from_vroom.result.plan.feasible);
+    assert_eq!(vroom_answer["routes"][0]["vehicle"], 1);
+    assert_eq!(vroom_answer["summary"]["unassigned"], 0);
+    assert!(bad_extension);
+    assert!(bad_objective.contains("cost_model"), "{bad_objective}");
+}
+
+#[test]
+fn vrp_fixture_example_runs() {
+    let root = std::env::temp_dir().join(format!(
+        "netweevil-cli-vrp-example-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    let paths = WorkspacePaths::discover(&root).expect("workspace");
+    publish_street_dataset(&paths, "street");
+    let profile_path = repository().join("examples/profiles/car_research_v1.yml");
+    crate::profile::profile_compile(&paths, "street", &profile_path).expect("profile compiles");
+    let request_path = repository().join("examples/requests/vrp_fixture.json");
+    let AnalyzeCommand::Vrp(args) = parse_analyze(&[
+        "vrp",
+        "--dataset",
+        "street",
+        "--profile",
+        profile_path.to_str().unwrap(),
+        "--request",
+        request_path.to_str().unwrap(),
+    ]) else {
+        panic!("expected analyze vrp command");
+    };
+    let outcome = vrp::run_vrp_analysis(&paths, &args);
+    let _ = std::fs::remove_dir_all(&root);
+    let (outcome, stored) = outcome.expect("the example runs");
+    let plan = &outcome.result.plan;
+    assert!(plan.feasible);
+    assert_eq!(plan.routes.len(), 2);
+    assert_eq!(plan.summary.unassigned, 0);
+    // Without --out the result goes to the runs directory as JSON.
+    assert!(
+        stored
+            .result_path
+            .to_string_lossy()
+            .ends_with("-result.json")
+    );
+
+    // The larger examples parse as requests, and the fleet file as a fleet.
+    for name in ["requests/vrp_groningen.json", "api/vrp.json"] {
+        let mut value: serde_json::Value = serde_json::from_str(
+            &std::fs::read_to_string(repository().join("examples").join(name)).unwrap(),
+        )
+        .unwrap();
+        if let Some(inner) = value.get_mut("request") {
+            value = inner.take();
+        }
+        serde_json::from_value::<netweevil_fleetplan::VrpRequest>(value)
+            .unwrap_or_else(|error| panic!("{name}: {error}"));
+    }
+    let fleet =
+        vrp::read_fleet(&repository().join("examples/requests/vrp_fleet_groningen.json")).unwrap();
+    serde_json::from_value::<netweevil_fleetplan::Fleet>(fleet).expect("fleet file");
+    let vroom = std::fs::read_to_string(repository().join("examples/api/vrp_vroom.json")).unwrap();
+    netweevil_fleetplan::vrp::io::vroom::parse_vroom(&vroom).expect("VROOM example");
+}

@@ -1,0 +1,27 @@
+[package]
+name = "netweevil-fleetplan"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+description = "Vehicle routing on NetWeevil's routing engines: fleets, jobs and travel cost matrices for the VRP solver"
+repository.workspace = true
+keywords.workspace = true
+categories.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+netweevil-h3 = { path = "../h3" }
+netweevil-profile = { path = "../profile" }
+netweevil-query = { path = "../query" }
+netweevil-vrp = { path = "../vrp" }
+rayon.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+time.workspace = true
+
+[dev-dependencies]
+netweevil-query = { path = "../query", features = ["test-fixtures"] }
+
+[lints]
+workspace = true

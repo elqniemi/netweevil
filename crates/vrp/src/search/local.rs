@@ -11,6 +11,7 @@ use crate::search::state::{EPS, Move, NONE, Piece, Plan, State};
 
 mod bounds;
 mod optional;
+mod reload;
 
 pub(crate) struct Search<'a> {
     pub st: State<'a>,
@@ -104,19 +105,26 @@ impl<'a> Search<'a> {
 
     /// Runs until no queued stop has an improving move.
     pub(crate) fn local_search(&mut self) {
-        while let Some(u) = self.queue.pop() {
-            self.in_queue[u as usize] = false;
-            if !self.st.assigned(u) {
-                self.improve_unassigned(u);
-                continue;
+        // Reload moves queue the stops they touch; a few passes settle.
+        for _ in 0..4 {
+            while let Some(u) = self.queue.pop() {
+                self.in_queue[u as usize] = false;
+                if !self.st.assigned(u) {
+                    self.improve_unassigned(u);
+                    continue;
+                }
+                let mut rounds = 0;
+                while self.improve(u) && self.st.assigned(u) && rounds < 8 {
+                    rounds += 1;
+                }
             }
-            let mut rounds = 0;
-            while self.improve(u) && self.st.assigned(u) && rounds < 8 {
-                rounds += 1;
+            if !self.st.p.has_reloads {
+                break;
             }
-        }
-        if self.st.p.has_reloads {
             self.improve_reloads();
+            if self.queue.is_empty() {
+                break;
+            }
         }
     }
 
@@ -293,7 +301,8 @@ impl<'a> Search<'a> {
                     }
                 }
             }
-            if p.has_reloads {
+            // Swapped tails carry their reload visits along.
+            if p.has_reloads && !self.tails_within_reloads(ru, i, rv, j) {
                 break 'search;
             }
             let (route_u, route_v) = (&self.st.routes[ru as usize], &self.st.routes[rv as usize]);

@@ -74,3 +74,66 @@ pub fn parse_solomon(text: &str, rounding: Rounding) -> Result<Instance> {
         coordinates,
     })
 }
+
+/// Writes an instance in the Solomon text format. The format holds one
+/// depot, one fleet of identical vehicles, one load dimension, one time
+/// window per customer and Euclidean distances from coordinates;
+/// anything else is an error.
+pub fn write_solomon(instance: &Instance) -> Result<String> {
+    let p = &instance.problem;
+    ensure!(
+        p.depots.len() == 1 && p.vehicle_types.len() == 1 && p.shipments.is_empty(),
+        "the Solomon format holds one depot, one vehicle type and no shipments"
+    );
+    ensure!(
+        !instance.coordinates.is_empty(),
+        "the Solomon format needs coordinates"
+    );
+    let vehicle = &p.vehicle_types[0];
+    ensure!(
+        vehicle.capacity.len() <= 1,
+        "the Solomon format holds one load dimension"
+    );
+    let depot = &p.depots[0];
+    let mut text = format!(
+        "{}\n\nVEHICLE\nNUMBER     CAPACITY\n{:>4} {:>12}\n\nCUSTOMER\nCUST NO.  XCOORD.   YCOORD.    DEMAND   READY TIME  DUE DATE   SERVICE TIME\n\n",
+        if instance.name.is_empty() {
+            "netweevil"
+        } else {
+            &instance.name
+        },
+        vehicle.count,
+        vehicle.capacity.first().copied().unwrap_or(0.0),
+    );
+    let horizon = depot.time_window.and_then(|window| window.latest);
+    let mut line =
+        |number: usize, location: usize, demand: f64, window: TimeWindow, service: f64| {
+            let (x, y) = instance.coordinates[location];
+            text.push_str(&format!(
+                "{number:>5} {x:>9} {y:>9} {demand:>9} {:>9} {:>9} {service:>9}\n",
+                window.earliest,
+                window.latest.or(horizon).unwrap_or(1e9),
+            ));
+        };
+    line(
+        0,
+        depot.location,
+        0.0,
+        depot.time_window.unwrap_or_default(),
+        0.0,
+    );
+    for (index, client) in p.clients.iter().enumerate() {
+        ensure!(
+            client.time_windows.len() <= 1 && client.delivery.len() <= 1,
+            "client {index}: the Solomon format holds one time window and one demand"
+        );
+        line(
+            index + 1,
+            client.location,
+            client.delivery.first().copied().unwrap_or(0.0),
+            client.time_windows.first().copied().unwrap_or_default(),
+            client.service_duration,
+        );
+    }
+    Ok(text)
+}

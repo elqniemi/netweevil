@@ -176,10 +176,7 @@ pub fn polygons_geojson(features: &[Feature]) -> Value {
             let Geometry::Polygons(polygons) = &feature.geometry else {
                 return None;
             };
-            let coordinates = polygons
-                .iter()
-                .map(polygon_coordinates)
-                .collect::<Vec<_>>();
+            let coordinates = polygons.iter().map(polygon_coordinates).collect::<Vec<_>>();
             let mut properties = feature.properties.clone();
             properties.insert("id".into(), json!(feature.id));
             Some(json!({

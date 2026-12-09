@@ -144,7 +144,7 @@ The links below open the source files in this repository.
 |---|---|
 | Getting started | [Installation](docs/getting-started/installation.md), [Quickstart](docs/getting-started/quickstart.md), [Docker](docs/getting-started/docker.md) |
 | Concepts | [Architecture](docs/concepts/architecture.md), [State layout](docs/concepts/state-layout.md), [Profiles](docs/concepts/profiles.md), [Routing engine](docs/concepts/routing-engine.md) |
-| Street analysis | [Routing](docs/guides/routing.md), [Batch analysis](docs/guides/batch-analysis.md), [Service areas](docs/guides/service-areas.md), [Request profiles](docs/guides/request-profiles.md), [Snap constraints](docs/guides/snap-constraints.md), [Trace matching](docs/guides/trace-matching.md), [Trip optimization](docs/guides/trip-optimization.md) |
+| Street analysis | [Routing](docs/guides/routing.md), [Batch analysis](docs/guides/batch-analysis.md), [Service areas](docs/guides/service-areas.md), [Request profiles](docs/guides/request-profiles.md), [Snap constraints](docs/guides/snap-constraints.md), [Trace matching](docs/guides/trace-matching.md), [Trip optimization](docs/guides/trip-optimization.md), [Vehicle routing](docs/guides/vehicle-routing.md) |
 | Transit and time | [Transit](docs/guides/transit.md), [Multilayer temporal routing](docs/guides/multilayer-temporal-routing.md), [Traffic](docs/guides/traffic.md), [Simulation](docs/guides/simulation.md) |
 | Data | [Datasets](docs/guides/datasets.md), [Regions and elevation](docs/guides/regions-and-elevation.md), [Terrain](docs/guides/terrain.md) |
 | Evaluation | [Benchmarking](docs/guides/benchmarking.md), [Reports and experiments](docs/guides/reports-and-experiments.md) |

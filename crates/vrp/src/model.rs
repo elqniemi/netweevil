@@ -381,7 +381,7 @@ pub enum Stop {
 }
 
 /// One route of a warm start.
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct InitialRoute {
     pub vehicle_type: usize,

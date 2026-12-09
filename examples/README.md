@@ -100,6 +100,21 @@ netweevil analyze trip --dataset groningen_2026_05 \
 `cheapest`. The order then has the least money, and the result reports
 `total_money`.
 
+### Vehicle routing
+
+```bash
+netweevil analyze vrp --dataset groningen_2026_05 \
+  --profile examples/profiles/car_research_v1.yml \
+  --request examples/requests/vrp_groningen.json \
+  --out .netweevil/runs/vrp.geojson
+```
+
+`vrp_groningen.json` has 24 jobs, one shipment and three vehicles at two
+depots, and minimizes money under a cost model. `vrp_fleet_groningen.json`
+is a fleet file with vehicles at their positions; give it with `--fleet` to
+`analyze vrp` or to `h3 dispatch`. `vrp_fixture.json` is a request of three
+jobs that the tests run on a fixture street.
+
 ### Transit
 
 The transit requests use the OpenOV feed. Import the feed with
