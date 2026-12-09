@@ -92,7 +92,7 @@ class SimulationTabMixin:
         layout.addWidget(scenario_group)
 
         # --- Fleet builder ----------------------------------------------
-        fleet_group = QGroupBox("Fleets (one travel mode each; mix freely)")
+        fleet_group = QGroupBox("Fleets (one travel mode each)")
         fleet_layout = QVBoxLayout(fleet_group)
         fleet_form = QFormLayout()
         self.sim_fleet_id_edit = QLineEdit("cars")
@@ -165,7 +165,7 @@ class SimulationTabMixin:
         fleet_button_row = QHBoxLayout()
         add_fleet_button = QPushButton("Add Fleet")
         add_fleet_button.clicked.connect(self.sim_add_fleet)
-        spawn_fleet_button = QPushButton("Spawn Into Running Sim")
+        spawn_fleet_button = QPushButton("Add To Running Simulation")
         spawn_fleet_button.clicked.connect(self.sim_spawn_fleet_live)
         remove_fleet_button = QPushButton("Remove Selected")
         remove_fleet_button.clicked.connect(self.sim_remove_fleet)
@@ -204,9 +204,9 @@ class SimulationTabMixin:
         zone_button_row = QHBoxLayout()
         add_zone_button = QPushButton("Add Zones From Layer")
         add_zone_button.clicked.connect(self.sim_add_zones)
-        zone_live_add_button = QPushButton("Add Selected To Running Sim")
+        zone_live_add_button = QPushButton("Add Selected To Running Simulation")
         zone_live_add_button.clicked.connect(self.sim_send_zone_live)
-        zone_live_remove_button = QPushButton("Remove Selected From Running Sim")
+        zone_live_remove_button = QPushButton("Remove Selected From Running Simulation")
         zone_live_remove_button.clicked.connect(self.sim_remove_zone_live)
         remove_zone_button = QPushButton("Remove Selected")
         remove_zone_button.clicked.connect(self.sim_remove_zone)
@@ -222,7 +222,7 @@ class SimulationTabMixin:
         layout.addWidget(zone_group)
 
         # --- Run + control -------------------------------------------------
-        run_group = QGroupBox("Run & live control")
+        run_group = QGroupBox("Run and control")
         run_layout = QVBoxLayout(run_group)
         run_button_row = QHBoxLayout()
         export_button = QPushButton("Export Scenario")
@@ -263,7 +263,7 @@ class SimulationTabMixin:
         layout.addWidget(run_group)
 
         # --- Playback ------------------------------------------------------
-        playback_group = QGroupBox("Playback & visualization")
+        playback_group = QGroupBox("Playback and layers")
         playback_layout = QVBoxLayout(playback_group)
         slider_row = QHBoxLayout()
         self.sim_play_button = QPushButton("Play")

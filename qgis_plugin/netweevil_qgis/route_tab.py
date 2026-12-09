@@ -24,9 +24,8 @@ class RouteTabMixin:
         layout = QVBoxLayout(tab)
 
         summary = QLabel(
-            "Pick a start and end point on the map (or pull them from a selected "
-            "point feature), then press Run Route. Points are sent to the API in "
-            "WGS84 longitude/latitude."
+            "Pick a start and end point on the map, or take them from a selected "
+            "point feature."
         )
         summary.setWordWrap(True)
         layout.addWidget(summary)
@@ -121,10 +120,10 @@ class RouteTabMixin:
         self.route_surface_distance_check.setChecked(True)
         self.route_surface_time_check = QCheckBox("Surface time totals")
         self.route_surface_time_check.setChecked(True)
-        self.route_penalty_breakdown_check = QCheckBox("Penalty breakdown request flag")
+        self.route_penalty_breakdown_check = QCheckBox("Penalty breakdown")
         self.route_penalty_breakdown_check.setChecked(True)
         self.route_explain_cost_derivation_check = QCheckBox(
-            "Explain cost derivation request flag"
+            "Explain cost derivation"
         )
         self.route_explain_cost_derivation_check.setChecked(True)
         self.route_admin_areas_check = QCheckBox(
@@ -132,20 +131,21 @@ class RouteTabMixin:
         )
         self.route_admin_areas_check.setChecked(False)
         self.route_admin_areas_check.setToolTip(
-            "Request returns.admin_areas: the route layer gains border-crossing "
-            "and timezone attributes, plus a 'regions' layer with one line per "
-            "country/state stretch. Needs a dataset imported with admin boundaries."
+            "Adds border-crossing and timezone attributes to the route layer, "
+            "and a 'regions' layer with one line per country or state. Needs a "
+            "dataset imported with administrative boundaries."
         )
         self.route_elevation_check = QCheckBox("Elevation profile, ascent, and descent")
         self.route_elevation_check.setChecked(False)
         self.route_elevation_check.setToolTip(
-            "Request returns.elevation: the route layer gains ascent/descent, "
-            "min/max elevation, and steepest grades, plus an 'elevation_profile' "
-            "table of distance/height samples."
+            "Adds ascent, descent, minimum and maximum elevation and the steepest "
+            "grades to the route layer, and an 'elevation_profile' table of "
+            "distance and height samples."
         )
         detail_note = QLabel(
-            "The plugin will load the route line, segment rows, hop segments, violations, road/surface breakdown, region, and elevation tables when the API returns them. "
-            "Penalty and explain flags are exposed here, but the current API only reports penalty totals in the route summary."
+            "Results load as the route line plus segment, hop, violation, "
+            "road/surface, region and elevation tables when present. Penalties "
+            "are reported as totals in the route summary."
         )
         detail_note.setWordWrap(True)
         return_form.addRow("Geometry", self.route_geometry_combo)
@@ -166,7 +166,7 @@ class RouteTabMixin:
             "route", include_failure_modes=True
         )
         self.route_advanced_toggle = self._make_toggle_section(
-            "Connectivity + Fallback", route_advanced_widget
+            "Connectivity and Fallback", route_advanced_widget
         )
         layout.addWidget(self.route_advanced_toggle)
         layout.addWidget(route_advanced_widget)

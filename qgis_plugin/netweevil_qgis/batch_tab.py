@@ -85,7 +85,7 @@ class BatchTabMixin:
             "batch", include_failure_modes=True
         )
         self.batch_advanced_toggle = self._make_toggle_section(
-            "Advanced Controls", batch_advanced_widget
+            "Advanced Options", batch_advanced_widget
         )
         layout.addWidget(self.batch_advanced_toggle)
         layout.addWidget(batch_advanced_widget)
