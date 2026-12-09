@@ -1,0 +1,81 @@
+name: Browser app
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "web/**"
+      - "crates/**"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - "scripts/build_web.sh"
+      - ".github/workflows/web.yml"
+  pull_request:
+    paths:
+      - "web/**"
+      - "crates/wasm/**"
+      - "scripts/build_web.sh"
+      - ".github/workflows/web.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: web-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  WASI_SDK_VERSION: "34"
+  WASI_SDK_PATH: /opt/wasi-sdk
+
+jobs:
+  test:
+    name: Engine module, unit and browser tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-wasip1
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: ". -> target"
+          key: wasm-engine
+      # SQLite (GeoPackage) is C code and needs a compiler for the target.
+      - name: Install the WASI SDK
+        run: |
+          curl -sSfL "https://github.com/WebAssembly/wasi-sdk/releases/download/wasi-sdk-${WASI_SDK_VERSION}/wasi-sdk-${WASI_SDK_VERSION}.0-x86_64-linux.tar.gz" -o /tmp/wasi-sdk.tar.gz
+          sudo mkdir -p "$WASI_SDK_PATH"
+          sudo tar -xzf /tmp/wasi-sdk.tar.gz -C "$WASI_SDK_PATH" --strip-components=1
+      - name: Cache the engine module
+        id: engine
+        uses: actions/cache@v4
+        with:
+          path: web/public/engine/netweevil.wasm
+          key: engine-${{ hashFiles('crates/**', 'Cargo.lock', 'Cargo.toml', 'scripts/build_web.sh') }}
+      - name: Build the engine module
+        if: steps.engine.outputs.cache-hit != 'true'
+        run: NETWEEVIL_SKIP_WASM_OPT=1 scripts/build_web.sh --engine
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+          cache-dependency-path: web/pnpm-lock.yaml
+      - run: pnpm --dir web install --frozen-lockfile
+      - run: pnpm --dir web typecheck
+      - run: pnpm --dir web test
+      - name: Install the browsers
+        run: pnpm --dir web exec playwright install --with-deps chromium firefox webkit
+      - name: Browser tests with the sample extract
+        run: pnpm --dir web e2e
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: playwright-results
+          path: web/test-results
+          retention-days: 7

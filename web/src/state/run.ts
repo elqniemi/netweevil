@@ -802,16 +802,16 @@ export async function exportTable(extension: string, base: string): Promise<stri
 export async function arrowMatrix(format: "arrow" | "parquet" | "csv"): Promise<ArrayBuffer | null> {
   const result = getState().result;
   if (!result || result.tool !== "matrix" || !result.runs.length) return null;
-  const body = result.runs[0].requestBody as { profile_id?: string; request?: { origins?: { lon: number; lat: number }[]; destinations?: { lon: number; lat: number }[]; snap_max_distance_m?: number } };
+  type Side = { points?: { lon: number; lat: number }[]; snap?: { max_distance_m?: number } } | { lon: number; lat: number }[];
+  const body = result.runs[0].requestBody as { profile_id?: string; request?: { origins?: Side; destinations?: Side } };
   const request = body.request;
-  if (!request?.origins || !request.destinations) return null;
+  const pointsOf = (side: Side | undefined) => (Array.isArray(side) ? side : (side?.points ?? [])).map((point) => [point.lon, point.lat]);
+  const origins = pointsOf(request?.origins);
+  const destinations = pointsOf(request?.destinations);
+  if (!origins.length || !destinations.length) return null;
+  const snap = Array.isArray(request?.origins) ? undefined : request?.origins?.snap?.max_distance_m;
   const table: Record<string, unknown> = {
-    request: {
-      origins: request.origins.map((point) => [point.lon, point.lat]),
-      destinations: request.destinations.map((point) => [point.lon, point.lat]),
-      ...(request.snap_max_distance_m !== undefined ? { snap_max_distance_m: request.snap_max_distance_m } : {}),
-      metrics: ["travel_time_s", "distance_m"],
-    },
+    request: { origins, destinations, ...(snap !== undefined ? { snap_max_distance_m: snap } : {}), metrics: ["travel_time_s", "distance_m"] },
   };
   if (body.profile_id) table.profile_id = body.profile_id;
   const reply = await engine().call("POST", `/v1/arrow/matrix?format=${format}&layout=long`, table, { heavy: true });

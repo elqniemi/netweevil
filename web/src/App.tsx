@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { Component, useEffect, useState, type ReactNode } from "react";
 import { MapView } from "./map/MapView";
 import { Legend } from "./ui/Legend";
 import { chooseFiles, classifyFile } from "./state/engine";
@@ -160,7 +160,9 @@ export function App() {
           <Sidebar />
         </div>
         <main className="stage">
-          <MapView />
+          <MapBoundary>
+            <MapView />
+          </MapBoundary>
           <Welcome />
           <AreaBanner />
           <Legend />
@@ -186,4 +188,26 @@ export function App() {
       <Settings />
     </div>
   );
+}
+
+/**
+ * The map needs WebGL. Where the browser cannot give it (a blocked or
+ * missing graphics driver), the rest of the app still works: imports,
+ * analyses, tables and exports.
+ */
+class MapBoundary extends Component<{ children: ReactNode }, { failed: boolean }> {
+  state = { failed: false };
+
+  static getDerivedStateFromError() {
+    return { failed: true };
+  }
+
+  render() {
+    if (!this.state.failed) return this.props.children;
+    return (
+      <div className="map map-unavailable" role="status">
+        <p>The map could not start because this browser did not provide WebGL. Analyses still run; place points by loading a CSV or GeoJSON file, and read results in the panel below.</p>
+      </div>
+    );
+  }
 }

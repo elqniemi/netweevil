@@ -114,6 +114,19 @@ test("downloads a run report and the result as GeoPackage and Parquet", async ({
   expect(parquet.bytes.subarray(0, 4).toString("latin1")).toBe("PAR1");
 });
 
+test("downloads a matrix as Parquet from the Arrow endpoint", async ({ page }) => {
+  await importSample(page);
+  const outcome = await run(page, "matrix", { origins: around(3, "o"), destinations: around(4, "d") });
+  expect(outcome.error).toBeNull();
+  await page.getByRole("button", { name: "Export the result" }).click();
+  const [download] = await Promise.all([page.waitForEvent("download"), page.getByRole("menuitem", { name: "All cells (Parquet)" }).click()]);
+  const chunks: Buffer[] = [];
+  for await (const chunk of await download.createReadStream()) chunks.push(chunk as Buffer);
+  const bytes = Buffer.concat(chunks);
+  expect(bytes.subarray(0, 4).toString("latin1")).toBe("PAR1");
+  expect(bytes.length).toBeGreaterThan(200);
+});
+
 test("answers the operations outside the HTTP API", async ({ page }) => {
   await importSample(page);
   const answers = await page.evaluate(async () => {
@@ -128,4 +141,25 @@ test("answers the operations outside the HTTP API", async ({ page }) => {
   expect(JSON.stringify(answers.presets)).toContain("residential");
   expect(answers.traffic).toBeTruthy();
   expect(answers.indoor).toBeTruthy();
+});
+
+test("imports a GeoPackage network with its mapping file", async ({ page }) => {
+  await page.goto("./");
+  await expect(page.getByRole("heading", { name: "Open a street network" })).toBeVisible();
+  await page.locator('input[type="file"][accept*=".gpkg"]').first().setInputFiles("e2e/fixtures/grid_walkways.gpkg");
+  await expect(page.getByLabel("Name", { exact: true })).toHaveValue("grid-walkways");
+  // Without a mapping the import cannot start.
+  await expect(page.getByRole("button", { name: "Import", exact: true })).toBeDisabled();
+  await page.getByLabel("Mapping file").setInputFiles("e2e/fixtures/grid_walkways_mapping.yml");
+  // A network of footways needs a walking profile.
+  const profiles = page.locator(".import .checks-grid label");
+  await profiles.filter({ hasText: /car/i }).first().getByRole("checkbox").uncheck();
+  await profiles.filter({ hasText: /foot|walk|pedestrian/i }).first().getByRole("checkbox").check();
+  await page.getByRole("button", { name: "Import", exact: true }).click();
+  await expect(page.locator(".dataset-chip")).toContainText("grid-walkways", { timeout: 120_000 });
+  const nodes = await page.evaluate(async () => {
+    const handle = (window as unknown as { netweevil: Handle }).netweevil;
+    return ((await handle.engine().call("GET", "/v1/service")).data as { dataset: { node_count: number } }).dataset.node_count;
+  });
+  expect(nodes).toBe(25);
 });

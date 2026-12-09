@@ -438,8 +438,13 @@ function ExportMenu({ result, table }: { result: ResultRecord; table: TableData 
           {result.tool === "matrix" &&
             (["parquet", "arrow"] as const).map((format) =>
               item(`All cells (${format === "parquet" ? "Parquet" : "Arrow stream"})`, async () => {
-                const bytes = await arrowMatrix(format).catch((error) => failed(error));
-                if (bytes) downloadBytes(`${base}.${format}`, bytes);
+                try {
+                  const bytes = await arrowMatrix(format);
+                  if (bytes) downloadBytes(`${base}.${format}`, bytes);
+                  else failed(new Error("the request of this matrix has no origin and destination points"));
+                } catch (error) {
+                  failed(error);
+                }
               }),
             )}
           {canReport(result) &&

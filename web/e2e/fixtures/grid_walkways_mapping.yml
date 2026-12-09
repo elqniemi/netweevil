@@ -1,0 +1,11 @@
+# Mapping of the GeoPackage fixture of the browser tests (make_gpkg.py).
+retain: all
+layers:
+  - table: walkways
+    geometry_column: geom
+    defaults:
+      highway: footway
+      access: [foot]
+      direction: both
+    fields:
+      id: feature_id
