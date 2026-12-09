@@ -129,7 +129,7 @@ pub(crate) async fn station_geometry_handler(
         .join(&feed.manifest.source_path)
         .with_extension("stations.geojson");
     let (surface_source_available, mut features) =
-        tokio::task::spawn_blocking(move || read_surfaces(sidecar))
+        crate::rt::spawn_blocking(move || read_surfaces(sidecar))
             .await
             .map_err(|error| ApiError::internal(error.to_string()))??;
     for feature in &mut features {

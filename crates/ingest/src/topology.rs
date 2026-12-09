@@ -111,6 +111,13 @@ pub(crate) fn build_topology_bundle(
         SourceFormat::OvertureParquet => {
             crate::overture::scan_overture(source_path, source_size_bytes, progress)?
         }
+        // GeoPackage needs SQLite, which wasm builds do not have.
+        #[cfg(target_family = "wasm")]
+        SourceFormat::GeoPackage => {
+            let _ = (source_paths, mapping);
+            anyhow::bail!("GeoPackage sources cannot be imported in the browser build")
+        }
+        #[cfg(not(target_family = "wasm"))]
         SourceFormat::GeoPackage => crate::geopackage::scan_geopackages(
             source_paths,
             mapping.ok_or_else(|| anyhow::anyhow!("GeoPackage import requires a mapping"))?,

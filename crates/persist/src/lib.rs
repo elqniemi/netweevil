@@ -287,7 +287,12 @@ impl AtomicFile {
                 .with_context(|| format!("creating directory {}", parent.display()))?;
         }
         let mut temporary = path.as_os_str().to_owned();
-        temporary.push(format!(".partial-{}", std::process::id()));
+        // WASI has no process ids, and one instance writes at a time.
+        #[cfg(target_family = "wasm")]
+        let process_id = 0_u32;
+        #[cfg(not(target_family = "wasm"))]
+        let process_id = std::process::id();
+        temporary.push(format!(".partial-{process_id}"));
         let temporary = PathBuf::from(temporary);
         let file = File::create(&temporary)
             .with_context(|| format!("creating {}", temporary.display()))?;

@@ -597,7 +597,7 @@ where
         .acquire_owned()
         .await
         .map_err(|error| anyhow::anyhow!("routing worker pool closed: {error}"))?;
-    tokio::task::spawn_blocking(move || {
+    crate::rt::spawn_blocking(move || {
         let _permit = permit;
         job()
     })
@@ -626,23 +626,32 @@ where
     T: Send + 'static,
     F: FnOnce() -> Result<T> + Send + 'static,
 {
+    // A wasm build has one thread: the job runs in place either way.
+    #[cfg(target_family = "wasm")]
+    return execute_on_routing_worker(service, job).await;
+    #[cfg(not(target_family = "wasm"))]
     let handle = tokio::runtime::Handle::current();
+    #[cfg(not(target_family = "wasm"))]
     if handle.runtime_flavor() != tokio::runtime::RuntimeFlavor::MultiThread {
         return execute_on_routing_worker(service, job).await;
     }
+    #[cfg(not(target_family = "wasm"))]
     let _permit = service
         .routing_workers
         .clone()
         .acquire_owned()
         .await
         .map_err(|error| anyhow::anyhow!("routing worker pool closed: {error}"))?;
-    let job = || std::panic::catch_unwind(std::panic::AssertUnwindSafe(job));
-    let direct = DirectJob::enter(handle.metrics().num_workers().saturating_sub(1));
-    match direct {
-        Some(_running) => job(),
-        None => tokio::task::block_in_place(job),
+    #[cfg(not(target_family = "wasm"))]
+    {
+        let job = || std::panic::catch_unwind(std::panic::AssertUnwindSafe(job));
+        let direct = DirectJob::enter(handle.metrics().num_workers().saturating_sub(1));
+        match direct {
+            Some(_running) => job(),
+            None => tokio::task::block_in_place(job),
+        }
+        .map_err(|_| anyhow::anyhow!("routing worker panicked"))?
     }
-    .map_err(|_| anyhow::anyhow!("routing worker panicked"))?
 }
 
 /// Jobs that currently run directly on a runtime worker.

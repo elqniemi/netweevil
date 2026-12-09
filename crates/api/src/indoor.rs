@@ -74,7 +74,7 @@ pub(crate) fn site_error(error: anyhow::Error) -> ApiError {
 pub(crate) async fn blocking<T: Send + 'static>(
     job: impl FnOnce() -> anyhow::Result<T> + Send + 'static,
 ) -> Result<T, ApiError> {
-    tokio::task::spawn_blocking(job)
+    crate::rt::spawn_blocking(job)
         .await
         .map_err(|e| ApiError::internal(format!("indoor worker failed: {e}")))?
         .map_err(site_error)

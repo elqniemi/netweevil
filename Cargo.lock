@@ -1397,6 +1397,7 @@ dependencies = [
  "serde_yaml",
  "time",
  "tokio",
+ "tower",
  "tower-http",
  "tracing",
 ]
@@ -1709,6 +1710,20 @@ dependencies = [
  "anyhow",
  "rayon",
  "rustc-hash",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "netweevil-wasm"
+version = "0.4.0-alpha"
+dependencies = [
+ "anyhow",
+ "flate2",
+ "netweevil-api",
+ "netweevil-persist",
+ "netweevil-vrp",
+ "osmpbfreader",
  "serde",
  "serde_json",
 ]

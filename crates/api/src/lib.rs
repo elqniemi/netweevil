@@ -2,6 +2,9 @@
 //! transit queries, the GTFS scenario editor, the workspace setup flow, and
 //! simulation control to local tools, the web console and the QGIS plugin.
 
+// The server half (sockets, static files) is compiled out of wasm builds.
+#![cfg_attr(target_family = "wasm", allow(unused_imports, dead_code))]
+
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -9,8 +12,10 @@ use anyhow::{Context, Result};
 use axum::Router;
 use axum::extract::DefaultBodyLimit;
 use axum::routing::{get, post};
+#[cfg(not(target_family = "wasm"))]
 use axum::serve::ListenerExt;
 use netweevil_persist::{WorkspacePaths, read_workspace_config, write_workspace_config};
+#[cfg(not(target_family = "wasm"))]
 use tokio::net::TcpListener;
 use tower_http::cors::CorsLayer;
 use tower_http::trace::TraceLayer;
@@ -30,6 +35,7 @@ mod gtfs_editor;
 mod h3;
 mod handlers;
 mod height;
+mod in_process;
 mod indoor;
 mod jobs;
 mod large_json;
@@ -37,6 +43,7 @@ mod locate;
 mod location_allocation;
 mod mcp;
 mod network;
+mod rt;
 mod simulation;
 mod state;
 mod station_geometry;
@@ -55,6 +62,7 @@ use simulation::SimulationRegistry;
 use state::{ApiState, Workspace, load_service_runtime};
 
 pub use console::embedded_console_available;
+pub use in_process::{InProcessApi, InProcessResponse, JobProgress, set_job_progress_hook};
 pub use mcp::{McpServeOptions, serve_mcp_stdio};
 pub use netweevil_mcp::McpConfig;
 pub use state::ApiServeOptions;
@@ -74,11 +82,13 @@ pub fn discover_console_dir(workspace_root: &Path) -> Option<PathBuf> {
         .find(|dir| dir.join("index.html").is_file())
 }
 
+#[cfg(not(target_family = "wasm"))]
 pub async fn serve(paths: WorkspacePaths, options: ApiServeOptions) -> Result<()> {
     serve_with_mcp(paths, options, McpServeOptions::default()).await
 }
 
 /// Like [`serve`], with explicit settings for the MCP endpoint at `/mcp`.
+#[cfg(not(target_family = "wasm"))]
 pub async fn serve_with_mcp(
     paths: WorkspacePaths,
     options: ApiServeOptions,
@@ -363,6 +373,7 @@ fn router(state: ApiState, console_dir: Option<&Path>) -> Router {
         .with_state(state)
 }
 
+#[cfg(not(target_family = "wasm"))]
 async fn shutdown_signal() {
     let _ = tokio::signal::ctrl_c().await;
 }

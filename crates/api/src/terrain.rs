@@ -49,12 +49,10 @@ fn valid_version(version: &str) -> bool {
 }
 
 fn contained_file(root: &Path, path: &Path) -> Result<PathBuf, ApiError> {
-    let root = root
-        .canonicalize()
+    let root = crate::rt::canonicalize(root)
         .map_err(|_| ApiError::not_found("terrain source not found"))?;
-    let path = path
-        .canonicalize()
-        .map_err(|_| ApiError::not_found("terrain file not found"))?;
+    let path =
+        crate::rt::canonicalize(path).map_err(|_| ApiError::not_found("terrain file not found"))?;
     if !path.starts_with(root) || !path.is_file() {
         return Err(ApiError::not_found("terrain file not found"));
     }
@@ -128,7 +126,7 @@ pub(crate) async fn terrain_sources_handler(
     State(state): State<ApiState>,
 ) -> Result<Json<Value>, ApiError> {
     let root = state.workspace.paths.state_dir.join("terrain");
-    tokio::task::spawn_blocking(move || discover(&root))
+    crate::rt::spawn_blocking(move || discover(&root))
         .await
         .map_err(|error| ApiError::internal(error.to_string()))?
         .map(Json)
@@ -201,7 +199,7 @@ pub(crate) async fn terrain_tile_handler(
     headers: HeaderMap,
 ) -> Result<Response, ApiError> {
     let root = state.workspace.paths.state_dir.join("terrain");
-    tokio::task::spawn_blocking(move || tile_response(&root, &id, &version, z, x, &tile, &headers))
+    crate::rt::spawn_blocking(move || tile_response(&root, &id, &version, z, x, &tile, &headers))
         .await
         .map_err(|error| ApiError::internal(error.to_string()))?
 }

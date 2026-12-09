@@ -1385,6 +1385,7 @@ fn compile_acceleration_with_progress(
 
     let context = CustomizationContext::new(bundle, topology, edge_metrics, mode_bit);
     let mut reporter = PercentReporter::starting_at_zero();
+    #[cfg(not(all(target_family = "wasm", not(target_feature = "atomics"))))]
     let (cost, time, distance) = std::thread::scope(|scope| {
         let time = service_area_metrics.then(|| {
             scope.spawn(|| {
@@ -1420,6 +1421,40 @@ fn compile_acceleration_with_progress(
         };
         (cost, join(time), join(distance))
     });
+    // Wasm without threads: the same three customizations, one after another.
+    #[cfg(all(target_family = "wasm", not(target_feature = "atomics")))]
+    let (cost, time, distance) = {
+        let time = service_area_metrics
+            .then(|| {
+                representable(context.customize(
+                    topology,
+                    time_base_weight(topology, edge_metrics, turns),
+                    |_| {},
+                ))
+            })
+            .flatten()
+            .unwrap_or_default();
+        let distance = service_area_metrics
+            .then(|| {
+                representable(context.customize(topology, distance_base_weight(topology), |_| {}))
+            })
+            .flatten()
+            .unwrap_or_default();
+        let cost = context.customize(
+            topology,
+            cost_base_weight(topology, edge_metrics, turns, mode_bit),
+            |done| {
+                reporter.emit_if_needed(
+                    done as u64,
+                    edge_count as u64,
+                    ProfileCompileStage::CompileAcceleration,
+                    progress,
+                    |percent| format!("Customizing CCH {percent:.0}% ({done}/{edge_count})"),
+                );
+            },
+        );
+        (cost, time, distance)
+    };
 
     emit_compile_progress(
         progress,

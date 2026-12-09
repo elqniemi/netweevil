@@ -49,6 +49,7 @@ Whole_HK_DTM_5m.zip
 run-manifest.json
 index.html
 !/frontend/index.html
+!/web/index.html
 
 # Generated documentation and presentation artifacts
 /README.pdf
@@ -146,3 +147,11 @@ coverage/
 
 # Generated documentation site (mkdocs build)
 /site/
+
+# Browser app: dependencies, build output, the engine module built by
+# scripts/build_web.sh, and test output.
+/web/node_modules/
+/web/dist/
+/web/public/engine/
+/web/test-results/
+/web/playwright-report/

@@ -1,0 +1,485 @@
+import { useEffect, useRef, useState } from "react";
+import { formatBytes } from "../engine/budget";
+import {
+  COMPACT_IMPORT_AVAILABLE,
+  addProfile,
+  changeSelection,
+  checkImport,
+  chooseFiles,
+  chooseSample,
+  deleteDataset,
+  deleteFeed,
+  forgetFile,
+  idFromFileName,
+  importDataset,
+  importFeed,
+  loadDataset,
+  profileTemplates,
+  storageEstimate,
+  type ImportCheck,
+  type ProfileTemplate,
+} from "../state/engine";
+import { setState, useStore, type PendingFile } from "../state/store";
+import { fmtNumber } from "./format";
+import { Icon } from "./icons";
+import { JobRow } from "./JobRow";
+
+function Estimate({ check, subject }: { check: ImportCheck; subject: string }) {
+  const { estimate, verdict } = check;
+  const tone = verdict.kind === "too-large" ? "error" : verdict.kind === "tight" ? "warn" : "plain";
+  return (
+    <div className={`estimate estimate-${tone}`} role={tone === "error" ? "alert" : undefined}>
+      <dl className="pairs">
+        <dt>Memory while importing</dt>
+        <dd>about {formatBytes(estimate.peakBytes)}</dd>
+        <dt>Memory when loaded</dt>
+        <dd>about {formatBytes(estimate.loadedBytes)}</dd>
+        <dt>Storage</dt>
+        <dd>about {formatBytes(estimate.storedBytes)}</dd>
+        <dt>Limit</dt>
+        <dd>{formatBytes(check.ceilingBytes)}</dd>
+      </dl>
+      {verdict.kind === "too-large" && <p>This {subject} is expected to need more memory than the limit allows.</p>}
+      {verdict.kind === "tight" && <p>This will use most of the memory limit. Close other tabs first if the computer is short on memory.</p>}
+      {check.unloadsDataset && verdict.kind !== "too-large" && <p>The loaded dataset is set aside while this runs and loaded again afterwards.</p>}
+    </div>
+  );
+}
+
+function DatasetImportForm({ file }: { file: PendingFile }) {
+  const area = useStore((s) => s.area);
+  const existing = useStore((s) => s.workspace?.datasets ?? []);
+  const [name, setName] = useState(() => idFromFileName(file.name));
+  const [scope, setScope] = useState<"all" | "area">("all");
+  const [templates, setTemplates] = useState<ProfileTemplate[]>([]);
+  const [chosen, setChosen] = useState<string[]>(["car"]);
+  const [busy, setBusy] = useState(false);
+  useEffect(() => {
+    void profileTemplates().then((list) => {
+      setTemplates(list);
+      setChosen((current) => current.filter((id) => list.some((entry) => entry.template_id === id)).concat(list.some((entry) => entry.template_id === "car") ? [] : list.slice(0, 1).map((entry) => entry.template_id)));
+    });
+  }, []);
+  const bbox = scope === "area" ? (area?.bbox ?? null) : null;
+  // Read so the check below is redone when the limit changes in Settings.
+  useStore((s) => s.memoryLimit);
+  const check = checkImport(file.kind === "overture" ? "overture" : "osm", file.size, scope === "area" ? 0.25 : 1);
+  const nameTaken = existing.some((dataset) => dataset.dataset_id === name);
+  const nameValid = /^[a-z0-9][a-z0-9_-]*$/.test(name);
+  const blocked = busy || !nameValid || nameTaken || chosen.length === 0 || (scope === "area" && !bbox) || (scope === "all" && check.verdict.kind === "too-large");
+  const canClip = file.kind === "osm";
+  const start = async () => {
+    setBusy(true);
+    const ok = await importDataset({ fileName: file.name, name, templates: chosen, clip: bbox });
+    setBusy(false);
+    if (ok) setState({ area: null, panel: "tool" });
+  };
+  return (
+    <form
+      className="import"
+      onSubmit={(event) => {
+        event.preventDefault();
+        if (!blocked) void start();
+      }}
+    >
+      <div className="import-head">
+        <Icon name="file" />
+        <div className="import-file">
+          <span className="file-name">{file.name}</span>
+          <span className="meta">{formatBytes(file.size)} · street network</span>
+        </div>
+        <button type="button" className="icon-btn" aria-label="Remove this file" onClick={() => forgetFile(file.name)}>
+          <Icon name="close" size={14} />
+        </button>
+      </div>
+      <div className="fields">
+        <label className="field field-wide">
+          <span>Name</span>
+          <input type="text" value={name} aria-invalid={!nameValid || nameTaken} onChange={(event) => setName(event.target.value.toLowerCase())} />
+          {!nameValid && <small className="hint hint-error">Use lower case letters, digits and dashes.</small>}
+          {nameValid && nameTaken && <small className="hint hint-error">A dataset with this name is already stored.</small>}
+        </label>
+        {canClip && (
+          <fieldset className="field field-wide checks">
+            <legend>Area</legend>
+            <label className="check">
+              <input type="radio" name={`scope-${file.name}`} checked={scope === "all"} onChange={() => setScope("all")} />
+              <span>The whole file</span>
+            </label>
+            <label className="check">
+              <input type="radio" name={`scope-${file.name}`} checked={scope === "area"} onChange={() => setScope("area")} />
+              <span>Only a drawn area</span>
+            </label>
+            {scope === "area" && (
+              <div className="area-pick">
+                <button type="button" className="btn btn-small" onClick={() => setState({ area: { purpose: "clip", active: true, bbox: null } })}>
+                  <Icon name="area" size={14} />
+                  {bbox ? "Draw again" : "Draw on the map"}
+                </button>
+                <span className="hint">{area?.active ? "Drag a rectangle on the map." : bbox ? `${(bbox[2] - bbox[0]).toFixed(3)}° × ${(bbox[3] - bbox[1]).toFixed(3)}° selected` : "Move the map to where the file's data is, then draw."}</span>
+              </div>
+            )}
+          </fieldset>
+        )}
+        {COMPACT_IMPORT_AVAILABLE && (
+          <label className="field field-wide">
+            <span>Detail</span>
+            <select defaultValue="full">
+              <option value="full">Full geometry</option>
+              <option value="compact">Compact: less memory, coarser line shapes</option>
+            </select>
+          </label>
+        )}
+        <fieldset className="field field-wide checks">
+          <legend>Travel profiles</legend>
+          <div className="checks-grid">
+            {templates.map((template) => (
+              <label key={template.template_id} className="check" title={template.description}>
+                <input type="checkbox" checked={chosen.includes(template.template_id)} onChange={(event) => setChosen(event.target.checked ? [...chosen, template.template_id] : chosen.filter((id) => id !== template.template_id))} />
+                <span>{plainLabel(template.label)}</span>
+              </label>
+            ))}
+          </div>
+          <small className="hint">Each profile adds to the memory the loaded dataset holds. More can be added later.</small>
+        </fieldset>
+      </div>
+      <Estimate check={check} subject="import" />
+      {scope === "area" && <p className="hint">The estimate assumes the area holds a quarter of the file; it is checked again once the area has been cut out.</p>}
+      <button type="submit" className="btn btn-primary" disabled={blocked}>
+        Import
+      </button>
+    </form>
+  );
+}
+
+/** Template labels say "(default)" after the mode; the mode is what the user picks. */
+function plainLabel(label: string): string {
+  return label.replace(/\s*\((?:[^()]*,\s*)?default\)\s*$/i, "").replace(/\s*\(([^()]*),\s*default\)\s*$/i, " ($1)");
+}
+
+function today(): string {
+  return new Date().toISOString().slice(0, 10);
+}
+
+function FeedImportForm({ file }: { file: PendingFile }) {
+  const existing = useStore((s) => s.workspace?.transit_feeds ?? []);
+  const hasDataset = useStore((s) => !!s.service);
+  const [name, setName] = useState(() => idFromFileName(file.name));
+  const [start, setStart] = useState(today);
+  const [days, setDays] = useState(7);
+  const [busy, setBusy] = useState(false);
+  useStore((s) => s.memoryLimit);
+  const check = checkImport("gtfs", file.size);
+  const nameTaken = existing.some((feed) => feed.feed_id === name);
+  const nameValid = /^[a-z0-9][a-z0-9_-]*$/.test(name);
+  const blocked = busy || !nameValid || nameTaken || !/^\d{4}-\d{2}-\d{2}$/.test(start) || days < 1 || check.verdict.kind === "too-large";
+  return (
+    <form
+      className="import"
+      onSubmit={async (event) => {
+        event.preventDefault();
+        if (blocked) return;
+        setBusy(true);
+        await importFeed({ fileName: file.name, name, serviceStart: start, serviceDays: days });
+        setBusy(false);
+      }}
+    >
+      <div className="import-head">
+        <Icon name="file" />
+        <div className="import-file">
+          <span className="file-name">{file.name}</span>
+          <span className="meta">{formatBytes(file.size)} · timetable (GTFS)</span>
+        </div>
+        <button type="button" className="icon-btn" aria-label="Remove this file" onClick={() => forgetFile(file.name)}>
+          <Icon name="close" size={14} />
+        </button>
+      </div>
+      <div className="fields">
+        <label className="field field-wide">
+          <span>Name</span>
+          <input type="text" value={name} aria-invalid={!nameValid || nameTaken} onChange={(event) => setName(event.target.value.toLowerCase())} />
+          {!nameValid && <small className="hint hint-error">Use lower case letters, digits and dashes.</small>}
+          {nameValid && nameTaken && <small className="hint hint-error">A timetable with this name is already stored.</small>}
+        </label>
+        <label className="field">
+          <span>First service day</span>
+          <input type="date" value={start} onChange={(event) => setStart(event.target.value)} />
+        </label>
+        <label className="field">
+          <span>Days</span>
+          <input type="number" min={1} max={60} step={1} value={days} onChange={(event) => setDays(Number(event.target.value))} />
+        </label>
+      </div>
+      <p className="hint">Only the chosen days are read, which keeps memory down. Pick days the feed's calendar covers.</p>
+      <Estimate check={check} subject="timetable" />
+      {!hasDataset && <p className="hint">Open a street network as well: transit routes walk to and from stops on it.</p>}
+      <button type="submit" className="btn btn-primary" disabled={blocked}>
+        Import
+      </button>
+    </form>
+  );
+}
+
+function UnsupportedFile({ file }: { file: PendingFile }) {
+  const reason =
+    file.kind === "geopackage"
+      ? "GeoPackage files cannot be imported in the browser. Import them with the netweevil command on a computer, or convert the network to OpenStreetMap PBF."
+      : "This file type is not recognised. Street networks are .osm.pbf files, timetables are GTFS .zip files, and points are .csv or .geojson files loaded from an analysis.";
+  return (
+    <div className="import">
+      <div className="import-head">
+        <Icon name="file" />
+        <div className="import-file">
+          <span className="file-name">{file.name}</span>
+          <span className="meta">{formatBytes(file.size)}</span>
+        </div>
+        <button type="button" className="icon-btn" aria-label="Remove this file" onClick={() => forgetFile(file.name)}>
+          <Icon name="close" size={14} />
+        </button>
+      </div>
+      <p className="hint hint-error">{reason}</p>
+    </div>
+  );
+}
+
+export function FileButton({ label, primary }: { label: string; primary?: boolean }) {
+  const input = useRef<HTMLInputElement | null>(null);
+  return (
+    <>
+      <button type="button" className={`btn${primary ? " btn-primary" : ""}`} onClick={() => input.current?.click()}>
+        <Icon name="upload" size={14} />
+        {label}
+      </button>
+      <input
+        ref={input}
+        type="file"
+        hidden
+        multiple
+        accept=".pbf,.zip,.parquet,.gpkg"
+        onChange={(event) => {
+          chooseFiles([...(event.target.files ?? [])]);
+          event.target.value = "";
+        }}
+      />
+    </>
+  );
+}
+
+export function SampleButton() {
+  const [state, setStatus] = useState<"idle" | "busy" | "failed">("idle");
+  return (
+    <>
+      <button
+        type="button"
+        className="btn"
+        disabled={state === "busy"}
+        onClick={async () => {
+          setStatus("busy");
+          try {
+            await chooseSample();
+            setStatus("idle");
+          } catch {
+            setStatus("failed");
+          }
+        }}
+      >
+        Use the sample area
+      </button>
+      {state === "failed" && <span className="hint hint-error">The sample could not be downloaded.</span>}
+    </>
+  );
+}
+
+function ConfirmDelete({ label, onConfirm }: { label: string; onConfirm: () => Promise<void> }) {
+  const [asking, setAsking] = useState(false);
+  const [busy, setBusy] = useState(false);
+  if (!asking) {
+    return (
+      <button type="button" className="icon-btn" aria-label={`Delete ${label}`} onClick={() => setAsking(true)}>
+        <Icon name="trash" size={14} />
+      </button>
+    );
+  }
+  return (
+    <span className="confirm">
+      <button
+        type="button"
+        className="btn btn-danger btn-small"
+        disabled={busy}
+        onClick={async () => {
+          setBusy(true);
+          await onConfirm().catch(() => undefined);
+          setBusy(false);
+          setAsking(false);
+        }}
+      >
+        Delete
+      </button>
+      <button type="button" className="btn btn-quiet btn-small" onClick={() => setAsking(false)}>
+        Keep
+      </button>
+    </span>
+  );
+}
+
+function Stored() {
+  const workspace = useStore((s) => s.workspace);
+  const service = useStore((s) => s.service);
+  const [templates, setTemplates] = useState<ProfileTemplate[]>([]);
+  const [storage, setStorage] = useState<{ usedBytes: number; quotaBytes: number } | null>(null);
+  const [busy, setBusy] = useState(false);
+  useEffect(() => {
+    void profileTemplates().then(setTemplates).catch(() => undefined);
+  }, []);
+  useEffect(() => {
+    void storageEstimate().then(setStorage);
+  }, [workspace]);
+  if (!workspace) return null;
+  const active = workspace.active;
+  const loadedModes = new Set(workspace.profiles.filter((profile) => profile.active).map((profile) => profile.mode));
+  const addable = templates.filter((template) => !loadedModes.has(template.mode));
+  const run = async (work: () => Promise<unknown>) => {
+    setBusy(true);
+    await work().catch(() => undefined);
+    setBusy(false);
+  };
+  return (
+    <>
+      <section className="section">
+        <h2 className="section-title">Street networks</h2>
+        {workspace.datasets.length === 0 && <p className="placeholder">None stored yet.</p>}
+        <ul className="list">
+          {workspace.datasets.map((dataset) => (
+            <li key={dataset.dataset_id} className={`item${dataset.active ? " item-active" : ""}`}>
+              <div className="item-main">
+                <span className="item-title">{dataset.dataset_id}</span>
+                <span className="meta">
+                  {dataset.edge_count !== null ? `${fmtNumber(dataset.edge_count)} road segments · ` : ""}
+                  {formatBytes(dataset.source_size_bytes)} file
+                </span>
+              </div>
+              {dataset.active ? (
+                <span className="state">Loaded</span>
+              ) : (
+                <button
+                  type="button"
+                  className="btn btn-small"
+                  disabled={busy}
+                  onClick={() =>
+                    run(async () => {
+                      const profile = workspace.profiles.find((entry) => entry.source === "workspace" && !entry.error);
+                      if (!profile) return;
+                      await loadDataset({ dataset_id: dataset.dataset_id, default_profile: profile.path, profiles: [], transit_feeds: [] });
+                    })
+                  }
+                >
+                  Load
+                </button>
+              )}
+              <ConfirmDelete label={dataset.dataset_id} onConfirm={() => deleteDataset(dataset.dataset_id)} />
+            </li>
+          ))}
+        </ul>
+      </section>
+      {active && service && (
+        <section className="section">
+          <h2 className="section-title">Travel profiles</h2>
+          <ul className="list">
+            {service.loaded_profiles.map((profile) => (
+              <li key={profile.profile_id} className="item">
+                <div className="item-main">
+                  <span className="item-title">{profile.profile_id}</span>
+                  {profile.profile_id === service.default_profile_id && <span className="meta">default</span>}
+                </div>
+              </li>
+            ))}
+          </ul>
+          {addable.length > 0 && (
+            <div className="row-actions">
+              {addable.map((template) => (
+                <button key={template.template_id} type="button" className="btn btn-quiet btn-small" disabled={busy} title={template.description} onClick={() => run(() => addProfile(template.template_id))}>
+                  <Icon name="plus" size={14} />
+                  {plainLabel(template.label)}
+                </button>
+              ))}
+            </div>
+          )}
+        </section>
+      )}
+      <section className="section">
+        <h2 className="section-title">Timetables</h2>
+        {workspace.transit_feeds.length === 0 && <p className="placeholder">None stored. Add a GTFS zip to route by public transport.</p>}
+        <ul className="list">
+          {workspace.transit_feeds.map((feed) => (
+            <li key={feed.feed_id} className={`item${feed.loaded ? " item-active" : ""}`}>
+              <div className="item-main">
+                <span className="item-title">{feed.feed_id}</span>
+                <span className="meta">
+                  {fmtNumber(feed.stop_count)} stops · {fmtNumber(feed.trip_count)} trips · from {feed.service_start_date}, {feed.service_days} {feed.service_days === 1 ? "day" : "days"}
+                </span>
+              </div>
+              {feed.loaded ? (
+                <button type="button" className="btn btn-quiet btn-small" disabled={busy || !active} onClick={() => run(() => changeSelection({ transit_feeds: active!.transit_feeds.filter((id) => id !== feed.feed_id) }))}>
+                  Unload
+                </button>
+              ) : (
+                <button type="button" className="btn btn-small" disabled={busy || !active} onClick={() => run(() => changeSelection({ transit_feeds: [...active!.transit_feeds, feed.feed_id] }))}>
+                  Load
+                </button>
+              )}
+              <ConfirmDelete label={feed.feed_id} onConfirm={() => deleteFeed(feed.feed_id)} />
+            </li>
+          ))}
+        </ul>
+      </section>
+      {storage && storage.quotaBytes > 0 && (
+        <p className="hint section">
+          {formatBytes(storage.usedBytes)} of this browser's storage is used by stored data; it allows about {formatBytes(storage.quotaBytes)}.
+        </p>
+      )}
+    </>
+  );
+}
+
+/** Imports and loads in progress, where the user started them. */
+function Activity() {
+  const jobs = useStore((s) => s.jobs);
+  const [now, setNow] = useState(Date.now());
+  const shown = jobs.filter((job) => job.state === "running" || job.state === "failed");
+  const running = shown.some((job) => job.state === "running");
+  useEffect(() => {
+    if (!running) return;
+    const timer = setInterval(() => setNow(Date.now()), 1000);
+    return () => clearInterval(timer);
+  }, [running]);
+  if (!shown.length) return null;
+  return (
+    <ul className="activity" aria-label="In progress">
+      {shown.map((job) => (
+        <JobRow key={job.id} job={job} now={now} />
+      ))}
+    </ul>
+  );
+}
+
+export function DataPanel() {
+  const pending = useStore((s) => s.pendingFiles);
+  return (
+    <div className="panel-body">
+      <div className="panel-scroll">
+        <Activity />
+        {pending.map((file) =>
+          file.kind === "osm" || file.kind === "overture" ? <DatasetImportForm key={file.name} file={file} /> : file.kind === "gtfs" ? <FeedImportForm key={file.name} file={file} /> : <UnsupportedFile key={file.name} file={file} />,
+        )}
+        <section className="section">
+          <div className="row-actions">
+            <FileButton label="Add a file" />
+            <SampleButton />
+          </div>
+          <p className="hint">Street networks: OpenStreetMap .osm.pbf. Timetables: GTFS .zip. You can also drop files anywhere on the page. Files stay on this computer.</p>
+        </section>
+        <Stored />
+      </div>
+    </div>
+  );
+}
