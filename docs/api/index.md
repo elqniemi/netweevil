@@ -38,6 +38,8 @@ The service also sends its own description:
 - Network tiles are Mapbox Vector Tiles (`application/vnd.mapbox-vector-tile`).
 - Terrain tiles are PNG images (`image/png`).
 - `POST /v1/workspace/uploads` accepts the raw file as the request body.
+- The `/v1/arrow/*` endpoints return bulk results as Arrow IPC streams,
+  Parquet files or CSV. See [Arrow tables](arrow.md).
 
 The service allows requests from all origins (CORS). It has no
 authentication. Do not expose it to a network that you do not trust.

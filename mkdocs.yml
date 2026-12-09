@@ -115,6 +115,7 @@ nav:
           - Datasets: guides/datasets.md
           - H3 cells: guides/h3-cells.md
       - Research:
+          - Python: guides/python.md
           - Benchmarking: guides/benchmarking.md
           - Reports and experiments: guides/reports-and-experiments.md
           - Hong Kong tutorial: guides/hong-kong-tutorial.md
@@ -124,6 +125,7 @@ nav:
   - Reference:
       - CLI reference: cli/reference.md
       - HTTP API: api/index.md
+      - Arrow tables: api/arrow.md
       - API reference: api/reference.md
   - Project:
       - Contributing: project/contributing.md

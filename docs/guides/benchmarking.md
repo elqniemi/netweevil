@@ -160,6 +160,39 @@ netweevil bench http --url http://127.0.0.1:8002 \
     by at least 1.1 seconds. The reported latency excludes this delay.
     Throughput includes it and thus measures the imposed rate.
 
+## Measure bulk requests: JSON against Arrow
+
+`bench bulk` sends one bulk request to a running server through the JSON
+endpoint and through the [Arrow endpoint](../api/arrow.md), and compares the
+values that both return.
+
+```bash
+netweevil bench bulk --url http://127.0.0.1:8080 \
+  --corpus /tmp/corpus.csv --workload matrix --size 1000 --iterations 5
+```
+
+| Flag | Default | Meaning |
+| --- | --- | --- |
+| `--workload` | none | `matrix` (`size` x `size`), `routes` (`size` barebones routes), `od` (`size` pairs) or `service-area` (polygons of `size` origins) |
+| `--size` | 1000 | Matrix side, pair count or origin count. The corpus must have that many rows |
+| `--backends` | `json,arrow` | Interfaces to measure, in this order in each iteration |
+| `--iterations` | 3 | Repetitions. The report gives the median, minimum and maximum |
+| `--threshold-s` | 600 | Travel-time limit of the `service-area` workload |
+| `--profile-id` | server default | `profile_id` for the API |
+| `--json` | none | Writes the report |
+
+- A time runs from the start of the request to the moment the client holds
+  the values as arrays. Thus JSON decoding counts.
+- The JSON backend splits a request that is above a limit of the JSON
+  endpoint (4,000,000 matrix cells, a 2 MB request body) into several
+  requests. The `requests` column shows how many.
+- `data MiB` is the size of the response bodies for JSON, and the memory of
+  the decoded arrays for Arrow.
+- After the timing the tool compares the values of every backend with the
+  first one: which pairs have a result, the largest relative difference of
+  times and costs, the largest difference of distances, and the geometries
+  of service areas.
+
 ## Compare two reports
 
 Compare two reports from the same corpus. The output shows latency per bucket

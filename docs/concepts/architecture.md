@@ -19,6 +19,8 @@ the API give the same result for the same request.
 | `crates/transit` | `netweevil-transit` | GTFS import, street access (walk, bicycle, car) and transit routing. |
 | `crates/simulate` | `netweevil-simulate` | Agent-based traffic simulation. |
 | `crates/report` | `netweevil-report` | Report rendering and local exports. |
+| `crates/columnar` | `netweevil-columnar` | Bulk results as Arrow record batches, with Arrow IPC, Parquet and CSV writers. |
+| `crates/client` | `netweevil-client` | Blocking client of the JSON and Arrow endpoints. |
 | `crates/api` | `netweevil-api` | The Axum HTTP API and the embedded web console. |
 | `crates/cli` | `netweevil-cli` | The `netweevil` binary. |
 
@@ -42,9 +44,13 @@ graph TD
     site[netweevil-site]
     indoor[netweevil-indoor]
     h3[netweevil-h3]
+    columnar[netweevil-columnar]
+    client[netweevil-client]
     core[netweevil-core]
 
     cli --> api
+    cli --> client
+    cli --> columnar
     cli --> h3
     cli --> ingest
     cli --> report
@@ -64,7 +70,12 @@ graph TD
     api --> transit
     api --> site
     api --> h3
+    api --> columnar
     api --> core
+
+    client --> columnar
+    client --> query
+    columnar --> query
 
     ingest --> persist
     ingest --> indoor

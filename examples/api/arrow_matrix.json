@@ -1,0 +1,16 @@
+{
+  "profile_id": "car_research_v1",
+  "request": {
+    "origins": [
+      [6.5665, 53.2194],
+      [6.5303, 53.2410],
+      [6.5641, 53.2108]
+    ],
+    "destinations": [
+      [6.5716, 53.2148],
+      [6.5303, 53.2410]
+    ],
+    "snap_max_distance_m": 500.0,
+    "metrics": ["travel_time_s", "distance_m"]
+  }
+}
