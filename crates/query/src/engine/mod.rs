@@ -437,6 +437,20 @@ impl PreparedRoutingEngine {
         edge_names: Option<&[String]>,
         mode: EngineMode,
     ) -> Result<RouteResult> {
+        if let Some(options) = request.temporal.approximation.as_ref() {
+            options.validate()?;
+        }
+        let mut route = self.route_with_optional_edge_names(request, edge_names, mode)?;
+        report_exact_approximation(&request.temporal, &mut route);
+        Ok(route)
+    }
+
+    fn route_with_optional_edge_names(
+        &self,
+        request: &RouteRequest,
+        edge_names: Option<&[String]>,
+        mode: EngineMode,
+    ) -> Result<RouteResult> {
         match self.request_adjustment(&request.temporal.avoid, request.temporal.vehicle.as_ref())? {
             RequestAdjustment::Unchanged => {}
             RequestAdjustment::Avoid(resolved) => {

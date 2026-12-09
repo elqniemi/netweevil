@@ -1,3 +1,4 @@
+mod approximation;
 mod avoid;
 mod conditional_turns;
 pub(crate) mod fixtures;

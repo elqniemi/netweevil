@@ -367,6 +367,29 @@ pub struct RouteResult {
     /// Elevation profile (`returns.elevation`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub elevation: Option<RouteElevationProfile>,
+    /// Present only when the request set `approximation`: whether the
+    /// bounded-suboptimal search calculated this route, and its bound.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub approximation: Option<RouteApproximation>,
+}
+
+/// How a request's `approximation` option was used for one route.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct RouteApproximation {
+    /// True when the bounded-suboptimal search calculated the route. False
+    /// when the route is exact; `reason` then says why.
+    pub applied: bool,
+    /// The requested `epsilon`.
+    pub epsilon: f64,
+    /// Guaranteed upper bound on `cost / optimal cost`: `1 + epsilon` when
+    /// applied, `1` when the route is exact. Absent when the route has no
+    /// such bound (traffic mode `auto`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_cost_ratio: Option<f64>,
+    /// The search that calculated the route.
+    pub method: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

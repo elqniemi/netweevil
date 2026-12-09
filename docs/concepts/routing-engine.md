@@ -210,6 +210,27 @@ The `service.route_engine` field of an API response names the engine that
 calculated the result, for example
 `cch_with_restriction_sequence_validation`.
 
+### Bounded-suboptimal time-dependent search
+
+All results are exact by default. The request field `approximation` permits
+one exception: a time-dependent route with `departure_time` can cost up to
+`(1 + epsilon)` times the optimum.
+
+- The search is the multi-label search of the exact temporal engine. Its
+  labels are in the order of `cost + (1 + epsilon) * potential`.
+- The potential is the hierarchy distance to the destination under a
+  lower-bound customization of the time-dependent graph. Each transition
+  starts at `floor(1024 * cost)` units, minus the largest amount that a
+  speed above the profile speed can save on the edge.
+- The static hierarchy route, with its costs at the request times, is the
+  first upper bound.
+- The engine uses the search only when the lower bound holds for the
+  request. If not, the route is exact. The `approximation` object of the
+  route result gives `applied`, `max_cost_ratio` and, if not applied, the
+  `reason`.
+
+See [Approximate time-dependent routes](../guides/multilayer-temporal-routing.md#approximate-time-dependent-routes).
+
 ## Bundle validation
 
 - Readers require the current bundle format and schema. An unsupported

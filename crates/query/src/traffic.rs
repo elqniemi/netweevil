@@ -211,6 +211,53 @@ impl HistoricalTraffic {
         (speed != TRAFFIC_SPEED_NO_DATA).then(|| f64::from(speed) / TRAFFIC_SPEED_UNITS_PER_KPH)
     }
 
+    /// For each edge, the highest speed of its pattern in km/h over the
+    /// buckets of `window` (`(first bucket, count)`, wrapping at the end of
+    /// the week) or over the whole week; 0 for edges without a pattern or
+    /// without data.
+    pub(crate) fn max_speeds_kph(&self, window: Option<(u32, u32)>) -> Vec<f32> {
+        let buckets = self.buckets_per_week;
+        let (first, count) = window.unwrap_or((0, buckets));
+        let pattern_max = self
+            .pattern_speeds
+            .chunks((buckets as usize).max(1))
+            .map(|speeds| {
+                (0..count.min(buckets))
+                    .map(|offset| speeds[((first + offset) % buckets) as usize])
+                    .filter(|speed| *speed != TRAFFIC_SPEED_NO_DATA)
+                    .max()
+                    .map_or(0.0, |speed| {
+                        (f64::from(speed) / TRAFFIC_SPEED_UNITS_PER_KPH) as f32
+                    })
+            })
+            .collect::<Vec<_>>();
+        self.edge_patterns
+            .iter()
+            .map(|pattern| pattern_max.get(*pattern as usize).copied().unwrap_or(0.0))
+            .collect()
+    }
+
+    /// A bucket window (`(first bucket, count)`) that covers `seconds` from
+    /// `from`, with a margin, at least an hour long and with a power-of-two
+    /// count so that requests share windows. `None` when only the whole
+    /// week covers it: long spans, and spans across a clock change.
+    pub(crate) fn bucket_window(&self, from: OffsetDateTime, seconds: f64) -> Option<(u32, u32)> {
+        let bucket_seconds = self.bucket_seconds() as f64;
+        let week_seconds = bucket_seconds * f64::from(self.buckets_per_week);
+        if !(0.0..week_seconds).contains(&seconds) {
+            return None;
+        }
+        let first = self.bucket_at(from);
+        let last = self.bucket_at(from + time::Duration::seconds_f64(seconds));
+        let span = (last + self.buckets_per_week - first) % self.buckets_per_week;
+        if (f64::from(span) - seconds / bucket_seconds).abs() > 1.5 {
+            return None;
+        }
+        let hour = (3600 / self.bucket_seconds()).max(1) as u32;
+        let count = (span + 2).max(hour).next_power_of_two();
+        (count < self.buckets_per_week).then_some((first, count))
+    }
+
     fn has_pattern(&self, edge_index: usize) -> bool {
         self.edge_patterns
             .get(edge_index)
@@ -512,6 +559,65 @@ struct EdgeRate {
 }
 
 impl TemporalTraffic {
+    /// For each edge, an upper bound of at least 1 on `v_traffic / v_profile`
+    /// under the historical patterns in the buckets of `window`
+    /// ([`HistoricalTraffic::max_speeds_kph`]). Live speeds are not included.
+    pub(crate) fn historical_speed_ratio_bounds(
+        &self,
+        topology: &TopologyBundle,
+        metrics: &[CompiledEdgeMetric],
+        window: Option<(u32, u32)>,
+    ) -> Vec<f32> {
+        let Some(historical) = self.historical.as_deref() else {
+            return vec![1.0; metrics.len()];
+        };
+        historical
+            .max_speeds_kph(window)
+            .into_par_iter()
+            .zip(metrics.par_iter())
+            .enumerate()
+            .map(|(edge_index, (speed_kph, metric))| {
+                if speed_kph <= 0.0 {
+                    return 1.0;
+                }
+                // Rounded up so that the `f32` stays an upper bound.
+                let ratio = speed_ratio(
+                    topology,
+                    metric,
+                    edge_index,
+                    f64::from(speed_kph),
+                    self.policy,
+                );
+                (ratio.max(1.0) as f32).next_up()
+            })
+            .collect()
+    }
+
+    /// Whether a live speed can take an edge above `bounds`, its
+    /// [`Self::historical_speed_ratio_bounds`].
+    pub(crate) fn live_exceeds_speed_ratio_bounds(
+        &self,
+        topology: &TopologyBundle,
+        metrics: &[CompiledEdgeMetric],
+        bounds: &[f32],
+    ) -> bool {
+        let Some(live) = self.live.as_deref() else {
+            return false;
+        };
+        live.edge_entries.iter().any(|&(edge, entry_index)| {
+            let edge_index = edge as usize;
+            let Some(speed_kph) = live.entries[entry_index as usize].speed_kph else {
+                return false;
+            };
+            let (Some(metric), Some(bound)) = (metrics.get(edge_index), bounds.get(edge_index))
+            else {
+                return true;
+            };
+            let ratio = speed_ratio(topology, metric, edge_index, speed_kph, self.policy);
+            ratio.is_nan() || ratio > f64::from(*bound)
+        })
+    }
+
     /// Whether any traffic data can affect `edge_index`.
     pub(crate) fn affects_edge(&self, edge_index: usize) -> bool {
         self.historical

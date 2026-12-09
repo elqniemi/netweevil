@@ -222,6 +222,18 @@ waiting. Live expiries round up to whole minutes for that reason. The engine
 is optimal for the full time-dependent cost, but slow: seconds to tens of
 seconds per route on a province network.
 
+The request field `approximation` makes this search goal-directed and
+permits a bounded excess cost. See
+[Approximate time-dependent routes](multilayer-temporal-routing.md#approximate-time-dependent-routes).
+With traffic, the lower bound uses the highest historical speed of each
+edge in the time-of-week buckets that the trip can meet. In a sharp peak
+the real speeds are far below that bound. Then a small `epsilon` saves
+little, and `epsilon` values of 0.25 to 1 are necessary for fast answers.
+A live speed above the historical speeds of its edge makes the request
+exact. The default mode `auto` does not use the field: its answer stays the
+route for the traffic speeds at the departure time, and the result reports
+`applied: false` without a `max_cost_ratio`.
+
 Full time-dependent CCH variants (time-dependent CCH, CATCHUp) would close
 that gap. They store piecewise-linear functions per arc. Per-bucket scalar
 customizations use the existing hierarchy and exactness tests without

@@ -387,6 +387,43 @@ fn build_failure_mode_bundle(
     Ok((degraded_topology, degraded_metrics, routing_graph))
 }
 
+/// Marks a route as exact when its request set `approximation` and no
+/// bounded-suboptimal search reported on it: only time-dependent routes
+/// have one.
+pub(crate) fn report_exact_approximation(
+    options: &TemporalRequestOptions,
+    route: &mut RouteResult,
+) {
+    if let Some(approximation) = options.approximation.as_ref()
+        && route.approximation.is_none()
+    {
+        route.approximation = Some(RouteApproximation {
+            applied: false,
+            epsilon: approximation.epsilon,
+            max_cost_ratio: Some(1.0),
+            method: "exact".to_string(),
+            reason: Some(
+                "approximation applies to time-dependent label searches; this route is exact"
+                    .to_string(),
+            ),
+        });
+    }
+}
+
+/// Whether the route of these options can use the bounded-suboptimal
+/// time-dependent search, which runs on the graph with the hierarchy
+/// rather than on a time-dependent graph built for the request.
+pub(crate) fn approximation_needs_hierarchy(
+    options: &TemporalRequestOptions,
+    routing_graph: &RoutingGraph,
+) -> bool {
+    options.approximation.is_some()
+        && options.departure_time.is_some()
+        && options.constraints.is_empty()
+        && options.pareto.is_none()
+        && routing_graph.acceleration.is_some()
+}
+
 pub(crate) fn execute_route_with_graph(
     topology: &TopologyBundle,
     metrics: &CompiledProfileBundle,
@@ -406,6 +443,23 @@ fn route_with_graph(
     request: &RouteRequest,
     edge_names: Option<&[String]>,
 ) -> Result<RouteResult> {
+    if request.temporal.approximation.is_some()
+        && request.temporal.is_temporal()
+        && request.temporal.constraints.is_empty()
+        && request.temporal.pareto.is_none()
+    {
+        // The bounded-suboptimal search needs the graph with the hierarchy;
+        // the time-dependent route builds its own graph when it stays exact.
+        let context = crate::temporal::context_from_request(&request.temporal)?;
+        return crate::temporal::execute_temporal_route_with_graph(
+            topology,
+            metrics,
+            routing_graph,
+            request,
+            &context,
+            edge_names,
+        );
+    }
     let temporal_routing_graph;
     let routing_graph = if request.temporal.is_temporal()
         && !routing_graph.includes_temporal_materialized_directions
@@ -681,6 +735,7 @@ pub(crate) fn execute_route_with_candidates(
         alternatives: Vec::new(),
         regions: None,
         elevation: None,
+        approximation: None,
     };
     result.alternatives = build_route_alternatives(
         topology,
@@ -1144,6 +1199,7 @@ pub(crate) fn ignored_unreachable_route_result(
         alternatives: Vec::new(),
         regions: None,
         elevation: None,
+        approximation: None,
     }
 }
 

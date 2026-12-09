@@ -590,16 +590,39 @@ impl TrafficRouter {
         if request.fallback != FallbackPolicy::default() {
             bail!("traffic-aware routing requires the strict fallback policy");
         }
-        Ok(Some(match plan {
+        if let Some(options) = request.temporal.approximation.as_ref() {
+            options.validate()?;
+        }
+        let (mut route, selection) = match plan {
             TrafficPlan::DepartureBucket {
                 departure,
                 use_live,
-            } => self.route_on_bucket(request, departure, use_live, edge_names)?,
+            } => {
+                let (mut route, selection) =
+                    self.route_on_bucket(request, departure, use_live, edge_names)?;
+                if let Some(options) = request.temporal.approximation.as_ref() {
+                    // This answer is not the time-dependent optimum, so
+                    // the option must not report it as exact.
+                    route.approximation = Some(crate::RouteApproximation {
+                        applied: false,
+                        epsilon: options.epsilon,
+                        max_cost_ratio: None,
+                        method: "traffic_departure_bucket".to_string(),
+                        reason: Some(
+                            "traffic mode auto answers with the traffic speeds at the departure time, without a bound against the time-dependent optimum; set traffic to time_dependent for the bounded search"
+                                .to_string(),
+                        ),
+                    });
+                }
+                (route, selection)
+            }
             TrafficPlan::TimeDependent { use_live } => {
                 let snapshot = use_live.then(|| self.shared.live_snapshot());
                 self.route_time_dependent(request, snapshot, edge_names)?
             }
-        }))
+        };
+        crate::report_exact_approximation(&request.temporal, &mut route);
+        Ok(Some((route, selection)))
     }
 
     fn route_on_bucket(

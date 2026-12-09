@@ -326,7 +326,9 @@ the directory of the document.
 The `route`, `directions`, `route-batch`, `od`, `matrix`, `accessibility`,
 `service-area`, `service-area-sequence` and `betweenness` commands accept
 `--departure-time`, `--scenario`, `--holiday-calendar` and repeatable
-`--overlay` flags. The CLI reads the files.
+`--overlay` flags. The CLI reads the files. `--approximation-epsilon` sets
+`approximation.epsilon`. See
+[Approximate time-dependent routes](#approximate-time-dependent-routes).
 
 - A scalar flag replaces only the matching request-file value. Other fields
   do not change.
@@ -377,6 +379,106 @@ applies identical options to both. For `service-area-sequence`, see
     loaded series defines that component. Then the request fails. Fastest
     exit and lowest exposure can be nondominated choices. Model those
     alternatives explicitly.
+
+### Approximate time-dependent routes
+
+The exact temporal search has no goal direction. It is slow on large
+networks: seconds to minutes for each route on a province network. The
+`approximation` field permits a much faster search for routes with
+`departure_time`:
+
+```json
+{
+  "departure_time": "2026-07-10T09:55:00+08:00",
+  "approximation": { "epsilon": 0.05 }
+}
+```
+
+- The generalized cost of the route is at most `(1 + epsilon)` times the
+  cost of the exact route. `epsilon` is a number from 0 to 1.
+- `epsilon: 0` gives the cost of the exact route. It uses the goal-directed
+  search and is already much faster than the exact engine. A larger
+  `epsilon` makes the search smaller.
+- The field is optional. Without it, all results are exact and do not
+  change.
+- On the CLI, use `--approximation-epsilon 0.05`.
+
+The search makes the same labels as the exact search, with the same
+dominance rule. It adds two things:
+
+1.  A lower bound on the remaining cost to the destination (CH-potentials).
+    The bound comes from a lower-bound customization of the hierarchy of the
+    dataset. The search orders its labels by
+    `cost + (1 + epsilon) * lower bound`.
+2.  The static route of the hierarchy, with its costs at the request times,
+    as the first upper bound. When this route is within the bound, the
+    search stops immediately.
+
+The first request with `approximation` calculates the lower-bound weights
+for the profile. This takes about one second on a province network. The
+weights and the time-dependent graph stay in memory.
+
+The bound holds only when no edge can cost less than the lower bound. The
+lower bound allows for speed factors above 1 in dataset schedules
+(`maxspeed:conditional`) and for historical traffic speeds. The engine
+checks each request. In these cases the route is exact, as without the
+field:
+
+| Request | Reason |
+| --- | --- |
+| `arrive_by` | The reverse search has no potentials |
+| Scenario with a `speed_factor` above 1 | The edge can cost less than the lower bound |
+| Overlay values that take a component below its static value, or a component with a negative weight that changes with time | The edge can cost less than the lower bound |
+| Live traffic speed above the historical speeds of the edge | The edge can cost less than the lower bound |
+| `constraints` or `pareto` | These use the component label search |
+| Dataset without a hierarchy | No potentials |
+| Static request | The hierarchy answers exactly in less than a millisecond |
+
+The route result shows what was done:
+
+```json
+"approximation": {
+  "applied": true,
+  "epsilon": 0.05,
+  "max_cost_ratio": 1.05,
+  "method": "time_dependent_weighted_astar_ch_potentials"
+}
+```
+
+When `applied` is `false`, `max_cost_ratio` is 1 and `reason` gives the
+cause. One case has no `max_cost_ratio`: with imported traffic, the default
+traffic mode `auto` answers with the traffic speeds at the departure time.
+That answer has no bound against the time-dependent optimum, and the field
+does not change it. Set `traffic` to `time_dependent` to get the bounded
+search with traffic. Time-dependent OD pairs and matrix cells also use the field, because
+they calculate one route for each pair. Their results do not contain the
+`approximation` object. A warning of the result gives the number of routes
+that used the search. Service areas, accessibility and betweenness ignore
+the field.
+
+!!! note
+    The exact temporal engine compares all snap candidates of the origin and
+    the destination. The approximate search does the same. Thus a route with
+    `epsilon` above 0 can use a different snap candidate than the exact
+    route, when its cost is within the bound.
+
+Measured on the Groningen province extract (1.04 million directed edges,
+car profile, random pairs, one thread): the exact engine needs 3 to 550
+seconds for each route, with a median of 25 seconds. With `epsilon: 0` the
+median is 6 ms and the costs are equal to those of the exact engine. With
+`epsilon: 0.05` the median is 2 ms and the cost is 1.6% above the optimum
+on average. With a closed street on the static route, the median is 105 ms
+for `epsilon: 0` and 19 ms for `epsilon: 0.05`.
+
+With historical traffic in `time_dependent` mode, the lower bound is the
+fastest speed of each edge in the hours that the route can touch. In a
+sharp peak, the bound is far below the real cost and the search is larger.
+A route can then need seconds with a small `epsilon`. Use a larger
+`epsilon` for peak-hour traffic, or the default `auto` mode.
+
+The search keeps the `max_labels_per_state` guard of the exact search. It
+makes fewer labels, so a request that exceeds the guard in the exact search
+can succeed with `approximation`.
 
 ## OSM conditional tags
 

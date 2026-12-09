@@ -87,6 +87,7 @@ See [Request-defined profiles](request-profiles.md).
 | `departure_time`, `arrive_by` | none | RFC 3339 times. See [Multilayer and temporal routing](multilayer-temporal-routing.md) |
 | `scenario`, `holidays`, `overlays` | none | Temporal content. See [Multilayer and temporal routing](multilayer-temporal-routing.md) |
 | `max_labels_per_state` | 16 | Label guard for exact temporal searches |
+| `approximation` | none | `{"epsilon": 0.05}` permits a route that costs at most 5% more than the optimum. Only time-dependent routes use it. See [Approximate time-dependent routes](multilayer-temporal-routing.md#approximate-time-dependent-routes) |
 | `arrive_by_lookback_s` | 86400 | Search window before an `arrive_by` time |
 | `constraints`, `pareto` | none | Component budgets and Pareto routes. See [Multilayer and temporal routing](multilayer-temporal-routing.md#component-budgets-and-pareto-routes) |
 | `traffic` | `auto` | Traffic behavior for timed requests. See [Traffic](traffic.md) |

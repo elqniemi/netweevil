@@ -245,6 +245,9 @@ pub(crate) struct AccelerationGraph {
     /// Lower-bound customization for restriction-aware A* potentials,
     /// built on first use.
     pub(crate) lower_bounds: std::sync::OnceLock<Option<LowerBoundWeights>>,
+    /// The time-dependent graph of this metric with its lower-bound
+    /// customization, built by the first request that sets `approximation`.
+    pub(crate) temporal_bounds: std::sync::OnceLock<Option<Arc<crate::temporal::TemporalBounds>>>,
 }
 
 type ArcWeights = Option<(Vec<u32>, Vec<u32>)>;
@@ -1104,6 +1107,7 @@ impl AccelerationGraph {
                 self.source.downward_tail.len(),
             ),
             lower_bounds: std::sync::OnceLock::new(),
+            temporal_bounds: std::sync::OnceLock::new(),
         })
     }
 }
@@ -1305,5 +1309,6 @@ pub(crate) fn build_acceleration_graph(
         deferred_metric_weights: None,
         unpack: UnpackTable::new(upward_len, downward_len),
         lower_bounds: std::sync::OnceLock::new(),
+        temporal_bounds: std::sync::OnceLock::new(),
     }))
 }

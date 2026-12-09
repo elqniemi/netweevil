@@ -326,6 +326,7 @@ these flags:
 | `--scenario` | Replaces the request scenario with a local scenario file |
 | `--holiday-calendar` | Replaces the request holidays with a local calendar file |
 | `--overlay` | Appends a local temporal overlay file (CSV or Parquet). Repeatable |
+| `--approximation-epsilon` | Sets `approximation.epsilon` (0 to 1) for time-dependent routes, OD pairs and matrix cells |
 
 See [Multilayer and temporal routing](multilayer-temporal-routing.md#temporal-requests-scenarios-and-overlays)
 for the merge rules.

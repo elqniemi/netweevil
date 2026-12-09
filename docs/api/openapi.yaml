@@ -4108,6 +4108,63 @@ components:
             data, all values act as `off`.
           enum: [auto, historical, time_dependent, 'off']
           default: auto
+        approximation:
+          description: |
+            Permission to return a time-dependent route that is not the
+            optimum. Absent by default: all results are exact.
+          oneOf:
+            - $ref: '#/components/schemas/ApproximationOptions'
+            - type: 'null'
+    ApproximationOptions:
+      type: object
+      additionalProperties: false
+      required: [epsilon]
+      description: |
+        Bounded-suboptimal routing. The generalized cost of the route is at
+        most `(1 + epsilon)` times the optimal cost. It applies to
+        time-dependent route searches with `departure_time`: routes, and
+        the pairs and cells of time-dependent OD and matrix requests. All
+        other requests stay exact. `RouteResult.approximation` says whether
+        the bound was used.
+      properties:
+        epsilon:
+          type: number
+          minimum: 0
+          maximum: 1
+          description: |
+            Largest accepted relative excess cost. `0` keeps the optimal cost
+            and uses the goal-directed search.
+          example: 0.05
+    RouteApproximation:
+      type: object
+      required: [applied, epsilon, method]
+      description: |
+        How the `approximation` option of the request was used for this
+        route. Present only when the request set `approximation`.
+      properties:
+        applied:
+          type: boolean
+          description: |
+            True when the bounded-suboptimal search calculated the route.
+            False when the route is exact; `reason` then says why.
+        epsilon:
+          type: number
+          description: The requested `epsilon`.
+        max_cost_ratio:
+          type: number
+          description: |
+            Guaranteed upper bound on the ratio of the route cost to the
+            optimal cost: `1 + epsilon` when `applied` is true, `1` when the
+            route is exact. Absent when the route has no such bound: traffic
+            mode `auto` answers with the traffic speeds at the departure
+            time (`method: traffic_departure_bucket`).
+        method:
+          type: string
+          description: The search that calculated the route.
+          example: time_dependent_weighted_astar_ch_potentials
+        reason:
+          type: string
+          description: Present when `applied` is false.
     ComponentConstraint:
       type: object
       required: [component, max_value]
@@ -4679,6 +4736,8 @@ components:
           $ref: '#/components/schemas/RouteRegions'
         elevation:
           $ref: '#/components/schemas/RouteElevationProfile'
+        approximation:
+          $ref: '#/components/schemas/RouteApproximation'
     RouteResponse:
       type: object
       required: [service, result]

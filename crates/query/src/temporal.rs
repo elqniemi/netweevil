@@ -848,6 +848,18 @@ pub(crate) fn validate_speed_factor_wait_policy(
     {
         return Ok(());
     }
+    let speed_factor_edges = time_varying_speed_factor_edges(topology, metrics, context);
+    validate_speed_factor_overlays(metrics, context, &speed_factor_edges)
+}
+
+/// Routable edges whose speed factor changes over time, with their source
+/// feature.
+fn time_varying_speed_factor_edges(
+    topology: &TopologyBundle,
+    metrics: &CompiledProfileBundle,
+    context: &TemporalContext,
+) -> Vec<(usize, i64)> {
+    let mode_bit = metrics.mode.access_bit();
     let mut speed_factor_edges = Vec::new();
     for edge_index in 0..topology.edge_count() {
         if metrics
@@ -866,6 +878,14 @@ pub(crate) fn validate_speed_factor_wait_policy(
             speed_factor_edges.push((edge_index, topology.edge_source_way_id(edge_index)));
         }
     }
+    speed_factor_edges
+}
+
+fn validate_speed_factor_overlays(
+    metrics: &CompiledProfileBundle,
+    context: &TemporalContext,
+    speed_factor_edges: &[(usize, i64)],
+) -> Result<()> {
     let Some(&(_, first_feature)) = speed_factor_edges.first() else {
         return Ok(());
     };
@@ -1000,9 +1020,59 @@ pub(crate) fn execute_temporal_route_with_graph(
     if request.fallback != FallbackPolicy::default() {
         bail!("time-dependent routing currently requires the strict fallback policy");
     }
-    validate_speed_factor_wait_policy(topology, metrics, context)?;
+    // With `approximation`, the bounded-suboptimal search serves the route
+    // when its bound holds for this request. Otherwise the route is exact
+    // and the result says why.
+    let mut approximation = None;
+    let mut bounds = None;
+    let mut exact_graph = None;
+    let mut weights = None;
+    let mut validated = false;
+    if let Some(options) = request.temporal.approximation.as_ref() {
+        options.validate()?;
+        let obstacle = if request.temporal.departure_time.is_none() {
+            Some("approximation applies to routes with departure_time")
+        } else {
+            match approximate::temporal_bounds(topology, metrics, routing_graph) {
+                Ok(found) => {
+                    validated = found.validate_speed_factor_wait_policy(metrics, context)?;
+                    let acceleration = routing_graph
+                        .acceleration
+                        .as_ref()
+                        .expect("temporal bounds require a hierarchy");
+                    match found.lower_bound_weights(topology, metrics, acceleration, context) {
+                        Ok(found_weights) => {
+                            weights = Some(found_weights);
+                            bounds = Some(found);
+                            None
+                        }
+                        Err(reason) => {
+                            // The exact search still reuses the cached graph.
+                            exact_graph = Some(found);
+                            Some(reason)
+                        }
+                    }
+                }
+                Err(reason) => Some(reason),
+            }
+        };
+        approximation = Some(match obstacle {
+            Some(reason) => approximate::exact_route_approximation(
+                options,
+                approximate::EXACT_TEMPORAL_ROUTE_METHOD,
+                reason,
+            ),
+            None => approximate::applied_route_approximation(options),
+        });
+    }
+    if !validated {
+        validate_speed_factor_wait_policy(topology, metrics, context)?;
+    }
+    let static_graph = routing_graph;
     let temporal_routing_graph;
-    let routing_graph = if routing_graph.includes_temporal_materialized_directions {
+    let routing_graph = if let Some(bounds) = bounds.as_deref().or(exact_graph.as_deref()) {
+        bounds.graph()
+    } else if routing_graph.includes_temporal_materialized_directions {
         routing_graph
     } else {
         temporal_routing_graph = crate::build_temporal_routing_graph(topology, metrics)?;
@@ -1027,7 +1097,31 @@ pub(crate) fn execute_temporal_route_with_graph(
         false,
     )?;
 
-    let candidate = if let Some(departure) = request.temporal.departure_time.as_deref() {
+    let candidate = if let (Some(departure), Some(bounds), Some(weights), Some(options)) = (
+        request.temporal.departure_time.as_deref(),
+        bounds.as_deref(),
+        weights.as_deref(),
+        request.temporal.approximation.as_ref(),
+    ) {
+        approximate::approximate_temporal_route_between_candidates(
+            topology,
+            metrics,
+            static_graph,
+            bounds,
+            weights,
+            &request.connectivity,
+            request.snap.max_distance_m,
+            &origin_candidates,
+            &destination_candidates,
+            parse_local_datetime(
+                departure,
+                candidate_zone(topology, context, &origin_candidates),
+            )?,
+            request.temporal.max_labels_per_state,
+            options.epsilon,
+            context,
+        )?
+    } else if let Some(departure) = request.temporal.departure_time.as_deref() {
         temporal_route_between_candidates(
             topology,
             metrics,
@@ -1072,15 +1166,21 @@ pub(crate) fn execute_temporal_route_with_graph(
             &destination_candidates,
         ))
     })?;
-    build_temporal_route_result(
+    let mut result = build_temporal_route_result(
         topology,
         metrics,
         request,
         context,
         candidate,
         edge_names,
-        EXACT_TEMPORAL_ROUTE_WARNING,
-    )
+        if bounds.is_some() {
+            approximate::APPROXIMATE_TEMPORAL_ROUTE_WARNING
+        } else {
+            EXACT_TEMPORAL_ROUTE_WARNING
+        },
+    )?;
+    result.approximation = approximation;
+    Ok(result)
 }
 
 fn arrive_by_route_between_candidates(
@@ -3008,6 +3108,7 @@ pub(crate) fn build_temporal_route_result(
         alternatives: Vec::new(),
         regions: None,
         elevation: None,
+        approximation: None,
     })
 }
 
@@ -3016,6 +3117,9 @@ fn format_datetime(value: OffsetDateTime) -> String {
         .format(&Rfc3339)
         .expect("OffsetDateTime always formats as RFC 3339")
 }
+
+mod approximate;
+pub(crate) use approximate::TemporalBounds;
 
 #[cfg(test)]
 mod tests;

@@ -395,6 +395,12 @@ pub(crate) struct TemporalOverrideArgs {
     /// Append a local temporal overlay file (CSV/Parquet); repeatable.
     #[arg(long = "overlay")]
     overlays: Vec<PathBuf>,
+    /// Let time-dependent route searches return a route that costs at most
+    /// (1 + EPSILON) times the optimum, from 0 to 1. Much faster than the
+    /// exact search. Applies to routes, OD pairs and matrix cells with a
+    /// departure time; all other results stay exact.
+    #[arg(long, value_name = "EPSILON")]
+    approximation_epsilon: Option<f64>,
 }
 
 impl TemporalOverrideArgs {
@@ -419,6 +425,11 @@ impl TemporalOverrideArgs {
             temporal
                 .overlays
                 .push(netweevil_query::load_temporal_overlay(overlay)?);
+        }
+        if let Some(epsilon) = self.approximation_epsilon {
+            let options = netweevil_query::ApproximationOptions { epsilon };
+            options.validate()?;
+            temporal.approximation = Some(options);
         }
         Ok(())
     }

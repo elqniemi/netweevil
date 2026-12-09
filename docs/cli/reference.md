@@ -983,6 +983,8 @@ Options:
           Replace the request holidays with a local holiday calendar (JSON/YAML)
       --overlay <OVERLAYS>
           Append a local temporal overlay file (CSV/Parquet); repeatable
+      --approximation-epsilon <EPSILON>
+          Let time-dependent route searches return a route that costs at most (1 + EPSILON) times the optimum, from 0 to 1. Much faster than the exact search. Applies to routes, OD pairs and matrix cells with a departure time; all other results stay exact
       --out <OUT>
           Result file. The extension selects the format. Omit it to write JSON to the runs directory
   -h, --help
@@ -1019,6 +1021,8 @@ Options:
           Replace the request holidays with a local holiday calendar (JSON/YAML)
       --overlay <OVERLAYS>
           Append a local temporal overlay file (CSV/Parquet); repeatable
+      --approximation-epsilon <EPSILON>
+          Let time-dependent route searches return a route that costs at most (1 + EPSILON) times the optimum, from 0 to 1. Much faster than the exact search. Applies to routes, OD pairs and matrix cells with a departure time; all other results stay exact
       --out <OUT>
           Directions result (.json); defaults to the runs directory
   -h, --help
@@ -1047,6 +1051,8 @@ Options:
           Replace the request holidays with a local holiday calendar (JSON/YAML)
       --overlay <OVERLAYS>
           Append a local temporal overlay file (CSV/Parquet); repeatable
+      --approximation-epsilon <EPSILON>
+          Let time-dependent route searches return a route that costs at most (1 + EPSILON) times the optimum, from 0 to 1. Much faster than the exact search. Applies to routes, OD pairs and matrix cells with a departure time; all other results stay exact
       --out <OUT>
           Result file. The extension selects the format. Omit it to write JSON to the runs directory
   -h, --help
@@ -1075,6 +1081,8 @@ Options:
           Replace the request holidays with a local holiday calendar (JSON/YAML)
       --overlay <OVERLAYS>
           Append a local temporal overlay file (CSV/Parquet); repeatable
+      --approximation-epsilon <EPSILON>
+          Let time-dependent route searches return a route that costs at most (1 + EPSILON) times the optimum, from 0 to 1. Much faster than the exact search. Applies to routes, OD pairs and matrix cells with a departure time; all other results stay exact
       --out <OUT>
           Result file. The extension selects the format. Omit it to write JSON to the runs directory
   -h, --help
@@ -1105,6 +1113,8 @@ Options:
           Replace the request holidays with a local holiday calendar (JSON/YAML)
       --overlay <OVERLAYS>
           Append a local temporal overlay file (CSV/Parquet); repeatable
+      --approximation-epsilon <EPSILON>
+          Let time-dependent route searches return a route that costs at most (1 + EPSILON) times the optimum, from 0 to 1. Much faster than the exact search. Applies to routes, OD pairs and matrix cells with a departure time; all other results stay exact
       --out <OUT>
           Result file. The extension selects the format. Omit it to write JSON to the runs directory
   -h, --help
@@ -1139,6 +1149,8 @@ Options:
           Replace the request holidays with a local holiday calendar (JSON/YAML)
       --overlay <OVERLAYS>
           Append a local temporal overlay file (CSV/Parquet); repeatable
+      --approximation-epsilon <EPSILON>
+          Let time-dependent route searches return a route that costs at most (1 + EPSILON) times the optimum, from 0 to 1. Much faster than the exact search. Applies to routes, OD pairs and matrix cells with a departure time; all other results stay exact
       --out <OUT>
           Result file. The extension selects the format. Omit it to write JSON to the runs directory
   -h, --help
@@ -1167,6 +1179,8 @@ Options:
           Replace the request holidays with a local holiday calendar (JSON/YAML)
       --overlay <OVERLAYS>
           Append a local temporal overlay file (CSV/Parquet); repeatable
+      --approximation-epsilon <EPSILON>
+          Let time-dependent route searches return a route that costs at most (1 + EPSILON) times the optimum, from 0 to 1. Much faster than the exact search. Applies to routes, OD pairs and matrix cells with a departure time; all other results stay exact
       --out <OUT>
           Result file. The extension selects the format. Omit it to write JSON to the runs directory
   -h, --help
@@ -1195,6 +1209,8 @@ Options:
           Replace the request holidays with a local holiday calendar (JSON/YAML)
       --overlay <OVERLAYS>
           Append a local temporal overlay file (CSV/Parquet); repeatable
+      --approximation-epsilon <EPSILON>
+          Let time-dependent route searches return a route that costs at most (1 + EPSILON) times the optimum, from 0 to 1. Much faster than the exact search. Applies to routes, OD pairs and matrix cells with a departure time; all other results stay exact
       --out <OUT>
           Result file. The extension selects the format. Omit it to write JSON to the runs directory
   -h, --help
@@ -1223,6 +1239,8 @@ Options:
           Replace the request holidays with a local holiday calendar (JSON/YAML)
       --overlay <OVERLAYS>
           Append a local temporal overlay file (CSV/Parquet); repeatable
+      --approximation-epsilon <EPSILON>
+          Let time-dependent route searches return a route that costs at most (1 + EPSILON) times the optimum, from 0 to 1. Much faster than the exact search. Applies to routes, OD pairs and matrix cells with a departure time; all other results stay exact
       --out <OUT>
           Result file. The extension selects the format. Omit it to write JSON to the runs directory
   -h, --help

@@ -545,6 +545,7 @@ fn route_result_from_summary(
         alternatives: Vec::new(),
         regions: None,
         elevation: None,
+        approximation: None,
     }
 }
 

@@ -89,6 +89,37 @@ pub struct TemporalRequestOptions {
     /// How loaded traffic speeds apply to timed requests.
     #[serde(default, skip_serializing_if = "TrafficMode::is_auto")]
     pub traffic: TrafficMode,
+    /// Opt-in bounded-suboptimal routing for time-dependent routes. Absent
+    /// (the default) keeps every result exact.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub approximation: Option<ApproximationOptions>,
+}
+
+/// Permission to return a route that is not the optimum, in exchange for a
+/// much smaller search. The generalized cost of the returned route is at
+/// most `(1 + epsilon)` times the optimal cost. It applies to time-dependent
+/// routes with `departure_time`; every other request stays exact, and the
+/// route result reports whether the bound was used.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ApproximationOptions {
+    /// Largest accepted relative excess cost, in `0..=1`. `0` keeps the
+    /// optimal cost and still uses the goal-directed search.
+    pub epsilon: f64,
+}
+
+impl ApproximationOptions {
+    pub const MAX_EPSILON: f64 = 1.0;
+
+    pub fn validate(&self) -> anyhow::Result<()> {
+        if !self.epsilon.is_finite() || !(0.0..=Self::MAX_EPSILON).contains(&self.epsilon) {
+            anyhow::bail!(
+                "approximation.epsilon must be between 0 and {}",
+                Self::MAX_EPSILON
+            );
+        }
+        Ok(())
+    }
 }
 
 /// Traffic semantics of a request with `departure_time` or `arrive_by`.
@@ -132,6 +163,7 @@ impl Default for TemporalRequestOptions {
             constraints: Vec::new(),
             pareto: None,
             traffic: TrafficMode::Auto,
+            approximation: None,
         }
     }
 }

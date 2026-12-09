@@ -1293,6 +1293,7 @@ fn build_component_route_result(
         alternatives,
         regions: None,
         elevation: None,
+        approximation: None,
     })
 }
 
@@ -1407,6 +1408,7 @@ fn build_temporal_component_route_result(
         alternatives,
         regions: None,
         elevation: None,
+        approximation: None,
     })
 }
 

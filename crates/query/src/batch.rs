@@ -17,6 +17,7 @@ pub(crate) fn execute_od_with_graph(
         let temporal_routing_graph;
         let routing_graph = if document.temporal.is_temporal()
             && !routing_graph.includes_temporal_materialized_directions
+            && !approximation_needs_hierarchy(&document.temporal, routing_graph)
         {
             temporal_routing_graph = build_temporal_routing_graph(topology, metrics)?;
             &temporal_routing_graph
@@ -144,13 +145,18 @@ pub(crate) fn execute_matrix_with_graph(
     if origins.temporal.requires_exact_labels() || destinations.temporal.requires_exact_labels() {
         let is_temporal = origins.temporal.is_temporal() || destinations.temporal.is_temporal();
         let temporal_routing_graph;
-        let routing_graph =
-            if is_temporal && !routing_graph.includes_temporal_materialized_directions {
-                temporal_routing_graph = build_temporal_routing_graph(topology, metrics)?;
-                &temporal_routing_graph
-            } else {
-                routing_graph
-            };
+        let approximate = [&origins.temporal, &destinations.temporal]
+            .into_iter()
+            .any(|temporal| approximation_needs_hierarchy(temporal, routing_graph));
+        let routing_graph = if is_temporal
+            && !routing_graph.includes_temporal_materialized_directions
+            && !approximate
+        {
+            temporal_routing_graph = build_temporal_routing_graph(topology, metrics)?;
+            &temporal_routing_graph
+        } else {
+            routing_graph
+        };
         return execute_matrix_per_pair_exact(
             topology,
             metrics,
@@ -387,6 +393,21 @@ fn matrix_cell_result(
     }
 }
 
+/// The warning of a batch whose time-dependent routes used the
+/// bounded-suboptimal search of the `approximation` option.
+fn batch_approximation_warning(
+    temporal: &TemporalRequestOptions,
+    approximated_count: usize,
+) -> Option<String> {
+    let epsilon = temporal.approximation.as_ref()?.epsilon;
+    (approximated_count > 0).then(|| {
+        format!(
+            "{approximated_count} routes used the bounded-suboptimal time-dependent search (approximation.epsilon = {epsilon}); their generalized cost is at most {} times the optimum.",
+            1.0 + epsilon
+        )
+    })
+}
+
 fn execute_od_per_pair_exact(
     topology: &TopologyBundle,
     metrics: &CompiledProfileBundle,
@@ -396,6 +417,7 @@ fn execute_od_per_pair_exact(
     let mut pairs = Vec::with_capacity(document.pairs.len());
     let mut succeeded_count = 0;
     let mut ignored_count = 0;
+    let mut approximated_count = 0;
     for pair in &document.pairs {
         let request = RouteRequest {
             route_id: pair.pair_id.clone(),
@@ -410,6 +432,12 @@ fn execute_od_per_pair_exact(
         };
         match execute_route_with_graph(topology, metrics, routing_graph, &request, None) {
             Ok(route) => {
+                approximated_count += usize::from(
+                    route
+                        .approximation
+                        .as_ref()
+                        .is_some_and(|approximation| approximation.applied),
+                );
                 let status = batch_status_for_route(&route);
                 if matches!(status, BatchItemStatus::Succeeded) {
                     succeeded_count += 1;
@@ -495,10 +523,16 @@ fn execute_od_per_pair_exact(
         ignored_count,
         pairs,
         diagnostics: Vec::new(),
-        warnings: if ignored_count > 0 {
-            vec![batch_ignored_unreachable_warning("OD", ignored_count)]
-        } else {
-            Vec::new()
+        warnings: {
+            let mut warnings = Vec::new();
+            if ignored_count > 0 {
+                warnings.push(batch_ignored_unreachable_warning("OD", ignored_count));
+            }
+            warnings.extend(batch_approximation_warning(
+                &document.temporal,
+                approximated_count,
+            ));
+            warnings
         },
     })
 }
@@ -557,6 +591,7 @@ fn execute_matrix_per_pair_exact(
     let mut cells = Vec::with_capacity(requested_cells);
     let mut succeeded_count = 0;
     let mut ignored_count = 0;
+    let mut approximated_count = 0;
     for origin in &origins.points {
         for destination in &destinations.points {
             let request = RouteRequest {
@@ -572,6 +607,12 @@ fn execute_matrix_per_pair_exact(
             };
             match execute_route_with_graph(topology, metrics, routing_graph, &request, None) {
                 Ok(route) => {
+                    approximated_count += usize::from(
+                        route
+                            .approximation
+                            .as_ref()
+                            .is_some_and(|approximation| approximation.applied),
+                    );
                     let status = batch_status_for_route(&route);
                     if matches!(status, BatchItemStatus::Succeeded) {
                         succeeded_count += 1;
@@ -659,10 +700,13 @@ fn execute_matrix_per_pair_exact(
         ignored_count,
         cells,
         diagnostics: Vec::new(),
-        warnings: if ignored_count > 0 {
-            vec![batch_ignored_unreachable_warning("matrix", ignored_count)]
-        } else {
-            Vec::new()
+        warnings: {
+            let mut warnings = Vec::new();
+            if ignored_count > 0 {
+                warnings.push(batch_ignored_unreachable_warning("matrix", ignored_count));
+            }
+            warnings.extend(batch_approximation_warning(&temporal, approximated_count));
+            warnings
         },
     })
 }
@@ -1215,6 +1259,7 @@ pub(crate) fn batch_route_result_for_path(
         alternatives: Vec::new(),
         regions: None,
         elevation: None,
+        approximation: None,
     })
 }
 

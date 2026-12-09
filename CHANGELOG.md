@@ -6,6 +6,15 @@ All notable changes to NetWeevil are in this file.
 
 ### Added
 
+- Approximate time-dependent routes, as an option. The request field
+  `approximation: {"epsilon": 0.05}` (CLI: `--approximation-epsilon`) lets
+  routes, OD pairs and matrix cells with `departure_time` use a
+  goal-directed search. The generalized cost is at most `(1 + epsilon)`
+  times the optimum, and `epsilon: 0` gives the optimal cost. The route
+  result reports `approximation.applied`, the bound and the method. When the
+  bound cannot hold for a request, the route is exact and `reason` says why.
+  Results without the field do not change. See the guide "Multilayer and
+  temporal routing".
 - H3 cells as a spatial layer. The new `netweevil-h3` crate holds cell sets
   with mixed resolutions (the finest cell applies), point aggregation,
   resampling and area coverage. Cells resolve at import or setup time and do
