@@ -4,23 +4,36 @@
 //! it keeps parents, resolves hierarchy arcs, unpacks them into time and
 //! distance, compares candidate pairs and routes the awkward cells one by
 //! one. A pass that only has to rule cells out needs none of that. Here a
-//! cell is listed when any snap candidate of its row joins any snap
-//! candidate of its column within the limit on the hierarchy, or when the
-//! two sit on one edge or node. The hierarchy cost of the cheapest pair is
-//! at most the cost of the path the totals kernel reports for the cell
-//! (which is one of the pairs, routed with every restriction applied), so
-//! the list holds every cell whose reported cost is within the limit.
+//! cell is listed when a snap candidate of its row joins a snap candidate
+//! of its column within the limit on the hierarchy, or when the two sit on
+//! one edge or node.
 //!
-//! The work per row is one pruned upward search per candidate and a scan
-//! of column buckets that are sorted by cost, so the scan of a bucket stops
-//! at the first entry beyond the limit.
+//! The list holds every cell whose reported cost is within the limit. The
+//! totals kernel reports the path of one candidate pair, routed with every
+//! restriction applied, and the hierarchy cost of a pair is at most the
+//! cost of that path. So it is enough to join the pairs the kernel can
+//! pick. For most points that is the nearest attachment only: when the
+//! nearest candidate of a point connects to everything its other
+//! candidates connect to, the first candidate with a path is the nearest
+//! one. [`decided_by_nearest`] tests that on `semantics_graph`, the graph
+//! whose paths the kernel reports. Every other point joins with all its
+//! candidates.
+//!
+//! The work per row is one pruned upward search per joined candidate and a
+//! scan of column buckets that are sorted by cost, so the scan of a bucket
+//! stops at the first entry beyond the limit.
 
 use super::*;
 
 static REACH_SCRATCH: ScratchPool<SingleSourceEdgeSearchScratch> = ScratchPool::new();
 
 pub(crate) struct ReachRequest<'a> {
+    /// The graph the cost limit is on.
     pub(crate) routing_graph: &'a RoutingGraph,
+    /// The graph whose candidate pairs decide the cells; it may be
+    /// `routing_graph`.
+    pub(crate) semantics_graph: &'a RoutingGraph,
+    pub(crate) snap_max_distance_m: f64,
     /// The streamed side.
     pub(crate) row_sets: &'a [Vec<SnappedPoint>],
     /// The bucket side; should be the smaller one.
@@ -36,6 +49,215 @@ fn site_key(point: &SnappedPoint) -> u64 {
     match point.snapped_edge_id {
         Some(edge) => u64::from(edge),
         None => (1 << 40) | u64::from(point.snapped_node_id),
+    }
+}
+
+/// Bit set over edge states.
+struct EdgeSet(Vec<u64>);
+
+impl EdgeSet {
+    fn new(len: usize) -> Self {
+        Self(vec![0; len.div_ceil(64)])
+    }
+
+    fn insert(&mut self, edge: usize) -> bool {
+        let word = &mut self.0[edge / 64];
+        let bit = 1_u64 << (edge % 64);
+        let fresh = *word & bit == 0;
+        *word |= bit;
+        fresh
+    }
+
+    fn contains(&self, edge: usize) -> bool {
+        self.0
+            .get(edge / 64)
+            .is_some_and(|word| word & (1 << (edge % 64)) != 0)
+    }
+}
+
+/// States that reach a hub state, and states the hub reaches. The hub is a
+/// state that at least half of the usable states reach and are reached
+/// from; `None` when a few states spread over the network find none.
+struct Hub {
+    to_hub: EdgeSet,
+    from_hub: EdgeSet,
+}
+
+impl Hub {
+    fn find(graph: &RoutingGraph) -> Option<Self> {
+        const ATTEMPTS: usize = 16;
+        let edge_count = graph.edge_costs.len();
+        let usable = graph
+            .edge_costs
+            .iter()
+            .filter(|cost| cost.is_finite())
+            .count();
+        let reach = |hub: usize, forward: bool| -> (EdgeSet, usize) {
+            let mut seen = EdgeSet::new(edge_count);
+            seen.insert(hub);
+            let mut stack = vec![hub as u32];
+            let mut count = 1;
+            while let Some(edge) = stack.pop() {
+                let edge = edge as usize;
+                if forward {
+                    for transition in graph.transition_range(edge) {
+                        let next = graph.transition_edges[transition] as usize;
+                        if graph.transition_costs[transition].is_finite()
+                            && graph.edge_costs[next].is_finite()
+                            && seen.insert(next)
+                        {
+                            count += 1;
+                            stack.push(next as u32);
+                        }
+                    }
+                } else {
+                    for reverse in graph.reverse_transition_range(edge) {
+                        let previous = graph.reverse_transition_edges[reverse] as usize;
+                        if graph.reverse_transition_cost(reverse).is_finite()
+                            && graph.edge_costs[previous].is_finite()
+                            && seen.insert(previous)
+                        {
+                            count += 1;
+                            stack.push(previous as u32);
+                        }
+                    }
+                }
+            }
+            (seen, count)
+        };
+        let step = (edge_count / ATTEMPTS).max(1);
+        (0..edge_count)
+            .skip(step / 2)
+            .step_by(step)
+            .filter_map(|start| {
+                (start..edge_count)
+                    .chain(0..start)
+                    .find(|&edge| graph.edge_costs[edge].is_finite())
+            })
+            .find_map(|hub| {
+                let (from_hub, forward_count) = reach(hub, true);
+                if forward_count * 2 < usable {
+                    return None;
+                }
+                let (to_hub, backward_count) = reach(hub, false);
+                (backward_count * 2 >= usable).then_some(Self { to_hub, from_hub })
+            })
+    }
+}
+
+/// Whether the nearest candidate of `set` connects to everything any of its
+/// candidates connects to, on the side its paths start from: as an origin
+/// it reaches the hub and the hub reaches every candidate, so whatever a
+/// candidate reaches the nearest one reaches too; as a destination the
+/// mirror image holds. The first candidate pair with a path then uses the
+/// nearest attachment of the set.
+fn decided_by_nearest(
+    graph: &RoutingGraph,
+    hub: &Hub,
+    set: &[SnappedPoint],
+    as_origin: bool,
+    snap_max_distance_m: f64,
+) -> bool {
+    let seeds = |point: &SnappedPoint| {
+        if as_origin {
+            origin_edge_seeds(graph, point)
+        } else {
+            destination_edge_seeds(graph, point)
+        }
+    };
+    let (near, far) = if as_origin {
+        (&hub.to_hub, &hub.from_hub)
+    } else {
+        (&hub.from_hub, &hub.to_hub)
+    };
+    let Some(first) = set.first() else {
+        return false;
+    };
+    set.iter()
+        .all(|point| point.snap_distance_m <= snap_max_distance_m)
+        && seeds(first).iter().any(|&(edge, _)| near.contains(edge))
+        && set
+            .iter()
+            .all(|point| seeds(point).iter().all(|&(edge, _)| far.contains(edge)))
+}
+
+/// Whether the candidate shares the physical attachment of the nearest
+/// one of its set.
+fn is_nearest(set: &[SnappedPoint], candidate: usize) -> bool {
+    candidate == 0 || same_physical_attachment(&set[candidate], &set[0])
+}
+
+/// Column candidates in per-state buckets, each ascending by cost.
+struct Buckets {
+    /// Dense map from state to bucket number plus one; zero is no bucket.
+    state_bucket: Vec<u32>,
+    first: Vec<u32>,
+    /// `(cost, column candidate id)`.
+    entries: Vec<(f32, u32)>,
+}
+
+impl Buckets {
+    /// Buckets of the candidate ids `keep` admits.
+    fn build(edge_count: usize, spaces: &[Vec<(u32, f32)>], keep: impl Fn(usize) -> bool) -> Self {
+        let mut state_bucket = vec![0_u32; edge_count];
+        let mut counts = Vec::<u32>::new();
+        let kept = || spaces.iter().enumerate().filter(|(id, _)| keep(*id));
+        for (_, space) in kept() {
+            for &(state, _) in space {
+                let bucket = &mut state_bucket[state as usize];
+                if *bucket == 0 {
+                    counts.push(0);
+                    *bucket = counts.len() as u32;
+                }
+                counts[*bucket as usize - 1] += 1;
+            }
+        }
+        let mut first = Vec::with_capacity(counts.len() + 1);
+        first.push(0_u32);
+        for count in &counts {
+            first.push(first[first.len() - 1] + count);
+        }
+        let mut write = first[..counts.len()].to_vec();
+        let mut entries = vec![(0.0_f32, 0_u32); first[counts.len()] as usize];
+        for (id, space) in kept() {
+            for &(state, cost) in space {
+                let bucket = state_bucket[state as usize] as usize - 1;
+                entries[write[bucket] as usize] = (cost, id as u32);
+                write[bucket] += 1;
+            }
+        }
+        // Disjoint ranges of `entries`, one per bucket.
+        let mut rest = entries.as_mut_slice();
+        let mut buckets = Vec::with_capacity(counts.len());
+        for &count in &counts {
+            let (bucket, tail) = rest.split_at_mut(count as usize);
+            buckets.push(bucket);
+            rest = tail;
+        }
+        buckets
+            .into_par_iter()
+            .for_each(|bucket| bucket.sort_unstable_by(|left, right| left.0.total_cmp(&right.0)));
+        Self {
+            state_bucket,
+            first,
+            entries,
+        }
+    }
+
+    /// The entries a state at `cost` joins within `limit`.
+    #[inline]
+    fn within(&self, state: u32, cost: f32, limit: f32) -> impl Iterator<Item = u32> + '_ {
+        let bucket = self.state_bucket[state as usize] as usize;
+        let range = if bucket == 0 {
+            0..0
+        } else {
+            self.first[bucket - 1] as usize..self.first[bucket] as usize
+        };
+        let room = limit - cost;
+        self.entries[range]
+            .iter()
+            .take_while(move |entry| entry.0 <= room)
+            .map(|entry| entry.1)
     }
 }
 
@@ -133,8 +355,9 @@ pub(crate) fn cells_within(request: &ReachRequest<'_>) -> Option<Vec<Vec<u32>>> 
                 .fold(0.0_f64, |slack, (_, cost)| slack.max(-cost))
         })
         .reduce(|| 0.0, f64::max);
-    // Hierarchy weights are rounded to 1/1024 per base arc.
-    let join_limit = request.max_cost * 1.03 + 2.0;
+    // The caller's limit already allows for the rounding of hierarchy
+    // weights; the costs compared with it below are rounded down.
+    let join_limit = request.max_cost;
     let forward_limit = join_limit + destination_slack;
     let (row_limit, column_limit) = if rows_forward {
         (forward_limit, join_limit)
@@ -142,17 +365,39 @@ pub(crate) fn cells_within(request: &ReachRequest<'_>) -> Option<Vec<Vec<u32>>> 
         (join_limit, forward_limit)
     };
 
-    // One search per distinct column candidate.
+    let semantics = request.semantics_graph;
+    let hub = Hub::find(semantics);
+    let nearest_decides = |sets: &[Vec<SnappedPoint>], as_origin: bool| -> Vec<bool> {
+        sets.par_iter()
+            .map(|set| {
+                hub.as_ref().is_some_and(|hub| {
+                    decided_by_nearest(semantics, hub, set, as_origin, request.snap_max_distance_m)
+                })
+            })
+            .collect()
+    };
+    let row_decided = nearest_decides(request.row_sets, rows_forward);
+    let column_decided = nearest_decides(request.column_sets, !rows_forward);
+
+    // One search per distinct column candidate. `id_nearest` marks the ids
+    // a row that its nearest attachment decides has to join: the nearest
+    // attachment of the columns theirs decides, every candidate of the
+    // others.
     let mut keys = FxHashMap::default();
     let mut id_points = Vec::<&SnappedPoint>::new();
+    let mut id_nearest = Vec::<bool>::new();
     let mut id_set_pairs = Vec::<(u32, u32)>::new();
     let mut by_site = FxHashMap::<u64, Vec<u32>>::default();
     for (set_index, set) in request.column_sets.iter().enumerate() {
-        for point in set {
+        for (candidate, point) in set.iter().enumerate() {
             let id = *keys.entry(snap_cache_key(point)).or_insert_with(|| {
                 id_points.push(point);
+                id_nearest.push(false);
                 id_points.len() as u32 - 1
             });
+            if !column_decided[set_index] || is_nearest(set, candidate) {
+                id_nearest[id as usize] = true;
+            }
             id_set_pairs.push((id, set_index as u32));
             let sets = by_site.entry(site_key(point)).or_default();
             if sets.last() != Some(&(set_index as u32)) {
@@ -189,48 +434,18 @@ pub(crate) fn cells_within(request: &ReachRequest<'_>) -> Option<Vec<Vec<u32>>> 
             space
         })
         .collect::<Vec<_>>();
-
-    // Buckets per state, each ascending by cost.
-    let mut state_bucket = vec![0_u32; graph.edge_costs.len()];
-    let mut counts = Vec::<u32>::new();
-    for space in &spaces {
-        for &(state, _) in space {
-            let bucket = &mut state_bucket[state as usize];
-            if *bucket == 0 {
-                counts.push(0);
-                *bucket = counts.len() as u32;
-            }
-            counts[*bucket as usize - 1] += 1;
-        }
-    }
-    let mut first = Vec::with_capacity(counts.len() + 1);
-    first.push(0_u32);
-    for count in &counts {
-        first.push(first[first.len() - 1] + count);
-    }
-    let mut write = first[..counts.len()].to_vec();
-    let mut entries = vec![(0.0_f32, 0_u32); first[counts.len()] as usize];
-    for (id, space) in spaces.iter().enumerate() {
-        for &(state, cost) in space {
-            let bucket = state_bucket[state as usize] as usize - 1;
-            entries[write[bucket] as usize] = (cost, id as u32);
-            write[bucket] += 1;
-        }
-    }
+    let edge_count = graph.edge_costs.len();
+    let (nearest_buckets, all_buckets) = rayon::join(
+        || Buckets::build(edge_count, &spaces, |id| id_nearest[id]),
+        || {
+            // Only rows their nearest attachment does not decide use them.
+            row_decided
+                .iter()
+                .any(|decided| !decided)
+                .then(|| Buckets::build(edge_count, &spaces, |_| true))
+        },
+    );
     drop(spaces);
-    {
-        // Disjoint ranges of `entries`, one per bucket.
-        let mut rest = entries.as_mut_slice();
-        let mut buckets = Vec::with_capacity(counts.len());
-        for &count in &counts {
-            let (bucket, tail) = rest.split_at_mut(count as usize);
-            buckets.push(bucket);
-            rest = tail;
-        }
-        buckets
-            .into_par_iter()
-            .for_each(|bucket| bucket.sort_unstable_by(|left, right| left.0.total_cmp(&right.0)));
-    }
 
     struct Worker {
         /// Row number plus one of the last row that reached the bucket id.
@@ -240,7 +455,7 @@ pub(crate) fn cells_within(request: &ReachRequest<'_>) -> Option<Vec<Vec<u32>>> 
     }
     let id_count = id_points.len();
     let set_count = request.column_sets.len();
-    let join_limit = join_limit as f32;
+    let join_limit = (join_limit as f32).next_up();
     Some(
         request
             .row_sets
@@ -254,25 +469,32 @@ pub(crate) fn cells_within(request: &ReachRequest<'_>) -> Option<Vec<Vec<u32>>> 
                 |worker, (row, set)| {
                     let mark = row as u32 + 1;
                     let mut cells = Vec::<u32>::new();
-                    for point in set {
+                    let decided = row_decided[row];
+                    let buckets = if decided {
+                        &nearest_buckets
+                    } else {
+                        all_buckets.as_ref().expect("built for such rows")
+                    };
+                    for (candidate, point) in set.iter().enumerate() {
+                        // A path may stay within one edge, which no
+                        // hierarchy join describes.
+                        for &column in by_site.get(&site_key(point)).into_iter().flatten() {
+                            if worker.listed[column as usize] != mark {
+                                worker.listed[column as usize] = mark;
+                                cells.push(column);
+                            }
+                        }
+                        if decided && !is_nearest(set, candidate) {
+                            continue;
+                        }
                         bounded_reach(
                             graph,
                             &seeds_of(point, rows_forward),
                             rows_forward,
                             row_limit,
                             |state, cost| {
-                                let bucket = state_bucket[state as usize];
-                                if bucket == 0 {
-                                    return;
-                                }
-                                let bucket = bucket as usize - 1;
-                                let room = join_limit - (cost as f32).next_down();
-                                for &(other, id) in
-                                    &entries[first[bucket] as usize..first[bucket + 1] as usize]
-                                {
-                                    if other > room {
-                                        break;
-                                    }
+                                let cost = (cost as f32).next_down();
+                                for id in buckets.within(state, cost, join_limit) {
                                     if worker.seen[id as usize] == mark {
                                         continue;
                                     }
@@ -288,14 +510,6 @@ pub(crate) fn cells_within(request: &ReachRequest<'_>) -> Option<Vec<Vec<u32>>> 
                                 }
                             },
                         );
-                        // A path may stay within one edge, which no
-                        // hierarchy join describes.
-                        for &column in by_site.get(&site_key(point)).into_iter().flatten() {
-                            if worker.listed[column as usize] != mark {
-                                worker.listed[column as usize] = mark;
-                                cells.push(column);
-                            }
-                        }
                     }
                     cells.sort_unstable();
                     cells

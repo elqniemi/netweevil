@@ -330,10 +330,12 @@ impl PreparedRoutingEngine {
         let slack = limits.max_time_s * 0.01 + 2.0;
         // The argument needs the objective to be at most the time of its
         // own paths; give up on a metric where a sample shows it is not.
+        // A quarter of the sample rows is enough to see that.
+        let check_rows = sample(&sample_rows, SAMPLE_ROWS / 4);
         let Some(checked) = sparse_many_to_many_totals(&SparseTotalsRequest {
             metrics: time_engine.metrics.as_ref(),
             routing_graph: &time_engine.default_routing_graph,
-            row_sets: &sample_rows,
+            row_sets: &check_rows,
             column_sets: &sample_columns,
             component: None,
             limits: SparseLimits {
@@ -357,6 +359,8 @@ impl PreparedRoutingEngine {
         // their totals: see `cells_within`.
         let Some(candidates) = cells_within(&ReachRequest {
             routing_graph: &time_engine.default_routing_graph,
+            semantics_graph: kernel.routing_graph,
+            snap_max_distance_m: kernel.snap_max_distance_m,
             row_sets: kernel.row_sets,
             column_sets: kernel.column_sets,
             rows_are_origins: kernel.rows_are_origins,
