@@ -917,7 +917,7 @@ fn resolve_batch_routes<'a, R: Send>(
         && context.routing_graph.acceleration.is_some();
     if use_many_to_many {
         let precomputed = precompute_many_to_many(context, count, &refs);
-        return (0..count)
+        let built: Vec<R> = (0..count)
             .into_par_iter()
             .map(|index| {
                 let route = match refs(index) {
@@ -930,6 +930,10 @@ fn resolve_batch_routes<'a, R: Send>(
                 build(index, route.as_ref().map(|route| *route))
             })
             .collect();
+        // Freeing the route results of a large batch on one thread takes a
+        // visible share of the request.
+        precomputed.results.into_par_iter().for_each(drop);
+        return built;
     }
 
     let mut route_cache = HashMap::new();

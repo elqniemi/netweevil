@@ -34,6 +34,7 @@ use crate::geojson::{
     route_result_geojson, scenario_batch_result_geojson, service_area_result_geojson,
     service_area_sequence_result_geojson, wants_geojson,
 };
+use crate::large_json::{JsonParts, drop_in_parallel};
 use crate::state::{
     ApiState, LoadedProfile, ServiceRuntime, execute_inline_on_routing_worker,
     execute_on_routing_worker, load_edge_names, resolve_profile,
@@ -351,8 +352,17 @@ pub(crate) async fn od_handler(
     );
     let service = execution_context(runtime.as_ref(), profile, effective_engine);
     let engine = Arc::clone(&profile.engine);
-    let result = run_analysis(&state, "od", None, move || {
-        engine.execute_od_with_mode(&request, engine_mode)
+    let geojson = wants_geojson(&query);
+    let (service, result, body) = run_analysis(&state, "od", None, move || {
+        let mut result = engine.execute_od_with_mode(&request, engine_mode)?;
+        if geojson {
+            return Ok((service, result, None));
+        }
+        let pairs = std::mem::take(&mut result.pairs);
+        let envelope = AnalysisResponse { service, result };
+        let body = JsonParts::splice(&envelope, "pairs", &pairs)?;
+        drop_in_parallel(pairs);
+        Ok((envelope.service, envelope.result, Some(body)))
     })
     .await?;
     info!(
@@ -363,7 +373,10 @@ pub(crate) async fn od_handler(
         failed = result.failed_count,
         "response"
     );
-    analysis_response(&query, service, result, od_result_geojson)
+    match body {
+        Some(body) => Ok(body.into_response()),
+        None => analysis_response(&query, service, result, od_result_geojson),
+    }
 }
 
 pub(crate) async fn matrix_handler(
@@ -421,8 +434,21 @@ pub(crate) async fn matrix_handler(
     );
     let service = execution_context(runtime.as_ref(), profile, effective_engine);
     let engine = Arc::clone(&profile.engine);
-    let result = run_analysis(&state, "matrix", None, move || {
-        engine.execute_matrix_with_mode(&request.origins, &request.destinations, engine_mode)
+    let geojson = wants_geojson(&query);
+    let (service, result, body) = run_analysis(&state, "matrix", None, move || {
+        let mut result = engine.execute_matrix_with_mode(
+            &request.origins,
+            &request.destinations,
+            engine_mode,
+        )?;
+        if geojson {
+            return Ok((service, result, None));
+        }
+        let cells = std::mem::take(&mut result.cells);
+        let envelope = AnalysisResponse { service, result };
+        let body = JsonParts::splice(&envelope, "cells", &cells)?;
+        drop_in_parallel(cells);
+        Ok((envelope.service, envelope.result, Some(body)))
     })
     .await?;
     info!(
@@ -433,7 +459,10 @@ pub(crate) async fn matrix_handler(
         failed = result.failed_count,
         "response"
     );
-    analysis_response(&query, service, result, matrix_result_geojson)
+    match body {
+        Some(body) => Ok(body.into_response()),
+        None => analysis_response(&query, service, result, matrix_result_geojson),
+    }
 }
 
 pub(crate) async fn accessibility_handler(
