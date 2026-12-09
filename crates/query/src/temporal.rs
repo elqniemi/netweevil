@@ -1261,6 +1261,9 @@ fn arrive_by_route_between_candidates(
     let mut best: Option<TemporalCandidatePath> = None;
     for origin in origin_candidates {
         for destination in destination_candidates {
+            if crate::same_edge_reverse_pair(origin, destination) {
+                continue;
+            }
             let Some(hop_info) =
                 hop_info_for_pair(origin, destination, snap_max_distance_m, connectivity)
             else {
@@ -1327,7 +1330,10 @@ pub(crate) fn exact_arrive_by_departure_candidates(
     let mut departures = Vec::new();
     for origin in origin_candidates {
         for destination in destination_candidates {
-            if hop_info_for_pair(origin, destination, snap_max_distance_m, connectivity).is_none() {
+            if crate::same_edge_reverse_pair(origin, destination)
+                || hop_info_for_pair(origin, destination, snap_max_distance_m, connectivity)
+                    .is_none()
+            {
                 continue;
             }
             let _ = latest_temporal_route_for_pair(
@@ -2461,6 +2467,11 @@ fn temporal_route_between_candidates(
     let mut best = None;
     for origin in origin_candidates {
         for destination in destination_candidates {
+            // The other direction of the street serves an origin ahead of
+            // its destination, as in static routing.
+            if crate::same_edge_reverse_pair(origin, destination) {
+                continue;
+            }
             let Some(hop_info) =
                 hop_info_for_pair(origin, destination, snap_max_distance_m, connectivity)
             else {
@@ -2580,7 +2591,7 @@ fn earliest_arrival_route_for_pair(
 
     for (edge_index, full_fraction) in seeds {
         let target_fraction = destination_fraction_for_edge(topology, destination, edge_index);
-        let fraction = target_fraction.unwrap_or(full_fraction);
+        let fraction = seed_fraction(target_fraction, full_fraction);
         let Some(cost) =
             evaluate_edge_at(topology, metrics, context, edge_index, departure, fraction)
         else {
@@ -2813,7 +2824,7 @@ fn temporal_route_for_pair(
 
     for (edge_index, full_fraction) in seeds {
         let target_fraction = destination_fraction_for_edge(topology, destination, edge_index);
-        let fraction = target_fraction.unwrap_or(full_fraction);
+        let fraction = seed_fraction(target_fraction, full_fraction);
         let Some(cost) =
             evaluate_edge_at(topology, metrics, context, edge_index, departure, fraction)
         else {
@@ -2957,6 +2968,13 @@ fn temporal_route_for_pair(
     }
     traversals.reverse();
     Ok(Some((generalized_cost, arrival, traversals)))
+}
+
+/// The part of its first edge that a route covers: the part ahead of the
+/// origin, or up to a destination on the edge. A destination on the end
+/// node of the origin edge leaves the part ahead of the origin.
+pub(crate) fn seed_fraction(target_fraction: Option<f64>, full_fraction: f64) -> f64 {
+    target_fraction.map_or(full_fraction, |target| target.min(full_fraction))
 }
 
 fn destination_fraction_for_edge(

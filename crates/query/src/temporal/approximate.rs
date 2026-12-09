@@ -527,7 +527,8 @@ fn joint_search_candidates<'a>(
     connectivity: &ConnectivityPolicy,
 ) -> Option<(Vec<Candidate<'a>>, Vec<Candidate<'a>>)> {
     let allowed = |origin: &SnappedPoint, destination: &SnappedPoint| {
-        hop_info_for_pair(origin, destination, snap_max_distance_m, connectivity).is_some()
+        !crate::same_edge_reverse_pair(origin, destination)
+            && hop_info_for_pair(origin, destination, snap_max_distance_m, connectivity).is_some()
     };
     let origins = origin_candidates
         .iter()
@@ -628,8 +629,9 @@ pub(crate) fn approximate_temporal_route_between_candidates(
     if context.traffic.is_some() {
         'pairs: for (destination_index, destination) in destination_candidates.iter().enumerate() {
             for (origin_index, origin) in origin_candidates.iter().enumerate() {
-                if hop_info_for_pair(origin, destination, snap_max_distance_m, connectivity)
-                    .is_none()
+                if crate::same_edge_reverse_pair(origin, destination)
+                    || hop_info_for_pair(origin, destination, snap_max_distance_m, connectivity)
+                        .is_none()
                 {
                     continue;
                 }
@@ -656,8 +658,9 @@ pub(crate) fn approximate_temporal_route_between_candidates(
             &destination_seeds,
             |potentials| -> Result<()> {
                 for (origin_index, origin) in origin_candidates.iter().enumerate() {
-                    if hop_info_for_pair(origin, destination, snap_max_distance_m, connectivity)
-                        .is_none()
+                    if crate::same_edge_reverse_pair(origin, destination)
+                        || hop_info_for_pair(origin, destination, snap_max_distance_m, connectivity)
+                            .is_none()
                     {
                         continue;
                     }
@@ -1019,6 +1022,7 @@ impl GoalDirectedSearch<'_> {
                 };
                 targets_of(edge_index, &mut targets);
                 for &(destination_index, fraction) in &targets {
+                    let fraction = seed_fraction(Some(fraction), full_fraction);
                     let Some(cost) = evaluate_edge_at(
                         topology,
                         metrics,

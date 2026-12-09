@@ -177,6 +177,9 @@ pub(crate) fn execute_component_route_with_graph(
     let mut paths = Vec::new();
     for origin in &origin_candidates {
         for destination in &destination_candidates {
+            if same_edge_reverse_pair(origin, destination) {
+                continue;
+            }
             let Some(hop_info) = hop_info_for_pair(
                 origin,
                 destination,
@@ -452,6 +455,9 @@ fn temporal_component_paths_between_candidates(
     let mut paths = Vec::new();
     for origin in origin_candidates {
         for destination in destination_candidates {
+            if same_edge_reverse_pair(origin, destination) {
+                continue;
+            }
             let Some(hop_info) = hop_info_for_pair(
                 origin,
                 destination,
@@ -577,7 +583,7 @@ fn temporal_component_paths_for_pair(
     };
     for (edge_index, full_fraction) in seeds {
         let target_fraction = destination_fraction_for_edge(topology, destination, edge_index);
-        let fraction = target_fraction.unwrap_or(full_fraction);
+        let fraction = crate::temporal::seed_fraction(target_fraction, full_fraction);
         let Some(cost) = crate::temporal::evaluate_edge_at(
             topology, metrics, context, edge_index, departure, fraction,
         ) else {
@@ -808,7 +814,7 @@ fn component_paths_for_pair(
     };
     for (edge_index, ordinary_fraction) in seeds {
         let target_fraction = destination_fraction_for_edge(topology, destination, edge_index);
-        let fraction = target_fraction.unwrap_or(ordinary_fraction);
+        let fraction = crate::temporal::seed_fraction(target_fraction, ordinary_fraction);
         let component_values = edge_component_vector(metrics, edge_index, fraction);
         if !within_constraints(&component_values, constraints) {
             continue;

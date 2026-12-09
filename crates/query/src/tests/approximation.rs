@@ -255,6 +255,67 @@ fn goal_directed_routes_match_the_exhaustive_search_when_waiting_is_allowed() {
     }
 }
 
+/// Both ends on one street: the time-dependent searches must not take the
+/// start of the destination edge for the origin, and must stop where a
+/// destination on a node ends the origin edge.
+#[test]
+fn timed_routes_between_points_on_one_street_cost_what_the_static_route_costs() {
+    let (topology, nodes) = grid();
+    let metrics = profile_metrics(&topology);
+    let engine = cch_engine(topology, &metrics);
+    // The street from node 30 east to node 31.
+    let along = |id: &str, t: f64| {
+        let (from, to) = (nodes[30], nodes[31]);
+        point(
+            id,
+            from.0 + (to.0 - from.0) * t,
+            from.1 + (to.1 - from.1) * t,
+        )
+    };
+    for (origin_at, destination_at) in [
+        (0.8, 0.2),
+        (0.2, 0.8),
+        (0.6, 1.0),
+        (0.9, 0.0),
+        (0.0, 0.4),
+        (1.0, 0.3),
+        (0.5, 0.45),
+    ] {
+        let mut request = route_request(
+            "one-street",
+            along("o", origin_at),
+            along("d", destination_at),
+        );
+        request.snap = snap_within(2.0);
+        let static_route = engine.execute_route(&request).unwrap();
+        request.temporal.departure_time = Some(DEPARTURE.to_string());
+        let timed = engine.execute_route(&request).unwrap();
+        let exhaustive = with_exhaustive_label_search(|| engine.execute_route(&request).unwrap());
+        let mut arriving = request.clone();
+        arriving.temporal.departure_time = None;
+        arriving.temporal.arrive_by = Some("2026-10-05T09:30:00Z".to_string());
+        arriving.temporal.arrive_by_lookback_s = 600.0;
+        let arriving = engine.execute_route(&arriving).unwrap();
+        for (name, route) in [
+            ("goal-directed", &timed),
+            ("exhaustive", &exhaustive),
+            ("arrive-by", &arriving),
+        ] {
+            assert!(
+                (cost(route) - cost(&static_route)).abs() < 1e-6,
+                "{origin_at} -> {destination_at}: the {name} route costs {}, the static route {}",
+                cost(route),
+                cost(&static_route)
+            );
+            assert!(
+                (route.summary.total_travel_time_s - static_route.summary.total_travel_time_s)
+                    .abs()
+                    < 1e-6
+            );
+        }
+    }
+}
+
 #[test]
 fn approximate_routes_keep_the_bound_with_dataset_speed_factors_above_one() {
     let (mut topology, nodes) = grid();
