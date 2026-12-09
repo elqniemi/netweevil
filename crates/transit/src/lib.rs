@@ -6,6 +6,7 @@
 //! [`StreetTimeEstimator`] for real network times.
 
 mod backward;
+mod bounds;
 pub mod editor;
 mod fusion;
 mod gtfs;

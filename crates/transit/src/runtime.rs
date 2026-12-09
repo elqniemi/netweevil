@@ -1,5 +1,6 @@
 use std::cmp::Ordering;
 use std::collections::{BinaryHeap, HashMap};
+use std::hash::{BuildHasher, BuildHasherDefault, Hasher};
 
 use anyhow::Result;
 
@@ -333,6 +334,15 @@ pub(crate) struct TransitRuntime<'a> {
     /// that serve many requests from one prepared router share a cached index;
     /// otherwise the arrive-by scan builds its own.
     pub(crate) backward_index: Option<&'a BackwardIndex>,
+    /// Bound data for route searches; absent on one-off runtimes, which
+    /// then search unbounded.
+    pub(crate) search_bounds: Option<SearchBounds<'a>>,
+}
+
+/// What a route search needs to bound itself (see `bounds`).
+pub(crate) struct SearchBounds<'a> {
+    pub(crate) shape: &'a crate::bounds::TimetableShape,
+    pub(crate) walks: crate::bounds::ReverseWalks<'a>,
 }
 
 impl<'a> TransitRuntime<'a> {
@@ -358,7 +368,13 @@ impl<'a> TransitRuntime<'a> {
             allowed_routes,
             street_estimator,
             backward_index: None,
+            search_bounds: None,
         }
+    }
+
+    pub(crate) fn with_search_bounds(mut self, bounds: SearchBounds<'a>) -> Self {
+        self.search_bounds = Some(bounds);
+        self
     }
 
     pub(crate) fn with_backward_index(mut self, index: &'a BackwardIndex) -> Self {
@@ -603,6 +619,58 @@ pub(crate) fn best_street_candidates(
     candidates
 }
 
+/// Multiply-rotate hasher for the search state maps. The keys are small
+/// integer tuples the searches generate themselves, so the default hasher's
+/// flood resistance buys nothing there and costs most of a lookup.
+#[derive(Default, Clone, Copy)]
+pub(crate) struct StateHasher(u64);
+
+impl StateHasher {
+    #[inline]
+    fn mix(&mut self, value: u64) {
+        self.0 = (self.0.rotate_left(5) ^ value).wrapping_mul(0x517c_c1b7_2722_0a95);
+    }
+}
+
+impl Hasher for StateHasher {
+    #[inline]
+    fn finish(&self) -> u64 {
+        // The table reads the top and the bottom bits; fold them together.
+        self.0 ^ (self.0 >> 29)
+    }
+
+    fn write(&mut self, bytes: &[u8]) {
+        for chunk in bytes.chunks(8) {
+            let mut word = [0_u8; 8];
+            word[..chunk.len()].copy_from_slice(chunk);
+            self.mix(u64::from_le_bytes(word));
+        }
+    }
+
+    #[inline]
+    fn write_u8(&mut self, value: u8) {
+        self.mix(u64::from(value));
+    }
+
+    #[inline]
+    fn write_u32(&mut self, value: u32) {
+        self.mix(u64::from(value));
+    }
+
+    #[inline]
+    fn write_u64(&mut self, value: u64) {
+        self.mix(value);
+    }
+
+    #[inline]
+    fn write_usize(&mut self, value: usize) {
+        self.mix(value as u64);
+    }
+}
+
+/// Hash map keyed by search states.
+pub(crate) type StateMap<K, V> = HashMap<K, V, BuildHasherDefault<StateHasher>>;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) struct StateKey {
     pub(crate) stop_index: u32,
@@ -696,10 +764,10 @@ pub(crate) enum PrevStep {
     },
 }
 
-pub(crate) fn relax_state(
+pub(crate) fn relax_state<S: BuildHasher>(
     heap: &mut BinaryHeap<QueueEntry>,
-    best: &mut HashMap<StateKey, u32>,
-    prev: &mut HashMap<StateKey, PrevStep>,
+    best: &mut HashMap<StateKey, u32, S>,
+    prev: &mut HashMap<StateKey, PrevStep, S>,
     state: StateKey,
     time_s: u32,
     previous: PrevStep,
