@@ -1,17 +1,17 @@
 {
  "totals": {
-  "tasks": 25,
-  "passed": 25,
-  "round_trips_total": 38,
-  "round_trips_median": 1,
-  "response_tokens_total": 10475,
-  "response_tokens_median": 268,
+  "tasks": 28,
+  "passed": 28,
+  "round_trips_total": 42,
+  "round_trips_median": 1.0,
+  "response_tokens_total": 11869,
+  "response_tokens_median": 297.5,
   "response_tokens_max_task": 2176,
   "max_single_response_chars": 8704,
-  "tools": 19,
-  "tools_list_chars": 52526,
-  "tools_list_tokens": 13132,
-  "handshake_ms": 45,
+  "tools": 21,
+  "tools_list_chars": 43384,
+  "tools_list_tokens": 10846,
+  "handshake_ms": 13,
   "transport": "stdio",
   "revision": "2026-07-28"
  },
@@ -30,7 +30,7 @@
    "max_response_chars": 1260,
    "wire_response_chars": 2898,
    "progress_notifications": 0,
-   "seconds": 3.929
+   "seconds": 2.8
   },
   {
    "task": "car_route",
@@ -46,7 +46,7 @@
    "max_response_chars": 196,
    "wire_response_chars": 660,
    "progress_notifications": 0,
-   "seconds": 0.005
+   "seconds": 0.004
   },
   {
    "task": "compare_modes",
@@ -62,7 +62,7 @@
    "max_response_chars": 227,
    "wire_response_chars": 1958,
    "progress_notifications": 0,
-   "seconds": 0.01
+   "seconds": 0.015
   },
   {
    "task": "walking_directions",
@@ -78,7 +78,7 @@
    "max_response_chars": 1350,
    "wire_response_chars": 3084,
    "progress_notifications": 0,
-   "seconds": 0.017
+   "seconds": 0.023
   },
   {
    "task": "via_and_alternatives",
@@ -94,7 +94,7 @@
    "max_response_chars": 364,
    "wire_response_chars": 1891,
    "progress_notifications": 0,
-   "seconds": 0.365
+   "seconds": 0.408
   },
   {
    "task": "avoid_motorways",
@@ -110,7 +110,7 @@
    "max_response_chars": 806,
    "wire_response_chars": 3836,
    "progress_notifications": 0,
-   "seconds": 1.694
+   "seconds": 1.318
   },
   {
    "task": "point_without_data",
@@ -126,7 +126,7 @@
    "max_response_chars": 408,
    "wire_response_chars": 1562,
    "progress_notifications": 0,
-   "seconds": 0.015
+   "seconds": 0.006
   },
   {
    "task": "swapped_coordinates",
@@ -142,7 +142,7 @@
    "max_response_chars": 244,
    "wire_response_chars": 1128,
    "progress_notifications": 0,
-   "seconds": 0.769
+   "seconds": 0.306
   },
   {
    "task": "address_input",
@@ -158,7 +158,7 @@
    "max_response_chars": 275,
    "wire_response_chars": 512,
    "progress_notifications": 0,
-   "seconds": 0.003
+   "seconds": 0.002
   },
   {
    "task": "city_matrix",
@@ -174,7 +174,7 @@
    "max_response_chars": 699,
    "wire_response_chars": 1685,
    "progress_notifications": 0,
-   "seconds": 0.089
+   "seconds": 0.045
   },
   {
    "task": "nearest_post",
@@ -190,7 +190,7 @@
    "max_response_chars": 886,
    "wire_response_chars": 2123,
    "progress_notifications": 0,
-   "seconds": 0.08
+   "seconds": 0.016
   },
   {
    "task": "bike_catchment",
@@ -201,12 +201,12 @@
    "round_trips": 1,
    "tool_errors": 0,
    "request_chars": 366,
-   "response_chars": 1033,
-   "response_tokens": 259,
-   "max_response_chars": 1033,
-   "wire_response_chars": 2115,
+   "response_chars": 1029,
+   "response_tokens": 258,
+   "max_response_chars": 1029,
+   "wire_response_chars": 2109,
    "progress_notifications": 0,
-   "seconds": 0.444
+   "seconds": 0.666
   },
   {
    "task": "site_accessibility",
@@ -217,12 +217,12 @@
    "round_trips": 1,
    "tool_errors": 0,
    "request_chars": 435,
-   "response_chars": 929,
+   "response_chars": 931,
    "response_tokens": 233,
-   "max_response_chars": 929,
-   "wire_response_chars": 2221,
+   "max_response_chars": 931,
+   "wire_response_chars": 2229,
    "progress_notifications": 0,
-   "seconds": 0.045
+   "seconds": 0.038
   },
   {
    "task": "site_selection",
@@ -233,12 +233,12 @@
    "round_trips": 1,
    "tool_errors": 0,
    "request_chars": 464,
-   "response_chars": 1336,
-   "response_tokens": 334,
-   "max_response_chars": 1336,
-   "wire_response_chars": 2716,
+   "response_chars": 1332,
+   "response_tokens": 333,
+   "max_response_chars": 1332,
+   "wire_response_chars": 2710,
    "progress_notifications": 0,
-   "seconds": 1.869
+   "seconds": 2.315
   },
   {
    "task": "delivery_round",
@@ -254,7 +254,55 @@
    "max_response_chars": 1072,
    "wire_response_chars": 2515,
    "progress_notifications": 0,
-   "seconds": 0.052
+   "seconds": 0.067
+  },
+  {
+   "task": "van_fleet",
+   "question": "Two vans that carry 10 parcels each deliver to 8 customers, one of them before 09:00. Which van goes where, and how long do the routes take?",
+   "ok": true,
+   "error": null,
+   "answer": "2 of 2 vehicles used, 56.4 km and 1 h 50 min in total. Every job is assigned. van-1: s_hoogkerk, s_zernike, s_beijum, s_lewenborg; van-2: s_haren, s_martiniplaza, s_station, s_umcg",
+   "round_trips": 1,
+   "tool_errors": 0,
+   "request_chars": 1156,
+   "response_chars": 1263,
+   "response_tokens": 316,
+   "max_response_chars": 1263,
+   "wire_response_chars": 2672,
+   "progress_notifications": 0,
+   "seconds": 1.814
+  },
+  {
+   "task": "district_population",
+   "question": "Spread the inhabitants of 4 districts over the household points inside them.",
+   "ok": true,
+   "error": null,
+   "answer": "4 feature(s) became 60 point(s) with a total of 196000.",
+   "round_trips": 1,
+   "tool_errors": 0,
+   "request_chars": 413,
+   "response_chars": 1393,
+   "response_tokens": 349,
+   "max_response_chars": 1393,
+   "wire_response_chars": 2919,
+   "progress_notifications": 0,
+   "seconds": 0.004
+  },
+  {
+   "task": "clinic_coverage",
+   "question": "Where should 3 clinics open so that most of the inhabitants of the districts can cycle there within 10 minutes?",
+   "ok": true,
+   "error": null,
+   "answer": "Chose 3 site(s): paddepoel, vinkhuizen, centrum. Status optimal. 70195.2 of 196000 demand weight (36%) is within 10.0 min. Mean travel time 12.0 min, longest 26.4 min. 53053.95 demand weight reaches no chosen site within 30.0 min.",
+   "round_trips": 2,
+   "tool_errors": 0,
+   "request_chars": 1003,
+   "response_chars": 2932,
+   "response_tokens": 734,
+   "max_response_chars": 1539,
+   "wire_response_chars": 6057,
+   "progress_notifications": 0,
+   "seconds": 0.846
   },
   {
    "task": "snap_points",
@@ -270,7 +318,7 @@
    "max_response_chars": 408,
    "wire_response_chars": 1117,
    "progress_notifications": 0,
-   "seconds": 0.002
+   "seconds": 0.008
   },
   {
    "task": "match_gps_trace",
@@ -281,12 +329,12 @@
    "round_trips": 2,
    "tool_errors": 0,
    "request_chars": 4549,
-   "response_chars": 1542,
-   "response_tokens": 387,
-   "max_response_chars": 789,
-   "wire_response_chars": 3239,
+   "response_chars": 1534,
+   "response_tokens": 385,
+   "max_response_chars": 785,
+   "wire_response_chars": 3227,
    "progress_notifications": 0,
-   "seconds": 0.079
+   "seconds": 0.068
   },
   {
    "task": "transit_trip",
@@ -302,7 +350,7 @@
    "max_response_chars": 1587,
    "wire_response_chars": 6600,
    "progress_notifications": 0,
-   "seconds": 0.029
+   "seconds": 0.027
   },
   {
    "task": "transit_reach",
@@ -313,12 +361,12 @@
    "round_trips": 2,
    "tool_errors": 0,
    "request_chars": 675,
-   "response_chars": 3285,
-   "response_tokens": 822,
-   "max_response_chars": 2025,
-   "wire_response_chars": 7124,
+   "response_chars": 3281,
+   "response_tokens": 821,
+   "max_response_chars": 2021,
+   "wire_response_chars": 7118,
    "progress_notifications": 0,
-   "seconds": 0.028
+   "seconds": 0.049
   },
   {
    "task": "network_density",
@@ -334,7 +382,7 @@
    "max_response_chars": 1420,
    "wire_response_chars": 2973,
    "progress_notifications": 0,
-   "seconds": 1.727
+   "seconds": 0.894
   },
   {
    "task": "aggregate_demand",
@@ -350,14 +398,14 @@
    "max_response_chars": 1117,
    "wire_response_chars": 2352,
    "progress_notifications": 0,
-   "seconds": 0.002
+   "seconds": 0.001
   },
   {
    "task": "simulation",
    "question": "Simulate 300 cars driving to the city centre in the morning peak and report how many arrive in 20 minutes.",
    "ok": true,
    "error": null,
-   "answer": "Simulation sim-0001-eval_morning_peak is completed: 1200 of 1200 s simulated; agents: 300 total, 3 arrived, 114 active, 0 pending, 0 failed. Result: 114 unfinished, 5 reroutes, wall time 34223 ms.",
+   "answer": "Simulation sim-0001-eval_morning_peak is completed: 1200 of 1200 s simulated; agents: 300 total, 3 arrived, 114 active, 0 pending, 0 failed. Result: 114 unfinished, 5 reroutes, wall time 28333 ms.",
    "round_trips": 2,
    "tool_errors": 0,
    "request_chars": 1134,
@@ -365,8 +413,8 @@
    "response_tokens": 887,
    "max_response_chars": 3058,
    "wire_response_chars": 7606,
-   "progress_notifications": 25,
-   "seconds": 35.398
+   "progress_notifications": 21,
+   "seconds": 28.897
   },
   {
    "task": "large_matrix",
@@ -382,7 +430,7 @@
    "max_response_chars": 8704,
    "wire_response_chars": 18498,
    "progress_notifications": 0,
-   "seconds": 0.231
+   "seconds": 0.192
   },
   {
    "task": "generic_api",
@@ -398,7 +446,7 @@
    "max_response_chars": 4646,
    "wire_response_chars": 12466,
    "progress_notifications": 0,
-   "seconds": 0.026
+   "seconds": 0.02
   },
   {
    "task": "write_refused",
@@ -414,7 +462,7 @@
    "max_response_chars": 214,
    "wire_response_chars": 865,
    "progress_notifications": 0,
-   "seconds": 0.001
+   "seconds": 0.0
   }
  ]
 }

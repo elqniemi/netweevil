@@ -1,0 +1,141 @@
+{
+ "type": "FeatureCollection",
+ "features": [
+  {
+   "type": "Feature",
+   "properties": {
+    "district": "south_west",
+    "inhabitants": 42000
+   },
+   "geometry": {
+    "type": "Polygon",
+    "coordinates": [
+     [
+      [
+       6.48,
+       53.16
+      ],
+      [
+       6.565,
+       53.16
+      ],
+      [
+       6.565,
+       53.215
+      ],
+      [
+       6.48,
+       53.215
+      ],
+      [
+       6.48,
+       53.16
+      ]
+     ]
+    ]
+   }
+  },
+  {
+   "type": "Feature",
+   "properties": {
+    "district": "south_east",
+    "inhabitants": 38000
+   },
+   "geometry": {
+    "type": "Polygon",
+    "coordinates": [
+     [
+      [
+       6.565,
+       53.16
+      ],
+      [
+       6.7,
+       53.16
+      ],
+      [
+       6.7,
+       53.215
+      ],
+      [
+       6.565,
+       53.215
+      ],
+      [
+       6.565,
+       53.16
+      ]
+     ]
+    ]
+   }
+  },
+  {
+   "type": "Feature",
+   "properties": {
+    "district": "north_west",
+    "inhabitants": 55000
+   },
+   "geometry": {
+    "type": "Polygon",
+    "coordinates": [
+     [
+      [
+       6.48,
+       53.215
+      ],
+      [
+       6.565,
+       53.215
+      ],
+      [
+       6.565,
+       53.29
+      ],
+      [
+       6.48,
+       53.29
+      ],
+      [
+       6.48,
+       53.215
+      ]
+     ]
+    ]
+   }
+  },
+  {
+   "type": "Feature",
+   "properties": {
+    "district": "north_east",
+    "inhabitants": 61000
+   },
+   "geometry": {
+    "type": "Polygon",
+    "coordinates": [
+     [
+      [
+       6.565,
+       53.215
+      ],
+      [
+       6.7,
+       53.215
+      ],
+      [
+       6.7,
+       53.29
+      ],
+      [
+       6.565,
+       53.29
+      ],
+      [
+       6.565,
+       53.215
+      ]
+     ]
+    ]
+   }
+  }
+ ]
+}

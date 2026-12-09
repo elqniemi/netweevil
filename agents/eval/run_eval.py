@@ -225,6 +225,43 @@ def delivery_round(s):
     return out["summary"]
 
 
+@task("Two vans that carry 10 parcels each deliver to 8 customers, one of them before 09:00. Which van goes where, and how long do the routes take?")
+def van_fleet(s):
+    depot, *customers = json.loads(Path(f"{DATA}/stops.json").read_text())
+    jobs = [dict(customer, delivery=[2], service_s=180) for customer in customers]
+    jobs[-1]["time_windows"] = [{"earliest_s": 28800, "latest_s": 32400}]
+    problem = {
+        "fleet": {
+            "depots": [depot],
+            "vehicle_types": [{"type_id": "van", "depot": "depot", "count": 2, "capacity": [10], "shift": {"earliest_s": 28800, "latest_s": 61200}}],
+        },
+        "jobs": jobs,
+    }
+    out = s.call("solve_vrp", {"problem": problem})
+    check(out["feasible"] and out["unassigned_count"] == 0, "every customer is served")
+    check(out["vehicles_used"] == 2, "16 parcels do not fit in one van")
+    check(sum(len(route["stops"]) for route in out["routes"]) == len(jobs), "each customer is on a route")
+    check(out.get("files"), "the timetable is in a file")
+    return out["summary"] + " " + "; ".join(f"{route['vehicle']}: {', '.join(route['stops'])}" for route in out["routes"])
+
+
+@task("Spread the inhabitants of 4 districts over the household points inside them.")
+def district_population(s):
+    out = s.call("distribute_demand", {"features_file": f"{DATA}/districts.json", "value": "inhabitants", "targets_file": f"{DATA}/demand.csv"})
+    check(out["source_total"] == 196000 and abs(out["output_total"] - 196000) < 1, "the total stays the same")
+    check(out["point_count"] >= 50, "the points are the households")
+    return out["summary"]
+
+
+@task("Where should 3 clinics open so that most of the inhabitants of the districts can cycle there within 10 minutes?")
+def clinic_coverage(s):
+    demand = s.call("distribute_demand", {"features_file": f"{DATA}/districts.json", "value": "inhabitants", "targets_file": f"{DATA}/demand.csv"})
+    out = s.call("location_allocation", {"demand_file": demand["files"][0]["path"], "candidates_file": f"{DATA}/candidates.csv", "objective": "maximize_coverage", "facilities": 3, "within_minutes": 10, "profile": "bicycle"})
+    check(abs(out["total_weight"] - 196000) < 1, "all inhabitants are demand")
+    check(len(out["sites"]) <= 3 and 0 < out["covered_share"] <= 1, "sites and coverage")
+    return out["summary"]
+
+
 @task("Snap two GPS points to the road network and tell me which roads they are on.")
 def snap_points(s):
     out = s.call("locate", {"points": [GROTE_MARKT, {"lon": 6.5360, "lat": 53.2405, "id": "zernike"}]})
