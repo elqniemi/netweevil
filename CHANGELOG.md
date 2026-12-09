@@ -138,6 +138,20 @@ All notable changes to NetWeevil are in this file.
   without a string copy per edge and component. The results do not change.
 - Simulation: point and zone demand no longer copy the weights for each
   sampled endpoint.
+- Web console: quieter layout. Panels use spacing and rules instead of
+  boxes; status labels appear only for errors, warnings and running jobs.
+  The header shows the dataset name, which opens the dataset details and the
+  API address. The request timings line appears after the first request.
+  Summary labels are plain words instead of field names, and the endpoint
+  moved into the **Request** section. **Live** is now **Run on change**,
+  **+ Add** is **Add route**, and the Setup steps are **Folders** and
+  **Load**. Table headers and clickable rows work with the keyboard. The
+  layout works at phone widths.
+- Run reports (`netweevil report render --out *.html`) use system fonts,
+  plain sections and a dark scheme, and keep monospace for identifiers and
+  paths.
+- QGIS plugin: plainer labels and tooltips; the connection dot shows only
+  while not connected.
 ## 0.4.0-alpha - 2026-10-28
 
 ### Breaking changes

@@ -6,6 +6,7 @@ import { TOOL_BY_ID, type StyleLayer } from "../tools/registry";
 import { elevatedData } from "../geo/elevation";
 import { selectedTerrain } from "../map/terrain";
 import { extractFeatures, styleFeatures } from "../geo/features";
+import { Icon } from "./icons";
 
 const PALETTES: { id: PolygonPalette; label: string }[] = [
   { id: "blue", label: "Blue" },
@@ -85,7 +86,7 @@ export function MapTools() {
     <div className="map-tools">
       <div className="map-tool-row">
         <button type="button" className={`map-tool-btn${style.view3d ? " is-active" : ""}`} aria-pressed={style.view3d} onClick={() => { set({ view3d: !style.view3d }); setOpen(true); }} title="Render paths and points at their source elevations">3D</button>
-        <button type="button" className={`map-tool-btn${open ? " is-active" : ""}`} onClick={() => setOpen((v) => !v)} title="Layer style">
+        <button type="button" className={`map-tool-btn${open ? " is-active" : ""}`} onClick={() => setOpen((v) => !v)} title="Layer style" aria-expanded={open}>
           Style
         </button>
         <button type="button" className="map-tool-btn" onClick={clearMap} disabled={!hasResult} title="Remove drawn results, keep the points">
@@ -99,12 +100,12 @@ export function MapTools() {
         <div className="style-panel">
           <Section title="Routing network">
             <label className="style-check"><input type="checkbox" checked={style.networkTiles} onChange={(e) => set({ networkTiles: e.target.checked })} /> Network tiles of the selected profile</label>
-            <p className="style-note">Edges the profile can traverse, coloured by road class, from /v1/tiles. Minor roads appear from zoom 12, all edges from zoom 14.</p>
+            <p className="style-note">Roads the profile can use, coloured by road class. Minor roads appear from zoom 12, all roads from zoom 14.</p>
           </Section>
           <Section title="Local reference layers">
             <label className="style-row">Load platform / exit GeoJSON<input type="file" accept=".geojson,.json,application/geo+json" multiple onChange={(e) => { void importReferences(e.target.files); e.target.value = ""; }} /></label>
-            <p className="style-note">Local files stay in this browser tab. Platforms are purple; files named "exit" are green. Use 3D to see their source heights.</p>
-            {references.map((layer) => <div className="reference-layer" key={layer.name}><span>{layer.name} · {layer.features.features.length.toLocaleString()}</span><button type="button" className="btn btn-ghost btn-small" aria-label={`Remove ${layer.name}`} onClick={() => setState((s) => ({ referenceLayers: s.referenceLayers.filter((f) => f.name !== layer.name) }))}>×</button></div>)}
+            <p className="style-note">Platforms are purple; files named "exit" are green. Use 3D to see their source heights.</p>
+            {references.map((layer) => <div className="reference-layer" key={layer.name}><span>{layer.name} · {layer.features.features.length.toLocaleString()}</span><button type="button" className="btn btn-ghost btn-small" aria-label={`Remove ${layer.name}`} title={`Remove ${layer.name}`} onClick={() => setState((s) => ({ referenceLayers: s.referenceLayers.filter((f) => f.name !== layer.name) }))}><Icon name="close" size={12} /></button></div>)}
             {!!references.length && <button type="button" className="btn btn-ghost btn-small" onClick={() => setState((s) => ({ referenceFitRequest: s.referenceFitRequest + 1 }))}>Fit reference layers</button>}
             {importError && <p className="error-text" role="alert">{importError}</p>}
           </Section>
@@ -213,7 +214,7 @@ function ColorChoice({ label, value, fallback, onChange }: { label: string; valu
       <span>{label}</span>
       <div className="color-choice">
         <button type="button" className={`chip${value === null ? " is-active" : ""}`} onClick={() => onChange(null)}>
-          auto
+          Auto
         </button>
         <input type="color" value={value ?? fallback} onChange={(e) => onChange(e.target.value)} aria-label={`${label} picker`} />
       </div>

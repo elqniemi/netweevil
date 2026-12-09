@@ -48,7 +48,7 @@ fn renders_html_with_escaped_message() {
 
     assert!(html.contains("<!DOCTYPE html>"));
     assert!(html.contains("Solved &lt;route&gt; &amp; archived."));
-    assert!(html.contains("netweevil run report"));
+    assert!(html.contains("<h1>Run report</h1>"));
 }
 
 #[test]

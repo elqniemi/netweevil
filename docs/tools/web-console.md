@@ -101,7 +101,7 @@ when the API has no dataset. All files that Setup makes are in the
 `.netweevil/` state directory of the workspace. NetWeevil does not change
 source files.
 
-1. Read **Where things live**. It lists each folder under `.netweevil/` and its
+1. Read **Folders**. It lists each folder under `.netweevil/` and its
    purpose. Uploads go to `.netweevil/uploads/`. NetWeevil reads files that you
    select by path in their location.
 2. In **Street network**, upload an OSM `.osm.pbf` or Overture `.parquet`
@@ -113,7 +113,7 @@ source files.
 5. Optional: edit the YAML of a profile.
 6. Save the profiles. Setup writes them to `.netweevil/profiles/`.
 7. Optional: in **Transit**, import GTFS zip files.
-8. In **Load and go**, select the dataset, the profiles and the feeds.
+8. In **Load**, select the dataset, the profiles and the feeds.
 9. Load the selection. The API compiles each profile at its first load.
 
 Setup saves the selection to `.netweevil/workspace.json`. The next
@@ -135,7 +135,7 @@ change the tool.
 
 - Drag a marker to move it.
 - Right-click a marker to remove it.
-- Click **+ Add** to add a route. Each route has its own colour.
+- Click **Add route** to add a route. Each route has its own colour.
 - Use **Scatter routes in view** to add a number of random routes for a load
   test.
 - Use **Paste** to add JSON pairs or `lon,lat,lon,lat` lines.
@@ -145,8 +145,8 @@ Other tools show their own point slots. Click the map to add a point to the
 highlighted slot. Tools share slots. For example, matrix origins and
 accessibility origins are the same points.
 
-**Live** is on by default for route tools. The console sends the request again
-when an input changes, and cancels older requests. **Run** (or Enter) also
+**Run on change** is on by default for route tools. The console sends the
+request again when an input changes, and cancels older requests. **Run** (or Enter) also
 zooms to the result.
 
 ### Common controls
@@ -157,13 +157,15 @@ zooms to the result.
   profiles. Each profile has its own colour and a row in the results table.
 - Form fields are in groups: snapping, connectivity, fallback, returns,
   alternatives, time and request-defined profiles.
-- **Request** shows the request JSON. An edit of this JSON overrides the form
-  until you reset it.
+- **Request** shows the method, the endpoint and the request JSON. An edit of
+  this JSON overrides the form until you click **Use the form** or **Reset**.
 - **Copy curl** copies a shell command for the same request.
 - Endpoints that support `?format=geojson` let you select JSON or GeoJSON for
   each run.
-- The "–" button next to the tool title hides the settings. The "‹" tab on
+- The arrow button next to the tool title hides the settings. The arrow tab on
   the map edge hides the panel.
+- The dataset name in the header opens the dataset details. The API address
+  is there too: click **Change** to use an API at another address.
 
 ### Results
 
@@ -196,10 +198,12 @@ The map corner has these buttons:
 
 ### Performance readout
 
-The readout in the bottom-right corner shows the status, time, size and
-feature count of the last request. Expand it to see:
+After the first request, a line in the bottom-right corner shows the tool,
+time and size of the last request, and the number of requests. A failed
+request shows its HTTP status. Click the line to see:
 
-- first-byte, download and parse times,
+- a chart of recent request times,
+- first-byte, download and parse times and the feature count,
 - minimum, p50, mean, p95 and maximum time for each endpoint,
 - a request log,
 - a benchmark that repeats the last request N times at concurrency C,

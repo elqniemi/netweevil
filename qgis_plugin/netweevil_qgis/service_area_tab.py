@@ -28,8 +28,8 @@ class ServiceAreaTabMixin:
         layout = QVBoxLayout(tab)
 
         summary = QLabel(
-            "Compute reachable network and polygon areas around one or more "
-            "origins. Add origins, set thresholds, then press Run Service Area."
+            "Reachable network and areas around one or more origins, by travel "
+            "time or distance."
         )
         summary.setWordWrap(True)
         layout.addWidget(summary)
@@ -324,7 +324,7 @@ class ServiceAreaTabMixin:
             "service_area", include_failure_modes=False
         )
         self.service_area_advanced_toggle = self._make_toggle_section(
-            "Connectivity Controls", service_area_advanced_widget
+            "Connectivity", service_area_advanced_widget
         )
         self.service_area_advanced_widget = service_area_advanced_widget
         layout.addWidget(self.service_area_advanced_toggle)

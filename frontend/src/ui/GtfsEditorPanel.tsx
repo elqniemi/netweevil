@@ -7,6 +7,7 @@ import { useJob } from "./SetupPanel";
 import { DAY_LABELS, TRANSIT_MODES, lineColor } from "./editorShared";
 import { fmtDuration, fmtNumber } from "./format";
 import { JobProgress } from "./SetupPanel";
+import { Icon } from "./icons";
 
 interface Props {
   service: ServiceInfo | null;
@@ -253,7 +254,7 @@ function ScenarioPicker({ list, service, onError }: { list: ScenarioInfo[]; serv
       <div className="points-head">
         <span className="section-title">Scenario</span>
         <button type="button" className="btn btn-ghost btn-small" onClick={() => setCreating((v) => !v)}>
-          {creating ? "Cancel" : "+ New"}
+          {creating ? "Cancel" : "New scenario"}
         </button>
       </div>
       <div className="slot-body">
@@ -313,7 +314,9 @@ function ScenarioPicker({ list, service, onError }: { list: ScenarioInfo[]; serv
               <button type="button" className="btn btn-primary btn-small" onClick={() => void create()}>
                 Create scenario
               </button>
-              <span className="muted">Saved as `.netweevil/gtfs_scenarios/&lt;id&gt;.json`</span>
+              <span className="muted">
+                Saved as <code>.netweevil/gtfs_scenarios/&lt;id&gt;.json</code>
+              </span>
             </div>
           </div>
         )}
@@ -327,8 +330,8 @@ function ScenarioStatus({ info, scenario, dirty }: { info: ScenarioInfo; scenari
     <div className="editor-status">
       <div className="editor-status-row">
         <strong>{scenario.label}</strong>
-        {dirty ? <span className="pill pill-warn">unsaved</span> : <span className="pill pill-ok">saved</span>}
-        {info.built ? <span className={`pill ${info.built.loaded ? "pill-ok" : "pill-warn"}`}>feed {info.built.feed_id}{info.built.loaded ? " loaded" : " built, not loaded"}</span> : <span className="pill">not built</span>}
+        {dirty && <span className="pill pill-warn">Unsaved changes</span>}
+        <span className="muted">{info.built ? `Feed ${info.built.feed_id} ${info.built.loaded ? "built and loaded" : "built, not loaded"}` : "Not built yet"}</span>
       </div>
       <div className="muted">
         {scenario.base_feed_id ? `On feed ${scenario.base_feed_id}` : "Stand-alone feed"} · service {scenario.service_start_date} + {scenario.service_days} d · {scenario.agency.timezone}
@@ -395,24 +398,26 @@ function LinesEditor({ scenario, activeLine, mode }: { scenario: GtfsScenario; a
         <span className="section-title">Lines</span>
         <span className="muted">{scenario.lines.length}</span>
         <button type="button" className="btn btn-ghost btn-small" onClick={addLine}>
-          + Add line
+          Add line
         </button>
       </div>
       {scenario.lines.length === 0 && <p className="muted slot-body">Add a line, then click stops on the map in order. Existing stops of the base feed can be clicked; clicking elsewhere creates a new stop.</p>}
       {scenario.lines.map((l, index) => (
         <div key={l.line_id} className={`slot${index === activeLine ? " is-active" : ""}`}>
-          <button type="button" className="slot-head" onClick={() => setEditor({ activeLine: index, mode: "add" })}>
-            <span className="slot-swatch" style={{ background: lineColor(l, index) }} />
-            <span className="slot-label">
-              {l.short_name || l.line_id} {l.long_name && <span className="muted">{l.long_name}</span>}
-            </span>
-            <span className="slot-count">
-              {l.stops.length} stops · {l.mode}
-            </span>
-            <button type="button" className="icon-btn" onClick={(e) => { e.stopPropagation(); removeLine(index); }} title="Remove line" aria-label="Remove line">
-              ×
+          <div className="slot-head-row">
+            <button type="button" className="slot-head" onClick={() => setEditor({ activeLine: index, mode: "add" })} aria-pressed={index === activeLine}>
+              <span className="slot-swatch" style={{ background: lineColor(l, index) }} />
+              <span className="slot-label">
+                {l.short_name || l.line_id} {l.long_name && <span className="muted">{l.long_name}</span>}
+              </span>
+              <span className="slot-count">
+                {l.stops.length} stops · {l.mode}
+              </span>
             </button>
-          </button>
+            <button type="button" className="icon-btn" onClick={() => removeLine(index)} title="Remove line" aria-label={`Remove line ${l.short_name || l.line_id}`}>
+              <Icon name="close" />
+            </button>
+          </div>
           {index === activeLine && line && <LineDetail line={line} index={index} scenario={scenario} mode={mode} />}
         </div>
       ))}
@@ -486,8 +491,8 @@ function LineDetail({ line, index, scenario, mode }: { line: ScenarioLine; index
       <div className="points-head editor-stops-head">
         <span className="section-title">Stops</span>
         <span className="muted">{line.stops.length}{totalTime !== null ? ` · ${fmtDuration(totalTime)} end to end` : ""}</span>
-        <button type="button" className={`btn btn-small${mode === "add" ? " btn-primary" : ""}`} onClick={() => setEditor({ mode: mode === "add" ? "select" : "add" })} title="When on, map clicks append stops to this line">
-          {mode === "add" ? "Adding stops: click the map" : "Add stops"}
+        <button type="button" className={`btn btn-small${mode === "add" ? " btn-primary" : ""}`} onClick={() => setEditor({ mode: mode === "add" ? "select" : "add" })} aria-pressed={mode === "add"} title={mode === "add" ? "Map clicks add stops to this line. Click to stop adding." : "Map clicks will add stops to this line"}>
+          {mode === "add" ? "Adding stops" : "Add stops"}
         </button>
       </div>
       {line.stops.length === 0 && <p className="muted">Click stops on the map in order. Right-click a stop to remove it; drag a new stop to move it.</p>}
@@ -508,13 +513,13 @@ function LineDetail({ line, index, scenario, mode }: { line: ScenarioLine; index
                 <input type="number" className="point-weight" min={0} step={30} value={s.travel_s ?? ""} placeholder="auto" onChange={(e) => setStop(position, { travel_s: e.target.value === "" ? null : Number(e.target.value) })} title="Running time from previous stop (s); blank = from speed" aria-label="Running time" />
               )}
               <button type="button" className="icon-btn" onClick={() => move(position, -1)} title="Move up" aria-label="Move up" disabled={position === 0}>
-                ↑
+                <Icon name="chevron-up" />
               </button>
               <button type="button" className="icon-btn" onClick={() => move(position, 1)} title="Move down" aria-label="Move down" disabled={position === line.stops.length - 1}>
-                ↓
+                <Icon name="chevron-down" />
               </button>
-              <button type="button" className="icon-btn" onClick={() => removeAt(position)} title="Remove from line" aria-label="Remove">
-                ×
+              <button type="button" className="icon-btn" onClick={() => removeAt(position)} title="Remove from line" aria-label="Remove from line">
+                <Icon name="close" />
               </button>
             </li>
           );
@@ -523,7 +528,7 @@ function LineDetail({ line, index, scenario, mode }: { line: ScenarioLine; index
       <div className="points-head editor-stops-head">
         <span className="section-title">Timetable</span>
         <button type="button" className="btn btn-ghost btn-small" onClick={() => patch({ services: [...line.services, newService()] })}>
-          + Service
+          Add service
         </button>
       </div>
       {line.services.map((svc, si) => (
@@ -576,7 +581,7 @@ function ServiceEditor({ service, onChange, onRemove }: { service: ScenarioServi
         <span className="spacer" />
         {onRemove && (
           <button type="button" className="icon-btn" onClick={onRemove} title="Remove service" aria-label="Remove service">
-            ×
+            <Icon name="close" />
           </button>
         )}
       </div>
@@ -589,13 +594,13 @@ function ServiceEditor({ service, onChange, onRemove }: { service: ScenarioServi
           <input type="number" min={1} value={w.headway_min} onChange={(e) => setWindow(wi, { headway_min: Number(e.target.value) })} aria-label="Headway (minutes)" />
           <span className="muted">min</span>
           <button type="button" className="icon-btn" onClick={() => onChange({ ...service, windows: service.windows.filter((_, i) => i !== wi) })} title="Remove window" aria-label="Remove window">
-            ×
+            <Icon name="close" />
           </button>
         </div>
       ))}
       <div className="run-row">
         <button type="button" className="btn btn-ghost btn-small" onClick={() => onChange({ ...service, windows: [...service.windows, { start: "07:00", end: "09:00", headway_min: 10 }] })}>
-          + Headway window
+          Add headway window
         </button>
         <label className="field-inline">
           <span className="muted">Extra departures</span>

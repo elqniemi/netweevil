@@ -34,16 +34,18 @@ class ConnectionMixin:
         layout.setSpacing(2)
 
         url_row = QHBoxLayout()
+        # Shown only while there is no connection; a working connection
+        # needs no indicator.
         self.connection_status_dot = QLabel("●")
-        self.connection_status_dot.setStyleSheet("color: #888888; font-size: 14px;")
+        self.connection_status_dot.setStyleSheet("color: #c92a2a; font-size: 14px;")
         self.api_base_url_edit = QLineEdit("http://127.0.0.1:8080")
         self.api_base_url_edit.setPlaceholderText("http://127.0.0.1:8080")
         self.api_base_url_edit.setToolTip(
-            "Base URL of a running 'netweevil api serve' instance."
+            "Address of a running 'netweevil api serve'."
         )
         connect_button = QPushButton("Connect")
         connect_button.setToolTip(
-            "Check the API, then load its dataset, profiles, and transit feeds."
+            "Connect and load the dataset, profiles and transit feeds."
         )
         connect_button.clicked.connect(lambda: self.refresh_service(manual=True))
         self.api_base_url_edit.returnPressed.connect(
@@ -59,8 +61,8 @@ class ConnectionMixin:
         profile_label = QLabel("Profile")
         self.profile_combo = QComboBox()
         self.profile_combo.setToolTip(
-            "Routing profile used for road-network analyses. "
-            "'Service default' uses whatever the API was started with."
+            "Routing profile for road-network analyses. "
+            "'Default' uses the profile the API was started with."
         )
         self.profile_combo.addItem("Connect to load profiles", "")
         profile_row.addWidget(profile_label)
@@ -75,10 +77,7 @@ class ConnectionMixin:
         return bar
 
     def _set_connection_status(self, connected, message):
-        color = "#2b8a3e" if connected else "#c92a2a"
-        self.connection_status_dot.setStyleSheet(
-            "color: {}; font-size: 14px;".format(color)
-        )
+        self.connection_status_dot.setVisible(not connected)
         self.connection_status_label.setText(message)
 
     def _build_settings_tab(self):
@@ -88,24 +87,22 @@ class ConnectionMixin:
         files_form = QFormLayout()
         self.workspace_root_edit = QLineEdit(str(Path.home()))
         self.workspace_root_edit.setToolTip(
-            "Folder used to resolve relative request and response paths "
-            "(for example '.netweevil/runs/...'). Point it at the folder where "
-            "you run the netweevil API if you want outputs side by side with "
-            "the workspace."
+            "Folder that relative request and response paths start from "
+            "(for example '.netweevil/runs/...'). Use the folder the API runs "
+            "in to keep outputs next to its workspace."
         )
         self.timeout_seconds_edit = QLineEdit("30")
         self.timeout_seconds_edit.setToolTip(
-            "Maximum seconds to wait for an analysis response. "
-            "Connection checks always use a short timeout."
+            "Maximum seconds to wait for an analysis result."
         )
 
         self.response_format_combo = QComboBox()
         self.response_format_combo.addItem("JSON", ResponseFormat.JSON)
         self.response_format_combo.addItem("GeoJSON", ResponseFormat.GEOJSON)
         self.response_format_combo.setToolTip(
-            "File format for saved OD, Matrix, and Service Area responses. "
-            "Route and Transit always save JSON so detail tables stay available. "
-            "Map layers load the same either way."
+            "File format for saved OD, Matrix and Service Area results. "
+            "Route and Transit results are always saved as JSON. "
+            "Map layers are the same either way."
         )
 
         files_form.addRow(
@@ -126,7 +123,7 @@ class ConnectionMixin:
         self.dataset_bounds_edit = QLineEdit()
         self.dataset_bounds_edit.setReadOnly(True)
         service_form.addRow("Dataset", self.dataset_id_edit)
-        service_form.addRow("Service default profile", self.default_profile_edit)
+        service_form.addRow("Default profile", self.default_profile_edit)
         service_form.addRow("Loaded transit feeds", self.loaded_transit_feeds_edit)
         service_form.addRow("Dataset bounds", self.dataset_bounds_edit)
         layout.addLayout(service_form)
@@ -140,9 +137,8 @@ class ConnectionMixin:
         layout.addLayout(button_row)
 
         description = QLabel(
-            "The plugin talks directly to the running netweevil API; it never "
-            "shells out to the CLI. All analysis settings are sent as explicit "
-            "request fields and saved responses keep full provenance metadata."
+            "Saved results record the request, dataset, profile and software "
+            "version used, so a run can be repeated."
         )
         description.setWordWrap(True)
         layout.addWidget(description)
@@ -216,7 +212,7 @@ class ConnectionMixin:
         self.profile_combo.clear()
         default_profile_id = service.get("default_profile_id", "")
         self.profile_combo.addItem(
-            "Service default ({})".format(default_profile_id or "none"), ""
+            "Default ({})".format(default_profile_id or "none"), ""
         )
         for profile in profiles:
             label = "{} [{}]".format(
@@ -266,7 +262,7 @@ class ConnectionMixin:
 
         self._set_connection_status(
             True,
-            "Connected to {} — dataset '{}', {} profile(s), {} transit feed(s).".format(
+            "Dataset '{1}' at {0}: {2} profile(s), {3} transit feed(s).".format(
                 self.api_base_url(),
                 dataset.get("dataset_id", "unknown"),
                 len(profiles),

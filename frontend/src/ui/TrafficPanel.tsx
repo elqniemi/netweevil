@@ -56,14 +56,15 @@ export function TrafficBadge() {
   const data = status.data;
   if (!data?.enabled) return null;
   const live = data.live_active_entry_count ?? 0;
+  // Say nothing until there is traffic data to apply.
+  if (!data.traffic_id && live === 0) return null;
   const parts = [
-    data.traffic_id ? `${data.traffic_id}` : "no historical speeds",
+    data.traffic_id ? `${data.traffic_id}` : null,
     data.current_bucket ? `now ${data.current_bucket.label}` : null,
-    `${live} live ${live === 1 ? "update" : "updates"}`,
+    live > 0 ? `${live} live ${live === 1 ? "update" : "updates"}` : null,
   ].filter(Boolean);
   return (
-    <p className="traffic-badge" title="Traffic applies to requests with a departure time. Set Traffic in the Time options.">
-      <span className="traffic-dot" aria-hidden="true" />
+    <p className="traffic-badge" title="Traffic applies to requests with a departure time. Set Traffic under Time.">
       Traffic: {parts.join(" · ")}
     </p>
   );
@@ -91,7 +92,7 @@ export function TrafficPanel({ service, open }: { service: ServiceInfo | null; o
     setMessage(null);
     try {
       const report = await call<{ version: number; swap_ms: number }>("/v1/traffic/live?wait=true", { method: "DELETE" });
-      setMessage(`Cleared every live entry (version ${report.version}, ${fmtMs(report.swap_ms)}).`);
+      setMessage(`Cleared all live traffic (version ${report.version}, ${fmtMs(report.swap_ms)}).`);
       void queryClient.invalidateQueries({ queryKey: ["traffic"] });
     } catch (error) {
       setMessage((error as Error).message);
@@ -114,11 +115,11 @@ export function TrafficPanel({ service, open }: { service: ServiceInfo | null; o
         </button>
       </div>
       {status.error && <p className="error-text">{(status.error as Error).message}</p>}
-      {data && !data.enabled && <p className="muted">Traffic is off: the API has no car, HGV or transit-vehicle profile loaded.</p>}
+      {data && !data.enabled && <p className="muted">Traffic needs a car, HGV or transit-vehicle profile. Load one in Setup.</p>}
       {data?.enabled && (
         <dl className="kv kv-compact">
           <dt>Historical set</dt>
-          <dd>{data.traffic_id ? `${data.traffic_id} (${data.timezone}, ${data.bucket_minutes} min buckets)` : "none; live updates apply to profile speeds"}</dd>
+          <dd>{data.traffic_id ? `${data.traffic_id} (${data.timezone}, ${data.bucket_minutes} min buckets)` : "None. Live updates change the profile speeds."}</dd>
           {data.current_bucket && (
             <>
               <dt>Current bucket</dt>

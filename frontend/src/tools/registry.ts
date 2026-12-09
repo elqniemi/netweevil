@@ -1273,7 +1273,7 @@ const transitRouteTool: ToolDef = {
     };
     return body;
   },
-  ready: (ctx) => (!ctx.feedId ? "No transit feed loaded in the API" : needRoute(ctx)),
+  ready: (ctx) => (!ctx.feedId ? "Load a transit feed in Setup first" : needRoute(ctx)),
 };
 
 const transitDirectionsTool: ToolDef = {
@@ -1337,7 +1337,7 @@ const transitServiceAreaTool: ToolDef = {
       },
     };
   },
-  ready: (ctx) => (!ctx.feedId ? "No transit feed loaded in the API" : needPoints(ctx, "origins", 1, "origin")),
+  ready: (ctx) => (!ctx.feedId ? "Load a transit feed in Setup first" : needPoints(ctx, "origins", 1, "origin")),
 };
 
 const simulationTool: ToolDef = {

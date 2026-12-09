@@ -249,7 +249,7 @@ export function TripSummary({ run }: { run: RunRecord }) {
   return (
     <div className="trip-summary">
       <p className="trip-status">
-        <span className={`pill ${met ? "pill-ok" : "pill-warn"}`}>{met ? "✓ all windows met" : `! ${late} late ${late === 1 ? "stop" : "stops"}`}</span>
+        {met ? <span>All time windows met</span> : <span className="pill pill-warn">{late} late {late === 1 ? "stop" : "stops"}</span>}
         <span className="muted">
           {formatClock(result.start_s as number)} – {formatClock(result.end_s as number)} · {result.mode as string}
         </span>
