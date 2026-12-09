@@ -12,11 +12,13 @@
 //! [`SimulationCommand`]s (pause/resume, global speed factor, zone changes,
 //! extra fleets), and finish with a reproducible [`SimulationResult`].
 
+mod analysis;
 mod control;
 mod demand;
 mod emissions;
 mod engine;
 mod fast_dispatch;
+pub mod interchange;
 mod link_stats;
 mod links;
 mod network;
@@ -26,6 +28,10 @@ mod scenario;
 mod wall;
 mod zones;
 
+pub use analysis::{
+    CountComparison, CountRow, EdgeDelta, FleetDelta, MetricDelta, ResultComparison,
+    TrafficSourceExport, compare_counts, compare_results, traffic_source_from_trajectories,
+};
 pub use control::{
     EdgeBin, EdgeBinStat, FleetStatus, Frame, SimRunState, SimulationCommand, SimulationHandle,
     SimulationStatus,
