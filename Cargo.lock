@@ -1608,6 +1608,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "netweevil-siting"
+version = "0.4.0-alpha"
+dependencies = [
+ "anyhow",
+ "netweevil-facility",
+ "netweevil-h3",
+ "netweevil-query",
+ "netweevil-transit",
+ "rayon",
+ "rustc-hash",
+ "serde",
+ "serde_json",
+ "time",
+]
+
+[[package]]
 name = "netweevil-transit"
 version = "0.4.0-alpha"
 dependencies = [

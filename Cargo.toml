@@ -13,6 +13,7 @@ members = [
     "crates/report",
     "crates/simulate",
     "crates/site",
+    "crates/siting",
     "crates/transit",
     "crates/vrp",
 ]
