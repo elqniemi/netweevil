@@ -16,6 +16,7 @@ Run all commands from the repository root. In a source checkout, use
 | [`requests/`](requests/) | CLI requests: routes, OD pairs, matrices, service areas, transit, trips and a simulation scenario | [Routing](../docs/guides/routing.md) |
 | [`api/`](api/) | HTTP API request bodies | [`api/README.md`](api/README.md) |
 | [`hong-kong/`](hong-kong/) | API requests for the Hong Kong 3D walking and transit tutorial | [`hong-kong/README.md`](hong-kong/README.md) |
+| [`demand/`](demand/) | Synthetic district populations (GeoJSON, CSV with WKT) and a centre zone polygon for `demand distribute` and `demand zones` | [Demand data](../docs/guides/demand-data.md) |
 | [`ingest/`](ingest/) | GeoPackage mapping files for `dataset import --mapping` | [Datasets](../docs/guides/datasets.md) |
 | [`scenarios/`](scenarios/) | Feature-state scenarios for `--scenario` (closures and changed facilities) | [Multilayer temporal routing](../docs/guides/multilayer-temporal-routing.md) |
 | [`temporal/`](temporal/) | A holiday calendar and a time-dependent overlay CSV | [Multilayer temporal routing](../docs/guides/multilayer-temporal-routing.md) |

@@ -1836,6 +1836,56 @@ paths:
         '422':
           $ref: '#/components/responses/UnprocessableBody'
 
+  /v1/demand/distribute:
+    post:
+      tags: [H3 cells]
+      operationId: demandDistribute
+      summary: Distribute point or polygon values onto points or H3 cells
+      description: |
+        Moves the values of GeoJSON points and polygons, such as census
+        population polygons, onto H3 cells by area share, or onto target
+        points such as buildings in proportion to their weights
+        (dasymetric). A polygon without a target inside keeps its value at
+        its centroid, so the distributed total equals the source total.
+        Empty and negative values are skipped. `store_layer` writes the cells
+        as a column of a stored cell layer. This operation works in setup
+        mode. See the demand data guide.
+      parameters:
+        - $ref: '#/components/parameters/Format'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/DemandDistributeRequest'
+            example:
+              features:
+                type: FeatureCollection
+                features:
+                  - type: Feature
+                    properties: {code: BU01, population: 1200}
+                    geometry:
+                      type: Polygon
+                      coordinates: [[[6.55, 53.20], [6.57, 53.20], [6.57, 53.21], [6.55, 53.21], [6.55, 53.20]]]
+              value: population
+              resolution: 9
+      responses:
+        '200':
+          description: The points or cells with the totals.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DemandDistributeResponse'
+            application/geo+json:
+              schema:
+                $ref: '#/components/schemas/GeoJsonFeatureCollection'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '415':
+          $ref: '#/components/responses/UnsupportedMediaType'
+        '422':
+          $ref: '#/components/responses/UnprocessableBody'
+
   /v1/h3/layers:
     get:
       tags: [H3 cells]
@@ -8177,6 +8227,82 @@ components:
             type: integer
             minimum: 0
             maximum: 15
+    DemandDistributeRequest:
+      type: object
+      additionalProperties: false
+      required: [features]
+      properties:
+        features:
+          description: GeoJSON FeatureCollection of points, multipoints, polygons and multipolygons.
+          type: object
+        value:
+          type: string
+          description: Property with the value. Each feature has the value 1 without it.
+        crs:
+          type: string
+          description: CRS of the features, `EPSG:<code>` or a `+proj=` definition. WGS84 when absent.
+        targets:
+          type: object
+          description: GeoJSON FeatureCollection of WGS84 points (or polygons, at their centroid) that receive the polygon values.
+        target_weight:
+          type: string
+          description: Property of the targets with their weight. Equal shares without it.
+        resolution:
+          type: integer
+          minimum: 0
+          maximum: 15
+          description: Writes cells of this resolution instead of points.
+        measure:
+          type: string
+          enum: [value, area, share]
+          default: value
+          description: What a polygon adds to a cell. `value` splits the value by area share, `area` adds the overlap in square metres, `share` adds the covered share of the cell (at most 1).
+        store_layer:
+          type: object
+          additionalProperties: false
+          required: [layer_id]
+          properties:
+            layer_id: {type: string}
+            column:
+              type: string
+              description: Layer column. The value property, or `weight`, by default.
+    DemandDistributeResponse:
+      type: object
+      required: [report]
+      properties:
+        report:
+          type: object
+          required: [features, skipped, source_total, output_total, polygons_without_targets, targets_outside]
+          properties:
+            features: {type: integer}
+            skipped:
+              type: integer
+              description: Features without a value, with a negative value, or lines.
+            source_total: {type: number}
+            output_total: {type: number}
+            polygons_without_targets: {type: integer}
+            targets_outside: {type: integer}
+        points:
+          type: array
+          items:
+            type: object
+            required: [id, lon, lat, weight]
+            additionalProperties: true
+            properties:
+              id: {type: string}
+              lon: {type: number}
+              lat: {type: number}
+              weight: {type: number}
+        cells:
+          type: array
+          items:
+            type: object
+            required: [cell, resolution, weight]
+            properties:
+              cell:
+                $ref: '#/components/schemas/H3Cell'
+              resolution: {type: integer}
+              weight: {type: number}
     H3AggregateResponse:
       type: object
       required: [point_count, skipped_point_count, cells]

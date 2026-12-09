@@ -24,6 +24,7 @@ Commands:
   traffic     Import historical speeds and route with traffic
   indoor      Import, list, show and remove indoor sites
   h3          Build and convert H3 cell layers: population, POIs, network density
+  demand      Build demand, candidate-site and environment layers from OSM, Overture and custom data
   profile     Validate routing profiles and compile them for a dataset
   analyze     Run routing analyses and save each result as a run
   experiment  Run reproducible study files
@@ -887,6 +888,180 @@ Options:
 
       --out <OUT>
           Result file (JSON). Omit it to write to the runs directory
+
+  -h, --help
+          Print help (see a summary with '-h')
+```
+
+### `netweevil demand` { #netweevil-demand }
+
+```text
+Build demand, candidate-site and environment layers from OSM, Overture and custom data
+
+Usage: netweevil demand <COMMAND>
+
+Commands:
+  presets     List the presets of `demand extract`
+  extract     Extract demand, candidate sites and environment layers from an OSM PBF or Overture GeoParquet in one read
+  distribute  Distribute the values of custom points or polygons onto H3 cells or onto points, keeping the total
+  zones       Turn polygons into cost-model or simulation zones
+  help        Print this message or the help of the given subcommand(s)
+
+Options:
+  -h, --help  Print help
+```
+
+#### `netweevil demand presets` { #netweevil-demand-presets }
+
+```text
+List the presets of `demand extract`
+
+Usage: netweevil demand presets
+
+Options:
+  -h, --help  Print help
+```
+
+#### `netweevil demand extract` { #netweevil-demand-extract }
+
+```text
+Extract demand, candidate sites and environment layers from an OSM PBF or Overture GeoParquet in one read
+
+Usage: netweevil demand extract [OPTIONS] <SOURCE>
+
+Arguments:
+  <SOURCE>  OSM `.osm.pbf` extract, or an Overture GeoParquet file or directory (buildings, places, base land use or water)
+
+Options:
+      --preset <PRESET>
+          A preset layer; repeat it for several layers. See `demand presets`
+      --filter <TAG>
+          Tag filter `key` or `key=value1,value2` of a custom layer; repeat it. A feature that matches any filter belongs to the layer
+      --name <NAME>
+          Name of the custom layer [default: custom]
+      --weight <WEIGHT>
+          Weight of the custom layer: `count`, `area`, `floor-area` or `tag:KEY` [default: count]
+      --areas-only
+          Only areas in the custom layer, for zones and environment layers
+      --out <OUT>
+          Weighted points (`.csv`, `.geojson` or `.json`): one per feature, at the centroid of areas, with `layer`, `class` and `name`. A path with `{layer}` writes one file per layer
+      --polygons-out <POLYGONS_OUT>
+          The area features as GeoJSON polygons, for `demand zones` or QGIS
+      --resolution <RESOLUTION>
+          H3 resolution of `--cells-out` and `--layer`
+      --cells-out <CELLS_OUT>
+          Cell table (`.csv`, `.geojson` or `.json`) with one column per layer. Areas split their weight over cells by area share
+      --layer <LAYER>
+          Store the cells as columns of this cell layer, named after the layers
+      --split-resolution <SPLIT_RESOLUTION>
+          Areas of weighted layers larger than two cells of this resolution become points at the cells they cover in `--out`. 0 keeps one point per area [default: 10]
+      --per <LAYER=M2>
+          Divides the weights of a layer by a floor area per unit, such as `residential=45` for 45 m2 per resident. Repeat it per layer
+      --total <LAYER=TOTAL>
+          Scales the weights of a layer to a known total, such as `residential=590000` residents. Repeat it per layer
+      --default-levels <DEFAULT_LEVELS>
+          Levels of a building without `building:levels` or `height` [default: 1]
+      --min-building-area <MIN_BUILDING_AREA>
+          Buildings with a smaller footprint (m2) are left out [default: 20]
+      --unknown-building-share <UNKNOWN_BUILDING_SHARE>
+          Residential share of a `building=yes` without a non-residential tag [default: 0.5]
+      --poi-floor-area <POI_FLOOR_AREA>
+          Floor area (m2) of one POI outside an activity building [default: 100]
+      --landuse-floor-ratio <LANDUSE_FLOOR_RATIO>
+          Floor area per m2 of residential land without buildings [default: 0.3]
+  -h, --help
+          Print help
+```
+
+#### `netweevil demand distribute` { #netweevil-demand-distribute }
+
+```text
+Distribute the values of custom points or polygons onto H3 cells or onto points, keeping the total
+
+Usage: netweevil demand distribute [OPTIONS] <INPUT>
+
+Arguments:
+  <INPUT>  Points or polygons: `.geojson`, `.csv` (lon/lat or WKT), `.gpkg` or `.parquet`
+
+Options:
+      --crs <CRS>                      CRS of the data, `EPSG:<code>` or a `+proj=` definition. GeoPackage layers default to their own CRS, other files to WGS84
+      --table <TABLE>                  GeoPackage table, when the file has more than one
+      --id-column <ID_COLUMN>          Column used as the feature id
+      --lon-column <LON_COLUMN>        CSV longitude column (detected: lon, lng, longitude, x)
+      --lat-column <LAT_COLUMN>        CSV latitude column (detected: lat, latitude, y)
+      --wkt-column <WKT_COLUMN>        CSV column with WKT geometry (detected: wkt, geometry, geom)
+      --value <VALUE>                  Column with the value, such as a population; 1 per feature without it. Empty and negative values are skipped
+      --targets <TARGETS>              Points that receive the polygon values in proportion to `--target-weight`, such as buildings from `demand extract` (dasymetric distribution). Read like the input, in WGS84
+      --target-weight <TARGET_WEIGHT>  Weight column of the targets; equal shares without it
+      --out <OUT>                      Weighted points (`.csv`, `.geojson` or `.json`). Polygons without targets become their centroid
+      --resolution <RESOLUTION>        H3 resolution of `--cells-out` and `--layer`
+      --measure <MEASURE>              What a polygon adds to a cell: `value` (by area share), `area` (m2 of overlap) or `share` (covered share of the cell, at most 1) [default: value]
+      --cells-out <CELLS_OUT>          Cell table (`.csv`, `.geojson` or `.json`)
+      --layer <LAYER>                  Store the cells in this cell layer
+      --column <COLUMN>                Layer column; the value column, or `weight`, by default
+  -h, --help                           Print help
+```
+
+#### `netweevil demand zones` { #netweevil-demand-zones }
+
+```text
+Turn polygons into cost-model or simulation zones
+
+Usage: netweevil demand zones [OPTIONS] --fields <FIELDS> --out <OUT> <INPUT>
+
+Arguments:
+  <INPUT>
+          Polygons: `.geojson`, `.csv` with WKT, `.gpkg` or `.parquet`
+
+Options:
+      --crs <CRS>
+          CRS of the data, `EPSG:<code>` or a `+proj=` definition. GeoPackage layers default to their own CRS, other files to WGS84
+
+      --table <TABLE>
+          GeoPackage table, when the file has more than one
+
+      --id-column <ID_COLUMN>
+          Column used as the feature id
+
+      --lon-column <LON_COLUMN>
+          CSV longitude column (detected: lon, lng, longitude, x)
+
+      --lat-column <LAT_COLUMN>
+          CSV latitude column (detected: lat, latitude, y)
+
+      --wkt-column <WKT_COLUMN>
+          CSV column with WKT geometry (detected: wkt, geometry, geom)
+
+      --for <TARGET>
+          The document the zones are for
+
+          Possible values:
+          - cost-model: `zones` of a cost model (`--cost-model`)
+          - simulation: `zones` of a simulation scenario
+          
+          [default: cost-model]
+
+      --fields <FIELDS>
+          JSON object merged into each cost-model zone, such as `{"cost_factor": 1.5}`, or the `effect` of each simulation zone, such as `{"kind": "speed_factor", "factor": 0.5}`
+
+      --resolution <RESOLUTION>
+          One zone of the cells of this resolution that the polygons cover, instead of one zone per polygon
+
+      --min-share <MIN_SHARE>
+          Smallest covered share of a cell that puts it in the zone
+          
+          [default: 0.5]
+
+      --id <ID>
+          Id of the cell zone, and the prefix of polygon zone ids (`<ID>_<feature id>`)
+          
+          [default: zone]
+
+      --into <INTO>
+          Cost model or scenario (JSON or YAML) to add the zones to
+
+      --out <OUT>
+          Output document (`.json`, `.yml` or `.yaml`)
 
   -h, --help
           Print help (see a summary with '-h')

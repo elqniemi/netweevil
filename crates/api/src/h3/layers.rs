@@ -27,7 +27,7 @@ use crate::state::{ApiState, execute_on_routing_worker, resolve_profile};
 const PAINT_CELL_LIMIT: usize = 200_000;
 
 /// Serializes the read-modify-write of layer files.
-static LAYER_WRITES: Mutex<()> = Mutex::new(());
+pub(crate) static LAYER_WRITES: Mutex<()> = Mutex::new(());
 
 fn layers_dir(state: &ApiState) -> PathBuf {
     state.workspace.paths.cell_layers_dir.clone()
