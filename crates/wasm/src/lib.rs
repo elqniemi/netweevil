@@ -14,6 +14,7 @@
 //! A panic or a failed allocation traps. The host treats a trap as the end
 //! of that instance: it discards the instance and starts another.
 
+pub mod clip;
 mod vrp;
 
 use std::cell::RefCell;
@@ -30,6 +31,8 @@ unsafe extern "C" {
 
 thread_local! {
     static API: RefCell<Option<InProcessApi>> = const { RefCell::new(None) };
+    /// Where uploads appear to the engine.
+    static UPLOADS: RefCell<Option<std::path::PathBuf>> = const { RefCell::new(None) };
 }
 
 /// What a call hands back. `body` and `meta` are owned by the module until
@@ -142,7 +145,10 @@ pub(crate) fn host_progress(line: &str) {
 pub unsafe extern "C" fn nw_open(root_ptr: *mut u8, root_len: usize) -> *mut Reply {
     let root = unsafe { take_string(root_ptr, root_len) };
     netweevil_api::set_job_progress_hook(forward_progress);
-    let opened = netweevil_persist::WorkspacePaths::discover(&root).and_then(InProcessApi::open);
+    let opened = netweevil_persist::WorkspacePaths::discover(&root).and_then(|paths| {
+        UPLOADS.with(|slot| *slot.borrow_mut() = Some(paths.uploads_dir.clone()));
+        InProcessApi::open(paths)
+    });
     match opened {
         Ok(api) => {
             API.with(|slot| *slot.borrow_mut() = Some(api));
@@ -212,6 +218,8 @@ pub unsafe extern "C" fn nw_call(
 /// `body` is its JSON request:
 ///
 /// - `vrp`: solves a vehicle routing problem over the loaded network.
+/// - `clip_pbf`: writes the part of an uploaded OpenStreetMap file inside a
+///   rectangle as a new upload.
 /// - `memory`: bytes of linear memory this instance holds.
 ///
 /// # Safety
@@ -229,6 +237,7 @@ pub unsafe extern "C" fn nw_op(
         "vrp" => vrp::solve(&body, &|method, path, body| {
             call_api(method, path, Some("application/json"), body)
         }),
+        "clip_pbf" => clip_op(&body),
         "memory" => Ok(json!({"linear_memory_bytes": linear_memory_bytes()})),
         other => Err(OpError::bad_request(format!("unknown operation '{other}'"))),
     };
@@ -236,6 +245,49 @@ pub unsafe extern "C" fn nw_op(
         Ok(value) => Reply::json(200, &value),
         Err(error) => Reply::json(error.status, &error.body),
     }
+}
+
+#[derive(serde::Deserialize)]
+struct ClipRequest {
+    /// Upload name of the OpenStreetMap PBF file.
+    source: String,
+    /// Upload name the area is written to.
+    output: String,
+    /// West, south, east, north in degrees.
+    bbox: clip::Bbox,
+    /// Leave out ways that are not roads, paths, ferries or platforms.
+    #[serde(default)]
+    network_only: bool,
+}
+
+fn upload_name(name: &str) -> Result<&str, OpError> {
+    if name.is_empty() || name.contains(['/', '\\']) || name.starts_with('.') {
+        return Err(OpError::bad_request(format!("'{name}' is not a file name")));
+    }
+    Ok(name)
+}
+
+fn clip_op(body: &[u8]) -> Result<Value, OpError> {
+    let request: ClipRequest = serde_json::from_slice(body)
+        .map_err(|error| OpError::bad_request(format!("invalid clip request: {error}")))?;
+    let uploads = UPLOADS
+        .with(|slot| slot.borrow().clone())
+        .ok_or_else(|| OpError::bad_request("the workspace is not open"))?;
+    std::fs::create_dir_all(&uploads).map_err(|error| OpError::from(anyhow::Error::from(error)))?;
+    let source = uploads.join(upload_name(&request.source)?);
+    let output = uploads.join(upload_name(&request.output)?);
+    let summary = clip::clip_pbf(
+        &source,
+        &output,
+        request.bbox,
+        request.network_only,
+        &|message, percent| {
+            host_progress(
+                &json!({"stage": "Area", "message": message, "percent": percent}).to_string(),
+            );
+        },
+    )?;
+    Ok(json!(summary))
 }
 
 /// Releases a reply and its buffers.
