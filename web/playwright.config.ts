@@ -1,4 +1,4 @@
-import { defineConfig } from "@playwright/test";
+import { defineConfig, devices } from "@playwright/test";
 
 // The end-to-end tests drive the built app with the small sample extract in
 // public/sample. They need the engine module (scripts/build_web.sh builds it
@@ -15,6 +15,13 @@ export default defineConfig({
   workers: 1,
   reporter: "list",
   use: { baseURL: external ?? "http://localhost:5184/", viewport: { width: 1280, height: 800 } },
+  // `--project=chromium` runs one browser. Firefox and WebKit need
+  // `pnpm exec playwright install firefox webkit`.
+  projects: [
+    { name: "chromium", use: { ...devices["Desktop Chrome"], viewport: { width: 1280, height: 800 } } },
+    { name: "firefox", use: { ...devices["Desktop Firefox"], viewport: { width: 1280, height: 800 } } },
+    { name: "webkit", use: { ...devices["Desktop Safari"], viewport: { width: 1280, height: 800 } } },
+  ],
   webServer: external
     ? undefined
     : {

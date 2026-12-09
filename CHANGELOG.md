@@ -89,6 +89,17 @@ All notable changes to NetWeevil are in this file.
   before they start, and a job that runs out of memory stops alone. Results
   for the same data and request equal the native ones. See the guide
   "Browser app" for hosting, limits and what the browser build leaves out.
+- Browser app: GeoPackage networks import with their mapping file (the
+  module now contains SQLite, built with the WASI SDK); the import form
+  offers compaction (1 m or 5 m); vehicle routing sends the request of
+  `POST /v1/vrp`, with cost model, objective and departure time, and takes
+  VROOM problems; results download as GeoPackage, Parquet and CSV, a matrix
+  as Parquet or an Arrow stream, and run reports as HTML or Markdown; the
+  memory limit can be set up to 128 GB, which lets more workers hold the
+  dataset; a browser without WebGL shows a notice in place of the map. The
+  module has operations for traffic sets, indoor sites and demand
+  extraction that the app has no forms for yet.
+  `.github/workflows/web.yml` builds the module and runs the browser tests.
 - Arrow tables next to the JSON API. `POST /v1/arrow/matrix`,
   `/v1/arrow/routes`, `/v1/arrow/od`, `/v1/arrow/service-area`,
   `/v1/arrow/accessibility` and `/v1/arrow/snap` run the same analyses as

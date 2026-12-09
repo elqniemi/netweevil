@@ -17,7 +17,9 @@ use axum::Router;
 use axum::body::Bytes;
 use axum::extract::{DefaultBodyLimit, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
-use axum::response::sse::{Event, KeepAlive, Sse};
+#[cfg(not(target_family = "wasm"))]
+use axum::response::sse::KeepAlive;
+use axum::response::sse::{Event, Sse};
 use axum::response::{IntoResponse, Response};
 use axum::routing::post;
 use futures_util::stream;
@@ -395,9 +397,13 @@ async fn handle_post(State(server): State<McpServer>, headers: HeaderMap, body: 
             Some((Ok::<_, Infallible>(event), (rx, guard, last)))
         },
     );
-    let mut response = Sse::new(events)
-        .keep_alive(KeepAlive::default())
-        .into_response();
+    // The keep-alive timer needs the tokio runtime of the native server.
+    // The browser module has no connection to keep open.
+    #[cfg(not(target_family = "wasm"))]
+    let stream = Sse::new(events).keep_alive(KeepAlive::default());
+    #[cfg(target_family = "wasm")]
+    let stream = Sse::new(events);
+    let mut response = stream.into_response();
     response
         .headers_mut()
         .insert("x-accel-buffering", HeaderValue::from_static("no"));

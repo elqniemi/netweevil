@@ -9,7 +9,7 @@ pnpm install
 pnpm dev                        # http://localhost:5183/
 pnpm typecheck
 pnpm test                       # unit tests
-pnpm e2e                        # browser tests with the sample extract
+pnpm e2e --project=chromium     # browser tests with the sample extract (also: firefox, webkit)
 pnpm build                      # static site in dist/
 ```
 
@@ -22,6 +22,11 @@ pnpm build                      # static site in dist/
 - `src/ui`, `src/map`: the interface and the map.
 - `src/styles/tokens.css`: every colour, size, radius and duration.
 - `public/sample`: the sample extract and its attribution.
+- `e2e/fixtures`: the GeoPackage network of the import test, its mapping
+  and the script that writes it.
+
+The engine build needs the WASI SDK (`WASI_SDK_PATH`), because SQLite is
+compiled from C for the module.
 
 Hosting, memory limits, measurements and what the browser build leaves out
 are in `docs/guides/browser-app.md`.

@@ -20,8 +20,19 @@ export interface ProfileTemplate {
   yaml: string;
 }
 
-/** Shown in the import dialog once network compaction is part of the import. */
-export const COMPACT_IMPORT_AVAILABLE = false;
+/** Whether the import dialog offers network compaction (`compaction.tolerance_m` of the import request). */
+export const COMPACT_IMPORT_AVAILABLE = true;
+
+/**
+ * Compaction levels of the import dialog. The share is the memory a loaded
+ * dataset holds against the same import without compaction, measured with
+ * `api serve` on the Groningen extract (docs/guides/datasets.md); the
+ * browser was not measured separately.
+ */
+export const COMPACTION_LEVELS: { toleranceM: number; label: string; loadedShare: number }[] = [
+  { toleranceM: 1, label: "Compact (1 m): fewer nodes, line shapes within 1 m", loadedShare: 0.76 },
+  { toleranceM: 5, label: "Coarse (5 m): fewest nodes, line shapes within 5 m", loadedShare: 0.64 },
+];
 
 let client: EngineClient | null = null;
 let templates: ProfileTemplate[] | null = null;
@@ -199,10 +210,16 @@ export interface ImportCheck {
 }
 
 /** The share of a drawn rectangle's area in a file is unknown; assume data is spread evenly over the smaller of the two. */
-export function checkImport(kind: "osm" | "gtfs" | "overture", fileBytes: number, shareOfFile = 1): ImportCheck {
+export function checkImport(kind: "osm" | "gtfs" | "overture", fileBytes: number, shareOfFile = 1, compactToleranceM: number | null = null): ImportCheck {
   const budget = currentBudget();
   const scaled = Math.max(1, fileBytes * Math.min(1, Math.max(0.01, shareOfFile)));
   const estimate = kind === "gtfs" ? estimateGtfsImport(scaled) : estimateOsmImport(scaled);
+  const level = COMPACTION_LEVELS.find((entry) => entry.toleranceM === compactToleranceM);
+  if (level && kind !== "gtfs") {
+    // Compaction runs after the file is read, so the import peak stays as it is.
+    estimate.loadedBytes = Math.round(estimate.loadedBytes * level.loadedShare);
+    estimate.storedBytes = Math.round(estimate.storedBytes * level.loadedShare);
+  }
   const ceilingBytes = Math.min(budget.workerBytes, budget.totalBytes);
   const used = client?.status().usedBytes ?? 0;
   return {
@@ -235,6 +252,7 @@ export function describeFailure(error: unknown, subject: Subject, context: { cel
         remedies.push("Use a smaller extract, such as a city or province instead of a country.");
       } else if (subject === "load") {
         remedies.push("Load fewer travel profiles with the dataset; each one adds to the memory it holds.");
+        remedies.push("Import the file again with compact detail: the network has fewer nodes and holds less memory.");
         remedies.push("Import a smaller area of the same file.");
       } else {
         remedies.push("Use fewer origins or destinations, or a shorter time or distance limit.");
@@ -284,7 +302,7 @@ function tooLarge(check: ImportCheck, subject: "import" | "load"): JobProblem {
   const remedies =
     subject === "import"
       ? ["Import a smaller area: choose \"Only a drawn area\" and draw a rectangle on the map.", "Use a smaller extract, such as a city or province instead of a country."]
-      : ["Import a smaller area of the same file."];
+      : ["Import the file again with compact detail: the network has fewer nodes and holds less memory.", "Import a smaller area of the same file."];
   if (lowerLimit()) remedies.push("Raise the memory limit in Settings if this computer has memory to spare.");
   if (check.ceilingBytes >= 4 * 1024 ** 3 - 65536) remedies.push("4 GB is the most a single browser task can hold, whatever the computer has.");
   return {
@@ -376,8 +394,18 @@ export interface DatasetImport {
   templates: string[];
   /** Import only this rectangle of the file (west, south, east, north). */
   clip: [number, number, number, number] | null;
+  /** Compact the network to this tolerance in metres; null keeps every node. */
+  compactToleranceM?: number | null;
+  /** Name of the chosen mapping file; a GeoPackage import needs one. */
+  mappingFileName?: string | null;
   /** Start even though the estimate says it will not fit. */
   force?: boolean;
+}
+
+/** Keeps a file chosen inside a form (a GeoPackage mapping) for the import that names it. */
+export function attachFile(file: File): string {
+  chosen.set(file.name, file);
+  return file.name;
 }
 
 export async function importDataset(request: DatasetImport): Promise<boolean> {
@@ -385,27 +413,27 @@ export async function importDataset(request: DatasetImport): Promise<boolean> {
   if (!file) return false;
   const kind = classifyFile(file.name);
   const jobId = startJob({ label: `Import ${request.name}`, kind: "import", cancellable: true });
-  if (kind === "geopackage") {
-    failJob(jobId, {
-      kind: "error",
-      title: "GeoPackage files cannot be imported in the browser.",
-      remedies: ["Import the file with the netweevil command on a computer, or convert the network to OpenStreetMap PBF."],
-    });
+  const mapping = kind === "geopackage" ? chosen.get(request.mappingFileName ?? "") : undefined;
+  if (kind === "geopackage" && !mapping) {
+    failJob(jobId, { kind: "error", title: "A GeoPackage import needs a mapping file.", remedies: ["Choose the .yml file that names the tables and columns of the network. docs/guides/datasets.md describes it."] });
     return false;
   }
-  const check = checkImport(kind === "overture" ? "overture" : "osm", file.size, request.clip ? 0.5 : 1);
+  const check = checkImport(kind === "overture" ? "overture" : "osm", file.size, request.clip ? 0.5 : 1, request.compactToleranceM ?? null);
   if (check.verdict.kind === "too-large" && !request.force && !request.clip) {
     failJob(jobId, tooLarge(check, "import"));
     return false;
   }
   const controller = new AbortController();
   jobControllers.set(jobId, controller);
-  const upload = `${request.name}${kind === "overture" ? ".parquet" : ".osm.pbf"}`;
+  // A mapping names its GeoPackage by file name, so that upload keeps its name.
+  const upload = kind === "geopackage" ? file.name : `${request.name}${kind === "overture" ? ".parquet" : ".osm.pbf"}`;
+  const mappingUpload = `${request.name}-mapping.yml`;
   const clipped = `${request.name}-area.osm.pbf`;
   const onProgress = trackProgress(jobId, check.ceilingBytes);
   let datasetId = request.name;
   try {
     await engine().mount(upload, file);
+    if (mapping) await engine().mount(mappingUpload, mapping);
     await engine().isolated(check.estimate.peakBytes, async (session) => {
       onProgress({ stage: "Read", message: "Starting", percent: null, memoryBytes: session.memoryBytes() });
       let source = upload;
@@ -415,11 +443,18 @@ export async function importDataset(request: DatasetImport): Promise<boolean> {
         const after = checkImport("osm", cut.data.bytes);
         if (after.verdict.kind === "too-large" && !request.force) throw new TooLarge(after);
       }
-      const record = await session.job("/v1/workspace/datasets/import", { sources: [source], name: request.name }, { onProgress, signal: controller.signal });
+      const body: Record<string, unknown> = { sources: [source], name: request.name };
+      if (kind === "geopackage") {
+        body.format = "geo_package";
+        body.mapping = mappingUpload;
+      }
+      if (request.compactToleranceM != null) body.compaction = { tolerance_m: request.compactToleranceM };
+      const record = await session.job("/v1/workspace/datasets/import", body, { onProgress, signal: controller.signal });
       datasetId = String(record.result?.dataset_id ?? request.name);
       if (source === clipped) await session.call("DELETE", `/v1/workspace/uploads/${encodeURIComponent(clipped)}`).catch(() => undefined);
     });
     await engine().unmount(upload).catch(() => undefined);
+    if (mapping) await engine().unmount(mappingUpload).catch(() => undefined);
     forgetFile(request.fileName);
     updateJob(jobId, { stage: "Profiles", message: "Preparing travel profiles", percent: null, cancellable: false });
     const profiles = await ensureProfiles(request.templates.length ? request.templates : ["car"]);
@@ -430,6 +465,7 @@ export async function importDataset(request: DatasetImport): Promise<boolean> {
   } catch (error) {
     failJob(jobId, error instanceof TooLarge ? tooLarge(error.check, "import") : describeFailure(error, "import"));
     await engine().unmount(upload).catch(() => undefined);
+    if (mapping) await engine().unmount(mappingUpload).catch(() => undefined);
     await refreshWorkspace().catch(() => undefined);
     return false;
   } finally {

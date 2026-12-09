@@ -58,14 +58,17 @@ All pages in one file: [llms-full.txt](https://elqniemi.github.io/netweevil/llms
 
 - [Web console](https://elqniemi.github.io/netweevil/tools/web-console/): The web console is a map application for the NetWeevil HTTP API. It sends requests to every API endpoint and shows the results on a map. It also gives a setup flow for a new workspace.
 - [QGIS plugin](https://elqniemi.github.io/netweevil/tools/qgis-plugin/): The NetWeevil QGIS plugin sends requests to a running NetWeevil HTTP API. It loads the results into the QGIS project as layers.
+- [Browser app](https://elqniemi.github.io/netweevil/guides/browser-app/): The browser app runs NetWeevil in a browser tab. Nothing is installed and no server computes anything: the page loads the engine as a WebAssembly module and runs it on the files you open. The files stay on your computer.
 
 ## Reference
 
 - [CLI reference](https://elqniemi.github.io/netweevil/cli/reference/): This page contains the `--help` output of each `netweevil` command.
 - [HTTP API](https://elqniemi.github.io/netweevil/api/): The NetWeevil API is a local HTTP service. It runs routing and network analyses on one imported street dataset. It also runs GTFS transit queries, live traffic updates, agent simulations and the workspace setup flow.
+- [Arrow tables](https://elqniemi.github.io/netweevil/api/arrow/): The `/v1/arrow/*` endpoints return bulk results as tables instead of JSON documents. They run the same analyses as the JSON endpoints, on the same engine, and return the same values.
 
 ## Optional
 
+- [Python](https://elqniemi.github.io/netweevil/guides/python/): The `netweevil` Python package runs the routing engine inside the Python process. The same package is a client of a running `netweevil api serve`, with the same methods and the same results.
 - [Benchmarking](https://elqniemi.github.io/netweevil/guides/benchmarking/): `netweevil bench` measures routing throughput and latency in the process or over HTTP. It also compares two runs. It reads compiled bundles and does not change them.
 - [Reports and experiments](https://elqniemi.github.io/netweevil/guides/reports-and-experiments/): Each CLI analysis writes a run manifest next to its result. This guide shows how to run a study file with several analyses, and how to render a run manifest as a report.
 - [Hong Kong tutorial](https://elqniemi.github.io/netweevil/guides/hong-kong-tutorial/): This tutorial imports a full Hong Kong example:

@@ -4,8 +4,8 @@ import { formatBytes } from "../engine/budget";
 import { copyText, downloadJson, downloadText, timestampSlug, toCsv, type TableData } from "../geo/export";
 import { routeColor } from "../geo/features";
 import { readExport } from "../state/engine";
-import { engineGeojson, exportRequest, exportResponse, mapGeojson, playSimulation, showSimulationFrame } from "../state/run";
-import { clearMap, requestFit, setState, useStore, type ResultRecord, type RunRecord } from "../state/store";
+import { arrowMatrix, canExportTable, canReport, engineGeojson, exportRequest, exportResponse, exportTable, runReport, mapGeojson, playSimulation, showSimulationFrame } from "../state/run";
+import { clearMap, requestFit, setState, startJob, updateJob, useStore, type ResultRecord, type RunRecord } from "../state/store";
 import { TOOL_BY_ID } from "../tools/catalog";
 import { fieldLabel, fmtDistance, fmtDuration, fmtMs, fmtNumber, fmtTransitTime, fmtValue } from "./format";
 import { Icon } from "./icons";
@@ -250,6 +250,23 @@ function SummaryTab({ result, run }: { result: ResultRecord; run: RunRecord }) {
   );
 }
 
+/** An export the engine refused: say why where the user is looking. */
+function failed(error: unknown): null {
+  const id = startJob({ label: "Export", kind: "analysis", cancellable: false });
+  updateJob(id, { state: "failed", finishedAt: Date.now(), problem: { kind: "error", title: "The export could not be written.", remedies: ["Export the reply as JSON instead, which always works."], detail: error instanceof Error ? error.message : String(error) } });
+  setState({ jobsOpen: true });
+  return null;
+}
+
+function downloadBytes(name: string, bytes: ArrayBuffer) {
+  const url = URL.createObjectURL(new Blob([bytes]));
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = name;
+  link.click();
+  setTimeout(() => URL.revokeObjectURL(url), 10_000);
+}
+
 async function downloadStored(name: string) {
   const file = await readExport(name);
   const url = URL.createObjectURL(file);
@@ -411,6 +428,35 @@ function ExportMenu({ result, table }: { result: ResultRecord; table: TableData 
               if (text) downloadText(`${base}-api.geojson`, text, "application/geo+json");
             })}
           {item("Table (CSV)", () => { if (table) downloadText(`${base}.csv`, toCsv(table), "text/csv"); }, !table)}
+          {canExportTable(result) &&
+            (["gpkg", "parquet", "csv"] as const).map((extension) =>
+              item(`Result table (${extension === "gpkg" ? "GeoPackage" : extension === "parquet" ? "Parquet" : "CSV"})`, async () => {
+                const name = await exportTable(extension, base).catch((error) => failed(error));
+                if (name) await downloadStored(name);
+              }),
+            )}
+          {result.tool === "matrix" &&
+            (["parquet", "arrow"] as const).map((format) =>
+              item(`All cells (${format === "parquet" ? "Parquet" : "Arrow stream"})`, async () => {
+                try {
+                  const bytes = await arrowMatrix(format);
+                  if (bytes) downloadBytes(`${base}.${format}`, bytes);
+                  else failed(new Error("the request of this matrix has no origin and destination points"));
+                } catch (error) {
+                  failed(error);
+                }
+              }),
+            )}
+          {canReport(result) &&
+            item("Run report (HTML)", async () => {
+              const report = await runReport().catch((error) => failed(error));
+              if (report) downloadText(`${report.run_id}.html`, report.html, "text/html");
+            })}
+          {canReport(result) &&
+            item("Run report (Markdown)", async () => {
+              const report = await runReport().catch((error) => failed(error));
+              if (report) downloadText(`${report.run_id}.md`, report.markdown, "text/markdown");
+            })}
           {item("Reply (JSON)", () => downloadJson(`${base}.json`, exportResponse(result)))}
           {item("Request (JSON)", () => downloadJson(`${base}-request.json`, exportRequest(result)))}
         </div>

@@ -156,3 +156,4 @@ coverage/
 /web/public/engine/
 /web/test-results/
 /web/playwright-report/
+/target-threads/
