@@ -4,7 +4,8 @@
 // API reported for the view.
 
 import type { NetworkEdgesMeta } from "../api/types";
-import { ORDINAL, PALETTE, heatRamp, ramp, type FeatureCollection } from "./features";
+import { PALETTE, divergingRamp, heatRamp, ordinalColor, ramp, type FeatureCollection } from "./features";
+import { getMapTone } from "./tone";
 
 export interface LegendEntry {
   label: string;
@@ -19,34 +20,29 @@ export interface NetworkLegend {
 }
 
 const ROAD_CLASS_ORDER = ["motorway", "trunk", "primary", "secondary", "tertiary", "residential", "service", "track", "path", "ferry", "unknown"];
-export const ROAD_CLASS_COLORS: Record<string, string> = {
-  motorway: "#8B1A2B",
-  trunk: "#C8102E",
-  primary: "#E8632B",
-  secondary: "#B8860B",
-  tertiary: "#7A9A2E",
-  residential: "#1F5FBF",
-  service: "#6B7A87",
-  track: "#8C6D3F",
-  path: "#0E8A6A",
-  ferry: "#7B3FB8",
-  unknown: "#A3ACB4",
+/** [light basemap, dark basemap]. Major roads are the warm, strong hues in both. */
+const ROAD_CLASS_HUES: Record<string, [string, string]> = {
+  motorway: ["#8B1A2B", "#FF8A98"],
+  trunk: ["#C8102E", "#EB5A6C"],
+  primary: ["#E8632B", "#F08A4B"],
+  secondary: ["#B8860B", "#D9A21B"],
+  tertiary: ["#7A9A2E", "#A6C44A"],
+  residential: ["#1F5FBF", "#6FA8F5"],
+  service: ["#6B7A87", "#93A0AB"],
+  track: ["#8C6D3F", "#B89466"],
+  path: ["#0E8A6A", "#2FBF9B"],
+  ferry: ["#7B3FB8", "#B48CF0"],
+  unknown: ["#A3ACB4", "#6B7885"],
 };
+
+/** Road class colours for the current basemap tone. */
+export function roadClassColors(): Record<string, string> {
+  const index = getMapTone() === "dark" ? 1 : 0;
+  return Object.fromEntries(Object.entries(ROAD_CLASS_HUES).map(([key, pair]) => [key, pair[index]]));
+}
 
 const NUMERIC_KEYS = new Set(["speed_kph", "travel_time_s", "cost_per_km", "max_speed_kph", "grade_pct", "length_m", "delta_speed_kph", "delta_travel_time_s", "delta_cost", "time_ratio", "elevation_m"]);
 const DIVERGING_KEYS = new Set(["delta_speed_kph", "delta_travel_time_s", "delta_cost", "grade_pct"]);
-
-function divergingRamp(t: number): string {
-  // Blue (negative) through pale grey (zero) to crimson (positive).
-  const u = Math.max(0, Math.min(1, t));
-  const mix = (a: string, b: string, k: number) => {
-    const pa = parseInt(a.slice(1), 16);
-    const pb = parseInt(b.slice(1), 16);
-    const c = [16, 8, 0].map((shift) => Math.round(((pa >> shift) & 255) + (((pb >> shift) & 255) - ((pa >> shift) & 255)) * k));
-    return `#${c.map((v) => v.toString(16).padStart(2, "0")).join("")}`;
-  };
-  return u < 0.5 ? mix("#1F5FBF", "#e6e9ec", u / 0.5) : mix("#e6e9ec", "#C8102E", (u - 0.5) / 0.5);
-}
 
 function fmt(v: number): string {
   if (Math.abs(v) >= 100) return v.toFixed(0);
@@ -76,21 +72,22 @@ export function styleNetworkFeatures(collection: FeatureCollection, key: string,
   }
   const span = max - min || 1;
   const categories = new Map<string, string>();
+  const roadColors = roadClassColors();
   const colorOf = (value: unknown): string => {
     if (numeric) {
-      if (typeof value !== "number" || !Number.isFinite(value)) return "#c9d0d6";
+      if (typeof value !== "number" || !Number.isFinite(value)) return PALETTE.neutral;
       const t = (value - min) / span;
       if (diverging) return divergingRamp(t);
       if (key === "cost_per_km" || key === "travel_time_s") return heatRamp(t);
       return ramp(0.15 + 0.85 * t);
     }
     const label = categoryLabel(key, value);
-    if (key === "road_class") return ROAD_CLASS_COLORS[label] ?? ROAD_CLASS_COLORS.unknown;
-    if (key === "allowed") return label === "allowed" ? PALETTE.green : "#c9d0d6";
-    if (key === "allowed_diff") return { both: PALETTE.grey, only_a: PALETTE.crimson, only_b: PALETTE.blue, neither: "#dfe3e7" }[label] ?? PALETTE.grey;
+    if (key === "road_class") return roadColors[label] ?? roadColors.unknown;
+    if (key === "allowed") return label === "allowed" ? PALETTE.green : PALETTE.neutral;
+    if (key === "allowed_diff") return { both: PALETTE.grey, only_a: PALETTE.crimson, only_b: PALETTE.blue, neither: PALETTE.neutral }[label] ?? PALETTE.grey;
     if (key === "direction") return label === "one-way" ? PALETTE.ochre : PALETTE.blue;
-    if (key === "temporal") return label === "yes" ? PALETTE.violet : "#c9d0d6";
-    if (!categories.has(label)) categories.set(label, ORDINAL[categories.size % ORDINAL.length]);
+    if (key === "temporal") return label === "yes" ? PALETTE.violet : PALETTE.neutral;
+    if (!categories.has(label)) categories.set(label, ordinalColor(categories.size));
     return categories.get(label)!;
   };
   for (const f of features) {
@@ -114,11 +111,11 @@ export function styleNetworkFeatures(collection: FeatureCollection, key: string,
     return { title: legendTitle(key, meta), entries: stops, continuous: true };
   }
   let entries: LegendEntry[];
-  if (key === "road_class") entries = ROAD_CLASS_ORDER.filter((c) => features.some((f) => f.properties.road_class === c)).map((c) => ({ label: c, color: ROAD_CLASS_COLORS[c] }));
-  else if (key === "allowed") entries = [{ label: "allowed", color: PALETTE.green }, { label: "excluded", color: "#c9d0d6" }];
-  else if (key === "allowed_diff") entries = [{ label: `only ${meta?.profile_id ?? "A"}`, color: PALETTE.crimson }, { label: `only ${meta?.compare_profile_id ?? "B"}`, color: PALETTE.blue }, { label: "both", color: PALETTE.grey }, { label: "neither", color: "#dfe3e7" }];
+  if (key === "road_class") entries = ROAD_CLASS_ORDER.filter((c) => features.some((f) => f.properties.road_class === c)).map((c) => ({ label: c, color: roadColors[c] }));
+  else if (key === "allowed") entries = [{ label: "allowed", color: PALETTE.green }, { label: "excluded", color: PALETTE.neutral }];
+  else if (key === "allowed_diff") entries = [{ label: `only ${meta?.profile_id ?? "A"}`, color: PALETTE.crimson }, { label: `only ${meta?.compare_profile_id ?? "B"}`, color: PALETTE.blue }, { label: "both", color: PALETTE.grey }, { label: "neither", color: PALETTE.neutral }];
   else if (key === "direction") entries = [{ label: "one-way", color: PALETTE.ochre }, { label: "two-way", color: PALETTE.blue }];
-  else if (key === "temporal") entries = [{ label: "yes", color: PALETTE.violet }, { label: "no", color: "#c9d0d6" }];
+  else if (key === "temporal") entries = [{ label: "yes", color: PALETTE.violet }, { label: "no", color: PALETTE.neutral }];
   else entries = Array.from(categories.entries()).map(([label, color]) => ({ label, color }));
   return { title: legendTitle(key, meta), entries, continuous: false };
 }

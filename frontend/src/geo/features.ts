@@ -9,6 +9,7 @@
 
 import { DEFAULT_MAP_STYLE, type MapStyle } from "../state/store";
 import { transitTimeContext, type TransitTimeContext } from "../api/time";
+import { getMapTone } from "./tone";
 
 export type Position = number[];
 
@@ -32,33 +33,90 @@ export interface FeatureCollection {
 
 export const EMPTY_COLLECTION: FeatureCollection = { type: "FeatureCollection", features: [] };
 
-// Categorical palette (validated for CVD separation on a light surface).
+// --- Colour ---
+//
+// Map data colours follow the basemap tone (see ./tone). Each categorical
+// hue has a light-basemap and a dark-basemap step. Both sets were checked
+// with a colour-vision-deficiency validator (adjacent-pair OKLab distance
+// under protan, deutan and tritan simulation, and 3:1 contrast against the
+// basemap); the order below is the order that passed, so keep it.
+
+const HUES = {
+  crimson: ["#C8102E", "#EB5A6C"],
+  blue: ["#1F5FBF", "#4C8DE6"],
+  green: ["#0E8A6A", "#12A583"],
+  ochre: ["#B8860B", "#C08E14"],
+  violet: ["#7B3FB8", "#9F74E6"],
+  pink: ["#E87BA4", "#DD6F9B"],
+  /** Neutral marks: points without a category, walking legs. */
+  ink: ["#16232E", "#E7ECF0"],
+  /** Failed or secondary marks. */
+  grey: ["#6B7A87", "#93A0AB"],
+  /** No data, excluded, outside the range. */
+  neutral: ["#C9D0D6", "#4A5560"],
+} as const;
+
+type Hue = keyof typeof HUES;
+
+function hue(name: Hue): string {
+  return HUES[name][getMapTone() === "dark" ? 1 : 0];
+}
+
+/** The categorical palette for the current basemap tone. Read it when styling, not at module load. */
 export const PALETTE = {
-  crimson: "#C8102E",
-  blue: "#1F5FBF",
-  green: "#0E8A6A",
-  ochre: "#B8860B",
-  violet: "#7B3FB8",
-  pink: "#E87BA4",
-  ink: "#16232E",
-  grey: "#6B7A87",
+  get crimson() { return hue("crimson"); },
+  get blue() { return hue("blue"); },
+  get green() { return hue("green"); },
+  get ochre() { return hue("ochre"); },
+  get violet() { return hue("violet"); },
+  get pink() { return hue("pink"); },
+  get ink() { return hue("ink"); },
+  get grey() { return hue("grey"); },
+  get neutral() { return hue("neutral"); },
 };
 
-export const SLOT_COLORS: Record<string, string> = {
-  origin: PALETTE.crimson,
-  destination: PALETTE.blue,
-  origins: PALETTE.crimson,
-  destinations: PALETTE.blue,
-  points: PALETTE.violet,
-  waypoints: PALETTE.ochre,
-  od: PALETTE.crimson,
-  zones: PALETTE.green,
-  stops: PALETTE.blue,
-  probe: PALETTE.ochre,
-  traffic_ways: PALETTE.crimson,
-  indoor_origin: PALETTE.crimson,
-  indoor_destination: PALETTE.blue,
+const ORDINAL_HUES: Hue[] = ["crimson", "blue", "green", "ochre", "violet", "pink"];
+
+/** The n-th categorical colour (routes, legs, fleets, categories). Wraps after six. */
+export function ordinalColor(index: number): string {
+  return hue(ORDINAL_HUES[((index % ORDINAL_HUES.length) + ORDINAL_HUES.length) % ORDINAL_HUES.length]);
+}
+
+const SLOT_HUES: Record<string, Hue> = {
+  origin: "crimson",
+  destination: "blue",
+  origins: "crimson",
+  destinations: "blue",
+  points: "violet",
+  waypoints: "ochre",
+  od: "crimson",
+  zones: "green",
+  stops: "blue",
+  probe: "ochre",
+  traffic_ways: "crimson",
+  indoor_origin: "crimson",
+  indoor_destination: "blue",
 };
+
+/** Colour of an input slot's markers and of its swatch in the panel. */
+export function slotColor(slotId: string): string {
+  return hue(SLOT_HUES[slotId] ?? "violet");
+}
+
+/** Text colour on a marker or swatch filled with a categorical colour. */
+export function markerInk(): string {
+  return getMapTone() === "dark" ? "#10171D" : "#FFFFFF";
+}
+
+/** Outline that separates a line or point from the basemap. */
+export function casingColor(): string {
+  return getMapTone() === "dark" ? "#10171D" : "#FFFFFF";
+}
+
+/** Label text and its halo on the map. */
+export function labelColors(): { text: string; halo: string } {
+  return getMapTone() === "dark" ? { text: "#E7ECF0", halo: "#10171D" } : { text: "#16232E", halo: "#FFFFFF" };
+}
 
 const GEOMETRY_TYPES = new Set(["Point", "LineString", "Polygon", "MultiPoint", "MultiLineString", "MultiPolygon"]);
 
@@ -235,20 +293,104 @@ export interface StyleContext {
   mapStyle?: MapStyle;
 }
 
-/** Sequential green ramp (light to dark). */
-export function greenRamp(t: number): string {
-  const a = hexToRgb("#d9f0e3");
-  const b = hexToRgb("#065a3f");
-  const u = Math.max(0, Math.min(1, t));
-  return rgbToHex([a[0] + (b[0] - a[0]) * u, a[1] + (b[1] - a[1]) * u, a[2] + (b[2] - a[2]) * u]);
+// Sequential ramps. `t` is emphasis from 0 to 1: on a light basemap the
+// ramp runs light to dark, on a dark basemap dark to bright, so the high end
+// always stands out from the map. Stops are interpolated in OKLab, which
+// keeps the lightness steps even.
+
+type Rgb = [number, number, number];
+
+function hexToRgb(hex: string): Rgb {
+  const n = parseInt(hex.slice(1), 16);
+  return [(n >> 16) & 255, (n >> 8) & 255, n & 255];
 }
 
-/** Sequential grey ramp (light to dark). */
+function rgbToHex(rgb: Rgb): string {
+  return `#${rgb.map((c) => Math.max(0, Math.min(255, Math.round(c))).toString(16).padStart(2, "0")).join("")}`;
+}
+
+function toLinear(c: number): number {
+  const v = c / 255;
+  return v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4;
+}
+
+function fromLinear(v: number): number {
+  return 255 * (v <= 0.0031308 ? 12.92 * v : 1.055 * v ** (1 / 2.4) - 0.055);
+}
+
+function rgbToOklab([r, g, b]: Rgb): Rgb {
+  const lr = toLinear(r), lg = toLinear(g), lb = toLinear(b);
+  const l = Math.cbrt(0.4122214708 * lr + 0.5363325363 * lg + 0.0514459929 * lb);
+  const m = Math.cbrt(0.2119034982 * lr + 0.6806995451 * lg + 0.1073969566 * lb);
+  const s = Math.cbrt(0.0883024619 * lr + 0.2817188376 * lg + 0.6299787005 * lb);
+  return [0.2104542553 * l + 0.793617785 * m - 0.0040720468 * s, 1.9779984951 * l - 2.428592205 * m + 0.4505937099 * s, 0.0259040371 * l + 0.7827717662 * m - 0.808675766 * s];
+}
+
+function oklabToRgb([L, a, b]: Rgb): Rgb {
+  const l = (L + 0.3963377774 * a + 0.2158037573 * b) ** 3;
+  const m = (L - 0.1055613458 * a - 0.0638541728 * b) ** 3;
+  const s = (L - 0.0894841775 * a - 1.291485548 * b) ** 3;
+  return [fromLinear(4.0767416621 * l - 3.3077115913 * m + 0.2309699292 * s), fromLinear(-1.2684380046 * l + 2.6097574011 * m - 0.3413193965 * s), fromLinear(-0.0041960863 * l - 0.7034186147 * m + 1.707614701 * s)];
+}
+
+/** Colour at `t` (0..1) along evenly spaced stops, interpolated in OKLab. */
+export function interpolateStops(stops: readonly string[], t: number): string {
+  const u = Math.max(0, Math.min(1, Number.isFinite(t) ? t : 0)) * (stops.length - 1);
+  const i = Math.min(stops.length - 2, Math.floor(u));
+  const k = u - i;
+  const a = rgbToOklab(hexToRgb(stops[i]));
+  const b = rgbToOklab(hexToRgb(stops[i + 1]));
+  return rgbToHex(oklabToRgb([a[0] + (b[0] - a[0]) * k, a[1] + (b[1] - a[1]) * k, a[2] + (b[2] - a[2]) * k]));
+}
+
+/** [light basemap, dark basemap]; each list runs from low to high emphasis. */
+const RAMPS = {
+  blue: [
+    ["#d6e6f7", "#8fb8e8", "#4a88d0", "#1f5fbf", "#0b2f6f"],
+    ["#173a6b", "#2460ae", "#3f86de", "#7db3f2", "#cfe4ff"],
+  ],
+  heat: [
+    ["#ffe9a8", "#f9b44d", "#e8632b", "#b3261e", "#6b0f1a"],
+    ["#5c1420", "#a8281f", "#e0622c", "#f5ae4a", "#ffeeb5"],
+  ],
+  green: [
+    ["#d9f0e3", "#8fd0b3", "#3fa582", "#0e7a5c", "#064a34"],
+    ["#0b4a37", "#128061", "#2fae88", "#7fd6b5", "#d5f5e6"],
+  ],
+  grey: [
+    ["#e3e7eb", "#aeb8c1", "#7a8792", "#4a5762", "#2b3640"],
+    ["#3a4651", "#5f6d79", "#8b99a5", "#bcc7d0", "#eef2f5"],
+  ],
+} as const;
+
+function sequential(name: keyof typeof RAMPS, t: number): string {
+  return interpolateStops(RAMPS[name][getMapTone() === "dark" ? 1 : 0], t);
+}
+
+/** Single-hue blue ramp; the default for magnitudes. */
+export function ramp(t: number): string {
+  return sequential("blue", t);
+}
+
+/** Warm ramp for load, cost and score magnitudes. */
+export function heatRamp(t: number): string {
+  return sequential("heat", t);
+}
+
+/** Sequential green ramp. */
+export function greenRamp(t: number): string {
+  return sequential("green", t);
+}
+
+/** Sequential grey ramp. */
 export function greyRamp(t: number): string {
-  const a = hexToRgb("#e3e7eb");
-  const b = hexToRgb("#2b3640");
-  const u = Math.max(0, Math.min(1, t));
-  return rgbToHex([a[0] + (b[0] - a[0]) * u, a[1] + (b[1] - a[1]) * u, a[2] + (b[2] - a[2]) * u]);
+  return sequential("grey", t);
+}
+
+/** Diverging ramp: blue below the midpoint, a neutral grey at it, crimson above. */
+export function divergingRamp(t: number): string {
+  const dark = getMapTone() === "dark";
+  return interpolateStops(dark ? ["#5b9bf0", "#3f6fb3", "#4a5560", "#b34a5a", "#f0647a"] : ["#1f5fbf", "#8fb0de", "#e6e9ec", "#e39aa6", "#c8102e"], t);
 }
 
 /** Colour of a reach band at position t (0 = nearest threshold, 1 = farthest) under a palette. */
@@ -267,61 +409,26 @@ export function bandColor(style: MapStyle, t: number): string {
   }
 }
 
-const TRANSIT_MODE_COLORS: Record<string, string> = {
-  bus: PALETTE.green,
-  rail: PALETTE.crimson,
-  tram: PALETTE.ochre,
-  subway: PALETTE.blue,
-  ferry: PALETTE.violet,
-  coach: PALETTE.green,
-  cable_car: PALETTE.pink,
-  gondola: PALETTE.pink,
-  funicular: PALETTE.pink,
+const TRANSIT_MODE_HUES: Record<string, Hue> = {
+  bus: "green",
+  rail: "crimson",
+  tram: "ochre",
+  subway: "blue",
+  ferry: "violet",
+  coach: "green",
+  cable_car: "pink",
+  gondola: "pink",
+  funicular: "pink",
 };
 
-function hexToRgb(hex: string): [number, number, number] {
-  const n = parseInt(hex.slice(1), 16);
-  return [(n >> 16) & 255, (n >> 8) & 255, n & 255];
+function transitModeColor(mode: unknown, fallback: string): string {
+  const name = TRANSIT_MODE_HUES[String(mode ?? "")];
+  return name ? hue(name) : fallback;
 }
-
-function rgbToHex(rgb: [number, number, number]): string {
-  return `#${rgb.map((c) => Math.max(0, Math.min(255, Math.round(c))).toString(16).padStart(2, "0")).join("")}`;
-}
-
-/** Single-hue sequential ramp (light to dark blue). */
-export function ramp(t: number): string {
-  const a = hexToRgb("#cfe0f5");
-  const b = hexToRgb("#0b2f6f");
-  const u = Math.max(0, Math.min(1, t));
-  return rgbToHex([a[0] + (b[0] - a[0]) * u, a[1] + (b[1] - a[1]) * u, a[2] + (b[2] - a[2]) * u]);
-}
-
-/** Warm sequential ramp for load/score style magnitudes. */
-export function heatRamp(t: number): string {
-  const stops: [number, string][] = [
-    [0, "#ffe8a3"],
-    [0.5, "#e8632b"],
-    [1, "#6b0f1a"],
-  ];
-  const u = Math.max(0, Math.min(1, t));
-  for (let i = 1; i < stops.length; i++) {
-    if (u <= stops[i][0]) {
-      const [t0, c0] = stops[i - 1];
-      const [t1, c1] = stops[i];
-      const k = (u - t0) / (t1 - t0);
-      const a = hexToRgb(c0);
-      const b = hexToRgb(c1);
-      return rgbToHex([a[0] + (b[0] - a[0]) * k, a[1] + (b[1] - a[1]) * k, a[2] + (b[2] - a[2]) * k]);
-    }
-  }
-  return stops[stops.length - 1][1];
-}
-
-export const ORDINAL = [PALETTE.crimson, PALETTE.blue, PALETTE.green, PALETTE.ochre, PALETTE.violet, PALETTE.pink];
 
 /** Colour of the n-th placed route (markers and result lines agree). */
 export function routeColor(index: number): string {
-  return ORDINAL[((index % ORDINAL.length) + ORDINAL.length) % ORDINAL.length];
+  return ordinalColor(index);
 }
 
 /**
@@ -414,7 +521,7 @@ export function styleFeatures(collection: FeatureCollection, ctx: StyleContext):
     } else if (kind === "legs" && (ctx.tool === "transit_route" || ctx.tool === "transit_directions" || p.leg_type !== undefined)) {
       const legType = String(p.leg_type ?? "transit");
       if (legType === "transit") {
-        color = TRANSIT_MODE_COLORS[String(p.mode ?? "")] ?? PALETTE.crimson;
+        color = transitModeColor(p.mode, PALETTE.crimson);
         width = 5;
       } else {
         color = PALETTE.ink;
@@ -440,10 +547,10 @@ export function styleFeatures(collection: FeatureCollection, ctx: StyleContext):
       width = 2.5;
       dash = 1;
     } else if (kind === "legs") {
-      color = multi ? runHue : ORDINAL[(isNumber(p._index) ? p._index : 0) % ORDINAL.length];
+      color = multi ? runHue : ordinalColor(isNumber(p._index) ? p._index : 0);
       width = 5;
     } else if (kind === "stop_segments") {
-      color = TRANSIT_MODE_COLORS[String(p.mode ?? "")] ?? PALETTE.blue;
+      color = transitModeColor(p.mode, PALETTE.blue);
       width = 2;
       opacity = 0.7;
     } else if (kind === "stops") {
@@ -451,7 +558,7 @@ export function styleFeatures(collection: FeatureCollection, ctx: StyleContext):
         color = ramp(1 - (p.travel_time_s - arrivalRange.min) / arrivalRange.span);
         radius = 4;
       } else {
-        color = TRANSIT_MODE_COLORS[String(p.mode ?? "")] ?? PALETTE.ink;
+        color = transitModeColor(p.mode, PALETTE.ink);
         radius = 4;
       }
     } else if (kind === "features" || p.threshold_limit !== undefined) {

@@ -259,7 +259,12 @@ export function restyleResult() {
   if (!result) return;
   const mapStyle = getState().mapStyle;
   const runs = result.runs.map((run) => {
-    if (run.error || run.features.features.some((f) => f.properties._synthetic)) return run;
+    if (run.error) return run;
+    if (run.features.features.some((f) => f.properties._synthetic)) {
+      // Drawn from the input points at run time: keep the geometry, take the colour again from the ramp position.
+      const features = run.features.features.map((f) => (f.properties._synthetic ? { ...f, properties: { ...f.properties, _color: typeof f.properties._t === "number" ? ramp(f.properties._t) : PALETTE.grey } } : f));
+      return { ...run, features: { ...run.features, features } };
+    }
     if (result.tool === "network") {
       const features = extractFeatures(run.response);
       networkLegend = applyNetworkStyle(features, run.response);
@@ -440,7 +445,7 @@ function synthesizeFeatures(toolId: ToolId, response: unknown): FeatureCollectio
         type: "Feature",
         id: index,
         geometry: { type: "LineString", coordinates: [[o.lon, o.lat], [d.lon, d.lat]] },
-        properties: { ...scalarOnly(cell), _kind: "cells", _synthetic: true, _color: ok ? ramp(((cell.total_travel_time_s as number) - min) / span) : PALETTE.grey, _width: 2, _opacity: 0.8, _radius: 4, _dash: ok ? 0 : 1, _fill: 0, _sort: 0 },
+        properties: { ...scalarOnly(cell), _kind: "cells", _synthetic: true, _t: ok ? ((cell.total_travel_time_s as number) - min) / span : null, _color: ok ? ramp(((cell.total_travel_time_s as number) - min) / span) : PALETTE.grey, _width: 2, _opacity: 0.8, _radius: 4, _dash: ok ? 0 : 1, _fill: 0, _sort: 0 },
       });
     });
   } else if (toolId === "accessibility" && Array.isArray(result.rows)) {
@@ -454,7 +459,7 @@ function synthesizeFeatures(toolId: ToolId, response: unknown): FeatureCollectio
         type: "Feature",
         id: index,
         geometry: { type: "Point", coordinates: [o.lon, o.lat] },
-        properties: { ...scalarOnly(row), ...thresholdCounts(row), _kind: "rows", _synthetic: true, _color: ramp(0.3 + 0.7 * (counts[index] / max)), _width: 1, _opacity: 0.9, _radius: 6 + 10 * (counts[index] / max), _dash: 0, _fill: 0, _sort: 0 },
+        properties: { ...scalarOnly(row), ...thresholdCounts(row), _kind: "rows", _synthetic: true, _t: 0.3 + 0.7 * (counts[index] / max), _color: ramp(0.3 + 0.7 * (counts[index] / max)), _width: 1, _opacity: 0.9, _radius: 6 + 10 * (counts[index] / max), _dash: 0, _fill: 0, _sort: 0 },
       });
     });
   }

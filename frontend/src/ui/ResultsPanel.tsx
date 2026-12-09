@@ -1,7 +1,7 @@
-import { useEffect, useMemo, useState } from "react";
+import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { downloadJson, downloadText, timestampSlug, toCsv, type TableData } from "../geo/export";
 import { PALETTE, routeColor } from "../geo/features";
-import { exportRequest, exportResponse, fetchServerGeojson, mapGeojson } from "../state/run";
+import { currentPlan, exportRequest, exportResponse, fetchServerGeojson, mapGeojson } from "../state/run";
 import { requestFit, setState, useStore, type ResultRecord, type RunRecord } from "../state/store";
 import { TOOL_BY_ID } from "../tools/registry";
 import { DirectionsList } from "./DirectionsList";
@@ -9,6 +9,7 @@ import { TransitDirectionsList } from "./TransitDirectionsList";
 import { HeightSummary, RouteExtras, TripSummary } from "./RouteExtras";
 import { fieldLabel, fmtBytes, fmtMs, fmtValue } from "./format";
 import { Icon } from "./icons";
+import { Menu, type MenuItem } from "./Menu";
 import { transitTimeContext, type TransitTimeContext } from "../api/time";
 
 const SUMMARY_KEYS = [
@@ -233,33 +234,63 @@ function preferredIndex(tables: TableCandidate[], key: string | undefined): numb
 export function ResultsPanel() {
   const result = useStore((s) => s.result);
   const tab = useStore((s) => s.resultsTab);
+  const running = useStore((s) => s.running);
+  // The time a request takes is not known in advance, so the bar does not show a share.
+  const progress = running ? (
+    <div className="progress is-indeterminate" role="progressbar" aria-label="Running">
+      <div className="progress-bar" />
+    </div>
+  ) : null;
   if (!result) {
     return (
-      <section className="results results-empty">
-        <p>No results yet.</p>
+      <section className="results results-empty" aria-label="Results">
+        {progress}
+        <EmptyResults />
       </section>
     );
   }
   const hasSteps = result.tool === "directions";
   const tabs = hasSteps ? (["steps", "summary", "table", "json"] as const) : (["summary", "table", "json"] as const);
   const labels = { steps: "Directions", summary: "Summary", table: "Table", json: "JSON" };
+  const shown = tab === "steps" && !hasSteps ? "summary" : tab;
   return (
-    <section className="results">
+    <section className="results" aria-label="Results">
+      {progress}
       <ResultHeader result={result} />
       <div className="tabs" role="tablist">
         {tabs.map((t) => (
-          <button key={t} type="button" role="tab" aria-selected={tab === t} className={tab === t ? "is-active" : ""} onClick={() => setState({ resultsTab: t })}>
+          <button key={t} type="button" role="tab" aria-selected={shown === t} className={shown === t ? "is-active" : ""} onClick={() => setState({ resultsTab: t })}>
             {labels[t]}
           </button>
         ))}
       </div>
-      {tab === "steps" && hasSteps && <DirectionsList result={result} />}
-      {tab === "steps" && !hasSteps && <SummaryTab result={result} />}
-      {tab === "summary" && <SummaryTab result={result} />}
-      {tab === "table" && <TableTab result={result} />}
-      {tab === "json" && <JsonTab result={result} />}
+      {shown === "steps" && <DirectionsList result={result} />}
+      {shown === "summary" && <SummaryTab result={result} />}
+      {shown === "table" && <TableTab result={result} />}
+      {shown === "json" && <JsonTab result={result} />}
     </section>
   );
+}
+
+/** Before the first run: what the tool still needs, or that it is ready to run. */
+function EmptyResults() {
+  const toolId = useStore((s) => s.tool);
+  const service = useStore((s) => s.service);
+  const running = useStore((s) => s.running);
+  // The sentence follows the inputs as they are placed.
+  useStore((s) => s.points);
+  useStore((s) => s.routes);
+  useStore((s) => s.form[toolId]);
+  useStore((s) => s.feedId);
+  useStore((s) => (TOOL_BY_ID[toolId].input === "viewport" ? s.viewport : null));
+  const tool = TOOL_BY_ID[toolId];
+  if (tool.input === "editor") return <p className="empty-state">The editor has no results. Build the feed, then use it in the transit analyses.</p>;
+  if (tool.id === "simulation") return <p className="empty-state">Start a simulation, then select it in the list to play it on the map.</p>;
+  if (!service) return <p className="empty-state">Load a dataset in Setup to run analyses.</p>;
+  if (running) return <p className="empty-state">Running…</p>;
+  const plan = currentPlan(toolId, service);
+  const missing = plan.error && !plan.raw ? plan.error.replace(/\.$/, "") : null;
+  return <p className="empty-state">{missing ? `${missing}. The result is shown here.` : `Ready. ${tool.runLabel ?? `Run ${tool.label.toLowerCase()}`} to see the result here.`}</p>;
 }
 
 function ResultHeader({ result }: { result: ResultRecord }) {
@@ -273,6 +304,7 @@ function ResultHeader({ result }: { result: ResultRecord }) {
   const sumMs = runs.reduce((a, r) => a + r.timing.totalMs, 0);
   const bytes = runs.reduce((a, r) => a + r.timing.responseBytes, 0);
   const single = runs.length === 1 ? runs[0] : null;
+  const featureCount = result.features.features.length;
 
   const exportServerGeojson = async () => {
     setBusy("server");
@@ -281,7 +313,7 @@ function ResultHeader({ result }: { result: ResultRecord }) {
       const out = await fetchServerGeojson();
       if (out) {
         downloadText(`${slug}.server.geojson`, out.text, "application/geo+json");
-        setMessage(`Server GeoJSON in ${fmtMs(out.timing.totalMs)}`);
+        setMessage(`Server GeoJSON fetched in ${fmtMs(out.timing.totalMs)}`);
       }
     } catch (error) {
       setMessage((error as Error).message);
@@ -290,10 +322,17 @@ function ResultHeader({ result }: { result: ResultRecord }) {
     }
   };
 
+  const downloads: MenuItem[] = [
+    { id: "response", label: "Response (JSON)", onSelect: () => downloadJson(`${slug}.json`, exportResponse(result)) },
+    { id: "map", label: "Map features (GeoJSON)", disabled: !featureCount, title: "The features as drawn on the map", onSelect: () => downloadJson(`${slug}.map.geojson`, mapGeojson()) },
+    ...(tool.supportsGeojson ? [{ id: "server", label: "GeoJSON from the API", disabled: busy !== null, title: "Sends the request again with format=geojson", onSelect: () => void exportServerGeojson() }] : []),
+    { id: "request", label: "Request (JSON)", onSelect: () => downloadJson(`${slug}.request.json`, exportRequest(result)) },
+  ];
+
   return (
     <div className="results-head">
       <div className="results-title">
-        <strong>{tool.label}</strong>
+        <h2>{tool.label}</h2>
         {/* Only failures get a status label; success is the normal case. */}
         {result.error ? (
           <span className="pill pill-error">Not sent</span>
@@ -303,36 +342,26 @@ function ResultHeader({ result }: { result: ResultRecord }) {
           !single && failed > 0 && <span className="pill pill-error">{failed} of {runs.length} failed</span>
         )}
         {!result.error && (
-          <span className="muted">
-            {single ? fmtMs(single.timing.totalMs) : `${ok} of ${runs.length} routes · ${fmtMs(result.wallMs)} elapsed, ${fmtMs(sumMs)} summed`} · {fmtBytes(bytes)} · {result.features.features.length} map features
-            {result.live ? " · run on change" : ""}
-          </span>
+          <div className="results-actions">
+            <button type="button" className="icon-btn" onClick={() => requestFit()} disabled={!featureCount} title="Zoom the map to the result" aria-label="Zoom the map to the result">
+              <Icon name="fit" />
+            </button>
+            <Menu items={downloads} align="right" title="Download the result">
+              <Icon name="download" />
+              {busy === "server" ? "Fetching…" : "Download"}
+            </Menu>
+          </div>
         )}
       </div>
-      {result.error && <p className="error-text">{result.error}</p>}
-      {single?.error && <p className="error-text">{single.error}</p>}
       {!result.error && (
-        <div className="export-row">
-          <button type="button" className="btn btn-small" onClick={() => downloadJson(`${slug}.json`, exportResponse(result))}>
-            Response JSON
-          </button>
-          <button type="button" className="btn btn-small" onClick={() => downloadJson(`${slug}.map.geojson`, mapGeojson())} disabled={!result.features.features.length}>
-            Map GeoJSON
-          </button>
-          {tool.supportsGeojson && (
-            <button type="button" className="btn btn-small" onClick={exportServerGeojson} disabled={busy !== null}>
-              {busy === "server" ? "Fetching…" : "Server GeoJSON"}
-            </button>
-          )}
-          <button type="button" className="btn btn-ghost btn-small" onClick={() => downloadJson(`${slug}.request.json`, exportRequest(result))}>
-            Request
-          </button>
-          <button type="button" className="btn btn-ghost btn-small" onClick={() => requestFit()} disabled={!result.features.features.length}>
-            Zoom to
-          </button>
-          {message && <span className="muted">{message}</span>}
+        <div className="results-meta">
+          {single ? fmtMs(single.timing.totalMs) : `${ok} of ${runs.length} routes · ${fmtMs(result.wallMs)} elapsed, ${fmtMs(sumMs)} summed`} · {fmtBytes(bytes)} · {featureCount.toLocaleString("en-US")} map {featureCount === 1 ? "feature" : "features"}
+          {result.live ? " · run on change" : ""}
+          {message ? ` · ${message}` : ""}
         </div>
       )}
+      {result.error && <p className="error-text">{result.error}</p>}
+      {single?.error && <p className="error-text">{single.error}</p>}
     </div>
   );
 }
@@ -361,7 +390,6 @@ function useSorted(rows: Record<string, unknown>[], sort: SortState) {
 interface DataTableProps {
   timeContexts?: (TransitTimeContext | undefined)[];
   table: TableData;
-  limit?: number;
   /** Index (in the unsorted rows) that is highlighted, and a click handler. */
   activeRow?: number | null;
   onRowClick?: (index: number) => void;
@@ -369,20 +397,106 @@ interface DataTableProps {
   rowColor?: (index: number) => string | null;
 }
 
-function DataTable({ table, limit = 300, activeRow = null, onRowClick, rowColor, timeContexts }: DataTableProps) {
+/** Above this many rows only the rows in view are drawn. */
+const VIRTUAL_FROM = 120;
+const OVERSCAN = 10;
+/** The window moves in steps of this many rows, so a scroll frame usually renders nothing. */
+const WINDOW_STEP = 8;
+
+function rowHeight(): number {
+  const value = parseFloat(getComputedStyle(document.documentElement).getPropertyValue("--row-h"));
+  return Number.isFinite(value) && value > 0 ? value : 26;
+}
+
+function cellText(column: string, value: unknown, context: TransitTimeContext | undefined): string {
+  if (value === undefined || value === null) return "";
+  return typeof value === "number" ? fmtValue(column, value, context) : String(value);
+}
+
+/**
+ * A sortable table. Numeric columns are right-aligned. Long tables are
+ * windowed: column widths are fixed from a sample of the rows, and only the
+ * rows in view (plus a margin) are in the document.
+ */
+function DataTable({ table, activeRow = null, onRowClick, rowColor, timeContexts }: DataTableProps) {
   const [sort, setSort] = useState<SortState>(null);
   const indexed = useMemo(() => table.rows.map((row, index) => ({ ...row, __index: index })), [table.rows]);
   const sorted = useSorted(indexed, sort);
   const toggle = (column: string) =>
     setSort((s) => (s && s.column === column ? (s.direction === 1 ? { column, direction: -1 } : null) : { column, direction: 1 }));
+
+  const numeric = useMemo(() => {
+    const out = new Set<string>();
+    for (const c of table.columns) {
+      const first = table.rows.find((row) => row[c] !== undefined && row[c] !== null && row[c] !== "");
+      if (first && typeof first[c] === "number") out.add(c);
+    }
+    return out;
+  }, [table]);
+
+  const virtual = sorted.length > VIRTUAL_FROM;
+  const scrollRef = useRef<HTMLDivElement | null>(null);
+  const [view, setView] = useState({ top: 0, height: 400 });
+  const rowH = useMemo(() => (virtual ? rowHeight() : 26), [virtual]);
+  useLayoutEffect(() => {
+    const el = scrollRef.current;
+    if (!virtual || !el) return;
+    let frame = 0;
+    const read = () => {
+      frame = 0;
+      // The position is kept in whole window steps, so most scroll frames change nothing.
+      const top = Math.floor(el.scrollTop / (rowH * WINDOW_STEP)) * rowH * WINDOW_STEP;
+      setView((prev) => (prev.top === top && prev.height === el.clientHeight ? prev : { top, height: el.clientHeight }));
+    };
+    const schedule = () => {
+      if (!frame) frame = requestAnimationFrame(read);
+    };
+    read();
+    el.addEventListener("scroll", schedule, { passive: true });
+    const observer = new ResizeObserver(schedule);
+    observer.observe(el);
+    return () => {
+      el.removeEventListener("scroll", schedule);
+      observer.disconnect();
+      if (frame) cancelAnimationFrame(frame);
+    };
+  }, [virtual, rowH]);
+
+  // Fixed widths for a windowed table, from the header and a sample of the rows.
+  const widths = useMemo(() => {
+    if (!virtual) return null;
+    const sample = table.rows.slice(0, 200);
+    return table.columns.map((c) => {
+      let chars = c.length + 2;
+      sample.forEach((row, i) => {
+        const length = cellText(c, row[c], timeContexts?.[i]).length;
+        if (length > chars) chars = length;
+      });
+      return Math.round(Math.max(48, Math.min(300, chars * 7.6 + 22)));
+    });
+  }, [virtual, table, timeContexts]);
+
+  const firstVisible = Math.floor(view.top / rowH / WINDOW_STEP) * WINDOW_STEP;
+  const start = virtual ? Math.max(0, firstVisible - OVERSCAN) : 0;
+  const end = virtual ? Math.min(sorted.length, firstVisible + WINDOW_STEP + Math.ceil(view.height / rowH) + OVERSCAN) : sorted.length;
+  const span = table.columns.length + (rowColor ? 1 : 0);
+
   return (
-    <div className="table-scroll">
-      <table className={onRowClick ? "is-clickable" : ""}>
+    <div className="table-scroll" ref={scrollRef}>
+      <table className={`${onRowClick ? "is-clickable" : ""}${virtual ? " is-virtual" : ""}`} style={widths ? { width: widths.reduce((a, w) => a + w, rowColor ? 22 : 0) } : undefined} aria-rowcount={sorted.length + 1}>
+        {widths && (
+          <colgroup>
+            {rowColor && <col style={{ width: 22 }} />}
+            {widths.map((w, i) => (
+              <col key={i} style={{ width: w }} />
+            ))}
+          </colgroup>
+        )}
         <thead>
           <tr>
             {rowColor && <th className="th-swatch" />}
             {table.columns.map((c) => (
-              <th key={c} className={sort?.column === c ? "is-sorted" : ""} aria-sort={sort?.column === c ? (sort.direction === 1 ? "ascending" : "descending") : undefined}>
+              <th key={c} className={`${sort?.column === c ? "is-sorted" : ""}${numeric.has(c) ? " num" : ""}`} aria-sort={sort?.column === c ? (sort.direction === 1 ? "ascending" : "descending") : undefined}>
                 <button type="button" className="th-sort" onClick={() => toggle(c)} title={`Sort by ${c}`}>
                   {c}
                   {sort?.column === c && <Icon name={sort.direction === 1 ? "chevron-up" : "chevron-down"} size={10} />}
@@ -392,13 +506,19 @@ function DataTable({ table, limit = 300, activeRow = null, onRowClick, rowColor,
           </tr>
         </thead>
         <tbody>
-          {sorted.slice(0, limit).map((row) => {
+          {start > 0 && (
+            <tr className="table-spacer" aria-hidden="true">
+              <td colSpan={span} style={{ height: start * rowH }} />
+            </tr>
+          )}
+          {sorted.slice(start, end).map((row, offset) => {
             const index = row.__index as number;
             const color = rowColor?.(index) ?? null;
             return (
               <tr
                 key={index}
                 className={activeRow === index ? "is-active" : ""}
+                aria-rowindex={start + offset + 2}
                 onClick={onRowClick ? () => onRowClick(index) : undefined}
                 onKeyDown={
                   onRowClick
@@ -418,24 +538,43 @@ function DataTable({ table, limit = 300, activeRow = null, onRowClick, rowColor,
                     <span className="row-swatch" style={{ background: color ?? "transparent" }} />
                   </td>
                 )}
-                {table.columns.map((c) => (
-                  <td key={c} title={row[c] === undefined ? "" : String(row[c])}>
-                    {row[c] === undefined || row[c] === null ? "" : typeof row[c] === "number" ? fmtValue(c, row[c], timeContexts?.[index]) : String(row[c])}
-                  </td>
-                ))}
+                <RowCells row={row} columns={table.columns} numeric={numeric} context={timeContexts?.[index]} />
               </tr>
             );
           })}
+          {end < sorted.length && (
+            <tr className="table-spacer" aria-hidden="true">
+              <td colSpan={span} style={{ height: (sorted.length - end) * rowH }} />
+            </tr>
+          )}
         </tbody>
       </table>
     </div>
   );
 }
 
+/** The cells of one row. Memoised: a row that stays in the window is not rendered again when the window moves. */
+const RowCells = memo(function RowCells({ row, columns, numeric, context }: { row: Record<string, unknown>; columns: string[]; numeric: Set<string>; context: TransitTimeContext | undefined }) {
+  return (
+    <>
+      {columns.map((c) => {
+        const text = cellText(c, row[c], context);
+        return (
+          <td key={c} className={numeric.has(c) ? "num" : undefined} title={typeof row[c] === "string" && text.length > 24 ? text : undefined}>
+            {text}
+          </td>
+        );
+      })}
+    </>
+  );
+});
+
 /** The per-route comparison table; clicking a row highlights that route on the map and zooms to it. */
 function RunsTable({ result }: { result: ResultRecord }) {
   const selected = useStore((s) => s.selectedRun);
   const table = useMemo(() => runRows(result.runs), [result.runs]);
+  // Swatches use the map's colours, which follow the basemap tone.
+  useStore((s) => s.mapTone);
   const multi = result.runs.length > 1;
   const select = (index: number) => {
     const next = selected === index ? null : index;
@@ -489,15 +628,19 @@ function SummaryTab({ result }: { result: ResultRecord }) {
           {run.error && <span className="error-text">{run.error}</span>}
         </div>
       )}
-      {run && entries.length === 0 && !run.error && result.tool !== "height" && <p className="muted">No headline figures for this response. See the table or JSON.</p>}
+      {run && entries.length === 0 && !run.error && result.tool !== "height" && <p className="empty-state">This response has no summary figures. See Table or JSON.</p>}
       {entries.length > 0 && (
         <dl className="kv kv-figures">
-          {entries.map(([k, v]) => (
-            <div key={k}>
-              <dt>{fieldLabel(k)}</dt>
-              <dd>{fmtValue(k, v, transitTimeContext(run?.response))}</dd>
-            </div>
-          ))}
+          {entries.map(([k, v]) => {
+            const text = fmtValue(k, v, transitTimeContext(run?.response));
+            // A sentence (a warning, a reason) reads as text and takes the full row.
+            return (
+              <div key={k} className={text.length > 28 ? "is-text" : undefined}>
+                <dt>{fieldLabel(k)}</dt>
+                <dd>{text}</dd>
+              </div>
+            );
+          })}
         </dl>
       )}
       {run && result.tool === "transit_directions" && <TransitDirectionsList run={run} />}
@@ -542,8 +685,7 @@ function TableTab({ result }: { result: ResultRecord }) {
   useEffect(() => setSelected(preferredIndex(tables, tool.tableKey)), [tables, tool.tableKey]);
   const candidate = tables[Math.min(selected, tables.length - 1)];
   const table = useMemo(() => (candidate ? toTable(candidate) : null), [candidate]);
-  const limit = 300;
-  if (!table || !candidate) return <p className="muted">No tabular rows in this response.</p>;
+  if (!table || !candidate) return <p className="empty-state">This response has no lists of rows. See Summary or JSON.</p>;
   const isRoutes = candidate.path === "routes";
   return (
     <div className="table-tab">
@@ -565,14 +707,15 @@ function TableTab({ result }: { result: ResultRecord }) {
             </option>
           ))}
         </select>
-        <button type="button" className="btn btn-small" onClick={() => downloadText(`${result.tool}_${candidate.path.replace(/[^a-z0-9]+/gi, "_")}_${timestampSlug()}.csv`, toCsv(table), "text/csv")}>
+        <button type="button" className="btn btn-small" onClick={() => downloadText(`${result.tool}_${candidate.path.replace(/[^a-z0-9]+/gi, "_")}_${timestampSlug()}.csv`, toCsv(table), "text/csv")} title="Download these rows as CSV">
+          <Icon name="download" />
           CSV
         </button>
         <span className="muted">
-          {table.rows.length > limit ? `Showing ${limit} of ${table.rows.length} rows` : `${table.rows.length} rows`} · {table.columns.length} columns
+          {table.rows.length.toLocaleString("en-US")} {table.rows.length === 1 ? "row" : "rows"} · {table.columns.length} columns
         </span>
       </div>
-      {isRoutes ? <RunsTable result={result} /> : <DataTable table={table} limit={limit} timeContexts={candidate.timeContexts} />}
+      {isRoutes ? <RunsTable result={result} /> : <DataTable key={`${effectiveScope}:${candidate.path}`} table={table} timeContexts={candidate.timeContexts} />}
     </div>
   );
 }

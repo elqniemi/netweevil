@@ -172,6 +172,7 @@ function ManeuverIcon({ kind, exit }: { kind: string; exit: number | null }) {
 /** Turn-by-turn list in the style of a navigation app: one row per maneuver, with the leg distance and time after it. */
 export function DirectionsList({ result }: { result: ResultRecord }) {
   const selectedRun = useStore((s) => s.selectedRun);
+  useStore((s) => s.mapTone);
   const [scope, setScope] = useState<number | null>(null);
   const [active, setActive] = useState<number | null>(null);
   const multi = result.runs.length > 1;

@@ -3,7 +3,7 @@
 
 import type { ExpressionSpecification, Map } from "maplibre-gl";
 import { joinUrl } from "../api/client";
-import { ROAD_CLASS_COLORS } from "../geo/network";
+import { roadClassColors } from "../geo/network";
 
 export const NETWORK_TILE_SOURCE = "netweevil-network-tiles";
 const NETWORK_TILE_LAYER = "netweevil-network-tiles-line";
@@ -21,7 +21,8 @@ export function applyNetworkTiles(map: Map, url: string | null, beforeLayer?: st
   if (source) map.removeSource(NETWORK_TILE_SOURCE);
   if (!url) return;
   map.addSource(NETWORK_TILE_SOURCE, { type: "vector", tiles: [url], minzoom: 5, maxzoom: 16 });
-  const color = ["match", ["get", "road_class"], ...Object.entries(ROAD_CLASS_COLORS).flat(), ROAD_CLASS_COLORS.unknown] as unknown as ExpressionSpecification;
+  const colors = roadClassColors();
+  const color = ["match", ["get", "road_class"], ...Object.entries(colors).flat(), colors.unknown] as unknown as ExpressionSpecification;
   map.addLayer(
     {
       id: NETWORK_TILE_LAYER,

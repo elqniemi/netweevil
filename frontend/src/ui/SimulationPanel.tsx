@@ -2,12 +2,11 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { ApiError, apiRequest, joinUrl } from "../api/client";
 import type { ServiceInfo, SimulationFramesResponse, SimulationInfo } from "../api/types";
-import { PALETTE, heatRamp, type Feature, type FeatureCollection } from "../geo/features";
+import { heatRamp, ordinalColor, type Feature, type FeatureCollection } from "../geo/features";
 import { currentBody } from "../state/run";
 import { getState, pushTiming, requestFit, setState, useStore } from "../state/store";
 import { fmtDuration, fmtMs, fmtNumber } from "./format";
 
-const FLEET_COLORS = [PALETTE.crimson, PALETTE.blue, PALETTE.green, PALETTE.ochre, PALETTE.violet, PALETTE.pink];
 
 interface Props {
   service: ServiceInfo | null;
@@ -219,7 +218,7 @@ function SimulationDetail({ simulationId }: { simulationId: string }) {
         type: "Feature",
         id: frame.agents.id[i],
         geometry: { type: "Point", coordinates: [frame.agents.lon[i], frame.agents.lat[i]] },
-        properties: { agent_id: frame.agents.id[i], fleet: frame.agents.fleet[i], speed_mps: frame.agents.speed_mps[i], edge: frame.agents.edge[i], _color: FLEET_COLORS[fleetIndex % FLEET_COLORS.length] },
+        properties: { agent_id: frame.agents.id[i], fleet: frame.agents.fleet[i], speed_mps: frame.agents.speed_mps[i], edge: frame.agents.edge[i], _color: ordinalColor(fleetIndex) },
       };
     }
     setState((prev) => ({ simulation: { ...prev.simulation, agentFeatures: { type: "FeatureCollection", features } } }));
@@ -315,7 +314,7 @@ function SimulationDetail({ simulationId }: { simulationId: string }) {
             <ul className="fleet-list">
               {status.fleets.map((fleet, i) => (
                 <li key={fleet.fleet_id}>
-                  <span className="slot-swatch" style={{ background: FLEET_COLORS[i % FLEET_COLORS.length] }} />
+                  <span className="slot-swatch" style={{ background: ordinalColor(i) }} />
                   {fleet.fleet_id} <span className="muted">{fleet.profile_id}</span>
                   <span className="muted">
                     {fleet.arrived}/{fleet.requested} arrived · {fleet.reroutes} reroutes

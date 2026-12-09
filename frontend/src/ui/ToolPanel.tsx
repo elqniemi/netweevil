@@ -1,8 +1,8 @@
-import { useMemo, useState } from "react";
+import { Suspense, lazy, useMemo, useState } from "react";
 import type { ServiceInfo } from "../api/types";
 import { toCurl } from "../api/client";
 import { copyText } from "../geo/export";
-import { PALETTE, SLOT_COLORS, routeColor } from "../geo/features";
+import { PALETTE, markerInk, routeColor, slotColor } from "../geo/features";
 import { currentPlan, runTool } from "../state/run";
 import { selectedModes } from "../state/transitModes";
 import {
@@ -20,6 +20,7 @@ import {
   setPoints,
   setRoutes,
   setRouteEnd,
+  getState,
   setState,
   swapRoute,
   updatePoint,
@@ -31,12 +32,14 @@ import {
 } from "../state/store";
 import { TOOL_BY_ID, fieldDefaults, requestPath, type Field, type SlotDef, type ToolDef } from "../tools/registry";
 import { Icon } from "./icons";
-import { SimulationPanel } from "./SimulationPanel";
 import { TrafficBadge, TrafficPanel } from "./TrafficPanel";
 import { formatClock, parseClock, stopLetter } from "../tools/clock";
-import { GtfsEditorPanel } from "./GtfsEditorPanel";
 import { IndoorSitePanel } from "./IndoorSitePanel";
 import { CellsPanel } from "./CellsPanel";
+
+// Single-tool panels, loaded when their tool is first opened.
+const SimulationPanel = lazy(() => import("./SimulationPanel").then((m) => ({ default: m.SimulationPanel })));
+const GtfsEditorPanel = lazy(() => import("./GtfsEditorPanel").then((m) => ({ default: m.GtfsEditorPanel })));
 
 interface Props {
   service: ServiceInfo | null;
@@ -69,7 +72,15 @@ export function ToolPanel({ service }: Props) {
         </>
       )}
       {tool.id === "traffic" && <TrafficPanel service={service} open={open} />}
-      {tool.input === "cells" ? (open ? <CellsPanel /> : null) : tool.input === "editor" ? (open ? <GtfsEditorPanel service={service} /> : null) : tool.id === "simulation" ? (open ? <SimulationPanel service={service} /> : null) : <RunBar tool={tool} service={service} />}
+      {tool.input === "cells" ? (
+        open ? <CellsPanel /> : null
+      ) : tool.input === "editor" || tool.id === "simulation" ? (
+        open ? (
+          <Suspense fallback={<p className="muted">Loading…</p>}>{tool.input === "editor" ? <GtfsEditorPanel service={service} /> : <SimulationPanel service={service} />}</Suspense>
+        ) : null
+      ) : (
+        <RunBar tool={tool} service={service} />
+      )}
     </section>
   );
 }
@@ -159,17 +170,21 @@ function RoutesEditor({ tool }: { tool: ToolDef }) {
   const routes = useStore((s) => s.routes);
   const activeRoute = useStore((s) => s.activeRoute);
   const activeEnd = useStore((s) => s.activeEnd);
-  const viewport = useStore((s) => s.viewport.bbox);
+  // Only whether a view exists: the bounds are read on click, so a map move does not render the list again.
+  const hasViewport = useStore((s) => s.viewport.bbox !== null);
   const [count, setCount] = useState(10);
   const [pasteOpen, setPasteOpen] = useState(false);
   const [pasteText, setPasteText] = useState("");
   const view3d = useStore((s) => s.mapStyle.view3d);
+  // Swatches use the map's colours, which follow the basemap tone.
+  useStore((s) => s.mapTone);
   const multi = routes.length > 1;
   const active = routes[Math.min(activeRoute, routes.length - 1)];
   const showAltitude = view3d || [active?.origin?.z, active?.destination?.z].some((z) => typeof z === "number" && Number.isFinite(z));
   const placed = routes.filter((r) => r.origin && r.destination).length;
 
   const scatter = () => {
+    const viewport = getState().viewport.bbox;
     if (!viewport) return;
     const [w, s, e, n] = viewport;
     const padX = (e - w) * 0.1;
@@ -233,7 +248,7 @@ function RoutesEditor({ tool }: { tool: ToolDef }) {
           const color = multi ? routeColor(index) : PALETTE.crimson;
           return (
             <li key={route.id} className={`route-row${isActive ? " is-active" : ""}`}>
-              <button type="button" className="route-swatch" style={{ background: color }} onClick={() => setActiveRoute(index)} title="Make this the active route" aria-label={`Route ${index + 1}`} aria-pressed={isActive}>
+              <button type="button" className="route-swatch" style={{ background: color, color: markerInk() }} onClick={() => setActiveRoute(index)} title="Make this the active route" aria-label={`Route ${index + 1}`} aria-pressed={isActive}>
                 {multi ? index + 1 : ""}
               </button>
               <EndButton label="A" point={route.origin} active={isActive && activeEnd === "origin"} onClick={() => setActiveRoute(index, "origin")} />
@@ -276,7 +291,7 @@ function RoutesEditor({ tool }: { tool: ToolDef }) {
       <div className="slot-body">
         <div className="slot-actions">
           <input type="number" min={1} max={2000} value={count} onChange={(e) => setCount(Number(e.target.value))} aria-label="Random route count" />
-          <button type="button" className="btn btn-small" onClick={scatter} disabled={!viewport}>
+          <button type="button" className="btn btn-small" onClick={scatter} disabled={!hasViewport}>
             Scatter routes in view
           </button>
           <button type="button" className="btn btn-ghost btn-small" onClick={() => setPasteOpen((v) => !v)}>
@@ -300,7 +315,7 @@ function EndButton({ label, point, active, onClick }: { label: string; point: In
   return (
     <button type="button" className={`route-end${active ? " is-target" : ""}${point ? "" : " is-empty"}`} onClick={onClick} title={point ? `Next click moves ${label}` : `Next click places ${label}`}>
       <span className="route-end-label">{label}</span>
-      <span className="route-end-coord">{point ? coord(point) : "click map"}</span>
+      <span className="route-end-coord">{point ? coord(point) : "Click the map"}</span>
     </button>
   );
 }
@@ -310,7 +325,8 @@ function EndButton({ label, point, active, onClick }: { label: string; point: In
 function PointsEditor({ tool }: { tool: ToolDef }) {
   const points = useStore((s) => s.points);
   const activeSlot = useStore((s) => s.activeSlot[tool.id]) ?? tool.slots[0]?.id;
-  const viewport = useStore((s) => s.viewport.bbox);
+  // Only whether a view exists: the bounds are read on click, so a map move does not render the list again.
+  const hasViewport = useStore((s) => s.viewport.bbox !== null);
   if (!tool.slots.length) return null;
   const total = tool.slots.reduce((n, slot) => n + (points[slot.id]?.length ?? 0), 0);
   return (
@@ -324,20 +340,22 @@ function PointsEditor({ tool }: { tool: ToolDef }) {
         )}
       </div>
       {tool.slots.map((slot) => (
-        <SlotRow key={slot.id} tool={tool} slot={slot} points={points[slot.id] ?? []} active={activeSlot === slot.id} viewport={viewport} />
+        <SlotRow key={slot.id} tool={tool} slot={slot} points={points[slot.id] ?? []} active={activeSlot === slot.id} hasViewport={hasViewport} />
       ))}
     </div>
   );
 }
 
-function SlotRow({ tool, slot, points, active, viewport }: { tool: ToolDef; slot: SlotDef; points: InputPoint[]; active: boolean; viewport: [number, number, number, number] | null }) {
+function SlotRow({ tool, slot, points, active, hasViewport }: { tool: ToolDef; slot: SlotDef; points: InputPoint[]; active: boolean; hasViewport: boolean }) {
   const [randomCount, setRandomCount] = useState(slot.max === 1 ? 1 : 20);
   const [pasteOpen, setPasteOpen] = useState(false);
   const [pasteText, setPasteText] = useState("");
-  const color = SLOT_COLORS[slot.id] ?? "#7B3FB8";
+  useStore((s) => s.mapTone);
+  const color = slotColor(slot.id);
   const multi = slot.max !== 1;
 
   const scatter = () => {
+    const viewport = getState().viewport.bbox;
     if (!viewport) return;
     const [w, s, e, n] = viewport;
     // Keep away from the edges so snapping has network nearby.
@@ -387,7 +405,7 @@ function SlotRow({ tool, slot, points, active, viewport }: { tool: ToolDef; slot
           {slot.hint && <div className="muted">{slot.hint}</div>}
           <div className="slot-actions">
             {multi && <input type="number" min={1} max={5000} value={randomCount} onChange={(e) => setRandomCount(Number(e.target.value))} aria-label="Random point count" />}
-            <button type="button" className="btn btn-small" onClick={scatter} disabled={!viewport}>
+            <button type="button" className="btn btn-small" onClick={scatter} disabled={!hasViewport}>
               {multi ? "Scatter in view" : "Random in view"}
             </button>
             <button type="button" className="btn btn-ghost btn-small" onClick={() => setPasteOpen((v) => !v)}>
@@ -606,13 +624,16 @@ function RunBar({ tool, service }: { tool: ToolDef; service: ServiceInfo | null 
   const live = useStore((s) => s.live);
   const apiBase = useStore((s) => s.apiBase);
   const raw = useStore((s) => s.raw[tool.id] ?? null);
+  // Before the first run the results area says what is missing; after it, the hint sits under the button.
+  const hasResult = useStore((s) => s.result !== null);
   // Re-derive the preview when points, routes or form values change.
   useStore((s) => s.points);
   useStore((s) => s.routes);
   useStore((s) => s.form[tool.id]);
   useStore((s) => s.profileId);
   useStore((s) => s.feedId);
-  useStore((s) => s.viewport);
+  // Only the tools that send the map view need to follow it.
+  useStore((s) => (tool.input === "viewport" ? s.viewport : null));
   const [showJson, setShowJson] = useState(false);
   const [copied, setCopied] = useState<string | null>(null);
   const plan = currentPlan(tool.id, service);
@@ -633,67 +654,77 @@ function RunBar({ tool, service }: { tool: ToolDef; service: ServiceInfo | null 
   };
 
   return (
-    <div className="run-bar">
-      <div className="run-row">
-        <button type="button" className="btn btn-primary" onClick={run} disabled={running || !!plan.error}>
-          {running ? "Running…" : count > 1 ? `Run ${count} routes` : (tool.runLabel ?? `Run ${tool.label.toLowerCase()}`)}
-        </button>
-        {tool.live && (
-          <label className="field-check live-toggle" title="Run again whenever a marker moves or an option changes">
-            <input type="checkbox" checked={live} onChange={(e) => setState({ live: e.target.checked })} />
-            <span>Run on change</span>
-          </label>
-        )}
-        {tool.supportsGeojson && (
-          <div className="segmented" role="group" aria-label="Response format">
-            <button type="button" className={format === "json" ? "is-active" : ""} onClick={() => setState({ format: "json" })}>
-              JSON
-            </button>
-            <button type="button" className={format === "geojson" ? "is-active" : ""} onClick={() => setState({ format: "geojson" })}>
-              GeoJSON
-            </button>
+    <>
+      <details className="request-group" open={showJson} onToggle={(e) => {
+          const group = e.currentTarget;
+          setShowJson(group.open);
+          // The group is the last one in the form: bring the opened editor above the run bar.
+          if (group.open) requestAnimationFrame(() => group.scrollIntoView({ block: "nearest" }));
+        }}
+      >
+        <summary title="The request that Run sends, and the response format">Request</summary>
+        {showJson && (
+          <div className="json-editor">
+            <div className="json-editor-head">
+              <code className="endpoint">{tool.method} {requestPath(tool, format)}</code>
+              {tool.supportsGeojson && (
+                <div className="segmented" role="group" aria-label="Response format">
+                  <button type="button" className={format === "json" ? "is-active" : ""} onClick={() => setState({ format: "json" })}>
+                    JSON
+                  </button>
+                  <button type="button" className={format === "geojson" ? "is-active" : ""} onClick={() => setState({ format: "geojson" })}>
+                    GeoJSON
+                  </button>
+                </div>
+              )}
+            </div>
+            <textarea
+              value={previewText}
+              spellCheck={false}
+              onChange={(e) => setState((prev) => ({ raw: { ...prev.raw, [tool.id]: e.target.value } }))}
+              rows={12}
+              aria-label="Request JSON"
+            />
+            <div className="json-editor-actions">
+              <span className="muted">{count > 1 ? `First of ${count} requests` : ""}</span>
+              <span className="spacer" />
+              <button type="button" className="btn btn-ghost btn-small" onClick={() => copy("json")}>
+                {copied === "json" ? "Copied" : "Copy JSON"}
+              </button>
+              <button type="button" className="btn btn-ghost btn-small" onClick={() => copy("curl")}>
+                {copied === "curl" ? "Copied" : "Copy curl"}
+              </button>
+              <button
+                type="button"
+                className="btn btn-ghost btn-small"
+                onClick={() => {
+                  resetForm(tool.id);
+                }}
+              >
+                Reset
+              </button>
+            </div>
           </div>
         )}
-        <button type="button" className={`btn btn-ghost btn-small${showJson ? " is-active" : ""}`} onClick={() => setShowJson((v) => !v)} aria-expanded={showJson}>
-          Request
-        </button>
-      </div>
-      {raw !== null && <div className="request-override-notice" role="status">
-        <span>The request JSON was edited, so form changes are ignored.</span>
-        <button type="button" className="btn btn-small" onClick={() => setState((prev) => ({ raw: { ...prev.raw, [tool.id]: null } }))}>Use the form</button>
-      </div>}
-      {plan.error && <div className="hint-text">{plan.error}</div>}
-      {showJson && (
-        <div className="json-editor">
-          <code className="endpoint">{tool.method} {requestPath(tool, format)}</code>
-          <textarea
-            value={previewText}
-            spellCheck={false}
-            onChange={(e) => setState((prev) => ({ raw: { ...prev.raw, [tool.id]: e.target.value } }))}
-            rows={12}
-            aria-label="Request JSON"
-          />
-          <div className="json-editor-actions">
-            <span className="muted">{count > 1 ? `First of ${count} requests` : ""}</span>
-            <span className="spacer" />
-            <button type="button" className="btn btn-ghost btn-small" onClick={() => copy("json")}>
-              {copied === "json" ? "Copied" : "Copy JSON"}
-            </button>
-            <button type="button" className="btn btn-ghost btn-small" onClick={() => copy("curl")}>
-              {copied === "curl" ? "Copied" : "Copy curl"}
-            </button>
-            <button
-              type="button"
-              className="btn btn-ghost btn-small"
-              onClick={() => {
-                resetForm(tool.id);
-              }}
-            >
-              Reset
-            </button>
-          </div>
+      </details>
+      <div className="run-bar">
+        <div className="run-row">
+          <button type="button" className="btn btn-primary" onClick={run} disabled={running || !!plan.error}>
+            {running ? "Running…" : count > 1 ? `Run ${count} routes` : (tool.runLabel ?? `Run ${tool.label.toLowerCase()}`)}
+          </button>
+          {tool.live && (
+            <label className="field-check live-toggle" title="Run again whenever a marker moves or an option changes">
+              <input type="checkbox" checked={live} onChange={(e) => setState({ live: e.target.checked })} />
+              <span>Run on change</span>
+            </label>
+          )}
         </div>
-      )}
-    </div>
+        {raw !== null && <div className="request-override-notice" role="status">
+          <span>The request JSON was edited, so form changes are ignored.</span>
+          <button type="button" className="btn btn-small" onClick={() => setState((prev) => ({ raw: { ...prev.raw, [tool.id]: null } }))}>Use the form</button>
+        </div>}
+        {plan.error && (hasResult || plan.raw) && <div className="hint-text">{plan.error}</div>}
+      </div>
+    </>
   );
 }

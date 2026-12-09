@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { ApiError, apiRequest } from "../api/client";
-import { extractFeatures, styleFeatures } from "../geo/features";
+import { PALETTE, extractFeatures, styleFeatures } from "../geo/features";
 import { flyTo, getForm, setFormValue, setState, useStore, type ToolId } from "../state/store";
 import { INDOOR_LEVEL_KEY, INDOOR_SITE_KEY } from "../tools/registry";
 
@@ -14,16 +14,27 @@ interface SiteSummary {
 const INDOOR_TOOLS: ToolId[] = ["indoor_route", "door_to_door"];
 const LAYER_PREFIX = "indoor:";
 
-const FEATURE_COLORS: Record<string, string> = {
-  surface: "#868e96",
-  barrier: "#343a40",
-  edge: "#495057",
-  portal: "#e8590c",
-  vertical: "#7048e8",
-  node: "#495057",
-  poi: "#1971c2",
-  entrance: "#2b8a3e",
-};
+/** Colours of indoor geometry. Structure is drawn in the neutral inks of the basemap tone. */
+function featureColor(type: string): string {
+  switch (type) {
+    case "barrier":
+      return PALETTE.ink;
+    case "edge":
+    case "node":
+    case "surface":
+      return PALETTE.grey;
+    case "portal":
+      return "#e8590c";
+    case "vertical":
+      return PALETTE.violet;
+    case "poi":
+      return PALETTE.blue;
+    case "entrance":
+      return PALETTE.green;
+    default:
+      return PALETTE.grey;
+  }
+}
 
 function setAll(key: string, value: unknown) {
   for (const tool of INDOOR_TOOLS) setFormValue(tool, key, value);
@@ -66,7 +77,7 @@ export function IndoorSitePanel({ tool }: { tool: ToolId }) {
         for (const f of features.features) {
           const type = String(f.properties.feature_type ?? "");
           f.properties._reference = true;
-          f.properties._color = FEATURE_COLORS[type] ?? "#868e96";
+          f.properties._color = featureColor(type);
           f.properties._radius = type === "entrance" ? 6 : 4;
         }
         const name = `${LAYER_PREFIX}${siteId} level ${level}`;

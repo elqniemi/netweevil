@@ -1,5 +1,5 @@
 import { useMemo, useState } from "react";
-import { ORDINAL, PALETTE } from "../geo/features";
+import { PALETTE, ordinalColor } from "../geo/features";
 import { setState, type RunRecord } from "../state/store";
 import { formatClock, stopLetter } from "../tools/clock";
 import { fmtDistance, fmtDuration, fmtMs, fmtNumber } from "./format";
@@ -119,7 +119,7 @@ export function ElevationChart({ points, coordinates, title }: { points: Profile
         {hovered && (
           <g pointerEvents="none">
             <line x1={x(hovered.distance)} x2={x(hovered.distance)} y1={PAD.top} y2={H - PAD.bottom} className="chart-crosshair" />
-            {hovered.height !== null && <circle cx={x(hovered.distance)} cy={y(hovered.height)} r={4} fill={PALETTE.ochre} stroke="#ffffff" strokeWidth={2} />}
+            {hovered.height !== null && <circle cx={x(hovered.distance)} cy={y(hovered.height)} r={4} fill={PALETTE.ochre} className="chart-point" />}
           </g>
         )}
         <rect x={PAD.left} y={PAD.top} width={W - PAD.left - PAD.right} height={H - PAD.top - PAD.bottom} fill="transparent" />
@@ -160,7 +160,7 @@ export function RegionSpans({ regions }: { regions: Record<string, unknown> }) {
     const key = spanLabel(s);
     if (!keys.includes(key)) keys.push(key);
   }
-  const color = (s: RegionSpan) => (spanLabel(s) === "outside known areas" ? "#c9d0d6" : ORDINAL[keys.indexOf(spanLabel(s)) % ORDINAL.length]);
+  const color = (s: RegionSpan) => (spanLabel(s) === "outside known areas" ? PALETTE.neutral : ordinalColor(keys.indexOf(spanLabel(s))));
   const timezones = Array.isArray(regions.timezones) ? (regions.timezones as string[]) : [];
   return (
     <div className="region-spans">

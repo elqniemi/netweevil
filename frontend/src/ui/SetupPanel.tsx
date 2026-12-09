@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { ApiError, apiRequest, joinUrl } from "../api/client";
 import type { JobRecord, ProfileFileInfo, ProfileTemplate, UploadInfo, WorkspaceInfo } from "../api/types";
@@ -94,8 +94,8 @@ export function JobProgress({ job }: { job: JobRecord | undefined }) {
         <span className="muted">{job.stage}</span>
       </div>
       {job.state === "running" && (
-        <div className="sim-progress">
-          <div className="sim-progress-bar" style={{ width: `${pct ?? 30}%`, opacity: pct === null ? 0.5 : 1 }} />
+        <div className={`progress${pct === null ? " is-indeterminate" : ""}`} role="progressbar" aria-label={job.label} aria-valuemin={0} aria-valuemax={100} aria-valuenow={pct ?? undefined}>
+          <div className="progress-bar" style={pct === null ? undefined : { width: `${pct}%` }} />
         </div>
       )}
       {job.message && job.state !== "failed" && <div className="muted job-message">{job.message}</div>}
@@ -114,11 +114,35 @@ export function SetupPanel() {
     if (!open || !info) return;
     if (!info.datasets.length) setStep((s) => (s === "where" ? "where" : s));
   }, [open, info]);
+  // Keyboard: focus moves into the dialog when it opens, Tab stays inside it,
+  // and focus returns to where it was when the dialog closes.
+  const panelRef = useRef<HTMLDivElement | null>(null);
+  useEffect(() => {
+    if (!open) return;
+    const before = document.activeElement as HTMLElement | null;
+    panelRef.current?.focus();
+    return () => before?.focus?.();
+  }, [open]);
   if (!open) return null;
   const close = () => setState({ setupOpen: false });
+  const keepFocusInside = (e: React.KeyboardEvent) => {
+    if (e.key !== "Tab" || !panelRef.current) return;
+    const focusable = Array.from(panelRef.current.querySelectorAll<HTMLElement>("button, [href], input, select, textarea, [tabindex]:not([tabindex='-1'])")).filter((el) => !el.hasAttribute("disabled") && el.offsetParent !== null);
+    if (!focusable.length) return;
+    const first = focusable[0];
+    const last = focusable[focusable.length - 1];
+    const active = document.activeElement;
+    if (e.shiftKey && (active === first || active === panelRef.current)) {
+      e.preventDefault();
+      last.focus();
+    } else if (!e.shiftKey && active === last) {
+      e.preventDefault();
+      first.focus();
+    }
+  };
   return (
-    <div className="setup-overlay" role="dialog" aria-label="Setup">
-      <div className="setup-panel">
+    <div className="setup-overlay">
+      <div className="setup-panel" role="dialog" aria-modal="true" aria-label="Setup" tabIndex={-1} ref={panelRef} onKeyDown={keepFocusInside}>
         <aside className="setup-nav">
           <div className="setup-nav-head">
             <strong>Setup</strong>
@@ -254,8 +278,8 @@ function SourceChooser({ info, accept, kinds, value, onChange }: { info: Workspa
         <span>Upload a file</span>
         <input type="file" accept={accept} onChange={(e) => void onFile(e.target.files?.[0])} disabled={progress !== null} />
         {progress !== null && (
-          <div className="sim-progress">
-            <div className="sim-progress-bar" style={{ width: `${Math.round(progress * 100)}%` }} />
+          <div className="progress" role="progressbar" aria-label="Upload" aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.round(progress * 100)}>
+            <div className="progress-bar" style={{ width: `${Math.round(progress * 100)}%` }} />
           </div>
         )}
         <small className="muted">
@@ -363,7 +387,7 @@ function NetworkStep({ info }: { info: WorkspaceInfo | null }) {
       </div>
       <JobProgress job={job.data ?? (info?.jobs ?? []).find((j) => j.kind === "dataset-import" && j.state === "running")} />
       <h3>Imported networks</h3>
-      {info && info.datasets.length === 0 && <p className="muted">None yet.</p>}
+      {info && info.datasets.length === 0 && <p className="empty-state">No networks yet. Choose a file above and import it.</p>}
       {info && info.datasets.length > 0 && (
         <table className="setup-table">
           <thead>
@@ -644,7 +668,7 @@ function TransitStep({ info }: { info: WorkspaceInfo | null }) {
       </div>
       <JobProgress job={job.data} />
       <h3>Imported feeds</h3>
-      {info && info.transit_feeds.length === 0 && <p className="muted">None yet.</p>}
+      {info && info.transit_feeds.length === 0 && <p className="empty-state">No feeds yet. Choose a GTFS zip above and import it.</p>}
       {info && info.transit_feeds.length > 0 && (
         <table className="setup-table">
           <thead>
