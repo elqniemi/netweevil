@@ -10,6 +10,7 @@
 
 use std::cmp::Reverse;
 use std::collections::{BinaryHeap, HashMap, HashSet};
+use std::sync::OnceLock;
 
 use anyhow::{Result, bail};
 
@@ -58,6 +59,9 @@ pub(crate) struct FareIndex {
     /// Stops with a `transfers.txt` rule that names the arriving route or
     /// trip.
     specific_origins: HashSet<u32>,
+    /// Straight-line length of every connection, computed when the first
+    /// request prices by distance.
+    connection_m: OnceLock<Vec<f64>>,
 }
 
 impl FareIndex {
@@ -160,7 +164,25 @@ impl FareIndex {
             slot,
             slot_count,
             specific_origins,
+            connection_m: OnceLock::new(),
         }
+    }
+
+    /// Straight-line length of each connection, stop to stop.
+    fn connection_m(&self, bundle: &TransitBundle) -> &[f64] {
+        self.connection_m.get_or_init(|| {
+            bundle
+                .connections
+                .iter()
+                .map(|connection| {
+                    let (a, b) = (
+                        &bundle.stops[connection.from_stop_index as usize],
+                        &bundle.stops[connection.to_stop_index as usize],
+                    );
+                    haversine_m(a.lon, a.lat, b.lon, b.lat)
+                })
+                .collect()
+        })
     }
 }
 
@@ -455,6 +477,25 @@ struct Label {
     via: Via,
 }
 
+/// A label in the bag of its stop, with what rules out most comparisons
+/// without reading the label.
+#[derive(Clone, Copy)]
+struct BagEntry {
+    time_s: u32,
+    boardings: u8,
+    label: u32,
+    /// The cost [`Search::dominates`] compares first (see
+    /// [`Search::cost_key`]).
+    cost: Money,
+}
+
+impl BagEntry {
+    /// False when [`Search::dominates`] is false for the two labels.
+    fn may_dominate(&self, other: &Self) -> bool {
+        self.time_s <= other.time_s && self.boardings <= other.boardings && self.cost <= other.cost
+    }
+}
+
 struct Final {
     arrival_s: u32,
     total: Money,
@@ -480,7 +521,7 @@ struct Search<'a> {
     deadline_s: u32,
     labels: Vec<Label>,
     /// Per stop: labels that walked there, then labels that alighted there.
-    bags: Vec<Vec<u32>>,
+    bags: Vec<Vec<BagEntry>>,
     heap: BinaryHeap<Reverse<(u32, Money, u32)>>,
     finals: Vec<Final>,
     comparisons: u64,
@@ -520,6 +561,16 @@ impl Search<'_> {
         } else {
             self.engine
                 .dominates(&a.state, a.paid + extra_a, &b.state, b.paid + extra_b)
+        }
+    }
+
+    /// A cost that is no higher for `a` than for `b` whenever `a` dominates
+    /// `b`: the first amount the fare engine compares.
+    fn cost_key(&self, label: &Label) -> Money {
+        if self.capped {
+            label.paid
+        } else {
+            label.paid + label.street + self.time_money(label.weighted_ms)
         }
     }
 
@@ -589,22 +640,30 @@ impl Search<'_> {
         let slot = label.stop as usize * 2 + usize::from(label.alighted);
         let mut bag = std::mem::take(&mut self.bags[slot]);
         self.comparisons += bag.len() as u64 + 1;
-        if bag
-            .iter()
-            .any(|known| self.dominates(&self.labels[*known as usize], &label))
-        {
+        let entry = BagEntry {
+            time_s: label.time_s,
+            boardings: label.boardings,
+            label: self.labels.len() as u32,
+            cost: self.cost_key(&label),
+        };
+        // Most labels of a bag differ in time or cost the other way round;
+        // the entries settle those pairs without a look at the labels.
+        if bag.iter().any(|known| {
+            known.may_dominate(&entry) && self.dominates(&self.labels[known.label as usize], &label)
+        }) {
             self.bags[slot] = bag;
             return;
         }
         bag.retain(|known| {
-            let beaten = self.dominates(&label, &self.labels[*known as usize]);
+            let beaten = entry.may_dominate(known)
+                && self.dominates(&label, &self.labels[known.label as usize]);
             if beaten {
-                self.labels[*known as usize].dead = true;
+                self.labels[known.label as usize].dead = true;
             }
             !beaten
         });
-        let id = self.labels.len() as u32;
-        bag.push(id);
+        let id = entry.label;
+        bag.push(entry);
         self.bags[slot] = bag;
         self.heap.push(Reverse((label.time_s, score, id)));
         self.labels.push(label);
@@ -812,6 +871,11 @@ pub(crate) fn optimize_route(
     let mut scratch = FareScratch::default();
     let mut steps = Vec::<FareStep>::new();
     let needs_distance = engine.needs_distance;
+    let connection_m = if needs_distance {
+        fares.index.connection_m(bundle)
+    } else {
+        &[]
+    };
     let needs_zones = engine.needs_zones();
 
     while let Some(Reverse((_, _, id))) = search.heap.pop() {
@@ -969,11 +1033,7 @@ pub(crate) fn optimize_route(
                     zones |= engine.stop_zone_bit(to);
                 }
                 if needs_distance {
-                    let (a, b) = (
-                        &bundle.stops[connection.from_stop_index as usize],
-                        &bundle.stops[to as usize],
-                    );
-                    distance_m += haversine_m(a.lon, a.lat, b.lon, b.lat);
+                    distance_m += connection_m[cursor as usize];
                 }
                 if connection.drop_off_allowed
                     && reach.is_none_or(|reach| reach.alight_in_time(to, connection.arrival_s))
