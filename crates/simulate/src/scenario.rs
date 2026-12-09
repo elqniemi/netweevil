@@ -24,6 +24,93 @@ pub struct SimulationScenario {
     pub traffic: TrafficModelConfig,
     #[serde(default)]
     pub output: SimOutputConfig,
+    /// Iterative assignment toward a dynamic user equilibrium. Queue engine
+    /// only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub assignment: Option<AssignmentConfig>,
+}
+
+/// The traffic engine of a run.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum EngineKind {
+    /// Fixed time steps: every active agent moves each `tick_s`.
+    #[default]
+    Tick,
+    /// Event-driven link queues: an agent costs work only when it enters or
+    /// leaves a link.
+    Queue,
+}
+
+impl EngineKind {
+    fn is_default(&self) -> bool {
+        *self == Self::Tick
+    }
+}
+
+/// Iterations of simulation and route choice. After each run, a share of
+/// the agents takes the fastest route under the travel times that the run
+/// produced for the interval in the middle of their trip.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AssignmentConfig {
+    /// Largest number of simulation runs.
+    #[serde(default = "default_assignment_iterations")]
+    pub max_iterations: u32,
+    /// Stop when the relative gap falls below this value.
+    #[serde(default = "default_assignment_gap")]
+    pub target_gap: f64,
+    /// Width of the travel-time intervals in seconds.
+    #[serde(default = "default_assignment_interval_s")]
+    pub interval_s: f64,
+    /// Share of the agents that reconsider their route after a run. Zero
+    /// uses the method of successive averages: `1 / (iteration + 1)`.
+    #[serde(default)]
+    pub replan_share: f64,
+    /// An agent changes route only when the new route is faster by this
+    /// share of the travel time.
+    #[serde(default = "default_assignment_switch")]
+    pub switch_threshold: f64,
+}
+
+impl Default for AssignmentConfig {
+    fn default() -> Self {
+        Self {
+            max_iterations: default_assignment_iterations(),
+            target_gap: default_assignment_gap(),
+            interval_s: default_assignment_interval_s(),
+            replan_share: 0.0,
+            switch_threshold: default_assignment_switch(),
+        }
+    }
+}
+
+fn default_assignment_iterations() -> u32 {
+    10
+}
+
+fn default_assignment_gap() -> f64 {
+    0.02
+}
+
+fn default_assignment_interval_s() -> f64 {
+    900.0
+}
+
+fn default_assignment_switch() -> f64 {
+    0.02
+}
+
+fn is_zero(value: &f64) -> bool {
+    *value == 0.0
+}
+
+fn is_true(value: &bool) -> bool {
+    *value
+}
+
+fn is_false(value: &bool) -> bool {
+    !*value
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -53,6 +140,14 @@ pub struct TimeConfig {
     /// End early once every agent has arrived.
     #[serde(default = "default_true")]
     pub stop_when_all_arrived: bool,
+    /// Traffic engine. `tick` when omitted.
+    #[serde(default, skip_serializing_if = "EngineKind::is_default")]
+    pub engine: EngineKind,
+    /// Start of the analysis period in seconds. Agents that depart earlier
+    /// load the network but do not count in the fleet means, the totals and
+    /// the link intervals. Queue engine only.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub warmup_s: f64,
 }
 
 impl Default for TimeConfig {
@@ -61,6 +156,8 @@ impl Default for TimeConfig {
             duration_s: default_duration_s(),
             tick_s: default_tick_s(),
             stop_when_all_arrived: default_true(),
+            engine: EngineKind::default(),
+            warmup_s: 0.0,
         }
     }
 }
@@ -84,6 +181,9 @@ pub struct FleetConfig {
     /// Compiled profile to route and pace this fleet with. The travel mode
     /// comes from the profile.
     pub profile_id: String,
+    /// Number of agents. With `demand.trips` or `demand.od_matrix` the
+    /// demand gives the number and this field can be omitted.
+    #[serde(default)]
     pub agent_count: u32,
     #[serde(default)]
     pub demand: DemandConfig,
@@ -188,6 +288,60 @@ pub struct DemandConfig {
     /// when there are fewer pairs than agents.
     #[serde(default)]
     pub od_pairs: Vec<ExplicitOdPair>,
+    /// Explicit trips, each with its own departure time. They replace the
+    /// origins, the destinations and `departures`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub trips: Vec<TripSpec>,
+    /// Trips between zones, optionally per time period. It replaces the
+    /// origins and the destinations.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub od_matrix: Option<OdMatrixDemand>,
+}
+
+/// One trip of `demand.trips`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TripSpec {
+    /// Id of the trip in the source data.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id: Option<String>,
+    pub depart_s: f64,
+    pub origin: [f64; 2],
+    pub destination: [f64; 2],
+    /// Directed edge ids of a fixed route. Empty lets the engine route the
+    /// trip.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub route: Vec<u32>,
+}
+
+/// Demand as an origin-destination matrix over scenario zones.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct OdMatrixDemand {
+    pub entries: Vec<OdMatrixEntry>,
+    /// Multiplier on every `trips` value, for example from a calibration.
+    #[serde(default = "default_weight", skip_serializing_if = "is_one")]
+    pub scale: f64,
+}
+
+fn is_one(value: &f64) -> bool {
+    *value == 1.0
+}
+
+/// Trips from one zone to another. The endpoints are uniform inside the
+/// zones. A fraction of a trip becomes a trip with that probability.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct OdMatrixEntry {
+    /// `zone_id` of a scenario zone.
+    pub origin: String,
+    pub destination: String,
+    pub trips: f64,
+    /// Departure period. Without it, `departures` of the fleet applies.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub start_s: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub end_s: Option<f64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -247,6 +401,14 @@ pub enum DepartureConfig {
     Instant { at_s: f64 },
     /// Poisson arrivals from start_s at rate_per_s.
     Poisson { start_s: f64, rate_per_s: f64 },
+    /// A demand profile: `weights[i]` is the relative number of departures
+    /// in `[start_s + i * interval_s, start_s + (i + 1) * interval_s)`.
+    Profile {
+        #[serde(default)]
+        start_s: f64,
+        interval_s: f64,
+        weights: Vec<f64>,
+    },
 }
 
 impl Default for DepartureConfig {
@@ -506,6 +668,55 @@ pub struct TrafficModelConfig {
     /// Max reroute computations per simulated second (cost control).
     #[serde(default = "default_reroute_budget")]
     pub reroute_budget_per_s: u32,
+    /// Queue engine: seconds between rounds of en-route rerouting. Each
+    /// round uses one snapshot of the link travel times.
+    #[serde(
+        default = "default_reroute_interval_s",
+        skip_serializing_if = "is_default_reroute_interval"
+    )]
+    pub reroute_interval_s: f64,
+    /// Queue engine: a vehicle that waits this long for space on the next
+    /// link moves on regardless, so that a ring of full links cannot lock.
+    #[serde(
+        default = "default_stuck_time_s",
+        skip_serializing_if = "is_default_stuck_time"
+    )]
+    pub stuck_time_s: f64,
+    /// Queue engine: routes of new departures use the link travel times of
+    /// the last rerouting round, not only free-flow times.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub congestion_aware_departures: bool,
+    /// Queue engine: relative spread of the edge costs that an agent on an
+    /// alternative route perceives (see `alternative_route_share`).
+    #[serde(
+        default = "default_route_perturbation",
+        skip_serializing_if = "is_default_route_perturbation"
+    )]
+    pub route_perturbation: f64,
+}
+
+fn default_reroute_interval_s() -> f64 {
+    300.0
+}
+
+fn is_default_reroute_interval(value: &f64) -> bool {
+    *value == default_reroute_interval_s()
+}
+
+fn default_stuck_time_s() -> f64 {
+    120.0
+}
+
+fn is_default_stuck_time(value: &f64) -> bool {
+    *value == default_stuck_time_s()
+}
+
+fn default_route_perturbation() -> f64 {
+    0.3
+}
+
+fn is_default_route_perturbation(value: &f64) -> bool {
+    *value == default_route_perturbation()
 }
 
 impl Default for TrafficModelConfig {
@@ -519,6 +730,10 @@ impl Default for TrafficModelConfig {
             signal_cycle_s: default_signal_cycle(),
             signal_green_share: default_green_share(),
             reroute_budget_per_s: default_reroute_budget(),
+            reroute_interval_s: default_reroute_interval_s(),
+            stuck_time_s: default_stuck_time_s(),
+            congestion_aware_departures: false,
+            route_perturbation: default_route_perturbation(),
         }
     }
 }
@@ -574,6 +789,17 @@ pub struct SimOutputConfig {
     pub store_trajectories: bool,
     #[serde(default)]
     pub position_model: PositionModel,
+    /// Keep the agent-position frames. Turn off for large runs that need
+    /// no playback.
+    #[serde(default = "default_true", skip_serializing_if = "is_true")]
+    pub store_frames: bool,
+    /// Queue engine: keep flow, density, speed, queue and travel time of
+    /// each link for each `edge_stats_interval_s` in the result.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub link_intervals: bool,
+    /// Queue engine: estimate fuel use and CO2 from the link speeds.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub emissions: bool,
 }
 
 impl Default for SimOutputConfig {
@@ -584,6 +810,9 @@ impl Default for SimOutputConfig {
             edge_stats_interval_s: default_edge_bin(),
             store_trajectories: true,
             position_model: PositionModel::default(),
+            store_frames: true,
+            link_intervals: false,
+            emissions: false,
         }
     }
 }
@@ -643,6 +872,79 @@ impl SimulationScenario {
                         fleet.fleet_id,
                         value.0
                     );
+                }
+            }
+            if let DepartureConfig::Profile {
+                interval_s,
+                weights,
+                ..
+            } = &fleet.departures
+                && (!(*interval_s > 0.0)
+                    || weights
+                        .iter()
+                        .any(|weight| !weight.is_finite() || *weight < 0.0)
+                    || !(weights.iter().sum::<f64>() > 0.0))
+            {
+                bail!(
+                    "fleet '{}': a departure profile needs a positive interval_s and weights with a positive sum",
+                    fleet.fleet_id
+                );
+            }
+            if !fleet.demand.trips.is_empty() || fleet.demand.od_matrix.is_some() {
+                if !fleet.demand.trips.is_empty() && fleet.demand.od_matrix.is_some() {
+                    bail!(
+                        "fleet '{}': use demand.trips or demand.od_matrix, not both",
+                        fleet.fleet_id
+                    );
+                }
+                if !fleet.demand.od_pairs.is_empty() || fleet.ride_hailing.is_some() {
+                    bail!(
+                        "fleet '{}': demand.trips and demand.od_matrix cannot combine with od_pairs or ride_hailing",
+                        fleet.fleet_id
+                    );
+                }
+            }
+            if fleet
+                .demand
+                .trips
+                .iter()
+                .any(|trip| !trip.depart_s.is_finite() || trip.depart_s < 0.0)
+            {
+                bail!(
+                    "fleet '{}': trip departure times must be finite and not negative",
+                    fleet.fleet_id
+                );
+            }
+            if let Some(matrix) = &fleet.demand.od_matrix {
+                if !(matrix.scale.is_finite() && matrix.scale >= 0.0) {
+                    bail!(
+                        "fleet '{}': od_matrix.scale must be finite and not negative",
+                        fleet.fleet_id
+                    );
+                }
+                for entry in &matrix.entries {
+                    if !(entry.trips.is_finite() && entry.trips >= 0.0) {
+                        bail!(
+                            "fleet '{}': od_matrix trips must be finite and not negative",
+                            fleet.fleet_id
+                        );
+                    }
+                    for zone_id in [&entry.origin, &entry.destination] {
+                        if !self.zones.iter().any(|zone| &zone.zone_id == zone_id) {
+                            bail!(
+                                "fleet '{}': od_matrix refers to unknown zone '{zone_id}'",
+                                fleet.fleet_id
+                            );
+                        }
+                    }
+                    if let (Some(start_s), Some(end_s)) = (entry.start_s, entry.end_s)
+                        && !(start_s >= 0.0 && end_s >= start_s)
+                    {
+                        bail!(
+                            "fleet '{}': od_matrix periods need 0 <= start_s <= end_s",
+                            fleet.fleet_id
+                        );
+                    }
                 }
             }
             if fleet.speed.speed_multiplier_mean <= 0.0 {
@@ -766,6 +1068,33 @@ impl SimulationScenario {
         if !(self.output.edge_stats_interval_s > 0.0) {
             bail!("output.edge_stats_interval_s must be positive");
         }
+        if !(self.time.warmup_s >= 0.0) {
+            bail!("time.warmup_s must not be negative");
+        }
+        if !(self.traffic.reroute_interval_s > 0.0) {
+            bail!("traffic.reroute_interval_s must be positive");
+        }
+        if !(self.traffic.stuck_time_s >= 0.0) {
+            bail!("traffic.stuck_time_s must not be negative");
+        }
+        if !(0.0..=2.0).contains(&self.traffic.route_perturbation) {
+            bail!("traffic.route_perturbation must be within [0, 2]");
+        }
+        if let Some(assignment) = &self.assignment {
+            if self.time.engine != EngineKind::Queue {
+                bail!("assignment needs time.engine: queue");
+            }
+            if assignment.max_iterations == 0
+                || !(assignment.interval_s > 0.0)
+                || !(0.0..=1.0).contains(&assignment.replan_share)
+                || !(assignment.target_gap >= 0.0)
+                || !(assignment.switch_threshold >= 0.0)
+            {
+                bail!(
+                    "assignment needs max_iterations >= 1, a positive interval_s, replan_share within [0, 1] and non-negative target_gap and switch_threshold"
+                );
+            }
+        }
         Ok(())
     }
 }
@@ -801,6 +1130,20 @@ impl FleetConfig {
 }
 
 impl SimulationScenario {
+    /// Multiplies the sampled demand of every fleet: `agent_count` and the
+    /// OD matrix. Explicit trips stay as they are.
+    pub fn scale_demand(&mut self, factor: f64) {
+        for fleet in &mut self.fleets {
+            if fleet.ride_hailing.is_some() {
+                continue;
+            }
+            fleet.agent_count = (fleet.agent_count as f64 * factor).round().max(0.0) as u32;
+            if let Some(matrix) = fleet.demand.od_matrix.as_mut() {
+                matrix.scale *= factor;
+            }
+        }
+    }
+
     /// True when a fleet samples endpoints from a stored cell layer.
     pub fn uses_cell_layers(&self) -> bool {
         self.fleets.iter().any(|fleet| {

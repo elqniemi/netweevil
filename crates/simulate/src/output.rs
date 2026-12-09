@@ -130,6 +130,18 @@ pub struct SimulationResult {
     pub frames: Vec<Arc<Frame>>,
     pub edge_bins: Vec<Arc<EdgeBin>>,
     pub edge_usage: Vec<EdgeUsage>,
+    /// Totals of the network. Queue engine only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub network: Option<crate::link_stats::NetworkTotals>,
+    /// Link results per interval, with `output.link_intervals`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub link_intervals: Option<crate::link_stats::LinkIntervals>,
+    /// Fuel and CO2, with `output.emissions`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub emissions: Option<crate::emissions::EmissionSummary>,
+    /// Iterations of the assignment, with `assignment`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub assignment: Option<crate::engine::AssignmentReport>,
 }
 
 /// Distance covered after `elapsed` seconds on an edge crossed in `duration`
