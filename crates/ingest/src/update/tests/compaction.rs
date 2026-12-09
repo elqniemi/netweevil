@@ -78,7 +78,10 @@ fn import_compacted(
 }
 
 fn compaction(manifest: &DatasetManifest) -> &DatasetCompaction {
-    manifest.compaction.as_ref().expect("compaction is recorded")
+    manifest
+        .compaction
+        .as_ref()
+        .expect("compaction is recorded")
 }
 
 /// Pairs of grid junctions, spread so every junction is an origin and a
@@ -165,8 +168,13 @@ fn compacted_imports_route_between_junctions_like_the_full_import() {
             &pairs,
         );
     }
-    // The 5 m build removed every shape node: none is further off.
-    assert_eq!(previous_nodes, (GRID_SIDE * GRID_SIDE) as u64);
+    // No shape node is further off than 5 m. The ones left are next to the
+    // junction of a turn restriction.
+    let junctions = (GRID_SIDE * GRID_SIDE) as u64;
+    assert!(
+        (junctions..=junctions + 16).contains(&previous_nodes),
+        "{previous_nodes} nodes"
+    );
 }
 
 #[test]
@@ -278,7 +286,10 @@ fn a_network_built_from_bytes_in_memory_is_the_imported_one() {
             |_| {},
         )
         .expect("network builds from bytes");
-        assert!(encoded(built.topology.clone(), "memory.bin") == encoded(topology(&imported), "file.bin"));
+        assert!(
+            encoded(built.topology.clone(), "memory.bin")
+                == encoded(topology(&imported), "file.bin")
+        );
         assert_eq!(built.compaction, imported.compaction);
         assert_eq!(
             serde_json::to_value(&built.meta).unwrap(),
@@ -301,4 +312,108 @@ fn a_network_built_from_bytes_in_memory_is_the_imported_one() {
         let imported_engines = engines(&imported, &car_profile());
         assert!(assert_same_routes(&engine, &imported_engines.exact, &junction_pairs()) > 500);
     }
+}
+
+/// Routes between nodes that every build keeps, on a real extract.
+///
+/// Not part of the default run: it needs an extract. Run it with
+/// `NETWEEVIL_COMPACTION_PBF=<extract.osm.pbf> cargo test --release -p
+/// netweevil-ingest real_extract -- --ignored --nocapture`.
+/// `NETWEEVIL_COMPACTION_PROFILE` names another profile than
+/// `examples/profiles/car_north_nl_2026_05.yml`.
+#[test]
+#[ignore = "needs NETWEEVIL_COMPACTION_PBF"]
+fn real_extract_routes_between_kept_nodes_do_not_change() {
+    let source = PathBuf::from(
+        std::env::var("NETWEEVIL_COMPACTION_PBF").expect("NETWEEVIL_COMPACTION_PBF is set"),
+    );
+    let profile = load_profile(std::env::var("NETWEEVIL_COMPACTION_PROFILE").map_or_else(
+        |_| {
+            Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../../examples/profiles/car_north_nl_2026_05.yml")
+        },
+        PathBuf::from,
+    ))
+    .expect("profile loads");
+    let dir = TempDir::new("compact-real");
+    let paths = WorkspacePaths::discover(dir.path()).expect("workspace");
+
+    let full = import_compacted(&paths, &source, "full", None);
+    let fine = import_compacted(&paths, &source, "fine", Some(1.0));
+    let coarse = import_compacted(&paths, &source, "coarse", Some(5.0));
+    let key = |node: &netweevil_core::TopologyNode| (node.lon().to_bits(), node.lat().to_bits());
+    let fine_nodes = topology(&fine)
+        .nodes
+        .iter()
+        .map(key)
+        .collect::<std::collections::HashSet<_>>();
+    // Nodes of the coarse build that the fine build also keeps, in a
+    // fixed pseudo-random order.
+    let shared = topology(&coarse)
+        .nodes
+        .iter()
+        .filter(|node| fine_nodes.contains(&key(node)))
+        .map(|node| (node.lon(), node.lat()))
+        .collect::<Vec<_>>();
+    let mut state = 0x9E37_79B9_7F4A_7C15_u64;
+    let mut next = || {
+        state = state
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1_442_695_040_888_963_407);
+        shared[(state >> 33) as usize % shared.len()]
+    };
+    let pairs = (0..2000).map(|_| (next(), next())).collect::<Vec<_>>();
+
+    // A snap radius of a centimetre: every point is a node, so no route
+    // starts or ends part-way along an edge.
+    let route = |engine: &PreparedRoutingEngine, origin: Point, destination: Point| {
+        let request: RouteRequest = serde_json::from_value(serde_json::json!({
+            "route_id": "kept",
+            "origin": {"id": "origin", "lon": origin.0, "lat": origin.1},
+            "destination": {"id": "destination", "lon": destination.0, "lat": destination.1},
+            "snap": {"max_distance_m": 0.01},
+        }))
+        .expect("route request parses");
+        engine.execute_route(&request).ok().map(|route| {
+            (
+                route.summary.total_distance_m,
+                route.summary.total_travel_time_s,
+                route.summary.total_generalized_cost,
+            )
+        })
+    };
+    let full_engine = engines(&full, &profile).exact;
+    let expected = pairs
+        .iter()
+        .map(|&(origin, destination)| route(&full_engine, origin, destination))
+        .collect::<Vec<_>>();
+    drop(full_engine);
+    let mut failed = false;
+    for (name, manifest) in [("1 m", &fine), ("5 m", &coarse)] {
+        let engine = engines(manifest, &profile).exact;
+        let (mut routable, mut worst_cost, mut worst_time, mut worst_distance) =
+            (0, 0.0_f64, 0.0_f64, 0_u64);
+        for (&(origin, destination), expected) in pairs.iter().zip(&expected) {
+            let found = route(&engine, origin, destination);
+            assert_eq!(found.is_some(), expected.is_some());
+            let (Some(found), Some(expected)) = (found, *expected) else {
+                continue;
+            };
+            routable += 1;
+            worst_distance = worst_distance.max(found.0.abs_diff(expected.0));
+            worst_time = worst_time.max((found.1 - expected.1).abs());
+            worst_cost = worst_cost.max((found.2 - expected.2).abs());
+            if found.0 != expected.0 || (found.2 - expected.2).abs() > 1.0e-6 {
+                eprintln!("  {origin:?} -> {destination:?}: {expected:?} became {found:?}");
+            }
+        }
+        eprintln!(
+            "{name}: {routable} of {} pairs routable; largest difference: {worst_distance} m, \
+             {worst_time:.9} s, cost {worst_cost:.9}",
+            pairs.len()
+        );
+        assert!(routable > pairs.len() / 4);
+        failed |= worst_distance != 0 || worst_time > 1.0e-6 || worst_cost > 1.0e-6;
+    }
+    assert!(!failed, "routes between kept nodes changed");
 }

@@ -803,6 +803,15 @@ impl OsmSourceState {
             .collect::<Vec<_>>();
         crate::compact::plan(crate::compact::PlanInput {
             ways: &ways,
+            frozen: self
+                .ways
+                .values()
+                .map(crate::compact::keeps_every_node)
+                .collect(),
+            restricted: crate::compact::restriction_junctions(
+                self.ways.values(),
+                self.restrictions.values().flatten(),
+            ),
             node_count: self.nodes.len(),
             position: &|id| self.nodes.binary_search_by_key(&id, |node| node.id).ok(),
             coord: &|position| {

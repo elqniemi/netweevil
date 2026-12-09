@@ -671,7 +671,8 @@ fn dataset_manifests_without_compaction_still_parse_and_write_unchanged() {
         candidate_node_count: 6,
         removed_node_count: 4,
         removed_edge_count: 8,
-        crossing_restored_node_count: 0,
+        crossing_kept_node_count: 0,
+        turn_kept_node_count: 0,
         max_deviation_m: 0.7,
     });
     let written = serde_json::to_value(&manifest).expect("manifest serializes");

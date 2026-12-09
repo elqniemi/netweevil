@@ -7,9 +7,9 @@ use clap::{Args, Subcommand, ValueEnum};
 use netweevil_core::SourceFormat;
 use netweevil_ingest::{
     CompactionOptions, DEFAULT_COMPACTION_TOLERANCE_M, DEFAULT_MAX_FILL_GROWTH,
-    DatasetImportOptions, DatasetImportProgress, DatasetImportStage,
-    DatasetUpdateInput, DatasetUpdateOptions, DemImportOptions, ReorderPolicy,
-    audit_geopackage_dataset, import_dataset, load_gpkg_mapping, update_dataset,
+    DatasetImportOptions, DatasetImportProgress, DatasetImportStage, DatasetUpdateInput,
+    DatasetUpdateOptions, DemImportOptions, ReorderPolicy, audit_geopackage_dataset,
+    import_dataset, load_gpkg_mapping, update_dataset,
 };
 use netweevil_persist::{WorkspacePaths, read_dataset_manifests, read_topology_bundle};
 
@@ -217,14 +217,15 @@ pub(crate) fn dataset_import(paths: &WorkspacePaths, args: DatasetImportArgs) ->
 fn print_compaction(manifest: &netweevil_persist::manifest::DatasetManifest) {
     if let Some(compaction) = manifest.compaction.as_ref() {
         println!(
-            "compaction at {} m: removed {} of {} nodes and {} of {} directed edges; largest deviation {:.3} m; {} nodes kept to preserve crossings",
+            "compaction at {} m: removed {} of {} nodes and {} of {} directed edges; largest deviation {:.3} m; {} nodes kept to preserve crossings and {} to preserve turn classes",
             compaction.tolerance_m,
             compaction.removed_node_count,
             compaction.source_node_count,
             compaction.removed_edge_count,
             compaction.source_edge_count,
             compaction.max_deviation_m,
-            compaction.crossing_restored_node_count,
+            compaction.crossing_kept_node_count,
+            compaction.turn_kept_node_count,
         );
     }
 }

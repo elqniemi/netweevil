@@ -39,9 +39,7 @@ pub use audit::{
     AttributeDrift, AttributeSchemaDrift, DatasetAuditReport, EdgeAttributeLinkDrift,
     GeometryDrift, GeometrySegment, audit_geopackage_dataset,
 };
-pub use compact::{
-    CompactionOptions, DEFAULT_COMPACTION_TOLERANCE_M, MAX_COMPACTION_TOLERANCE_M,
-};
+pub use compact::{CompactionOptions, DEFAULT_COMPACTION_TOLERANCE_M, MAX_COMPACTION_TOLERANCE_M};
 pub use dem::ElevationSampler;
 pub use import::{
     DatasetImportOptions, DatasetImportProgress, DatasetImportStage, DemImportOptions,

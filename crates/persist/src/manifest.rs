@@ -77,7 +77,11 @@ pub struct DatasetCompaction {
     /// Nodes kept because removing them would have changed which edges
     /// cross.
     #[serde(default)]
-    pub crossing_restored_node_count: u64,
+    pub crossing_kept_node_count: u64,
+    /// Nodes kept because removing them would have changed the class of a
+    /// turn at a junction (straight, left, right or U-turn).
+    #[serde(default)]
+    pub turn_kept_node_count: u64,
     /// Largest distance of a removed node from the edge that replaces it.
     #[serde(default)]
     pub max_deviation_m: f64,

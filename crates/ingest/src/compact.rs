@@ -19,6 +19,23 @@
 //!   durations of the segments it replaces, measured on the source
 //!   geometry, and their steepest grades.
 //!
+//! - Service roads and ferries keep every node, because profiles charge
+//!   penalties once per edge on them.
+//! - The class of every turn between two ways at a junction (straight,
+//!   left, right, U-turn), which profiles read from the nodes next to the
+//!   junction: where a removal would change a class, the node next to the
+//!   junction stays.
+//!
+//! - Both ends of a segment whose length rounds to zero metres, which takes
+//!   its length from its coordinates when a profile is compiled.
+//! - The nodes next to the junction of a turn restriction, where a route
+//!   makes the U-turn that gets it around the restriction.
+//!
+//! Together these keep the distance, the travel time and the generalized
+//! cost of a path between two kept nodes for profiles without a slope
+//! model. A route may also make a U-turn at a node in the middle of a way;
+//! after compaction it makes it at the nearest kept node.
+//!
 //! What changes: the removed nodes, and the position of the geometry between
 //! kept nodes, by at most the tolerance (Douglas-Peucker in three
 //! dimensions where the source has heights). A simplification that would
@@ -29,11 +46,14 @@ use rayon::prelude::*;
 use rustc_hash::{FxHashMap, FxHashSet};
 use serde::{Deserialize, Serialize};
 
-use netweevil_core::geo::EARTH_RADIUS_M;
+use netweevil_core::RoadClass;
+use netweevil_core::geo::{
+    EARTH_RADIUS_M, distance_3d_meters, projected_delta_x, projected_delta_y,
+};
 
 use crate::pbf::IdIndex;
 use crate::restrictions::{TurnRestrictionCandidate, ViaSpec};
-use crate::scan::ScanOutput;
+use crate::scan::{PendingWay, ScanOutput};
 
 /// Largest accepted tolerance. Beyond it edges cut corners by more than a
 /// carriageway and snapping no longer finds the right street.
@@ -81,7 +101,10 @@ pub(crate) struct ShapeNodeRemoval {
     pub(crate) candidate_node_count: u64,
     /// Nodes kept because their removal would have changed which edges
     /// cross.
-    pub(crate) crossing_restored_node_count: u64,
+    pub(crate) crossing_kept_node_count: u64,
+    /// Nodes kept because their removal would have changed the class of a
+    /// turn at a junction.
+    pub(crate) turn_kept_node_count: u64,
     /// Largest distance of a removed node from the edge that replaces it.
     pub(crate) max_deviation_m: f64,
 }
@@ -107,6 +130,8 @@ impl ShapeNodeRemoval {
         let coords = scan.node_coords.values().as_slice();
         plan(PlanInput {
             ways: &ways,
+            frozen: scan.pending_ways.iter().map(keeps_every_node).collect(),
+            restricted: restriction_junctions(&scan.pending_ways, &scan.restriction_candidates),
             node_count: scan.node_coords.len(),
             position: &|id| scan.node_coords.position(id),
             coord: &|position| coords[position],
@@ -118,6 +143,14 @@ impl ShapeNodeRemoval {
             tolerance_m: options.tolerance_m,
         })
     }
+}
+
+/// Whether a way keeps all its nodes. Profiles charge some costs once per
+/// edge of a service road (`preferences.service_penalty_s`) and of a ferry
+/// (`ferry.boarding_cost_s`), so merging their segments would change route
+/// costs.
+pub(crate) fn keeps_every_node(way: &PendingWay) -> bool {
+    matches!(way.road_class, RoadClass::Service | RoadClass::Ferry)
 }
 
 /// Ids that stay whatever their geometry: signals, motorway junctions and
@@ -140,9 +173,39 @@ pub(crate) fn pinned_ids<'a>(
     pinned
 }
 
+/// The junctions of turn restrictions: via nodes and the ends of via ways.
+/// A route gets around a restriction by a U-turn at the first node past
+/// such a junction, so those nodes stay where they are.
+pub(crate) fn restriction_junctions<'a>(
+    ways: impl IntoIterator<Item = &'a PendingWay>,
+    restrictions: impl IntoIterator<Item = &'a TurnRestrictionCandidate>,
+) -> Vec<i64> {
+    let mut junctions = Vec::new();
+    let mut via_ways = FxHashSet::default();
+    for candidate in restrictions {
+        match &candidate.via {
+            ViaSpec::Node(id) => junctions.push(*id),
+            ViaSpec::Ways(ids) => via_ways.extend(ids.iter().copied()),
+        }
+    }
+    if !via_ways.is_empty() {
+        for way in ways {
+            if via_ways.contains(&way.osm_way_id) {
+                junctions.extend(way.node_ids.first());
+                junctions.extend(way.node_ids.last());
+            }
+        }
+    }
+    junctions
+}
+
 pub(crate) struct PlanInput<'a> {
     /// Node id lists of the routable ways.
     pub(crate) ways: &'a [&'a [i64]],
+    /// Per way, whether it keeps every node.
+    pub(crate) frozen: Vec<bool>,
+    /// Nodes whose neighbours along every way stay.
+    pub(crate) restricted: Vec<i64>,
     pub(crate) node_count: usize,
     /// Position of a node id in the coordinate table.
     pub(crate) position: &'a (dyn Fn(i64) -> Option<usize> + Sync),
@@ -152,16 +215,24 @@ pub(crate) struct PlanInput<'a> {
     pub(crate) tolerance_m: f64,
 }
 
+type Coord<'a> = &'a (dyn Fn(usize) -> (f64, f64, f64) + Sync);
+
 const NO_POSITION: u32 = u32::MAX;
 
 /// One way during planning.
 struct WayPlan {
     /// Coordinate-table position per way node, or [`NO_POSITION`].
     positions: Vec<u32>,
-    /// Whether each way node stays.
-    keep: Vec<bool>,
-    /// Way nodes that may be removed.
+    /// Way nodes that may be removed. The guards clear flags; nothing sets
+    /// one again, which bounds the planning loop.
     free: Vec<bool>,
+    /// Whether each way node stays: the nodes that are not free and the
+    /// free nodes the simplification keeps.
+    keep: Vec<bool>,
+    /// Largest distance of a removed node from its replacement edge.
+    max_deviation_m: f64,
+    /// Whether `free` changed since `keep` was computed.
+    stale: bool,
 }
 
 /// A run of a way between two consecutive kept nodes, by way-node index.
@@ -175,12 +246,15 @@ struct Span {
 pub(crate) fn plan(input: PlanInput<'_>) -> ShapeNodeRemoval {
     let PlanInput {
         ways,
+        frozen,
+        restricted,
         node_count,
         position,
         coord,
         pinned,
         tolerance_m,
     } = input;
+    assert_eq!(ways.len(), frozen.len(), "one frozen flag per way");
     assert!(
         node_count < NO_POSITION as usize,
         "node positions fit in u32"
@@ -209,15 +283,29 @@ pub(crate) fn plan(input: PlanInput<'_>) -> ShapeNodeRemoval {
             uses[position] = u8::MAX;
         }
     }
+    let mut keeps_neighbours = vec![false; node_count];
+    for id in restricted {
+        if let Some(position) = position(id) {
+            keeps_neighbours[position] = true;
+        }
+    }
+    // An edge whose length rounds to zero metres takes its length from its
+    // coordinates when a profile is compiled, so it stays an edge.
+    let rounds_to_zero = |from: u32, to: u32| {
+        let (from, to) = (coord(from as usize), coord(to as usize));
+        distance_3d_meters(from.0, from.1, from.2, to.0, to.1, to.2).round() == 0.0
+    };
 
     let mut plans = positions
         .into_par_iter()
-        .map(|positions| {
+        .zip(frozen)
+        .map(|(positions, frozen)| {
             let last = positions.len().saturating_sub(1);
             let free = (0..positions.len())
                 .map(|index| {
                     let position = positions[index];
-                    index != 0
+                    !frozen
+                        && index != 0
                         && index != last
                         && position != NO_POSITION
                         && uses[position as usize] == 1
@@ -225,28 +313,44 @@ pub(crate) fn plan(input: PlanInput<'_>) -> ShapeNodeRemoval {
                         // there, which makes this node an end.
                         && positions[index - 1] != NO_POSITION
                         && positions[index + 1] != NO_POSITION
+                        && !keeps_neighbours[positions[index - 1] as usize]
+                        && !keeps_neighbours[positions[index + 1] as usize]
+                        && !rounds_to_zero(positions[index - 1], position)
+                        && !rounds_to_zero(position, positions[index + 1])
                 })
                 .collect::<Vec<_>>();
             WayPlan {
-                keep: free.iter().map(|free| !free).collect(),
+                keep: Vec::new(),
                 positions,
                 free,
+                max_deviation_m: 0.0,
+                stale: true,
             }
         })
         .collect::<Vec<_>>();
-    drop(uses);
     let candidate_node_count = plans
         .iter()
         .map(|plan| plan.free.iter().filter(|free| **free).count() as u64)
         .sum();
 
-    // Douglas-Peucker over each run of free nodes between two kept ones.
-    let max_deviation_m = plans
-        .par_iter_mut()
-        .map(|plan| simplify_way(plan, coord, tolerance_m))
-        .reduce(|| 0.0, f64::max);
-
-    let crossing_restored_node_count = restore_changed_crossings(&mut plans, coord);
+    // Simplify, then let the guards pin nodes and simplify the ways they
+    // touched again, until the guards find nothing. A pinned node splits
+    // its run, and the new edges on either side are checked like any other.
+    let mut crossing_kept_node_count = 0;
+    let mut turn_kept_node_count = 0;
+    loop {
+        plans
+            .par_iter_mut()
+            .filter(|plan| plan.stale)
+            .for_each(|plan| simplify_way(plan, coord, tolerance_m));
+        let crossings = pin_changed_crossings(&mut plans, coord);
+        let turns = pin_changed_turns(&mut plans, &uses, coord);
+        crossing_kept_node_count += crossings;
+        turn_kept_node_count += turns;
+        if crossings + turns == 0 {
+            break;
+        }
+    }
 
     let mut removed = Vec::new();
     for (way, plan) in ways.iter().zip(&plans) {
@@ -260,24 +364,26 @@ pub(crate) fn plan(input: PlanInput<'_>) -> ShapeNodeRemoval {
         tolerance_m,
         removed: IdIndex::new(removed),
         candidate_node_count,
-        crossing_restored_node_count,
-        max_deviation_m,
+        crossing_kept_node_count,
+        turn_kept_node_count,
+        max_deviation_m: plans
+            .iter()
+            .map(|plan| plan.max_deviation_m)
+            .fold(0.0, f64::max),
     }
 }
 
-/// Marks the free nodes of `plan` that stay; returns the largest distance
-/// of a removed node from its replacement edge.
-fn simplify_way(
-    plan: &mut WayPlan,
-    coord: &(dyn Fn(usize) -> (f64, f64, f64) + Sync),
-    tolerance_m: f64,
-) -> f64 {
-    let mut max_deviation_m = 0.0_f64;
+/// Computes `plan.keep`: Douglas-Peucker over each run of free nodes
+/// between two nodes that are not free.
+fn simplify_way(plan: &mut WayPlan, coord: Coord<'_>, tolerance_m: f64) {
+    plan.keep = plan.free.iter().map(|free| !free).collect();
+    plan.max_deviation_m = 0.0;
+    plan.stale = false;
     let mut points = Vec::new();
     let mut stack = Vec::new();
     let mut start = 0;
     while start + 1 < plan.positions.len() {
-        // `start` is kept; find the next node that is not free.
+        // `start` is not free; find the next node that is not free either.
         let mut end = start + 1;
         while plan.free[end] {
             end += 1;
@@ -298,28 +404,37 @@ fn simplify_way(
                 else {
                     continue;
                 };
-                // `!(<=)` also keeps a node whose distance is not a number.
-                if !(distance <= tolerance_m) {
+                // A node whose distance is not a number stays too.
+                if distance.is_nan() || distance > tolerance_m {
                     plan.keep[start + index] = true;
                     stack.push((first, index));
                     stack.push((index, last));
                 } else {
-                    max_deviation_m = max_deviation_m.max(distance);
+                    plan.max_deviation_m = plan.max_deviation_m.max(distance);
                 }
             }
         }
         start = end;
     }
-    max_deviation_m
+}
+
+/// Makes the way nodes `indexes` of `plan` stay for good; returns how many
+/// were free.
+fn pin(plan: &mut WayPlan, indexes: impl Iterator<Item = usize>) -> u64 {
+    let mut pinned = 0;
+    for index in indexes {
+        if plan.free[index] {
+            plan.free[index] = false;
+            plan.stale = true;
+            pinned += 1;
+        }
+    }
+    pinned
 }
 
 /// The nodes at `positions` in a local metric frame at the first node:
 /// east, north and up in metres. Heights count only when every node has one.
-fn local_points(
-    positions: &[u32],
-    coord: &(dyn Fn(usize) -> (f64, f64, f64) + Sync),
-    points: &mut Vec<[f64; 3]>,
-) {
+fn local_points(positions: &[u32], coord: Coord<'_>, points: &mut Vec<[f64; 3]>) {
     points.clear();
     let (origin_lon, origin_lat, _) = coord(positions[0] as usize);
     let east_scale = origin_lat.to_radians().cos() * EARTH_RADIUS_M;
@@ -448,152 +563,279 @@ fn spans_of(plans: &[WayPlan]) -> Vec<Span> {
     spans
 }
 
-/// Keeps every node of the spans whose simplification changed whether
-/// they intersect another span that shares no node with them. Returns the
-/// number of nodes kept for that reason.
-fn restore_changed_crossings(
-    plans: &mut [WayPlan],
-    coord: &(dyn Fn(usize) -> (f64, f64, f64) + Sync),
-) -> u64 {
+/// Pins every node of the spans whose simplification changed whether they
+/// intersect another span that shares no node with them. Returns the
+/// number of nodes pinned.
+fn pin_changed_crossings(plans: &mut [WayPlan], coord: Coord<'_>) -> u64 {
     let point = |plans: &[WayPlan], way: u32, index: u32| -> Point {
         let (lon, lat, _) = coord(plans[way as usize].positions[index as usize] as usize);
         [lon, lat]
     };
-    let mut restored_nodes = 0_u64;
-    loop {
-        let spans = spans_of(plans);
-        let plans_ref = &*plans;
-        let source_points = |span: &Span| {
-            (span.start..=span.end)
-                .map(|index| point(plans_ref, span.way, index))
-                .collect::<Vec<_>>()
-        };
-        // Grid over the simplified spans, by the box of their source
-        // geometry (which contains their replacement edge).
-        let mut oversized = Vec::new();
-        let mut grid = FxHashMap::<(i64, i64), Vec<u32>>::default();
-        for (span_index, span) in spans.iter().enumerate() {
-            if span.end == span.start + 1 {
-                continue;
+    let spans = spans_of(plans);
+    let plans_ref = &*plans;
+    let source_points = |span: &Span| {
+        (span.start..=span.end)
+            .map(|index| point(plans_ref, span.way, index))
+            .collect::<Vec<_>>()
+    };
+    // Grid over the simplified spans, by the box of their source geometry
+    // (which contains their replacement edge).
+    let mut changed = Vec::new();
+    let mut grid = FxHashMap::<(i64, i64), Vec<u32>>::default();
+    for (span_index, span) in spans.iter().enumerate() {
+        if span.end == span.start + 1 {
+            continue;
+        }
+        let (min, max) = bounds(source_points(span).into_iter());
+        let (x0, y0, x1, y1) = cell_range(min, max);
+        if (x1 - x0 + 1).saturating_mul(y1 - y0 + 1) > MAX_SPAN_CELLS {
+            changed.push(span_index as u32);
+            continue;
+        }
+        for x in x0..=x1 {
+            for y in y0..=y1 {
+                grid.entry((x, y)).or_default().push(span_index as u32);
             }
-            let (min, max) = bounds(source_points(span).into_iter());
+        }
+    }
+    if grid.is_empty() && changed.is_empty() {
+        return 0;
+    }
+
+    let mut found = spans
+        .par_iter()
+        .enumerate()
+        .fold(Vec::new, |mut found: Vec<u32>, (other_index, other)| {
+            let other_ends = [
+                point(plans_ref, other.way, other.start),
+                point(plans_ref, other.way, other.end),
+            ];
+            let (min, max) = if other.end == other.start + 1 {
+                bounds(other_ends.into_iter())
+            } else {
+                bounds(source_points(other).into_iter())
+            };
             let (x0, y0, x1, y1) = cell_range(min, max);
             if (x1 - x0 + 1).saturating_mul(y1 - y0 + 1) > MAX_SPAN_CELLS {
-                oversized.push(span_index as u32);
-                continue;
+                // Too large to look up. Simplified, it is pinned above;
+                // otherwise it is one long source segment, which the test
+                // below would compare with itself.
+                return found;
             }
+            let mut near = Vec::new();
             for x in x0..=x1 {
                 for y in y0..=y1 {
-                    grid.entry((x, y)).or_default().push(span_index as u32);
+                    if let Some(candidates) = grid.get(&(x, y)) {
+                        near.extend(
+                            candidates
+                                .iter()
+                                .copied()
+                                .filter(|&candidate| candidate as usize != other_index),
+                        );
+                    }
                 }
             }
-        }
-        if grid.is_empty() && oversized.is_empty() {
-            return restored_nodes;
-        }
-
-        let mut restore = spans
-            .par_iter()
-            .enumerate()
-            .fold(Vec::new, |mut restore: Vec<u32>, (other_index, other)| {
-                let other_ends = [
-                    point(plans_ref, other.way, other.start),
-                    point(plans_ref, other.way, other.end),
+            if near.is_empty() {
+                return found;
+            }
+            near.sort_unstable();
+            near.dedup();
+            let other_source = source_points(other);
+            let other_positions = {
+                let plan = &plans_ref[other.way as usize];
+                [
+                    plan.positions[other.start as usize],
+                    plan.positions[other.end as usize],
+                ]
+            };
+            for candidate_index in near {
+                let candidate = &spans[candidate_index as usize];
+                let plan = &plans_ref[candidate.way as usize];
+                let candidate_positions = [
+                    plan.positions[candidate.start as usize],
+                    plan.positions[candidate.end as usize],
                 ];
-                let (min, max) = if other.end == other.start + 1 {
-                    bounds(other_ends.into_iter())
-                } else {
-                    bounds(source_points(other).into_iter())
-                };
-                let (x0, y0, x1, y1) = cell_range(min, max);
-                if (x1 - x0 + 1).saturating_mul(y1 - y0 + 1) > MAX_SPAN_CELLS {
-                    // Too large to look up; `oversized` restores it when it
-                    // is simplified, and unsimplified it is one long
-                    // segment that other spans find through their own box.
-                    return restore;
+                // Spans that share an end node meet there before and after.
+                if candidate_positions
+                    .iter()
+                    .any(|position| other_positions.contains(position))
+                {
+                    continue;
                 }
-                let mut seen = Vec::new();
-                for x in x0..=x1 {
-                    for y in y0..=y1 {
-                        if let Some(candidates) = grid.get(&(x, y)) {
-                            seen.extend(
-                                candidates
-                                    .iter()
-                                    .copied()
-                                    .filter(|&candidate| candidate as usize != other_index),
-                            );
-                        }
+                let candidate_ends = [
+                    point(plans_ref, candidate.way, candidate.start),
+                    point(plans_ref, candidate.way, candidate.end),
+                ];
+                let now = segments_intersect(
+                    candidate_ends[0],
+                    candidate_ends[1],
+                    other_ends[0],
+                    other_ends[1],
+                );
+                let before = polylines_intersect(&source_points(candidate), &other_source);
+                if now != before {
+                    found.push(candidate_index);
+                    if other.end != other.start + 1 {
+                        found.push(other_index as u32);
                     }
                 }
-                if seen.is_empty() {
-                    return restore;
-                }
-                seen.sort_unstable();
-                seen.dedup();
-                let other_source = source_points(other);
-                let other_positions = {
-                    let plan = &plans_ref[other.way as usize];
-                    [
-                        plan.positions[other.start as usize],
-                        plan.positions[other.end as usize],
-                    ]
-                };
-                for candidate_index in seen {
-                    let candidate = &spans[candidate_index as usize];
-                    let plan = &plans_ref[candidate.way as usize];
-                    let candidate_positions = [
-                        plan.positions[candidate.start as usize],
-                        plan.positions[candidate.end as usize],
-                    ];
-                    // Spans that share an end node meet there before and
-                    // after.
-                    if candidate_positions
-                        .iter()
-                        .any(|position| other_positions.contains(position))
-                    {
-                        continue;
-                    }
-                    let candidate_ends = [
-                        point(plans_ref, candidate.way, candidate.start),
-                        point(plans_ref, candidate.way, candidate.end),
-                    ];
-                    let now = segments_intersect(
-                        candidate_ends[0],
-                        candidate_ends[1],
-                        other_ends[0],
-                        other_ends[1],
-                    );
-                    let before = polylines_intersect(&source_points(candidate), &other_source);
-                    if now != before {
-                        restore.push(candidate_index);
-                        if other.end != other.start + 1 {
-                            restore.push(other_index as u32);
-                        }
-                    }
-                }
-                restore
-            })
-            .reduce(Vec::new, |mut left, mut right| {
-                left.append(&mut right);
-                left
-            });
-        restore.append(&mut oversized);
-        if restore.is_empty() {
-            return restored_nodes;
-        }
-        restore.sort_unstable();
-        restore.dedup();
-        for span_index in restore {
+            }
+            found
+        })
+        .reduce(Vec::new, |mut left, mut right| {
+            left.append(&mut right);
+            left
+        });
+    changed.append(&mut found);
+    changed.sort_unstable();
+    changed.dedup();
+    changed
+        .into_iter()
+        .map(|span_index| {
             let span = spans[span_index as usize];
-            let keep = &mut plans[span.way as usize].keep;
-            for flag in &mut keep[span.start as usize + 1..span.end as usize] {
-                if !*flag {
-                    *flag = true;
-                    restored_nodes += 1;
+            pin(
+                &mut plans[span.way as usize],
+                span.start as usize + 1..span.end as usize,
+            )
+        })
+        .sum()
+}
+
+// --- Turn guard -------------------------------------------------------------
+
+/// How the turn from `from` over `via` to `to` is classed, two ways.
+///
+/// The first value repeats the arithmetic of the turn penalties of
+/// `netweevil-profile` (`classify_turn`), which read the positions of the
+/// nodes next to the junction. That code divides the dot product of the two
+/// directions by their lengths and leaves the cross product as it is, so
+/// its angle depends on the lengths of the two edges: a turn is straight
+/// only when the edges are almost exactly in line, and otherwise left or
+/// right by the sign of the cross product. The second value is the class
+/// by the angle between the directions, with the same 30 and 150 degree
+/// thresholds. Compaction keeps both, so the costs stay the same whichever
+/// of the two a profile uses.
+fn turn_class(from: (f64, f64), via: (f64, f64), to: (f64, f64)) -> (u8, u8) {
+    const STRAIGHT_THRESHOLD_RAD: f64 = 30.0_f64.to_radians();
+    const UTURN_THRESHOLD_RAD: f64 = 150.0_f64.to_radians();
+    let in_x = projected_delta_x(from.0, via.1, via.0);
+    let in_y = projected_delta_y(from.1, via.1);
+    let out_x = projected_delta_x(via.0, via.1, to.0);
+    let out_y = projected_delta_y(via.1, to.1);
+    let in_norm = (in_x * in_x + in_y * in_y).sqrt();
+    let out_norm = (out_x * out_x + out_y * out_y).sqrt();
+    if in_norm <= f64::EPSILON || out_norm <= f64::EPSILON {
+        return (0, 0);
+    }
+    let class = |angle: f64| {
+        if angle.abs() <= STRAIGHT_THRESHOLD_RAD {
+            0
+        } else if angle.abs() >= UTURN_THRESHOLD_RAD {
+            1
+        } else if angle > 0.0 {
+            2
+        } else {
+            3
+        }
+    };
+    let dot = in_x * out_x + in_y * out_y;
+    let cross = in_x * out_y - in_y * out_x;
+    (
+        class(cross.atan2((dot / (in_norm * out_norm)).clamp(-1.0, 1.0))),
+        class(cross.atan2(dot)),
+    )
+}
+
+/// One side of a way at a junction node.
+#[derive(Clone, Copy)]
+struct Arm {
+    /// Coordinate-table position of the junction.
+    junction: u32,
+    way: u32,
+    /// Way-node index of the source node next to the junction.
+    source: u32,
+    /// Way-node index of the kept node next to the junction.
+    kept: u32,
+}
+
+/// Pins the source nodes next to a junction on the ways whose
+/// simplification changed the class of a turn between them there. Returns
+/// the number of nodes pinned.
+fn pin_changed_turns(plans: &mut [WayPlan], uses: &[u8], coord: Coord<'_>) -> u64 {
+    // Arms at nodes that more than one way uses, or one way twice.
+    let mut arms = Vec::new();
+    for (way, plan) in plans.iter().enumerate() {
+        let node_count = plan.positions.len();
+        for (index, &junction) in plan.positions.iter().enumerate() {
+            if junction == NO_POSITION || uses[junction as usize] < 2 {
+                continue;
+            }
+            if index > 0 && plan.positions[index - 1] != NO_POSITION {
+                let mut kept = index - 1;
+                while !plan.keep[kept] {
+                    kept -= 1;
+                }
+                arms.push(Arm {
+                    junction,
+                    way: way as u32,
+                    source: index as u32 - 1,
+                    kept: kept as u32,
+                });
+            }
+            if index + 1 < node_count && plan.positions[index + 1] != NO_POSITION {
+                let mut kept = index + 1;
+                while !plan.keep[kept] {
+                    kept += 1;
+                }
+                arms.push(Arm {
+                    junction,
+                    way: way as u32,
+                    source: index as u32 + 1,
+                    kept: kept as u32,
+                });
+            }
+        }
+    }
+    arms.sort_unstable_by_key(|arm| arm.junction);
+
+    let lon_lat = |plans: &[WayPlan], way: u32, index: u32| {
+        let (lon, lat, _) = coord(plans[way as usize].positions[index as usize] as usize);
+        (lon, lat)
+    };
+    let mut changed = Vec::new();
+    for group in arms.chunk_by(|left, right| left.junction == right.junction) {
+        if group.iter().all(|arm| arm.source == arm.kept) {
+            continue;
+        }
+        let (lon, lat, _) = coord(group[0].junction as usize);
+        let via = (lon, lat);
+        for from in group {
+            for to in group {
+                // Turns within one way have no class-dependent penalty.
+                if from.way == to.way || (from.source == from.kept && to.source == to.kept) {
+                    continue;
+                }
+                let before = turn_class(
+                    lon_lat(plans, from.way, from.source),
+                    via,
+                    lon_lat(plans, to.way, to.source),
+                );
+                let now = turn_class(
+                    lon_lat(plans, from.way, from.kept),
+                    via,
+                    lon_lat(plans, to.way, to.kept),
+                );
+                if before != now {
+                    changed.push((from.way, from.source));
+                    changed.push((to.way, to.source));
                 }
             }
         }
     }
+    changed
+        .into_iter()
+        .map(|(way, index)| pin(&mut plans[way as usize], std::iter::once(index as usize)))
+        .sum()
 }
 
 #[cfg(test)]

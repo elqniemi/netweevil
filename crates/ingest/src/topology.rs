@@ -672,7 +672,8 @@ pub(crate) fn build_topology(
         candidate_node_count: removal.candidate_node_count,
         removed_node_count: node_coordinate_count as u64 - meta.node_count,
         removed_edge_count: source_edge_count - meta.edge_count,
-        crossing_restored_node_count: removal.crossing_restored_node_count,
+        crossing_kept_node_count: removal.crossing_kept_node_count,
+        turn_kept_node_count: removal.turn_kept_node_count,
         max_deviation_m: removal.max_deviation_m,
     });
     Ok((bundle, edge_name_bundle, meta, compaction))

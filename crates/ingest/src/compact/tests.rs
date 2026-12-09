@@ -1,7 +1,7 @@
 use std::path::Path;
 
 use netweevil_core::geo::EARTH_RADIUS_M;
-use netweevil_core::{TopologyBundle, TopologyNode};
+use netweevil_core::{RoadClass, TopologyBundle, TopologyNode};
 use rustc_hash::FxHashSet;
 
 use super::*;
@@ -194,7 +194,7 @@ fn undoes_a_simplification_that_changes_a_crossing() {
     );
     let plan = ShapeNodeRemoval::plan_scan(&scan, CompactionOptions { tolerance_m: 5.0 });
     assert_eq!(plan.removed.ids(), [12, 13, 14]);
-    assert_eq!(plan.crossing_restored_node_count, 3);
+    assert_eq!(plan.crossing_kept_node_count, 3);
 }
 
 #[test]
@@ -211,7 +211,96 @@ fn keeps_an_existing_crossing_without_a_shared_node() {
     let scan = scan(&nodes, &[(10, &[1, 2, 3, 4]), (11, &[6, 7])]);
     let plan = ShapeNodeRemoval::plan_scan(&scan, CompactionOptions { tolerance_m: 1.0 });
     assert_eq!(plan.removed.ids(), [2, 3]);
-    assert_eq!(plan.crossing_restored_node_count, 0);
+    assert_eq!(plan.crossing_kept_node_count, 0);
+}
+
+#[test]
+fn service_roads_and_ferries_keep_every_node() {
+    // Three straight ways. Profiles charge a penalty per edge of a service
+    // road and of a ferry, so only the residential way loses its nodes.
+    let nodes = (0..3)
+        .flat_map(|way| {
+            (1..=4).map(move |node| (way * 10 + node, node as f64 * 50.0, way as f64 * 500.0, 0.0))
+        })
+        .collect::<Vec<_>>();
+    let mut scan = scan(
+        &nodes,
+        &[
+            (10, &[1, 2, 3, 4]),
+            (11, &[11, 12, 13, 14]),
+            (12, &[21, 22, 23, 24]),
+        ],
+    );
+    scan.pending_ways[1].road_class = RoadClass::Service;
+    scan.pending_ways[2].road_class = RoadClass::Ferry;
+    let plan = ShapeNodeRemoval::plan_scan(&scan, CompactionOptions { tolerance_m: 1.0 });
+    assert_eq!(plan.removed.ids(), [2, 3]);
+    assert_eq!(plan.candidate_node_count, 2);
+}
+
+#[test]
+fn keeps_the_node_that_decides_a_turn_class() {
+    // Way 11 leaves the end of way 10 at 22 degrees (a straight turn) and
+    // bends to 45 degrees at node 3, which is 4.2 m off the line from node
+    // 2 to node 4. Without node 3 the turn from way 10 would be a left
+    // turn. Way 13 has the same shape and no junction.
+    let nodes = [
+        (1, 0.0, 0.0, 0.0),
+        (2, 100.0, 0.0, 0.0),
+        (3, 110.0, 4.0, 0.0),
+        (4, 200.0, 100.0, 0.0),
+        (12, 100.0, 500.0, 0.0),
+        (13, 110.0, 504.0, 0.0),
+        (14, 200.0, 600.0, 0.0),
+    ];
+    let scan = scan(
+        &nodes,
+        &[(10, &[1, 2]), (11, &[2, 3, 4]), (13, &[12, 13, 14])],
+    );
+    let plan = ShapeNodeRemoval::plan_scan(&scan, CompactionOptions { tolerance_m: 5.0 });
+    assert_eq!(plan.removed.ids(), [13]);
+    assert_eq!(plan.turn_kept_node_count, 1);
+    assert_eq!(plan.crossing_kept_node_count, 0);
+
+    // A bend from 2 degrees to 7 degrees stays a straight turn.
+    let nodes = [
+        (1, 0.0, 0.0, 0.0),
+        (2, 100.0, 0.0, 0.0),
+        (3, 200.0, 4.0, 0.0),
+        (4, 300.0, 25.0, 0.0),
+    ];
+    let gentle = super::tests::scan(&nodes, &[(10, &[1, 2][..]), (11, &[2, 3, 4][..])]);
+    let plan = ShapeNodeRemoval::plan_scan(&gentle, CompactionOptions { tolerance_m: 10.0 });
+    assert_eq!(plan.removed.ids(), [3]);
+    assert_eq!(plan.turn_kept_node_count, 0);
+}
+
+#[test]
+fn turn_classes_match_the_profile_thresholds() {
+    let via = lon_lat(0.0, 0.0);
+    let from = lon_lat(-100.0, 0.0);
+    let class = |degrees: f64| {
+        let (sin, cos) = degrees.to_radians().sin_cos();
+        turn_class(from, via, lon_lat(100.0 * cos, 100.0 * sin)).1
+    };
+    assert_eq!(class(0.0), class(29.0));
+    assert_eq!(class(0.0), class(-29.0));
+    assert_ne!(class(29.0), class(31.0));
+    assert_eq!(class(31.0), class(149.0));
+    assert_ne!(class(149.0), class(151.0));
+    assert_eq!(class(151.0), class(-151.0));
+    assert_ne!(class(90.0), class(-90.0));
+
+    // The profile arithmetic: left or right by the side, unless the edges
+    // are in line.
+    let profile = |degrees: f64| {
+        let (sin, cos) = degrees.to_radians().sin_cos();
+        turn_class(from, via, lon_lat(100.0 * cos, 100.0 * sin)).0
+    };
+    assert_eq!(profile(0.0), class(0.0));
+    assert_eq!(profile(10.0), class(90.0));
+    assert_eq!(profile(-10.0), class(-90.0));
+    assert_eq!(profile(170.0), class(90.0));
 }
 
 /// A deterministic pseudo-random sequence in `[0, 1)`.
@@ -237,12 +326,16 @@ fn wiggly_grid(wiggle_m: f64) -> ScanOutput {
     let mut ways: Vec<(i64, Vec<i64>)> = Vec::new();
     for row in 0..SIDE {
         for col in 0..SIDE {
-            nodes.push((junction(row, col), col as f64 * 200.0, row as f64 * 200.0, 0.0));
+            nodes.push((
+                junction(row, col),
+                col as f64 * 200.0,
+                row as f64 * 200.0,
+                0.0,
+            ));
         }
     }
     let mut next_node = 1_000;
-    let mut street = |from: (i64, i64), to: (i64, i64),
-                      nodes: &mut Vec<(i64, f64, f64, f64)>| {
+    let mut street = |from: (i64, i64), to: (i64, i64), nodes: &mut Vec<(i64, f64, f64, f64)>| {
         let shape_count = 1 + (random.next() * 12.0) as i64;
         let mut way = vec![junction(from.0, from.1)];
         for step in 1..=shape_count {
@@ -313,7 +406,10 @@ struct EdgeIdentity {
 /// two builds.
 fn node_key(node: &TopologyNode) -> [i64; 2] {
     let [east, north] = metres(node);
-    [(east * 100.0).round() as i64, (north * 100.0).round() as i64]
+    [
+        (east * 100.0).round() as i64,
+        (north * 100.0).round() as i64,
+    ]
 }
 
 /// The edges of `full` merged along the nodes missing from `compacted`,
@@ -525,9 +621,10 @@ fn compaction_keeps_the_junction_network_and_edge_lengths() {
 }
 
 #[test]
-fn merged_edges_add_up_durations_and_short_pieces() {
-    // Pieces of 0.3 m round to zero metres each; an unmerged edge takes
-    // such a length from its coordinates, a merged one adds them up.
+fn short_segments_stay_edges_and_merged_edges_add_up_durations() {
+    // Segments of 0.3 m round to zero metres each. A profile takes the
+    // length of such an edge from its coordinates, so they stay edges; node
+    // 6 is the only one that goes.
     let nodes = [
         (1, 0.0, 0.0, 0.0),
         (2, 0.3, 0.0, 0.0),
@@ -539,19 +636,25 @@ fn merged_edges_add_up_durations_and_short_pieces() {
     ];
     let mut scan = scan(&nodes, &[(10, &[1, 2, 3, 4, 5, 6, 7])]);
     scan.pending_ways[0].duration_s = Some(600.0);
+    assert_eq!(removed(&scan, 1.0), [6]);
     let (compacted, _, _) = build_compacted_topology_from_scan(
         Path::new("line"),
         scan,
         CompactionOptions { tolerance_m: 1.0 },
     )
     .expect("compacted topology builds");
-    assert_eq!(compacted.nodes.len(), 2);
-    assert_eq!(compacted.edge_count(), 2);
-    for edge in 0..2 {
-        assert_eq!(compacted.routing_edge(edge).length_m, 201);
-        let duration = compacted.edge_profile(edge).duration_s.expect("duration");
-        assert!((duration - 600.0).abs() < 1e-9);
-    }
+    assert_eq!(compacted.nodes.len(), 6);
+    assert_eq!(compacted.edge_count(), 10);
+    let mut lengths = (0..10)
+        .map(|edge| compacted.routing_edge(edge).length_m)
+        .collect::<Vec<_>>();
+    lengths.sort_unstable();
+    assert_eq!(lengths, [0, 0, 0, 0, 0, 0, 0, 0, 200, 200]);
+    // The duration of the way is shared out over both directions.
+    let duration = (0..10)
+        .map(|edge| compacted.edge_profile(edge).duration_s.expect("duration"))
+        .sum::<f64>();
+    assert!((duration - 1200.0).abs() < 1e-6, "{duration}");
 }
 
 #[test]
