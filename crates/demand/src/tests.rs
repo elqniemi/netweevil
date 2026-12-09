@@ -562,3 +562,19 @@ fn writes_point_and_cell_tables() {
     assert_eq!(table[0].weight, 7.0);
     assert!(write::write_points(&dir.join("points.xlsx"), &points).is_err());
 }
+
+#[test]
+fn json_points_keep_the_distributed_weight() {
+    let properties = json!({"id": "x", "weight": 3, "class": "house"});
+    let point = WeightedPoint {
+        id: "a".into(),
+        lon: 6.5,
+        lat: 53.2,
+        weight: 675.0,
+        properties: properties.as_object().unwrap().clone(),
+    };
+    assert_eq!(
+        serde_json::to_string(&point).unwrap(),
+        r#"{"id":"a","lon":6.5,"lat":53.2,"weight":675.0,"class":"house"}"#
+    );
+}
