@@ -52,7 +52,7 @@ impl PreparedRoutingEngine {
         }
         let options = TemporalRequestOptions {
             cost_model: request.cost_model.clone(),
-            vehicle: request.vehicle.clone(),
+            vehicle: request.vehicle,
             ..TemporalRequestOptions::default()
         };
         self.cost_target([&options], EngineMode::Auto)

@@ -135,7 +135,7 @@ All notable changes to NetWeevil are in this file.
   where a model has no defined effect are rejected with a message that
   names the alternative: a model with time or distance thresholds, a model
   with accessibility by travel time, and a model in a service area
-  sequence. See the [cost models guide](docs/guides/cost-models.md).
+  sequence. See the cost models guide (`docs/guides/cost-models.md`).
 
 ### Fixed
 
