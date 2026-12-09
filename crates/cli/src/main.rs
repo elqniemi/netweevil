@@ -3,6 +3,13 @@
 //! areas/accessibility), GTFS transit, traffic simulation, reports,
 //! performance benchmarks, and the local HTTP API server.
 
+/// Sends every `println!` of this crate through [`out::line`], so that
+/// `--output json` can hold the lines back and print one JSON document.
+macro_rules! println {
+    () => { $crate::out::line(String::new()) };
+    ($($arg:tt)*) => { $crate::out::line(format!($($arg)*)) };
+}
+
 mod analyze;
 mod api;
 mod bench;
@@ -12,6 +19,7 @@ mod demand;
 mod experiment;
 mod h3;
 mod indoor;
+mod out;
 mod profile;
 mod report;
 mod simulate;
@@ -21,7 +29,7 @@ mod transit;
 use std::env;
 
 use anyhow::{Context, Result};
-use clap::{Parser, Subcommand};
+use clap::{CommandFactory, FromArgMatches, Parser, Subcommand};
 use netweevil_persist::WorkspacePaths;
 use netweevil_persist::manifest::{AlgorithmInfo, SoftwareInfo};
 use tracing_subscriber::EnvFilter;
@@ -31,7 +39,7 @@ use crate::analyze::{
     analyze_od, analyze_route, analyze_route_batch, analyze_scenario_batch, analyze_service_area,
     analyze_service_area_sequence, analyze_transit_batch, analyze_transit_route, analyze_trip,
 };
-use crate::api::{ApiCommand, BootstrapArgs, api_serve, bootstrap};
+use crate::api::{ApiCommand, BootstrapArgs, McpCommand, api_serve, bootstrap, mcp_serve};
 use crate::bench::{
     BenchCommand, bench_compare, bench_corpus, bench_cost_model, bench_http, bench_run,
     bench_traffic, bench_trip,
@@ -54,14 +62,33 @@ use crate::transit::{
     transit_build_transfers, transit_import, transit_list,
 };
 
-fn main() -> Result<()> {
+fn main() -> std::process::ExitCode {
     tracing_subscriber::fmt()
         .with_env_filter(EnvFilter::from_default_env())
         .with_target(false)
+        // Logs go to stderr so that stdout holds only results (JSON, tables)
+        // and the MCP stream of `mcp serve`.
+        .with_writer(std::io::stderr)
         .compact()
         .init();
 
-    let cli = Cli::parse();
+    let matches = Cli::command().get_matches();
+    let cli = match Cli::from_arg_matches(&matches) {
+        Ok(cli) => cli,
+        Err(error) => error.exit(),
+    };
+    out::set_json_mode(cli.output == OutputFormat::Json);
+    // The subcommand path, for example `analyze route`.
+    let mut names = Vec::new();
+    let mut level = &matches;
+    while let Some((name, sub)) = level.subcommand() {
+        names.push(name.to_string());
+        level = sub;
+    }
+    out::finish(&names.join(" "), run(cli))
+}
+
+fn run(cli: Cli) -> Result<()> {
     let cwd = env::current_dir().context("resolving current directory")?;
     let paths = WorkspacePaths::discover(cwd)?;
 
@@ -145,6 +172,9 @@ fn main() -> Result<()> {
         Command::Api { command: api } => match api {
             ApiCommand::Serve(args) => api_serve(paths, args),
         },
+        Command::Mcp { command: mcp } => match mcp {
+            McpCommand::Serve(args) => mcp_serve(paths, args),
+        },
         Command::Bootstrap(args) => bootstrap(paths, args),
     }
 }
@@ -153,11 +183,24 @@ fn main() -> Result<()> {
 #[command(
     name = "netweevil",
     version,
-    about = "Analyze OSM road networks, GTFS transit and traffic on your computer"
+    about = "Analyze OSM road networks, GTFS transit and traffic on your computer",
+    after_help = "With `--output json`, a command prints one JSON document on stdout when it ends: \
+                  `ok`, `command`, `messages`, the `files` that it wrote, the `result` when that \
+                  is a JSON file of at most 1 MB, and `error` with `causes` on failure. Log lines \
+                  go to stderr. Exit codes: 0 success, 1 failure, 2 wrong arguments."
 )]
 struct Cli {
+    /// Output on stdout: `text`, or `json` for one JSON document when the command ends
+    #[arg(long, global = true, value_enum, default_value_t = OutputFormat::Text)]
+    output: OutputFormat,
     #[command(subcommand)]
     command: Command,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
+enum OutputFormat {
+    Text,
+    Json,
 }
 
 #[derive(Subcommand, Debug)]
@@ -232,6 +275,11 @@ enum Command {
     Api {
         #[command(subcommand)]
         command: ApiCommand,
+    },
+    /// Run the Model Context Protocol (MCP) server for AI agents.
+    Mcp {
+        #[command(subcommand)]
+        command: McpCommand,
     },
     /// Start the API and web console in setup mode for a new workspace.
     Bootstrap(BootstrapArgs),

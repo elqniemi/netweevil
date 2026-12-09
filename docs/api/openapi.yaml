@@ -231,6 +231,38 @@ paths:
               schema:
                 type: string
 
+  /llms.txt:
+    get:
+      tags: [Documentation]
+      operationId: getLlmsTxt
+      summary: Get the documentation index for language models
+      description: |
+        Sends an index of the documentation as Markdown: a summary and one
+        link for each page. The format is the `llms.txt` convention.
+      responses:
+        '200':
+          description: The index.
+          content:
+            text/markdown:
+              schema:
+                type: string
+
+  /llms-full.txt:
+    get:
+      tags: [Documentation]
+      operationId: getLlmsFullTxt
+      summary: Get all documentation pages in one file
+      description: |
+        Sends every documentation page in one Markdown file. The file is
+        large. Use `/llms.txt` when you need only the list of pages.
+      responses:
+        '200':
+          description: The documentation.
+          content:
+            text/markdown:
+              schema:
+                type: string
+
   /v1/route:
     post:
       tags: [Routing]

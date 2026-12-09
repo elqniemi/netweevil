@@ -35,6 +35,7 @@ mod jobs;
 mod large_json;
 mod locate;
 mod location_allocation;
+mod mcp;
 mod network;
 mod simulation;
 mod state;
@@ -54,6 +55,8 @@ use simulation::SimulationRegistry;
 use state::{ApiState, Workspace, load_service_runtime};
 
 pub use console::embedded_console_available;
+pub use mcp::{McpServeOptions, serve_mcp_stdio};
+pub use netweevil_mcp::McpConfig;
 pub use state::ApiServeOptions;
 
 /// Where the built web console is looked for when `--console-dir` is not
@@ -72,6 +75,15 @@ pub fn discover_console_dir(workspace_root: &Path) -> Option<PathBuf> {
 }
 
 pub async fn serve(paths: WorkspacePaths, options: ApiServeOptions) -> Result<()> {
+    serve_with_mcp(paths, options, McpServeOptions::default()).await
+}
+
+/// Like [`serve`], with explicit settings for the MCP endpoint at `/mcp`.
+pub async fn serve_with_mcp(
+    paths: WorkspacePaths,
+    options: ApiServeOptions,
+    mcp: McpServeOptions,
+) -> Result<()> {
     let explicit = options.explicit_selection();
     let selection = match explicit.clone() {
         Some(selection) => Some(selection),
@@ -98,6 +110,7 @@ pub async fn serve(paths: WorkspacePaths, options: ApiServeOptions) -> Result<()
         simulations: Arc::new(SimulationRegistry::default()),
     };
     let app = router(state, console_dir.as_deref());
+    let app = mcp::mount(app, &paths, options.bind, mcp);
 
     match selection.as_ref() {
         Some(selection) => info!(
@@ -340,7 +353,9 @@ fn router(state: ApiState, console_dir: Option<&Path>) -> Router {
         .route("/v1/indoor/route", post(indoor::indoor_route_handler))
         .route("/v1/door-to-door/route", post(indoor::door_to_door_handler))
         .route("/openapi.yaml", get(api_docs::openapi_yaml))
-        .route("/docs", get(api_docs::swagger_ui));
+        .route("/docs", get(api_docs::swagger_ui))
+        .route("/llms.txt", get(mcp::llms_txt))
+        .route("/llms-full.txt", get(mcp::llms_full_txt));
     router = console::attach_console(router, console_dir);
     router
         .layer(CorsLayer::permissive())

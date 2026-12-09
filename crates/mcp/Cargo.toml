@@ -1,0 +1,24 @@
+[package]
+name = "netweevil-mcp"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+description = "Model Context Protocol server that lets AI agents use NetWeevil"
+repository.workspace = true
+keywords.workspace = true
+categories.workspace = true
+publish = false
+
+[dependencies]
+axum.workspace = true
+futures-util.workspace = true
+netweevil-persist = { path = "../persist" }
+serde_json.workspace = true
+serde_yaml.workspace = true
+tokio = { workspace = true, features = ["time"] }
+tower = { version = "0.5", default-features = false, features = ["util"] }
+tracing.workspace = true
+
+[lints]
+workspace = true

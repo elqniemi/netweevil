@@ -1383,6 +1383,7 @@ dependencies = [
  "netweevil-fleetplan",
  "netweevil-h3",
  "netweevil-ingest",
+ "netweevil-mcp",
  "netweevil-persist",
  "netweevil-profile",
  "netweevil-query",
@@ -1547,6 +1548,20 @@ dependencies = [
  "tiff",
  "tzf-rs",
  "uuid",
+]
+
+[[package]]
+name = "netweevil-mcp"
+version = "0.4.0-alpha"
+dependencies = [
+ "axum",
+ "futures-util",
+ "netweevil-persist",
+ "serde_json",
+ "serde_yaml",
+ "tokio",
+ "tower",
+ "tracing",
 ]
 
 [[package]]

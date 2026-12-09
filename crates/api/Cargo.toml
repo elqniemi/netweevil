@@ -21,6 +21,7 @@ netweevil-ingest = { path = "../ingest" }
 netweevil-core = { path = "../core" }
 netweevil-demand = { path = "../demand" }
 netweevil-h3 = { path = "../h3" }
+netweevil-mcp = { path = "../mcp" }
 netweevil-persist = { path = "../persist" }
 netweevil-profile = { path = "../profile" }
 netweevil-query = { path = "../query" }
