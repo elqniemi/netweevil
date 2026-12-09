@@ -1,10 +1,24 @@
 /**
  * The console's icons: one 16 px grid, 1.5 px stroke, `currentColor`.
  * Icon-only buttons carry their own `aria-label`; the SVGs are hidden from
- * assistive technology.
+ * assistive technology. Add an icon only when a control has no room for a
+ * word or when the mark is a convention (close, search, chevrons).
  */
 
-type IconName = "close" | "swap" | "chevron-left" | "chevron-right" | "chevron-up" | "chevron-down" | "check";
+export type IconName =
+  | "close"
+  | "swap"
+  | "chevron-left"
+  | "chevron-right"
+  | "chevron-up"
+  | "chevron-down"
+  | "check"
+  | "search"
+  | "download"
+  | "fit"
+  | "sun"
+  | "moon"
+  | "system";
 
 const PATHS: Record<IconName, string> = {
   close: "M4 4l8 8M12 4l-8 8",
@@ -14,6 +28,13 @@ const PATHS: Record<IconName, string> = {
   "chevron-up": "M3.5 10L8 5.5l4.5 4.5",
   "chevron-down": "M3.5 6L8 10.5 12.5 6",
   check: "M3.5 8.5l3 3 6-7",
+  search: "M7 12a5 5 0 1 0 0-10 5 5 0 0 0 0 10zM10.7 10.7l3.3 3.3",
+  download: "M8 2.5v8M4.8 7.5L8 10.7l3.2-3.2M3 13.5h10",
+  // Four corners: zoom the map to the extent of the result.
+  fit: "M2.5 6V2.5H6M10 2.5h3.5V6M13.5 10v3.5H10M6 13.5H2.5V10",
+  sun: "M8 5.2a2.8 2.8 0 1 0 0 5.6 2.8 2.8 0 0 0 0-5.6zM8 1.5v1.3M8 13.2v1.3M1.5 8h1.3M13.2 8h1.3M3.4 3.4l.9.9M11.7 11.7l.9.9M3.4 12.6l.9-.9M11.7 4.3l.9-.9",
+  moon: "M13.5 9.6A5.8 5.8 0 0 1 6.4 2.5a5.8 5.8 0 1 0 7.1 7.1z",
+  system: "M2.5 3.5h11v7h-11zM6 13.5h4M8 10.5v3",
 };
 
 export function Icon({ name, size = 14 }: { name: IconName; size?: number }) {

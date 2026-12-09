@@ -1,4 +1,4 @@
-import { StrictMode } from "react";
+import { Profiler, StrictMode, type ProfilerOnRenderCallback } from "react";
 import { createRoot } from "react-dom/client";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { App } from "./App";
@@ -8,11 +8,29 @@ const queryClient = new QueryClient({
   defaultOptions: { queries: { refetchOnWindowFocus: false, retry: 0 } },
 });
 
+// Development only: commit counts and render time, read by scripted checks
+// through `window.__netweevilProfile` (see frontend/README.md).
+const profile = { commits: 0, actualMs: 0, maxMs: 0 };
+const onRender: ProfilerOnRenderCallback = (_id, _phase, actualDuration) => {
+  profile.commits += 1;
+  profile.actualMs += actualDuration;
+  if (actualDuration > profile.maxMs) profile.maxMs = actualDuration;
+};
+const app = (
+  <QueryClientProvider client={queryClient}>
+    <App />
+  </QueryClientProvider>
+);
+
 createRoot(document.getElementById("root")!).render(
   <StrictMode>
-    <QueryClientProvider client={queryClient}>
-      <App />
-    </QueryClientProvider>
+    {import.meta.env.DEV ? (
+      <Profiler id="app" onRender={onRender}>
+        {app}
+      </Profiler>
+    ) : (
+      app
+    )}
   </StrictMode>,
 );
 
@@ -20,5 +38,6 @@ createRoot(document.getElementById("root")!).render(
 if (import.meta.env.DEV) {
   void Promise.all([import("./state/store"), import("./state/run")]).then(([store, run]) => {
     (window as unknown as { __netweevil: unknown }).__netweevil = { ...store, ...run };
+    (window as unknown as { __netweevilProfile: typeof profile }).__netweevilProfile = profile;
   });
 }

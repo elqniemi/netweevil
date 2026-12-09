@@ -28,7 +28,9 @@ import {
   type ToolId,
 } from "../state/store";
 import { TOOL_BY_ID } from "../tools/registry";
-import { EMPTY_COLLECTION, PALETTE, SLOT_COLORS, featureBounds, routeColor, type Feature, type FeatureCollection } from "../geo/features";
+import { EMPTY_COLLECTION, PALETTE, casingColor, featureBounds, labelColors, markerInk, routeColor, slotColor, type Feature, type FeatureCollection } from "../geo/features";
+import { setMapTone } from "../geo/tone";
+import { effectiveBasemap, useTheme } from "../state/theme";
 import type { FeedStop, ServiceInfo, TerrainSourcesResponse } from "../api/types";
 import { apiRequest } from "../api/client";
 import { lineColor } from "../ui/editorShared";
@@ -150,7 +152,7 @@ function inputFeatures(tool: ToolId, routes: RouteInput[]): FeatureCollection {
   for (const slot of def.slots) {
     const points = getPoints(slot.id);
     points.forEach((p, index) => {
-      const color = SLOT_COLORS[slot.id] ?? "#7B3FB8";
+      const color = slotColor(slot.id);
       const label = slot.max === 1 ? slot.label[0] : slot.timed ? stopLetter(index) : String(index + 1);
       features.push({
         type: "Feature",
@@ -162,7 +164,7 @@ function inputFeatures(tool: ToolId, routes: RouteInput[]): FeatureCollection {
     if (slot.id === "zone" && points.length >= 3) {
       const ring = points.map((p) => [p.lon, p.lat]);
       ring.push(ring[0]);
-      features.push({ type: "Feature", id: id++, geometry: { type: "Polygon", coordinates: [ring] }, properties: { slot: slot.id, zone: true, color: "#0E8A6A" } });
+      features.push({ type: "Feature", id: id++, geometry: { type: "Polygon", coordinates: [ring] }, properties: { slot: slot.id, zone: true, color: PALETTE.green } });
     }
   }
   return { type: "FeatureCollection", features };
@@ -176,6 +178,10 @@ function selectionExpression(selected: number | null): maplibregl.ExpressionSpec
 
 function addLayers(map: MapLibreMap) {
   if (map.getSource(RESULT_SOURCE)) return;
+  // Outlines, halos and label inks contrast with the basemap in use.
+  const casing = casingColor();
+  const label = labelColors();
+  const ink = PALETTE.ink;
   for (const id of [RESULT_SOURCE, INPUT_SOURCE, SIM_EDGES_SOURCE, SIM_AGENTS_SOURCE, EDITOR_SOURCE, PROFILE_HOVER_SOURCE, CELLS_SOURCE, CELLS_STROKE_SOURCE]) {
     map.addSource(id, { type: "geojson", data: { type: "FeatureCollection", features: [] } });
   }
@@ -214,7 +220,7 @@ function addLayers(map: MapLibreMap) {
     source: RESULT_SOURCE,
     filter: ["all", ["any", ["==", ["geometry-type"], "LineString"], ["==", ["geometry-type"], "MultiLineString"]], ["==", ["get", "_dash"], 0]],
     layout: { "line-cap": "round", "line-join": "round", "line-sort-key": ["get", "_sort"] },
-    paint: { "line-color": "#ffffff", "line-width": ["+", ["get", "_width"], 2.5], "line-opacity": 0.85 },
+    paint: { "line-color": casing, "line-width": ["+", ["get", "_width"], 2.5], "line-opacity": 0.85 },
   });
   map.addLayer({
     id: "results-line",
@@ -241,7 +247,7 @@ function addLayers(map: MapLibreMap) {
       "circle-radius": ["get", "_radius"],
       "circle-color": ["get", "_color"],
       "circle-opacity": ["get", "_opacity"],
-      "circle-stroke-color": "#ffffff",
+      "circle-stroke-color": casing,
       "circle-stroke-width": 1.5,
     },
   });
@@ -253,7 +259,7 @@ function addLayers(map: MapLibreMap) {
     source: RESULT_SOURCE,
     filter: ["all", ["==", ["geometry-type"], "Point"], ["==", ["get", "_kind"], "heights"]],
     layout: { "text-field": ["get", "_label"], "text-size": 11, "text-font": ["Noto Sans Bold"], "text-anchor": "left", "text-offset": [0.8, 0], "text-allow-overlap": false },
-    paint: { "text-color": PALETTE.ink, "text-halo-color": "#ffffff", "text-halo-width": 1.5 },
+    paint: { "text-color": label.text, "text-halo-color": label.halo, "text-halo-width": 1.5 },
   });
   // Trip visit order: a numbered badge at the upper right of each stop marker.
   map.addLayer({
@@ -261,7 +267,7 @@ function addLayers(map: MapLibreMap) {
     type: "circle",
     source: RESULT_SOURCE,
     filter: ["==", ["get", "_kind"], "trip_stops"],
-    paint: { "circle-radius": 9, "circle-color": ["get", "_color"], "circle-stroke-color": "#ffffff", "circle-stroke-width": 1.5, "circle-translate": [13, -13] },
+    paint: { "circle-radius": 9, "circle-color": ["get", "_color"], "circle-stroke-color": casing, "circle-stroke-width": 1.5, "circle-translate": [13, -13] },
   });
   map.addLayer({
     id: "results-badge-label",
@@ -269,13 +275,13 @@ function addLayers(map: MapLibreMap) {
     source: RESULT_SOURCE,
     filter: ["==", ["get", "_kind"], "trip_stops"],
     layout: { "text-field": ["get", "_label"], "text-size": 10, "text-font": ["Noto Sans Bold"], "text-allow-overlap": true, "text-ignore-placement": true },
-    paint: { "text-color": "#ffffff", "text-translate": [13, -13] },
+    paint: { "text-color": casing, "text-translate": [13, -13] },
   });
   map.addLayer({
     id: "profile-hover",
     type: "circle",
     source: PROFILE_HOVER_SOURCE,
-    paint: { "circle-radius": 6, "circle-color": PALETTE.ink, "circle-stroke-color": "#ffffff", "circle-stroke-width": 2 },
+    paint: { "circle-radius": 6, "circle-color": ink, "circle-stroke-color": casing, "circle-stroke-width": 2 },
   });
 
   map.addLayer({
@@ -303,7 +309,7 @@ function addLayers(map: MapLibreMap) {
     source: EDITOR_SOURCE,
     filter: ["==", ["get", "kind"], "line"],
     layout: { "line-cap": "round", "line-join": "round" },
-    paint: { "line-color": "#ffffff", "line-width": ["case", ["==", ["get", "active"], 1], 8, 5], "line-opacity": 0.9 },
+    paint: { "line-color": casing, "line-width": ["case", ["==", ["get", "active"], 1], 8, 5], "line-opacity": 0.9 },
   });
   map.addLayer({
     id: "editor-line",
@@ -320,8 +326,8 @@ function addLayers(map: MapLibreMap) {
     filter: ["==", ["get", "kind"], "base_stop"],
     paint: {
       "circle-radius": ["interpolate", ["linear"], ["zoom"], 10, ["case", ["==", ["get", "used"], 1], 6, 2], 14, ["case", ["==", ["get", "used"], 1], 6, 4.5]],
-      "circle-color": ["case", ["==", ["get", "used"], 1], "#0e7c86", "#ffffff"],
-      "circle-stroke-color": ["case", ["==", ["get", "selected"], 1], "#16232e", "#6b7a87"],
+      "circle-color": ["case", ["==", ["get", "used"], 1], PALETTE.green, casing],
+      "circle-stroke-color": ["case", ["==", ["get", "selected"], 1], ink, PALETTE.grey],
       "circle-stroke-width": ["case", ["==", ["get", "selected"], 1], 2.5, 1.2],
       "circle-opacity": 0.95,
     },
@@ -333,8 +339,8 @@ function addLayers(map: MapLibreMap) {
     filter: ["==", ["get", "kind"], "scn_stop"],
     paint: {
       "circle-radius": 7,
-      "circle-color": ["case", ["==", ["get", "used"], 1], "#0e7c86", "#7B3FB8"],
-      "circle-stroke-color": ["case", ["==", ["get", "selected"], 1], "#16232e", "#ffffff"],
+      "circle-color": ["case", ["==", ["get", "used"], 1], PALETTE.green, PALETTE.violet],
+      "circle-stroke-color": ["case", ["==", ["get", "selected"], 1], ink, casing],
       "circle-stroke-width": ["case", ["==", ["get", "selected"], 1], 3, 2],
     },
   });
@@ -344,7 +350,7 @@ function addLayers(map: MapLibreMap) {
     source: EDITOR_SOURCE,
     filter: ["==", ["get", "kind"], "seq"],
     layout: { "text-field": ["get", "label"], "text-size": 10, "text-font": ["Noto Sans Bold"], "text-offset": [0, -1.4], "text-allow-overlap": true },
-    paint: { "text-color": "#16232e", "text-halo-color": "#ffffff", "text-halo-width": 1.5 },
+    paint: { "text-color": label.text, "text-halo-color": label.halo, "text-halo-width": 1.5 },
   });
   map.addLayer({
     id: "editor-stop-label",
@@ -353,7 +359,7 @@ function addLayers(map: MapLibreMap) {
     filter: ["any", ["==", ["get", "kind"], "scn_stop"], ["all", ["==", ["get", "kind"], "base_stop"], ["==", ["get", "used"], 1]]],
     minzoom: 12,
     layout: { "text-field": ["get", "name"], "text-size": 10.5, "text-font": ["Noto Sans Regular"], "text-offset": [0, 1.1], "text-anchor": "top", "text-optional": true },
-    paint: { "text-color": "#16232e", "text-halo-color": "#ffffff", "text-halo-width": 1.2 },
+    paint: { "text-color": label.text, "text-halo-color": label.halo, "text-halo-width": 1.2 },
   });
 
   map.addLayer({
@@ -375,7 +381,7 @@ function addLayers(map: MapLibreMap) {
     type: "circle",
     source: INPUT_SOURCE,
     filter: ["==", ["geometry-type"], "Point"],
-    paint: { "circle-radius": ["case", ["==", ["get", "small"], 1], 8, 11], "circle-color": "#ffffff", "circle-opacity": 0.95 },
+    paint: { "circle-radius": ["case", ["==", ["get", "small"], 1], 8, 11], "circle-color": casing, "circle-opacity": 0.95 },
   });
   map.addLayer({
     id: "inputs-point",
@@ -396,7 +402,7 @@ function addLayers(map: MapLibreMap) {
       "text-allow-overlap": true,
       "text-ignore-placement": true,
     },
-    paint: { "text-color": "#ffffff" },
+    paint: { "text-color": markerInk() },
   });
 
   // Cells paint stroke in progress: brush path or area rectangle.
@@ -405,7 +411,7 @@ function addLayers(map: MapLibreMap) {
     type: "fill",
     source: CELLS_STROKE_SOURCE,
     filter: ["==", ["geometry-type"], "Polygon"],
-    paint: { "fill-color": PALETTE.ink, "fill-opacity": 0.08 },
+    paint: { "fill-color": ink, "fill-opacity": 0.08 },
   });
   map.addLayer({
     id: "cells-stroke-line",
@@ -413,14 +419,14 @@ function addLayers(map: MapLibreMap) {
     source: CELLS_STROKE_SOURCE,
     filter: ["any", ["==", ["geometry-type"], "LineString"], ["==", ["geometry-type"], "Polygon"]],
     layout: { "line-cap": "round", "line-join": "round" },
-    paint: { "line-color": PALETTE.ink, "line-width": 2, "line-dasharray": [2, 1.5], "line-opacity": 0.8 },
+    paint: { "line-color": ink, "line-width": 2, "line-dasharray": [2, 1.5], "line-opacity": 0.8 },
   });
   map.addLayer({
     id: "cells-stroke-point",
     type: "circle",
     source: CELLS_STROKE_SOURCE,
     filter: ["==", ["geometry-type"], "Point"],
-    paint: { "circle-radius": 4, "circle-color": PALETTE.ink, "circle-opacity": 0.6 },
+    paint: { "circle-radius": 4, "circle-color": ink, "circle-opacity": 0.6 },
   });
 }
 
@@ -470,7 +476,10 @@ export function MapView({ service }: Props) {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const mapRef = useRef<MapLibreMap | null>(null);
   const styleReady = useRef(false);
-  const basemap = useStore((s) => s.basemap);
+  const theme = useTheme();
+  // The style that is drawn: "auto" resolves to the light or dark basemap of the theme.
+  const basemap = effectiveBasemap(useStore((s) => s.basemap), theme);
+  const mapTone = useStore((s) => s.mapTone);
   const tool = useStore((s) => s.tool);
   const points = useStore((s) => s.points);
   const routes = useStore((s) => s.routes);
@@ -498,9 +507,10 @@ export function MapView({ service }: Props) {
   // Create the map once.
   useEffect(() => {
     if (!containerRef.current || mapRef.current) return;
+    setMapTone(basemap === "dark" ? "dark" : "light");
     const map = new maplibregl.Map({
       container: containerRef.current,
-      style: basemapStyle(getState().basemap),
+      style: basemapStyle(basemap),
       center: [6.57, 53.22],
       zoom: 11,
       attributionControl: { compact: true },
@@ -741,6 +751,8 @@ export function MapView({ service }: Props) {
     const map = mapRef.current;
     if (!map) return;
     styleReady.current = false;
+    // Layers are re-added on style.load and pick their outline colours from the tone.
+    setMapTone(basemap === "dark" ? "dark" : "light");
     map.setStyle(basemapStyle(basemap));
   }, [basemap]);
 
@@ -764,7 +776,7 @@ export function MapView({ service }: Props) {
     if (!map || !styleReady.current) return;
     setSource(map, INPUT_SOURCE, inputFeatures(tool, routes));
     map.getCanvas().style.cursor = placing() ? "crosshair" : "";
-  }, [tool, points, routes, activeRoute]);
+  }, [tool, points, routes, activeRoute, mapTone]);
 
   useEffect(() => {
     const map = mapRef.current;
@@ -777,7 +789,7 @@ export function MapView({ service }: Props) {
     if (!map || !styleReady.current) return;
     setSource(map, EDITOR_SOURCE, editorFeatures(editor, tool === "transit_editor"));
     map.getCanvas().style.cursor = placing() ? "crosshair" : "";
-  }, [editor, tool]);
+  }, [editor, tool, mapTone]);
 
   // Base feed stops for the view while editing an overlay scenario.
   const baseFeedId = tool === "transit_editor" ? (editor.scenario?.base_feed_id ?? null) : null;

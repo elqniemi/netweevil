@@ -1,5 +1,5 @@
 import type { ScenarioLine, TransitMode } from "../api/types";
-import { ORDINAL } from "../geo/features";
+import { ordinalColor } from "../geo/features";
 
 export const TRANSIT_MODES: { value: TransitMode; label: string }[] = [
   { value: "bus", label: "bus" },
@@ -18,7 +18,7 @@ export const TRANSIT_MODES: { value: TransitMode; label: string }[] = [
 export function lineColor(line: Pick<ScenarioLine, "color">, index: number): string {
   const raw = (line.color ?? "").trim().replace(/^#/, "");
   if (/^[0-9a-fA-F]{6}$/.test(raw)) return `#${raw}`;
-  return ORDINAL[index % ORDINAL.length];
+  return ordinalColor(index);
 }
 
 export const DAY_LABELS = ["Mo", "Tu", "We", "Th", "Fr", "Sa", "Su"];

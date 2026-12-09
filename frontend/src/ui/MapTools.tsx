@@ -5,8 +5,9 @@ import { DEFAULT_MAP_STYLE, clearAll, clearMap, setMapStyle, setState, useStore,
 import { TOOL_BY_ID, type StyleLayer } from "../tools/registry";
 import { elevatedData } from "../geo/elevation";
 import { selectedTerrain } from "../map/terrain";
-import { extractFeatures, styleFeatures } from "../geo/features";
+import { PALETTE, extractFeatures, styleFeatures } from "../geo/features";
 import { Icon } from "./icons";
+import { useDismiss } from "./Menu";
 
 const PALETTES: { id: PolygonPalette; label: string }[] = [
   { id: "blue", label: "Blue" },
@@ -33,6 +34,9 @@ export function MapTools() {
   const hasInputs = useStore((s) => s.routes.some((r) => r.origin || r.destination || r.vias.length) || Object.values(s.points).some((p) => p.length > 0));
   const [open, setOpen] = useState(false);
   const first = useRef(true);
+  const rootRef = useRef<HTMLDivElement | null>(null);
+  // Escape closes the style panel. A press on the map does not: the panel stays open while the map is adjusted.
+  useDismiss(rootRef, open, () => setOpen(false), { outside: false });
 
   // Re-style the current result whenever a setting changes.
   useEffect(() => {
@@ -73,7 +77,7 @@ export function MapTools() {
         for (const f of features.features) {
           f.properties._reference = true;
           f.properties.overlay = file.name;
-          f.properties._color = file.name.toLowerCase().includes("exit") ? "#0e8a6a" : "#7b3fb8";
+          f.properties._color = file.name.toLowerCase().includes("exit") ? PALETTE.green : PALETTE.violet;
           f.properties._radius = 5;
         }
         return { name: file.name, features };
@@ -83,12 +87,13 @@ export function MapTools() {
   };
 
   return (
-    <div className="map-tools">
-      <div className="map-tool-row">
+    <div className="map-tools" ref={rootRef}>
+      <div className="map-tool-row" role="toolbar" aria-label="Map">
         <button type="button" className={`map-tool-btn${style.view3d ? " is-active" : ""}`} aria-pressed={style.view3d} onClick={() => { set({ view3d: !style.view3d }); setOpen(true); }} title="Render paths and points at their source elevations">3D</button>
         <button type="button" className={`map-tool-btn${open ? " is-active" : ""}`} onClick={() => setOpen((v) => !v)} title="Layer style" aria-expanded={open}>
           Style
         </button>
+        <span className="map-tool-sep" aria-hidden="true" />
         <button type="button" className="map-tool-btn" onClick={clearMap} disabled={!hasResult} title="Remove drawn results, keep the points">
           Clear map
         </button>
