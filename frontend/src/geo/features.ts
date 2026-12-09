@@ -94,6 +94,10 @@ const SLOT_HUES: Record<string, Hue> = {
   stops: "blue",
   probe: "ochre",
   traffic_ways: "crimson",
+  depots: "ink",
+  jobs: "violet",
+  demand: "blue",
+  candidates: "ochre",
   indoor_origin: "crimson",
   indoor_destination: "blue",
 };
@@ -539,6 +543,36 @@ export function styleFeatures(collection: FeatureCollection, ctx: StyleContext):
       color = p._late === 1 ? PALETTE.crimson : PALETTE.ink;
       radius = 9;
       opacity = 1;
+    } else if (kind === "plan_routes") {
+      // One hue for each vehicle route; the table carries the identity when the hues repeat.
+      color = ordinalColor(isNumber(p._part) ? p._part : 0);
+      width = 4;
+      dash = p._straight === 1 ? 1 : 0;
+      sort = 1;
+    } else if (kind === "plan_stops" || kind === "plan_points") {
+      color = ordinalColor(isNumber(p._part) ? p._part : 0);
+      radius = 4.5;
+      opacity = 1;
+    } else if (kind === "plan_depots") {
+      color = PALETTE.ink;
+      radius = 7;
+      opacity = 1;
+    } else if (kind === "plan_unassigned") {
+      color = PALETTE.grey;
+      radius = 5;
+      opacity = 1;
+    } else if (kind === "siting_sites") {
+      color = ordinalColor(isNumber(p._part) ? p._part : 0);
+      // Wider than the marker of the candidate, so the chosen site shows as a ring around it.
+      radius = 13;
+      opacity = 1;
+    } else if (kind === "siting_lines") {
+      // Heavier demand draws a wider line; the hue is that of the site.
+      const share = isNumber(p._share) ? p._share : 0;
+      color = isNumber(p._part) && p._part >= 0 ? ordinalColor(p._part) : PALETTE.grey;
+      width = 0.8 + 2.2 * Math.sqrt(share);
+      opacity = 0.55;
+      sort = -1;
     } else if (kind === "heights") {
       color = p.height_m === null ? PALETTE.grey : PALETTE.ochre;
       radius = 5;

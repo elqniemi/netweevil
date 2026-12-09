@@ -2,8 +2,12 @@ import type { InputPoint, ResponseFormat, RouteInput, ToolId } from "../state/st
 import type { ServiceInfo } from "../api/types";
 import { DEFAULT_TRANSIT_MODES, TRANSIT_MODE_OPTIONS, transitModeSelection } from "../state/transitModes";
 import { parseClock } from "./clock";
+import { costModelBody, hasCostModel } from "./costModel";
+import { bool, list, num, numberList, parseJson, round, str } from "./formValues";
+import { locationAllocationTool, vrpTool } from "./planning";
+import type { PointFile } from "../state/store";
 
-export type FieldType = "number" | "text" | "select" | "multiselect" | "checkbox" | "datetime" | "json" | "list" | "clock";
+export type FieldType = "number" | "text" | "select" | "multiselect" | "checkbox" | "datetime" | "json" | "list" | "clock" | "cost_model";
 
 export interface FieldOption {
   value: string;
@@ -36,8 +40,16 @@ export interface SlotDef {
   kinds?: string[];
   /** Whether points carry a demand weight (betweenness). */
   weighted?: boolean;
+  /** What the weight is, when it is not a demand weight ("Amount delivered"). */
+  weightLabel?: string;
+  /** Whether points can be read from a CSV or GeoJSON file. */
+  file?: boolean;
   /** Whether points carry a service time and a time window (trip stops). */
   timed?: boolean;
+  /** Start of the ids of new points, when the slot id reads poorly ("job_3", not "jobs_3"). */
+  idPrefix?: string;
+  /** Timed points are numbered, not lettered. */
+  numbered?: boolean;
   /** Whether points are resolved to the nearest OSM way (live traffic). */
   ways?: boolean;
   hint?: string;
@@ -62,12 +74,14 @@ export interface BuildContext {
   service: ServiceInfo | null;
   viewportBbox: [number, number, number, number] | null;
   viewportZoom: number | null;
+  /** A point file chosen in the panel, by input name. */
+  file?: (key: string) => PointFile | undefined;
 }
 
 export interface ToolDef {
   id: ToolId;
   label: string;
-  group: "street" | "batch" | "transit" | "indoor" | "simulation" | "cells";
+  group: "street" | "batch" | "planning" | "transit" | "indoor" | "simulation" | "cells";
   path: string;
   method: "POST" | "GET";
   description: string;
@@ -77,6 +91,12 @@ export interface ToolDef {
   input: "routes" | "slots" | "viewport" | "editor" | "cells";
   /** Whether route vias (intermediate stops) are edited and used. */
   usesVias?: boolean;
+  /** The request runs as a job on the server; the console follows its progress. */
+  job?: boolean;
+  /** The inputs that the panel adds to the generic form. */
+  inputs?: "fleet" | "siting";
+  /** Whether a slot is in use with this form; a slot that is not takes no map clicks and shows no markers. */
+  slotEnabled?: (slot: string, form: Record<string, unknown>) => boolean;
   /** Run button text, when "Run <label>" does not fit. */
   runLabel?: string;
   /** Cheap enough to re-run live while points are dragged. */
@@ -244,6 +264,13 @@ const alternativeFields: Field[] = [
   { key: "alt_max_search_attempts", label: "Max search attempts", type: "number", min: 1, step: 1, group: "Alternatives", placeholder: "default", when: (f) => Number(f.alt_max_routes ?? 1) > 1 },
 ];
 
+const COST_MODEL_GROUP = "Cost model";
+
+/** The cost model of a request, in its own group. */
+function costModelField(extra: Partial<Field> = {}): Field {
+  return { key: "cost_model", label: "Cost model", type: "cost_model", group: COST_MODEL_GROUP, ...extra };
+}
+
 // --- Helpers ---
 
 export function fieldDefaults(tool: ToolDef): Record<string, unknown> {
@@ -252,57 +279,10 @@ export function fieldDefaults(tool: ToolDef): Record<string, unknown> {
   return out;
 }
 
-function num(form: Record<string, unknown>, key: string): number | undefined {
-  const v = form[key];
-  if (v === undefined || v === null || v === "") return undefined;
-  const n = Number(v);
-  return Number.isFinite(n) ? n : undefined;
-}
-
-function str(form: Record<string, unknown>, key: string): string | undefined {
-  const v = form[key];
-  if (v === undefined || v === null) return undefined;
-  const s = String(v).trim();
-  return s === "" ? undefined : s;
-}
-
-function bool(form: Record<string, unknown>, key: string): boolean {
-  return form[key] === true || form[key] === "true";
-}
-
-function parseJson(form: Record<string, unknown>, key: string): unknown {
-  const s = str(form, key);
-  if (!s) return undefined;
-  try {
-    return JSON.parse(s);
-  } catch {
-    throw new Error(`${key} is not valid JSON`);
-  }
-}
-
-function list(form: Record<string, unknown>, key: string): string[] {
-  const s = str(form, key);
-  if (!s) return [];
-  return s
-    .split(",")
-    .map((x) => x.trim())
-    .filter(Boolean);
-}
-
-function numberList(form: Record<string, unknown>, key: string): number[] {
-  return list(form, key)
-    .map(Number)
-    .filter((n) => Number.isFinite(n));
-}
-
 function labeled(p: InputPoint) {
   const out: Record<string, unknown> = { id: p.id, lon: round(p.lon), lat: round(p.lat) };
   if (p.z !== undefined) out.z = p.z;
   return out;
-}
-
-function round(v: number) {
-  return Math.round(v * 1e6) / 1e6;
 }
 
 function snap(form: Record<string, unknown>) {
@@ -386,6 +366,12 @@ function vehicle(form: Record<string, unknown>) {
   return Object.keys(out).length ? { vehicle: out } : {};
 }
 
+/** Request cost model (`{cost_model: ...}` or nothing), flattened next to `avoid` and `vehicle`. */
+function costModel(form: Record<string, unknown>) {
+  const model = costModelBody(form.cost_model);
+  return model ? { cost_model: model } : {};
+}
+
 function alternatives(form: Record<string, unknown>) {
   const maxRoutes = num(form, "alt_max_routes") ?? 1;
   if (maxRoutes <= 1) return undefined;
@@ -421,7 +407,7 @@ function routeId(ctx: BuildContext, key: string, fallback: string, index: number
   return ctx.routes.length > 1 ? `${base}_${index + 1}` : base;
 }
 
-function pointSet(ctx: BuildContext, slot: string, opts: { geometry?: boolean; avoid?: boolean; vehicle?: boolean } = {}) {
+function pointSet(ctx: BuildContext, slot: string, opts: { geometry?: boolean; avoid?: boolean; vehicle?: boolean; costModel?: boolean } = {}) {
   const form = ctx.form;
   return {
     points: ctx.points(slot).map(labeled),
@@ -432,6 +418,7 @@ function pointSet(ctx: BuildContext, slot: string, opts: { geometry?: boolean; a
     ...temporal(form),
     ...(opts.avoid ? avoid(form) : {}),
     ...(opts.vehicle ? vehicle(form) : {}),
+    ...(opts.costModel ? costModel(form) : {}),
   };
 }
 
@@ -448,6 +435,7 @@ const routeFields: Field[] = [
   trafficField(false),
   ...avoidFields,
   ...vehicleFields,
+  costModelField(),
   {
     key: "component_constraints",
     label: "Component constraints (JSON)",
@@ -532,6 +520,7 @@ function buildRoute(ctx: BuildContext, route: RouteInput, index: number, directi
     returns: returns(form),
     ...avoid(form),
     ...vehicle(form),
+    ...(directions ? {} : costModel(form)),
   };
   Object.assign(request, temporal(form));
   if (!directions) {
@@ -645,6 +634,7 @@ const waypointsTool: ToolDef = {
     ...returnFields,
     ...temporalFields.slice(0, 1),
     ...avoidFields,
+    costModelField(),
   ],
   buildEach: (ctx, route, index) => {
     const pts = [route.origin!, ...route.vias, route.destination!];
@@ -661,6 +651,7 @@ const waypointsTool: ToolDef = {
       returns: returns(ctx.form),
       ...temporal(ctx.form),
       ...avoid(ctx.form),
+      ...costModel(ctx.form),
     };
     return envelope(ctx, request, false);
   },
@@ -701,6 +692,7 @@ const odTool: ToolDef = {
     trafficField(true),
     ...avoidFields,
     ...vehicleFields,
+    costModelField(),
   ],
   build: (ctx) => {
     const pairs = ctx.routes.map(({ route, index }) => ({ pair_id: `pair_${index + 1}`, origin: labeled(route.origin!), destination: labeled(route.destination!) }));
@@ -713,6 +705,7 @@ const odTool: ToolDef = {
       ...temporal(ctx.form),
       ...avoid(ctx.form),
       ...vehicle(ctx.form),
+      ...costModel(ctx.form),
     };
     const alt = alternatives(ctx.form);
     if (alt) request.alternatives = alt;
@@ -757,10 +750,11 @@ const matrixTool: ToolDef = {
     trafficField(true),
     ...avoidFields,
     ...vehicleFields,
+    costModelField(),
   ],
   build: (ctx) =>
     envelope(ctx, {
-      origins: pointSet(ctx, "origins", { avoid: true, vehicle: true }),
+      origins: pointSet(ctx, "origins", { avoid: true, vehicle: true, costModel: true }),
       destinations: pointSet(ctx, "destinations"),
     }),
   ready: (ctx) => needPoints(ctx, "origins", 1, "origin") ?? needPoints(ctx, "destinations", 1, "destination"),
@@ -784,16 +778,31 @@ const accessibilityTool: ToolDef = {
   ],
   fields: [
     { key: "category_id", label: "Category id", type: "text", default: "destinations" },
-    { key: "thresholds_s", label: "Thresholds (s, comma-separated)", type: "text", default: "300, 600, 900" },
-    { key: "max_travel_time_s", label: "Max travel time (s)", type: "number", default: 900, min: 1, step: 60 },
+    {
+      key: "impedance",
+      label: "Impedance",
+      type: "select",
+      default: "travel_time",
+      options: [
+        { value: "travel_time", label: "travel time (s)" },
+        { value: "money", label: "money" },
+        { value: "generalized_cost", label: "generalized cost" },
+      ],
+    },
+    { key: "thresholds_s", label: "Thresholds (comma-separated)", type: "text", default: "300, 600, 900", hint: "In the unit of the impedance: seconds or money." },
+    { key: "max_travel_time_s", label: "Search limit", type: "number", default: 900, min: 0, step: 60, hint: "Destinations beyond this are not counted." },
+    costModelField({ when: (f) => (f.impedance ?? "travel_time") !== "travel_time" }),
     ...snapFields,
     ...connectivityFields,
     ...temporalFields,
     ...avoidFields,
   ],
-  build: (ctx) =>
-    envelope(ctx, {
-      origins: pointSet(ctx, "origins", { geometry: false, avoid: true }),
+  build: (ctx) => {
+    const impedance = str(ctx.form, "impedance") ?? "travel_time";
+    const priced = impedance !== "travel_time";
+    if (impedance === "money" && !hasCostModel(ctx.form.cost_model)) throw new Error("Set the rates of the cost model for the money impedance");
+    return envelope(ctx, {
+      origins: pointSet(ctx, "origins", { geometry: false, avoid: true, costModel: priced }),
       categories: [
         {
           category_id: str(ctx.form, "category_id") ?? "destinations",
@@ -802,13 +811,18 @@ const accessibilityTool: ToolDef = {
       ],
       thresholds_s: numberList(ctx.form, "thresholds_s"),
       max_travel_time_s: num(ctx.form, "max_travel_time_s") ?? 900,
-    }),
+      ...(priced ? { impedance } : {}),
+    });
+  },
   ready: (ctx) => needPoints(ctx, "origins", 1, "origin") ?? needPoints(ctx, "destinations", 1, "destination"),
 };
 
+/** Threshold metrics that a cost model applies to. */
+const PRICED_METRICS = ["money", "generalized_cost"];
+
 const serviceAreaFields: Field[] = [
   { key: "analysis_id", label: "Analysis id", type: "text", default: "console_service_area" },
-  { key: "thresholds", label: "Thresholds (comma-separated)", type: "text", default: "300, 600, 900" },
+  { key: "thresholds", label: "Thresholds (comma-separated)", type: "text", default: "300, 600, 900", hint: "In the unit of the metric. Money and generalized cost take no departure time." },
   {
     key: "metric",
     label: "Threshold metric",
@@ -817,8 +831,11 @@ const serviceAreaFields: Field[] = [
     options: [
       { value: "travel_time_s", label: "travel time (s)" },
       { value: "distance_m", label: "distance (m)" },
+      { value: "money", label: "money" },
+      { value: "generalized_cost", label: "generalized cost" },
     ],
   },
+  costModelField({ when: (f) => PRICED_METRICS.includes(String(f.metric ?? "travel_time_s")) }),
   {
     key: "output_mode",
     label: "Output",
@@ -906,6 +923,8 @@ function serviceAreaRequest(ctx: BuildContext) {
   if (maxFeatures !== undefined) returns.max_features = maxFeatures;
   const maxPoints = num(form, "max_geometry_points");
   if (maxPoints !== undefined) returns.max_geometry_points = maxPoints;
+  const priced = PRICED_METRICS.includes(metric);
+  if (metric === "money" && !hasCostModel(form.cost_model)) throw new Error("Set the rates of the cost model for money thresholds");
   return {
     analysis_id: str(form, "analysis_id") ?? "console_service_area",
     origins: ctx.points("origins").map(labeled),
@@ -923,6 +942,7 @@ function serviceAreaRequest(ctx: BuildContext) {
     ...temporal(form),
     ...avoid(form),
     ...vehicle(form),
+    ...(priced ? costModel(form) : {}),
   };
 }
 
@@ -963,7 +983,10 @@ const serviceAreaSequenceTool: ToolDef = {
     { key: "end_time", label: "End time", type: "datetime", default: "2026-05-12T09:00:00+02:00" },
     { key: "step_s", label: "Step (s)", type: "number", default: 1800, min: 60, step: 300 },
     { key: "departure_times", label: "Explicit departure times (comma-separated, overrides range)", type: "text", placeholder: "" },
-    ...serviceAreaFields,
+    // A sequence takes no cost model, so it has no money or generalized-cost thresholds.
+    ...serviceAreaFields
+      .filter((f) => f.key !== "cost_model")
+      .map((f) => (f.key === "metric" && Array.isArray(f.options) ? { ...f, options: f.options.filter((o) => !PRICED_METRICS.includes(o.value)) } : f.key === "thresholds" ? { ...f, hint: undefined } : f)),
     ...temporalFields.slice(2),
     ...avoidFields,
   ],
@@ -1486,6 +1509,7 @@ function tripRequest(ctx: BuildContext) {
     snap: snap(form),
     returns: returns(form),
     ...vehicle(form),
+    ...costModel(form),
   };
   if (Object.keys(optimizer).length) request.optimizer = optimizer;
   return request;
@@ -1519,6 +1543,7 @@ const tripTool: ToolDef = {
     returnFields[0],
     ...returnFields.slice(-2),
     ...vehicleFields,
+    costModelField(),
   ],
   build: (ctx) => envelope(ctx, tripRequest(ctx), false),
   ready: (ctx) => needPoints(ctx, "stops", 2, "stops"),
@@ -1909,6 +1934,8 @@ export const TOOLS: ToolDef[] = [
   betweennessTool,
   scenarioBatchTool,
   networkTool,
+  vrpTool,
+  locationAllocationTool,
   transitRouteTool,
   transitDirectionsTool,
   transitServiceAreaTool,
@@ -1924,6 +1951,7 @@ export const TOOL_BY_ID: Record<ToolId, ToolDef> = Object.fromEntries(TOOLS.map(
 export const GROUP_LABELS: Record<ToolDef["group"], string> = {
   street: "Street routing",
   batch: "Batch analysis",
+  planning: "Planning",
   transit: "Transit",
   indoor: "Indoor",
   simulation: "Simulation",

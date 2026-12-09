@@ -326,14 +326,22 @@ function slug(text: string): string {
 
 // --- Step 2: street network ---
 
+function removedShare(removed: number, source: number): string {
+  return source > 0 ? `${((removed / source) * 100).toFixed(1)} %` : "–";
+}
+
 function NetworkStep({ info }: { info: WorkspaceInfo | null }) {
   const queryClient = useQueryClient();
   const [source, setSource] = useState("");
   const [name, setName] = useState("");
   const [format, setFormat] = useState("");
+  const [compact, setCompact] = useState(false);
+  const [tolerance, setTolerance] = useState("1");
   const [jobId, setJobId] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const job = useJob(jobId, () => void queryClient.invalidateQueries({ queryKey: ["workspace"] }));
+  const toleranceM = Number(tolerance);
+  const toleranceOk = !compact || (tolerance !== "" && toleranceM >= 0 && toleranceM <= 100);
   useEffect(() => {
     if (source && !name) setName(slug(source.split(/[\\/]/).pop() ?? source));
   }, [source, name]);
@@ -341,7 +349,7 @@ function NetworkStep({ info }: { info: WorkspaceInfo | null }) {
   const start = async () => {
     setError(null);
     try {
-      const started = await call<{ job_id: string }>("/v1/workspace/datasets/import", { body: { sources: [source], name, format: format || null } });
+      const started = await call<{ job_id: string }>("/v1/workspace/datasets/import", { body: { sources: [source], name, format: format || null, ...(compact ? { compaction: { tolerance_m: toleranceM } } : {}) } });
       setJobId(started.job_id);
     } catch (e) {
       setError((e as Error).message);
@@ -378,9 +386,22 @@ function NetworkStep({ info }: { info: WorkspaceInfo | null }) {
             <option value="geo_package">GeoPackage (needs a mapping; use the CLI)</option>
           </select>
         </label>
+        <label className="field field-check field-wide" title="Removes nodes that only shape a road. The network gets smaller and the road geometry moves by the tolerance at most.">
+          <input type="checkbox" checked={compact} onChange={(e) => setCompact(e.target.checked)} />
+          <span>Compact the network</span>
+        </label>
+        {compact && (
+          <label className="field">
+            <span>Tolerance (m)</span>
+            <input type="number" min={0} max={100} step={0.5} value={tolerance} onChange={(e) => setTolerance(e.target.value)} />
+            <small className={toleranceOk ? "muted" : undefined} role={toleranceOk ? undefined : "alert"}>
+              {toleranceOk ? "The largest distance that the geometry of a road moves." : "Use a distance from 0 to 100 m."}
+            </small>
+          </label>
+        )}
       </div>
       <div className="run-row">
-        <button type="button" className="btn btn-primary" onClick={() => void start()} disabled={!source || !name || running}>
+        <button type="button" className="btn btn-primary" onClick={() => void start()} disabled={!source || !name || running || !toleranceOk}>
           {running ? "Importing…" : "Import network"}
         </button>
         {error && <span className="error-text">{error}</span>}
@@ -414,6 +435,11 @@ function NetworkStep({ info }: { info: WorkspaceInfo | null }) {
                   {fmtNumber(d.node_count ?? 0)} nodes
                   <br />
                   {fmtNumber(d.edge_count ?? 0)} edges
+                  {d.compaction && (
+                    <div className="muted" title={`Tolerance ${d.compaction.tolerance_m} m. The geometry moved ${fmtNumber(Math.round(d.compaction.max_deviation_m * 100) / 100)} m at most.`}>
+                      compacted, {fmtNumber(d.compaction.removed_node_count)} nodes ({removedShare(d.compaction.removed_node_count, d.compaction.source_node_count)}) and {fmtNumber(d.compaction.removed_edge_count)} edges removed
+                    </div>
+                  )}
                 </td>
                 <td>{d.compiled_profile_ids.length ? d.compiled_profile_ids.join(", ") : <span className="muted">none yet</span>}</td>
                 <td>

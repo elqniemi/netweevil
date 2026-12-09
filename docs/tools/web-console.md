@@ -107,15 +107,19 @@ source files.
    select by path in their location.
 2. In **Street network**, upload an OSM `.osm.pbf` or Overture `.parquet`
    extract, or type a path on the machine.
-3. Start the import. The import runs as a background job and shows its
-   progress.
-4. In **Routing profiles**, make car, bicycle and pedestrian profiles from the
+3. Optional: turn on **Compact the network** and set the tolerance in
+   metres. Compaction removes nodes that only shape a road. The road geometry
+   moves by the tolerance at most.
+4. Start the import. The import runs as a background job and shows its
+   progress. The list of imported networks shows the nodes and edges that
+   compaction removed.
+5. In **Routing profiles**, make car, bicycle and pedestrian profiles from the
    built-in templates.
-5. Optional: edit the YAML of a profile.
-6. Save the profiles. Setup writes them to `.netweevil/profiles/`.
-7. Optional: in **Transit**, import GTFS zip files.
-8. In **Load**, select the dataset, the profiles and the feeds.
-9. Load the selection. The API compiles each profile at its first load.
+6. Optional: edit the YAML of a profile.
+7. Save the profiles. Setup writes them to `.netweevil/profiles/`.
+8. Optional: in **Transit**, import GTFS zip files.
+9. In **Load**, select the dataset, the profiles and the feeds.
+10. Load the selection. The API compiles each profile at its first load.
 
 Setup saves the selection to `.netweevil/workspace.json`. The next
 `netweevil bootstrap` or `netweevil api serve` without arguments loads it
@@ -210,7 +214,9 @@ The header of the results has two buttons. The frame button zooms the map to
 the result. **Download** saves the response JSON, the map features as
 GeoJSON, the GeoJSON from the API or the request JSON.
 
-While a request runs, a bar moves along the top edge of the results. Before
+While a request runs, a bar moves along the top edge of the results. Vehicle
+routing and location-allocation run as jobs. For a job, the bar shows the
+share that is done when the API reports it, and a line shows the stage. Before
 the first run, the panel says which input is missing.
 
 The map corner has these buttons:
@@ -271,6 +277,19 @@ The trip tool puts map stops in the best visit order with `POST /v1/trip`.
 The map numbers the stops in visit order. The Summary lists arrivals, waits,
 lateness, and the method, proof and costs of the optimizer.
 
+### Cost model
+
+The route, waypoints, OD pairs, matrix and trip tools have a **Cost model**
+group. Type a start fee and rates per kilometre and per minute, a toll rate,
+and zones as JSON. Select the objective: the fastest route with its money, the
+cheapest route, or time cost plus money. The console sends the model when a
+rate or a zone is set. The result then has the money of each route.
+
+The service area tool takes thresholds in money or generalized cost. Select
+the metric, type the thresholds in that unit, and set the rates. The
+accessibility tool has the same choice in **Impedance**. The area sequence
+tool takes no cost model. See [Cost models](../guides/cost-models.md).
+
 ### Live traffic
 
 1. Click roads on the map. The console finds the nearest OSM way of each click
@@ -293,6 +312,63 @@ Returns options of the route tool add **Regions** (country and state spans,
 border crossings, timezones) and an **Elevation profile**.
 
 ![Car service area from Hong Kong Island](../assets/images/console-car-service-area.jpg)
+
+## Planning tools
+
+Both planning tools run as jobs. One run returns the result, the map layers
+and the files of the **Download** menu.
+
+### Vehicle routing
+
+The vehicle routing tool assigns jobs to a fleet and orders the stops of each
+route with `POST /v1/vrp`.
+
+1. Click the map to put a depot.
+2. Select **Jobs** and click the map once for each job. **Load file** reads a
+   CSV file or GeoJSON points with the columns `lon`, `lat`, `id`, `delivery`,
+   `pickup`, `service_s`, `earliest_s` and `latest_s`. Each job has an amount.
+   **Times** opens the service time and the time window of a job.
+3. In **Vehicle types**, set the number of vehicles, the capacity, the depot,
+   the shift and the profile of each type. **Costs** has the fixed cost, the
+   cost per hour and the cost model of the type.
+4. Optional: in **Jobs from a cell layer**, select a layer and its amount
+   column. Each cell with a value becomes a job.
+5. Select what to minimize and set the time limit of the search.
+6. Click **Plan routes**.
+
+The map draws each route in its own colour and numbers the stops in visit
+order. A job that is not in a route has a `!` mark. The Summary has the totals,
+one row for each route (stops, load, distance, duration, money) and the
+unassigned jobs with their reasons. Click a route row to show that route alone.
+
+**Download** has the plan as GeoJSON, the stops as CSV, a VROOM solution and a
+CVRPLIB `.sol` file. **Import VROOM problem** loads a VROOM JSON problem as the
+request. The form is then ignored until you reset the request.
+
+### Location-allocation
+
+The location-allocation tool chooses sites for weighted demand with
+`POST /v1/location-allocation`.
+
+1. Select the source of the demand: map clicks, a CSV or GeoJSON file, or a
+   cell layer with a weight column.
+2. Select the source of the candidates: map clicks, a file, a cell layer, the
+   demand locations, or a grid over the demand.
+3. In **Travel modes**, set the profile or the transit feed and the cutoff of
+   each mode. A street mode can use money or generalized cost as its impedance
+   with a cost model.
+4. Select the problem and its parameters: the number of sites, the coverage
+   cutoff, the share to cover, the budget, the decay or the capacities.
+5. Optional: in **Advanced options**, set the direction, the rule that combines
+   the modes and the range of the trade-off curve.
+6. Click **Choose sites**.
+
+The map draws a ring around each chosen site and a line from each demand point
+to its site. The Summary has the status, the demand that is served and covered,
+one row for each site, the trade-off curve (objective by number of sites) and
+the share of the demand within each impedance. Click a site row to show that
+site and its lines alone. **Download** has the sites and lines as GeoJSON and
+the sites, allocation, demand and candidates tables as CSV.
 
 ## Transit tools
 
@@ -406,6 +482,22 @@ the layer again. A cell without values in all columns disappears.
    The other aggregations apply to each numeric column except `cell` and the
    coordinates.
 5. Click **Import**.
+
+### Import polygons
+
+**Import polygons** makes demand from areas such as census zones. It calls
+`POST /v1/demand/distribute`.
+
+1. Select a GeoJSON file of polygons or points.
+2. Optional: type a layer id in **Into layer**. The default is the selected
+   layer.
+3. Set the resolution of the cells.
+4. Select the property with the value. Without it, each feature counts 1.
+5. Click **Import**.
+
+The value of a polygon is split over its cells by area. The layer column has
+the name of the value property, or `weight`. Use the layer as demand in
+location-allocation or as jobs in vehicle routing.
 
 ### Surge
 

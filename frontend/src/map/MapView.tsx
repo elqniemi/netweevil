@@ -5,6 +5,7 @@ import { basemapStyle } from "./basemaps";
 import {
   addPoint,
   appendEditorStop,
+  getForm,
   getPoints,
   getState,
   moveEditorStop,
@@ -27,7 +28,7 @@ import {
   type RouteInput,
   type ToolId,
 } from "../state/store";
-import { TOOL_BY_ID } from "../tools/registry";
+import { TOOL_BY_ID, fieldDefaults } from "../tools/registry";
 import { EMPTY_COLLECTION, PALETTE, casingColor, featureBounds, labelColors, markerInk, routeColor, slotColor, type Feature, type FeatureCollection } from "../geo/features";
 import { setMapTone } from "../geo/tone";
 import { effectiveBasemap, useTheme } from "../state/theme";
@@ -149,16 +150,20 @@ function inputFeatures(tool: ToolId, routes: RouteInput[]): FeatureCollection {
       }
     });
   }
+  const form = def.slotEnabled ? { ...fieldDefaults(def), ...getForm(tool) } : null;
   for (const slot of def.slots) {
+    // A slot whose input comes from a file or a layer shows no markers.
+    if (form && !def.slotEnabled!(slot.id, form)) continue;
     const points = getPoints(slot.id);
     points.forEach((p, index) => {
       const color = slotColor(slot.id);
-      const label = slot.max === 1 ? slot.label[0] : slot.timed ? stopLetter(index) : String(index + 1);
+      // The stops of a plan carry the numbers of the visit order, so its jobs are plain dots.
+      const label = slot.numbered ? "" : slot.max === 1 ? slot.label[0] : slot.timed ? stopLetter(index) : String(index + 1);
       features.push({
         type: "Feature",
         id: id++,
         geometry: { type: "Point", coordinates: [p.lon, p.lat] },
-        properties: { kind: "slot", slot: slot.id, index, label, color, small: 0 },
+        properties: { kind: "slot", slot: slot.id, index, label, color, small: slot.numbered ? 1 : 0 },
       });
     });
     if (slot.id === "zone" && points.length >= 3) {
@@ -170,11 +175,15 @@ function inputFeatures(tool: ToolId, routes: RouteInput[]): FeatureCollection {
   return { type: "FeatureCollection", features };
 }
 
-/** Opacity multiplier that dims every run except the selected one. */
-function selectionExpression(selected: number | null): maplibregl.ExpressionSpecification | number {
+/** Opacity multiplier that dims every run except the selected one, or every part of a plan except the selected one. */
+function selectionExpression(selected: number | null, part: number | null): maplibregl.ExpressionSpecification | number {
+  if (part !== null) return ["case", ["==", ["get", "_part"], part], 1, 0.18];
   if (selected === null) return 1;
   return ["case", ["any", ["==", ["get", "_run"], selected], ["==", ["get", "_reference"], true]], 1, 0.18];
 }
+
+/** Result points that carry a numbered badge at their upper right. */
+const BADGE_KINDS = ["trip_stops", "plan_stops", "plan_unassigned", "siting_sites"];
 
 function addLayers(map: MapLibreMap) {
   if (map.getSource(RESULT_SOURCE)) return;
@@ -261,19 +270,19 @@ function addLayers(map: MapLibreMap) {
     layout: { "text-field": ["get", "_label"], "text-size": 11, "text-font": ["Noto Sans Bold"], "text-anchor": "left", "text-offset": [0.8, 0], "text-allow-overlap": false },
     paint: { "text-color": label.text, "text-halo-color": label.halo, "text-halo-width": 1.5 },
   });
-  // Trip visit order: a numbered badge at the upper right of each stop marker.
+  // Visit order of a trip or a vehicle route, and the number of a chosen site: a badge at the upper right of the marker.
   map.addLayer({
     id: "results-badge",
     type: "circle",
     source: RESULT_SOURCE,
-    filter: ["==", ["get", "_kind"], "trip_stops"],
+    filter: ["in", ["get", "_kind"], ["literal", BADGE_KINDS]],
     paint: { "circle-radius": 9, "circle-color": ["get", "_color"], "circle-stroke-color": casing, "circle-stroke-width": 1.5, "circle-translate": [13, -13] },
   });
   map.addLayer({
     id: "results-badge-label",
     type: "symbol",
     source: RESULT_SOURCE,
-    filter: ["==", ["get", "_kind"], "trip_stops"],
+    filter: ["in", ["get", "_kind"], ["literal", BADGE_KINDS]],
     layout: { "text-field": ["get", "_label"], "text-size": 10, "text-font": ["Noto Sans Bold"], "text-allow-overlap": true, "text-ignore-placement": true },
     paint: { "text-color": casing, "text-translate": [13, -13] },
   });
@@ -435,8 +444,8 @@ function setSource(map: MapLibreMap, id: string, data: FeatureCollection) {
   if (source) source.setData(data as unknown as Parameters<maplibregl.GeoJSONSource["setData"]>[0]);
 }
 
-function applySelection(map: MapLibreMap, selected: number | null) {
-  const factor = selectionExpression(selected);
+function applySelection(map: MapLibreMap, selected: number | null, part: number | null) {
+  const factor = selectionExpression(selected, part);
   const mul = (base: maplibregl.ExpressionSpecification): maplibregl.ExpressionSpecification | number =>
     typeof factor === "number" ? base : ["*", base, factor];
   if (map.getLayer("results-line")) map.setPaintProperty("results-line", "line-opacity", mul(["get", "_opacity"]));
@@ -444,6 +453,10 @@ function applySelection(map: MapLibreMap, selected: number | null) {
   if (map.getLayer("results-line-casing")) map.setPaintProperty("results-line-casing", "line-opacity", typeof factor === "number" ? 0.85 : ["*", 0.85, factor]);
   if (map.getLayer("results-point")) map.setPaintProperty("results-point", "circle-opacity", mul(["get", "_opacity"]));
   if (map.getLayer("results-fill")) map.setPaintProperty("results-fill", "fill-opacity", mul(["get", "_fill"]));
+  // The badges of the parts that are not selected step back with their routes.
+  if (map.getLayer("results-badge")) map.setPaintProperty("results-badge", "circle-opacity", part === null ? 1 : factor);
+  if (map.getLayer("results-badge")) map.setPaintProperty("results-badge", "circle-stroke-opacity", part === null ? 1 : factor);
+  if (map.getLayer("results-badge-label")) map.setPaintProperty("results-badge-label", "text-opacity", part === null ? 1 : factor);
 }
 
 function applyMarkerScale(map: MapLibreMap, scale: number) {
@@ -489,6 +502,9 @@ export function MapView({ service }: Props) {
   const referenceFitRequest = useStore((s) => s.referenceFitRequest);
   const stationGeometry = useStore((s) => s.stationGeometry);
   const selectedRun = useStore((s) => s.selectedRun);
+  const selectedPart = useStore((s) => s.selectedPart);
+  // Whether a slot shows its markers can depend on the form of the tool.
+  const slotForm = useStore((s) => (TOOL_BY_ID[s.tool].slotEnabled ? s.form[s.tool] : null));
   const fitRequest = useStore((s) => s.fitRequest);
   const flyRequest = useStore((s) => s.flyRequest);
   const markerScale = useStore((s) => s.mapStyle.markerScale);
@@ -534,7 +550,7 @@ export function MapView({ service }: Props) {
       setSource(map, SIM_EDGES_SOURCE, getState().simulation.edgeFeatures ?? EMPTY_COLLECTION);
       setSource(map, EDITOR_SOURCE, editorFeatures(getState().editor, getState().tool === "transit_editor"));
       setSource(map, CELLS_SOURCE, getState().cells.features ?? EMPTY_COLLECTION);
-      applySelection(map, getState().selectedRun);
+      applySelection(map, getState().selectedRun, getState().selectedPart);
       setSource(map, PROFILE_HOVER_SOURCE, profileHoverFeatures(getState().profileHover));
       applyMarkerScale(map, getState().mapStyle.markerScale);
       apply3dPresentation(map, !!overlayRef.current && getState().mapStyle.view3d);
@@ -668,7 +684,8 @@ export function MapView({ service }: Props) {
       if (!def.slots.length) return;
       const activeSlot = state.activeSlot[state.tool] ?? def.slots[0].id;
       const slot = def.slots.find((s) => s.id === activeSlot) ?? def.slots[0];
-      const point = { id: nextPointId(slot.id), lon: e.lngLat.lng, lat: e.lngLat.lat };
+      if (def.slotEnabled && !def.slotEnabled(slot.id, { ...fieldDefaults(def), ...getForm(state.tool) })) return;
+      const point = { id: nextPointId(slot.idPrefix ?? slot.id), lon: e.lngLat.lng, lat: e.lngLat.lat };
       addPoint(slot.id, point, slot.max);
       // Auto-advance for single-point slots.
       if (slot.max === 1) {
@@ -776,7 +793,7 @@ export function MapView({ service }: Props) {
     if (!map || !styleReady.current) return;
     setSource(map, INPUT_SOURCE, inputFeatures(tool, routes));
     map.getCanvas().style.cursor = placing() ? "crosshair" : "";
-  }, [tool, points, routes, activeRoute, mapTone]);
+  }, [tool, points, routes, activeRoute, mapTone, slotForm]);
 
   useEffect(() => {
     const map = mapRef.current;
@@ -901,8 +918,8 @@ export function MapView({ service }: Props) {
   useEffect(() => {
     const map = mapRef.current;
     if (!map || !styleReady.current) return;
-    applySelection(map, selectedRun);
-  }, [selectedRun]);
+    applySelection(map, selectedRun, selectedPart);
+  }, [selectedRun, selectedPart]);
 
   // Cells tool: hexagons, paint mode (no drag panning while painting) and zoom to layer.
   const cellsFeatures = useStore((s) => s.cells.features);
@@ -957,8 +974,10 @@ export function MapView({ service }: Props) {
     if (!map || fitRequest === 0) return;
     const state = getState();
     const run = state.fitRun;
-    const collection = run !== null && state.result?.runs[run] ? state.result.runs[run].features : (state.result?.features ?? state.simulation.edgeFeatures);
+    const part = state.fitPart;
+    let collection = run !== null && state.result?.runs[run] ? state.result.runs[run].features : (state.result?.features ?? state.simulation.edgeFeatures);
     if (!collection) return;
+    if (part !== null) collection = { ...collection, features: collection.features.filter((f) => f.properties._part === part) };
     const bounds = featureBounds(collection);
     if (!bounds) return;
     map.fitBounds(bounds, { padding: { top: 60, bottom: 120, left: 60, right: 60 }, duration: 500, maxZoom: 16 });

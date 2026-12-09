@@ -28,6 +28,8 @@ export type ToolId =
   | "traffic"
   | "indoor_route"
   | "door_to_door"
+  | "vrp"
+  | "location_allocation"
   | "cells";
 
 /** "auto" follows the colour theme: the light basemap in light, the dark one in dark. */
@@ -40,7 +42,13 @@ export type ResponseFormat = "json" | "geojson";
 export interface InputPoint extends LabeledPoint {
   kind?: string;
   weight?: number;
-  /** Trip stops: service time and time window, in seconds on the trip clock. */
+  /** Vehicle routing jobs: the amount picked up (the weight is the amount delivered). */
+  pickup?: number;
+  /** Location-allocation candidates: role, capacity and fixed cost of the site. */
+  role?: string;
+  capacity?: number;
+  fixed_cost?: number;
+  /** Trip stops and jobs: service time and time window, in seconds on the plan clock. */
   service_s?: number;
   earliest_s?: number;
   latest_s?: number;
@@ -147,6 +155,26 @@ export const DEFAULT_MAP_STYLE: MapStyle = {
   maxAltitude: 100,
   networkTiles: false,
 };
+
+/** Progress of a request that runs as a job on the server. */
+export interface JobProgressState {
+  label: string;
+  stage: string;
+  message: string;
+  /** 0..100 when the job reports a share, else null. */
+  percent: number | null;
+}
+
+/** A point file chosen in a panel and sent to the API as it is. Not saved. */
+export interface PointFile {
+  name: string;
+  kind: "csv" | "geojson";
+  text: string;
+  /** Points or data rows in the file. */
+  rows: number;
+  /** Column or property names, for the column pickers. */
+  columns: string[];
+}
 
 export interface ResultRecord {
   tool: ToolId;
@@ -266,7 +294,13 @@ export interface AppState {
   terrainRefreshRequest: number;
   /** Run selected in the results panel (highlighted on the map). */
   selectedRun: number | null;
+  /** Part of a single result selected in its table: a vehicle route or a chosen site. */
+  selectedPart: number | null;
   running: boolean;
+  /** The job of the running request, when it runs as one. */
+  jobProgress: JobProgressState | null;
+  /** Point files by input name ("la_demand", "la_candidates"). */
+  files: Record<string, PointFile>;
   timings: Timing[];
   hudOpen: boolean;
   resultsTab: "summary" | "steps" | "table" | "json";
@@ -284,6 +318,7 @@ export interface AppState {
   /** Bumps whenever the map should fit to the current result (or one run). */
   fitRequest: number;
   fitRun: number | null;
+  fitPart: number | null;
   simulation: {
     selectedId: string | null;
     frameIndex: number;
@@ -337,7 +372,10 @@ const initialState: AppState = {
   terrainError: null,
   terrainRefreshRequest: 0,
   selectedRun: null,
+  selectedPart: null,
   running: false,
+  jobProgress: null,
+  files: {},
   timings: [],
   hudOpen: false,
   resultsTab: "summary",
@@ -350,6 +388,7 @@ const initialState: AppState = {
   viewport: { bbox: null, zoom: null },
   fitRequest: 0,
   fitRun: null,
+  fitPart: null,
   simulation: {
     selectedId: null,
     frameIndex: 0,
@@ -689,6 +728,7 @@ export function clearMap() {
   setState((prev) => ({
     result: null,
     selectedRun: null,
+    selectedPart: null,
     hoverInfo: null,
     profileHover: null,
     simulation: { ...prev.simulation, agentFeatures: null, edgeFeatures: null, playing: false },
@@ -731,9 +771,18 @@ export function pushTiming(timing: Timing) {
   setState((prev) => ({ timings: [...prev.timings.slice(-499), timing] }));
 }
 
-/** Asks the map to fit the whole result, or one run of it. */
-export function requestFit(run: number | null = null) {
-  setState((prev) => ({ fitRequest: prev.fitRequest + 1, fitRun: run }));
+/** Asks the map to fit the whole result, one run of it, or one part of a single result. */
+export function requestFit(run: number | null = null, part: number | null = null) {
+  setState((prev) => ({ fitRequest: prev.fitRequest + 1, fitRun: run, fitPart: part }));
+}
+
+export function setFile(key: string, file: PointFile | null) {
+  setState((prev) => {
+    const files = { ...prev.files };
+    if (file) files[key] = file;
+    else delete files[key];
+    return { files };
+  });
 }
 
 

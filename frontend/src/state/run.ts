@@ -1,9 +1,10 @@
-import { ApiError, apiRequest, type Timing } from "../api/client";
-import type { ServiceInfo } from "../api/types";
+import { ApiError, apiRequest, type ApiResponse, type Timing } from "../api/client";
+import type { ApiErrorBody, ServiceInfo } from "../api/types";
 import { PALETTE, cleanFeatures, extractFeatures, ramp, styleFeatures, type Feature, type FeatureCollection } from "../geo/features";
 import { TOOL_BY_ID, requestPath, fieldDefaults, type BuildContext, type ToolDef } from "../tools/registry";
 import { styleNetworkFeatures, type NetworkLegend } from "../geo/network";
-import type { NetworkEdgesMeta } from "../api/types";
+import type { JobRecord, NetworkEdgesMeta } from "../api/types";
+import { planFeatures, sitingFeatures } from "../geo/plan";
 import { addTransitConnections } from "../geo/transitConnections";
 import { heightFeatures, tripFeatures } from "../geo/trip";
 import {
@@ -35,6 +36,7 @@ export function buildContext(tool: ToolDef, service: ServiceInfo | null = getSta
     service,
     viewportBbox: state.viewport.bbox,
     viewportZoom: state.viewport.zoom,
+    file: (key) => getState().files[key],
   };
 }
 
@@ -121,7 +123,9 @@ async function execute(tool: ToolDef, body: unknown, format: ResponseFormat, opt
   const state = getState();
   const path = requestPath(tool, format);
   try {
-    const response = await apiRequest(state.apiBase, path, { tool: tool.id, body, tag: options.tag, signal: options.signal });
+    let response = await apiRequest(state.apiBase, path, { tool: tool.id, body, tag: options.tag, signal: options.signal });
+    const jobId = (response.data as { job_id?: unknown } | null)?.job_id;
+    if (typeof jobId === "string") response = await followJob(state.apiBase, tool, jobId, response, options.signal);
     const styleCtx = { tool: tool.id, runIndex: options.runIndex ?? 0, runCount: options.runCount ?? 1, mapStyle: getState().mapStyle };
     let features: FeatureCollection;
     if (tool.id === "network") {
@@ -141,6 +145,47 @@ async function execute(tool: ToolDef, body: unknown, format: ResponseFormat, opt
       return { timing: error.timing, data: error.body, rawText: "", features: { type: "FeatureCollection", features: [] }, error: error.message };
     }
     throw error;
+  }
+}
+
+const JOB_POLL_MS = 500;
+
+function sleep(ms: number, signal?: AbortSignal): Promise<void> {
+  return new Promise((resolve, reject) => {
+    const timer = window.setTimeout(resolve, ms);
+    signal?.addEventListener("abort", () => {
+      clearTimeout(timer);
+      reject(new DOMException("Aborted", "AbortError"));
+    }, { once: true });
+  });
+}
+
+/**
+ * Follows a job until it ends and returns its result in place of the
+ * response that started it. The timing covers the whole job. The server has
+ * no cancel for a job: an aborted run stops following it.
+ */
+async function followJob(base: string, tool: ToolDef, jobId: string, started: ApiResponse, signal?: AbortSignal): Promise<ApiResponse> {
+  const t0 = performance.now() - started.timing.totalMs;
+  const path = `/v1/workspace/jobs/${encodeURIComponent(jobId)}`;
+  try {
+    for (;;) {
+      const polled = await apiRequest<JobRecord>(base, path, { tool: tool.id, signal });
+      const job = polled.data;
+      if (job.state === "running") {
+        setState({ jobProgress: { label: job.label, stage: job.stage, message: job.message, percent: typeof job.percent === "number" ? job.percent : null } });
+        await sleep(JOB_POLL_MS, signal);
+        continue;
+      }
+      const timing: Timing = { ...started.timing, totalMs: performance.now() - t0, responseBytes: polled.timing.responseBytes, parseMs: polled.timing.parseMs };
+      if (job.state === "failed") {
+        const message = job.error ?? "The job failed";
+        throw new ApiError(message, 0, { error: message } as ApiErrorBody, { ...timing, ok: false, error: message });
+      }
+      return { data: job.result ?? null, headers: polled.headers, timing, rawText: JSON.stringify(job.result ?? null) };
+    }
+  } finally {
+    setState({ jobProgress: null });
   }
 }
 
@@ -221,6 +266,7 @@ export async function runTool(toolId: ToolId, options: RunOptions = {}): Promise
     setState({
       result: { tool: toolId, path, format, runs, features, wallMs, live: !!options.live },
       selectedRun: previous.selectedRun !== null && previous.selectedRun < runs.length ? previous.selectedRun : null,
+      selectedPart: null,
       resultsTab,
     });
     if (options.fit && features.features.length) requestFit();
@@ -279,6 +325,8 @@ export function restyleResult() {
 /** Unstyled map features of one response: the generic walk plus tool-specific additions. */
 export function responseFeatures(toolId: ToolId, data: unknown, body: unknown): FeatureCollection {
   if (toolId === "height") return heightFeatures(body, data);
+  if (toolId === "vrp") return planFeatures(data);
+  if (toolId === "location_allocation") return sitingFeatures(data);
   const features = addTransitConnections(extractFeatures(data), body);
   return toolId === "trip" ? tripFeatures(features, body, data) : features;
 }
