@@ -1,0 +1,22 @@
+[package]
+name = "netweevil-client"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+description = "Client of the NetWeevil Arrow endpoints and the binary route stream"
+repository.workspace = true
+keywords.workspace = true
+categories.workspace = true
+publish = false
+
+[dependencies]
+anyhow.workspace = true
+netweevil-columnar = { path = "../columnar" }
+netweevil-query = { path = "../query" }
+serde.workspace = true
+serde_json.workspace = true
+ureq.workspace = true
+
+[lints]
+workspace = true
