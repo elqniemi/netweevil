@@ -95,6 +95,8 @@ tags:
     description: GTFS scenarios that add lines and stops to a feed or make a new feed.
   - name: Indoor
     description: Indoor sites, indoor routes and door-to-door routes.
+  - name: Arrow tables
+    description: Bulk results as Arrow IPC streams, Parquet or CSV.
 
 paths:
   /healthz:
@@ -3799,9 +3801,319 @@ paths:
           $ref: '#/components/responses/UnprocessableBody'
         '503':
           $ref: '#/components/responses/SetupMode'
+  /v1/arrow/matrix:
+    post:
+      tags: [Arrow tables]
+      operationId: arrowMatrix
+      summary: Calculate a travel cost matrix as an Arrow table
+      description: |
+        Calculates travel time, distance and generalized cost between every
+        origin and destination, and returns the values as an Arrow IPC
+        stream instead of JSON. The paths are the ones `POST /v1/matrix`
+        finds for the same points with `ignore_unreachable` connectivity;
+        the totals are equal up to floating-point summation order. A pair
+        without a path is `inf`.
+
+        The default `dense` layout has one row per origin: `origin_index`
+        and, for each metric, a fixed-size list of one float64 per
+        destination. The `long` layout has one row per pair with
+        `origin_index`, `destination_index` and one float64 column per
+        metric. `format=parquet` and `format=csv` return the long layout as
+        a file.
+
+        The matrix is computed in blocks of origin rows and each block is
+        sent as one record batch when it is ready. Closing the connection
+        stops the computation before the next block. A reader that falls
+        behind holds the computation back. `block_size` sets the cells per
+        block (default 16,000,000); small blocks take longer in total,
+        because every block repeats the destination side of the search.
+        There is no cell limit.
+
+        The schema metadata gives `netweevil:origin_count`,
+        `netweevil:destination_count`, `netweevil:dataset_id` and
+        `netweevil:profile_id`.
+      parameters:
+        - $ref: '#/components/parameters/TableFormat'
+        - name: layout
+          in: query
+          description: Table layout. Arrow streams default to `dense`, Parquet and CSV to `long`.
+          schema: {type: string, enum: [dense, long]}
+        - $ref: '#/components/parameters/TableBlockSize'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/MatrixTableExecutionRequest'
+            example:
+              request:
+                origins: [[6.5665, 53.2194], [6.5303, 53.2410]]
+                destinations: [[6.5641, 53.2108], [6.5912, 53.2003]]
+                metrics: [travel_time_s, distance_m]
+      responses:
+        '200':
+          description: The matrix as an Arrow IPC stream, a Parquet file or CSV text.
+          content:
+            application/vnd.apache.arrow.stream:
+              schema: {type: string, format: binary}
+            application/vnd.apache.parquet:
+              schema: {type: string, format: binary}
+            text/csv:
+              schema: {type: string}
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '503':
+          $ref: '#/components/responses/SetupMode'
+  /v1/arrow/routes:
+    post:
+      tags: [Arrow tables]
+      operationId: arrowRoutes
+      summary: Calculate many routes as an Arrow table
+      description: |
+        Calculates the barebones routes of `POST /v1/route/barebones/batch`
+        and returns one row per pair, in pair order, with the columns
+        `status` (dictionary: `ok`, `no_route`, `no_snap`), `travel_time_s`,
+        `distance_m`, `generalized_cost` and, when requested, `geometry`.
+        Values are null unless the status is `ok`, and equal the values of
+        the JSON endpoint.
+
+        The request is either the JSON body of the JSON endpoint, or an
+        Arrow IPC stream (`Content-Type:
+        application/vnd.apache.arrow.stream`) with the float64 columns
+        `origin_lon`, `origin_lat`, `destination_lon` and `destination_lat`.
+        With an Arrow body the options come from the query string. The
+        body may be up to 1 GB.
+
+        `geometry=wkb` returns WKB LineStrings tagged as GeoArrow
+        `geoarrow.wkb` (longitude, latitude), decoded from the 6-digit
+        polyline.
+
+        The pairs are routed in blocks (`block_size` pairs, default 32,768)
+        and each block is sent as one record batch. Closing the connection
+        stops the work before the next block.
+      parameters:
+        - $ref: '#/components/parameters/TableFormat'
+        - name: geometry
+          in: query
+          description: Geometry column. Replaces the `geometry` of a JSON body.
+          schema: {type: string, enum: [none, polyline5, polyline6, wkb]}
+        - $ref: '#/components/parameters/TableBlockSize'
+        - name: profile_id
+          in: query
+          description: Profile of a request with an Arrow body.
+          schema: {type: string}
+        - name: engine_mode
+          in: query
+          description: Engine of a request with an Arrow body.
+          schema:
+            $ref: '#/components/schemas/EngineMode'
+        - name: snap_max_distance_m
+          in: query
+          description: Snap distance of a request with an Arrow body. Default 500.
+          schema: {type: number, minimum: 0}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/BarebonesBatchExecutionRequest'
+            example:
+              request:
+                pairs:
+                  - [6.5665, 53.2194, 6.5303, 53.2410]
+                  - [6.5665, 53.2194, 6.5641, 53.2108]
+          application/vnd.apache.arrow.stream:
+            schema: {type: string, format: binary}
+      responses:
+        '200':
+          description: The routes as an Arrow IPC stream, a Parquet file or CSV text.
+          content:
+            application/vnd.apache.arrow.stream:
+              schema: {type: string, format: binary}
+            application/vnd.apache.parquet:
+              schema: {type: string, format: binary}
+            text/csv:
+              schema: {type: string}
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '503':
+          $ref: '#/components/responses/SetupMode'
+  /v1/arrow/od:
+    post:
+      tags: [Arrow tables]
+      operationId: arrowOd
+      summary: Calculate origin-destination pairs as an Arrow table
+      description: |
+        Runs the analysis of `POST /v1/od` for the same request body and
+        returns one row per pair: `pair_id`, `origin_id`, `destination_id`,
+        `status`, `outcome`, `fallback_used`, `total_travel_time_s`,
+        `total_distance_m`, `total_generalized_cost`, the snap distances,
+        `violation_count` and `error`. With `returns.geometry` the table has
+        a `geometry` column of WKB LineString Z (longitude, latitude,
+        elevation), tagged as GeoArrow `geoarrow.wkb`.
+
+        Components, diagnostics and alternatives are not in the table; use
+        the JSON endpoint for them. Requests that are answered with traffic
+        speeds (a departure time on a profile with traffic) are refused.
+      parameters:
+        - $ref: '#/components/parameters/TableFormat'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/OdExecutionRequest'
+      responses:
+        '200':
+          description: The OD pairs as an Arrow IPC stream, a Parquet file or CSV text.
+          content:
+            application/vnd.apache.arrow.stream:
+              schema: {type: string, format: binary}
+            application/vnd.apache.parquet:
+              schema: {type: string, format: binary}
+            text/csv:
+              schema: {type: string}
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '503':
+          $ref: '#/components/responses/SetupMode'
+  /v1/arrow/service-area:
+    post:
+      tags: [Arrow tables]
+      operationId: arrowServiceArea
+      summary: Calculate service areas as an Arrow table
+      description: |
+        Runs the analysis of `POST /v1/service-area` for the same request
+        body and returns one row per feature: `origin_id`, `threshold_id`,
+        `threshold_limit`, `threshold_metric`, `band_start_limit`,
+        `geometry_type`, `fallback_used`, `reachable_network_length_m`,
+        `reachable_edge_count`, `edge_id`, `start_cost`, `end_cost` and
+        `geometry` as WKB tagged as GeoArrow `geoarrow.wkb`. The geometry
+        equals the GeoJSON geometry of the JSON endpoint.
+
+        `format=parquet` returns GeoParquet. Requests that are answered
+        with traffic speeds are refused.
+      parameters:
+        - $ref: '#/components/parameters/TableFormat'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ServiceAreaExecutionRequest'
+      responses:
+        '200':
+          description: The features as an Arrow IPC stream, a GeoParquet file or CSV text.
+          content:
+            application/vnd.apache.arrow.stream:
+              schema: {type: string, format: binary}
+            application/vnd.apache.parquet:
+              schema: {type: string, format: binary}
+            text/csv:
+              schema: {type: string}
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '503':
+          $ref: '#/components/responses/SetupMode'
+  /v1/arrow/accessibility:
+    post:
+      tags: [Arrow tables]
+      operationId: arrowAccessibility
+      summary: Calculate accessibility as an Arrow table
+      description: |
+        Runs the analysis of `POST /v1/accessibility` for the same request
+        body and returns one row per origin and category: `origin_id`,
+        `category_id`, `status`, `destination_count`,
+        `snapped_destination_count`, `nearest_destination_id`,
+        `nearest_travel_time_s`, `origin_snap_distance_m`, `error`, and one
+        `count_within_<threshold>_s` column per threshold.
+      parameters:
+        - $ref: '#/components/parameters/TableFormat'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/AccessibilityExecutionRequest'
+      responses:
+        '200':
+          description: The rows as an Arrow IPC stream, a Parquet file or CSV text.
+          content:
+            application/vnd.apache.arrow.stream:
+              schema: {type: string, format: binary}
+            application/vnd.apache.parquet:
+              schema: {type: string, format: binary}
+            text/csv:
+              schema: {type: string}
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '503':
+          $ref: '#/components/responses/SetupMode'
+  /v1/arrow/snap:
+    post:
+      tags: [Arrow tables]
+      operationId: arrowSnap
+      summary: Snap many points as an Arrow table
+      description: |
+        Snaps `[lon, lat]` points to the network of a profile, as a route
+        from them (`direction: origin`) or to them (`destination`) would.
+        Returns one row per point, in order: `snapped`, `snapped_lon`,
+        `snapped_lat`, `snap_distance_m`, `node_id`, `edge_id`,
+        `edge_fraction` and `component_id` of the first snap candidate. A
+        point with nothing routable within `snap_max_distance_m` has
+        `snapped = false` and nulls. `POST /v1/locate` gives every candidate
+        and the edge attributes.
+      parameters:
+        - $ref: '#/components/parameters/TableFormat'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SnapTableExecutionRequest'
+            example:
+              request:
+                points: [[6.5665, 53.2194], [6.5303, 53.2410]]
+                snap_max_distance_m: 250
+      responses:
+        '200':
+          description: The snapped points as an Arrow IPC stream, a Parquet file or CSV text.
+          content:
+            application/vnd.apache.arrow.stream:
+              schema: {type: string, format: binary}
+            application/vnd.apache.parquet:
+              schema: {type: string, format: binary}
+            text/csv:
+              schema: {type: string}
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '503':
+          $ref: '#/components/responses/SetupMode'
 
 components:
   parameters:
+    TableFormat:
+      name: format
+      in: query
+      description: Encoding of the table. Default `arrow`, an Arrow IPC stream.
+      schema: {type: string, enum: [arrow, parquet, csv]}
+    TableBlockSize:
+      name: block_size
+      in: query
+      description: Cells (matrix) or pairs (routes) per record batch.
+      schema: {type: integer, minimum: 1}
     Format:
       name: format
       in: query
@@ -11475,3 +11787,74 @@ components:
             profile_id: {type: string}
         result:
           $ref: '#/components/schemas/DoorToDoorResult'
+    MatrixTableExecutionRequest:
+      type: object
+      required: [request]
+      properties:
+        profile_id:
+          $ref: '#/components/schemas/ProfileId'
+        request:
+          $ref: '#/components/schemas/MatrixTableRequest'
+    MatrixTableRequest:
+      type: object
+      additionalProperties: false
+      required: [origins, destinations]
+      properties:
+        origins:
+          type: array
+          description: '`[lon, lat]` per origin.'
+          minItems: 1
+          items:
+            type: array
+            items: {type: number}
+            minItems: 2
+            maxItems: 2
+        destinations:
+          type: array
+          description: '`[lon, lat]` per destination.'
+          minItems: 1
+          items:
+            type: array
+            items: {type: number}
+            minItems: 2
+            maxItems: 2
+        snap_max_distance_m:
+          type: number
+          minimum: 0
+          default: 500
+        metrics:
+          type: array
+          description: Values to return. `money` needs a `cost_model`.
+          default: [travel_time_s, distance_m, generalized_cost]
+          items:
+            type: string
+            enum: [travel_time_s, distance_m, generalized_cost, money]
+        cost_model:
+          $ref: '#/components/schemas/CostModel'
+    SnapTableExecutionRequest:
+      type: object
+      required: [request]
+      properties:
+        profile_id:
+          $ref: '#/components/schemas/ProfileId'
+        request:
+          type: object
+          additionalProperties: false
+          required: [points]
+          properties:
+            points:
+              type: array
+              description: '`[lon, lat]` per point.'
+              items:
+                type: array
+                items: {type: number}
+                minItems: 2
+                maxItems: 2
+            snap_max_distance_m:
+              type: number
+              minimum: 0
+              default: 500
+            direction:
+              type: string
+              enum: [origin, destination]
+              default: origin

@@ -159,6 +159,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "arrow-csv"
+version = "56.2.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "bfa9bf02705b5cf762b6f764c65f04ae9082c7cfc4e96e0c33548ee3f67012eb"
+dependencies = [
+ "arrow-array",
+ "arrow-cast",
+ "arrow-schema",
+ "chrono",
+ "csv",
+ "csv-core",
+ "regex",
+]
+
+[[package]]
 name = "arrow-data"
 version = "56.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1378,6 +1393,8 @@ dependencies = [
  "futures-util",
  "mime_guess",
  "mvt",
+ "netweevil-client",
+ "netweevil-columnar",
  "netweevil-core",
  "netweevil-demand",
  "netweevil-fleetplan",
@@ -1407,10 +1424,13 @@ name = "netweevil-cli"
 version = "0.4.0-alpha"
 dependencies = [
  "anyhow",
+ "arrow-array",
  "clap",
  "csv",
  "md5",
  "netweevil-api",
+ "netweevil-client",
+ "netweevil-columnar",
  "netweevil-core",
  "netweevil-demand",
  "netweevil-fleetplan",
@@ -1430,6 +1450,36 @@ dependencies = [
  "tokio",
  "tracing-subscriber",
  "ureq",
+]
+
+[[package]]
+name = "netweevil-client"
+version = "0.4.0-alpha"
+dependencies = [
+ "anyhow",
+ "netweevil-columnar",
+ "netweevil-query",
+ "serde",
+ "serde_json",
+ "ureq",
+]
+
+[[package]]
+name = "netweevil-columnar"
+version = "0.4.0-alpha"
+dependencies = [
+ "anyhow",
+ "arrow-array",
+ "arrow-buffer",
+ "arrow-csv",
+ "arrow-ipc",
+ "arrow-schema",
+ "hex",
+ "netweevil-query",
+ "parquet",
+ "rayon",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

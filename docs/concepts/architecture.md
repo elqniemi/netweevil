@@ -24,6 +24,8 @@ the API give the same result for the same request.
 | `crates/fleetplan` | `netweevil-fleetplan` | Vehicle routing on the street network: matrices for each profile and cost model, jobs from points and cell layers, and the result formats. |
 | `crates/report` | `netweevil-report` | Report rendering and local exports. |
 | `crates/mcp` | `netweevil-mcp` | The Model Context Protocol server for AI agents. It calls the HTTP API router in process. |
+| `crates/columnar` | `netweevil-columnar` | Bulk results as Arrow record batches, with Arrow IPC, Parquet and CSV writers. |
+| `crates/client` | `netweevil-client` | Blocking client of the JSON and Arrow endpoints. |
 | `crates/api` | `netweevil-api` | The Axum HTTP API and the embedded web console. |
 | `crates/cli` | `netweevil-cli` | The `netweevil` binary. |
 
@@ -48,9 +50,13 @@ graph TD
     site[netweevil-site]
     indoor[netweevil-indoor]
     h3[netweevil-h3]
+    columnar[netweevil-columnar]
+    client[netweevil-client]
     core[netweevil-core]
 
     cli --> api
+    cli --> client
+    cli --> columnar
     cli --> h3
     cli --> ingest
     cli --> report
@@ -71,9 +77,13 @@ graph TD
     api --> transit
     api --> site
     api --> h3
+    api --> columnar
     api --> core
 
     mcp --> persist
+    client --> columnar
+    client --> query
+    columnar --> query
 
     ingest --> persist
     ingest --> indoor

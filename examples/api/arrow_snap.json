@@ -1,0 +1,11 @@
+{
+  "profile_id": "car_research_v1",
+  "request": {
+    "points": [
+      [6.5665, 53.2194],
+      [6.5303, 53.2410]
+    ],
+    "snap_max_distance_m": 250.0,
+    "direction": "origin"
+  }
+}

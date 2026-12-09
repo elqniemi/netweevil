@@ -17,10 +17,13 @@ path = "src/main.rs"
 
 [dependencies]
 anyhow.workspace = true
+arrow-array.workspace = true
 clap.workspace = true
 csv.workspace = true
 md5.workspace = true
 netweevil-api = { path = "../api" }
+netweevil-client = { path = "../client" }
+netweevil-columnar = { path = "../columnar" }
 netweevil-core = { path = "../core" }
 netweevil-demand = { path = "../demand" }
 netweevil-h3 = { path = "../h3" }

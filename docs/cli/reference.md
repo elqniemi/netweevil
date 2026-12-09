@@ -2022,6 +2022,7 @@ Commands:
   trip        Measure trip optimization quality and latency on real stop matrices
   traffic     Measure bucket customization, live swaps and route latency with traffic
   cost-model  Measure cost model preparation and route and matrix latency under a cost model
+  bulk        Measure a bulk workload against a running API through the JSON endpoint and the Arrow endpoint, and compare the values they return
   help        Print this message or the help of the given subcommand(s)
 
 Options:
@@ -2316,6 +2317,65 @@ Options:
       --verify-exact <VERIFY_EXACT>  Compare this many corpus routes under the model with the exact engine on the same metric [default: 0]
       --json <JSON>                  Write the machine-readable report here
   -h, --help                         Print help
+```
+
+#### `netweevil bench bulk` { #netweevil-bench-bulk }
+
+```text
+Measure a bulk workload against a running API through the JSON endpoint and the Arrow endpoint, and compare the values they return
+
+Usage: netweevil bench bulk [OPTIONS] --corpus <CORPUS> --workload <WORKLOAD>
+
+Options:
+      --url <URL>
+          Base URL of a running `netweevil api serve`
+          
+          [default: http://127.0.0.1:8080]
+
+      --corpus <CORPUS>
+          Route corpus (CSV) from `bench corpus`; needs at least `size` rows
+
+      --workload <WORKLOAD>
+          Kind of request to measure
+
+          Possible values:
+          - matrix:       A `size x size` matrix: `/v1/matrix` and `/v1/arrow/matrix`
+          - routes:       `size` barebones routes: `/v1/route/barebones/batch` and `/v1/arrow/routes`
+          - od:           `size` OD pairs: `/v1/od` and `/v1/arrow/od`
+          - service-area: Isochrone polygons of `size` origins: `/v1/service-area` and `/v1/arrow/service-area`
+
+      --size <SIZE>
+          Matrix side, pair count or origin count
+          
+          [default: 1000]
+
+      --backends <BACKENDS>
+          Interfaces to measure, in this order within each iteration
+
+          Possible values:
+          - json:  The JSON endpoint
+          - arrow: The Arrow endpoint
+          
+          [default: json arrow]
+
+      --iterations <ITERATIONS>
+          Measured repetitions; the report gives medians
+          
+          [default: 3]
+
+      --profile-id <PROFILE_ID>
+          `profile_id` sent to the API; omitted means the server default
+
+      --threshold-s <THRESHOLD_S>
+          Travel-time limit of the `service-area` workload, in seconds
+          
+          [default: 600]
+
+      --json <JSON>
+          Write the machine-readable report here
+
+  -h, --help
+          Print help (see a summary with '-h')
 ```
 
 ### `netweevil api` { #netweevil-api }

@@ -2,6 +2,8 @@
 members = [
     "crates/api",
     "crates/cli",
+    "crates/client",
+    "crates/columnar",
     "crates/core",
     "crates/demand",
     "crates/facility",
@@ -22,6 +24,8 @@ members = [
     "crates/wasm",
 ]
 resolver = "2"
+# The Python extension needs a Python toolchain to link; build it with maturin.
+exclude = ["bindings/python"]
 
 [workspace.package]
 version = "0.4.0-alpha"
@@ -44,6 +48,9 @@ flate2 = "1.1.9"
 chrono = { version = "0.4.44", default-features = false, features = ["std"] }
 chrono-tz = "0.10.4"
 arrow-array = "56.2.0"
+arrow-buffer = "56.2.0"
+arrow-csv = "56.2.0"
+arrow-ipc = "56.2.0"
 arrow-json = "56.2.0"
 arrow-schema = "56.2.0"
 h3o = { version = "0.11.1", default-features = false, features = ["std"] }

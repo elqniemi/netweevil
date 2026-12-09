@@ -17,6 +17,7 @@ axum.workspace = true
 futures-util.workspace = true
 mime_guess.workspace = true
 mvt.workspace = true
+netweevil-columnar = { path = "../columnar" }
 netweevil-ingest = { path = "../ingest" }
 netweevil-core = { path = "../core" }
 netweevil-demand = { path = "../demand" }
@@ -49,6 +50,10 @@ tower-http = { workspace = true, features = ["fs"] }
 
 [target.'cfg(target_family = "wasm")'.dependencies]
 tokio = { workspace = true, features = ["time"] }
+
+[dev-dependencies]
+netweevil-client = { path = "../client" }
+netweevil-query = { path = "../query", features = ["test-fixtures"] }
 
 [lints]
 workspace = true

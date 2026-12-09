@@ -1,0 +1,37 @@
+[build-system]
+requires = ["maturin>=1.9,<2"]
+build-backend = "maturin"
+
+[project]
+name = "netweevil"
+description = "Python bindings of the NetWeevil routing engine and client of its API"
+readme = "README.md"
+requires-python = ">=3.9"
+license = "MIT OR Apache-2.0"
+dynamic = ["version"]
+dependencies = ["numpy>=1.22"]
+classifiers = [
+    "Programming Language :: Rust",
+    "Programming Language :: Python :: 3",
+    "Typing :: Typed",
+]
+
+[project.optional-dependencies]
+arrow = ["pyarrow>=14"]
+omx = ["h5py>=3"]
+test = ["pytest>=8", "pyarrow>=14", "h5py>=3"]
+
+[project.urls]
+Repository = "https://github.com/elqniemi/netweevil"
+
+[tool.maturin]
+python-source = "python"
+module-name = "netweevil._netweevil"
+features = ["pyo3/extension-module"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+
+[tool.mypy]
+strict = true
+files = ["python/netweevil"]

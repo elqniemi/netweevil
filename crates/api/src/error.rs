@@ -59,6 +59,12 @@ impl ApiError {
         }
     }
 
+    /// HTTP status, message and diagnostics, for callers that do not answer
+    /// over HTTP.
+    pub(crate) fn into_parts(self) -> (StatusCode, String, Vec<AnalysisDiagnostic>) {
+        (self.status, self.message, self.diagnostics)
+    }
+
     pub(crate) fn from_execution_error(error: anyhow::Error) -> Self {
         if let Some(failure) = analysis_failure(&error) {
             Self {

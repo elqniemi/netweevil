@@ -28,8 +28,11 @@ The main production surfaces are:
 - `crates/vrp`: vehicle routing solver over given matrices, and its interchange formats (VRPLIB, Solomon, VROOM JSON, GeoJSON, CSV).
 - `crates/fleetplan`: vehicle routing bound to the routing engines: per-profile matrices, jobs from points and cell layers, `POST /v1/vrp` and `analyze vrp` call it.
 - `crates/mcp`: the Model Context Protocol server for AI agents: tools, resources and prompts over stdio and `/mcp`. It calls the REST router in process and does not depend on `crates/api`.
+- `crates/columnar`: bulk results as Arrow record batches (matrices, route batches, OD, service areas, snapping), with IPC, Parquet and CSV writers.
+- `crates/client`: blocking client of the JSON and Arrow endpoints of a running API.
 - `crates/api`: HTTP handlers, the router, and the OpenAPI document server (`docs/api/openapi.yaml` must match the router; a test checks it).
 - `crates/cli`: the `netweevil` command and its subcommands.
+- `bindings/python`: the `netweevil` Python package (PyO3, built with maturin). It is outside the Cargo workspace; build it with `uvx maturin build --release`.
 - `frontend/`: the React web console, embedded into the executable at build time.
 - `crates/wasm`: the engine and API as a WebAssembly module (`wasm32-wasip1`) for the browser app; requests go to the API router in-process.
 - `web/`: the browser app, a static site that runs the engine in the page. Separate from `frontend/`. Build with `scripts/build_web.sh`.

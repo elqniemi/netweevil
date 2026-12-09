@@ -41,7 +41,7 @@ use crate::analyze::{
 };
 use crate::api::{ApiCommand, BootstrapArgs, McpCommand, api_serve, bootstrap, mcp_serve};
 use crate::bench::{
-    BenchCommand, bench_compare, bench_corpus, bench_cost_model, bench_http, bench_run,
+    BenchCommand, bench_bulk, bench_compare, bench_corpus, bench_cost_model, bench_http, bench_run,
     bench_traffic, bench_trip,
 };
 use crate::cache::{CacheCommand, cache_list, cache_prune};
@@ -168,6 +168,7 @@ fn run(cli: Cli) -> Result<()> {
             BenchCommand::Trip(args) => bench_trip(&paths, args),
             BenchCommand::Traffic(args) => bench_traffic(&paths, args),
             BenchCommand::CostModel(args) => bench_cost_model(&paths, args),
+            BenchCommand::Bulk(args) => bench_bulk(args),
         },
         Command::Api { command: api } => match api {
             ApiCommand::Serve(args) => api_serve(paths, args),

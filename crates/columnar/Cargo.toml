@@ -1,0 +1,31 @@
+[package]
+name = "netweevil-columnar"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+description = "Arrow tables for NetWeevil bulk results: matrices, route batches, OD tables, service areas"
+repository.workspace = true
+keywords.workspace = true
+categories.workspace = true
+publish = false
+
+[dependencies]
+anyhow.workspace = true
+arrow-array.workspace = true
+arrow-buffer.workspace = true
+arrow-csv.workspace = true
+arrow-ipc.workspace = true
+arrow-schema.workspace = true
+hex.workspace = true
+netweevil-query = { path = "../query" }
+parquet.workspace = true
+rayon.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+
+[dev-dependencies]
+netweevil-query = { path = "../query", features = ["test-fixtures"] }
+
+[lints]
+workspace = true

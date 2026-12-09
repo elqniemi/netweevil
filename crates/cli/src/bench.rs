@@ -84,6 +84,9 @@ pub(crate) enum BenchCommand {
     /// Measure cost model preparation and route and matrix latency under
     /// a cost model.
     CostModel(cost_model::BenchCostModelArgs),
+    /// Measure a bulk workload against a running API through the JSON
+    /// endpoint and the Arrow endpoint, and compare the values they return.
+    Bulk(bulk::BenchBulkArgs),
 }
 
 #[derive(Args, Debug)]
@@ -2293,6 +2296,9 @@ pub(crate) use traffic::bench_traffic;
 
 mod cost_model;
 pub(crate) use cost_model::bench_cost_model;
+
+mod bulk;
+pub(crate) use bulk::bench_bulk;
 
 #[cfg(test)]
 mod tests;

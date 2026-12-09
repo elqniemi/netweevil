@@ -22,12 +22,14 @@ use tower_http::trace::TraceLayer;
 use tracing::{info, warn};
 
 mod api_docs;
+mod arrow;
 mod barebones;
 mod console;
 mod cost_model;
 mod demand;
 mod dto;
 mod dynamic_profiles;
+pub mod embed;
 mod error;
 mod expansion;
 mod geojson;
@@ -362,6 +364,31 @@ fn router(state: ApiState, console_dir: Option<&Path>) -> Router {
         )
         .route("/v1/indoor/route", post(indoor::indoor_route_handler))
         .route("/v1/door-to-door/route", post(indoor::door_to_door_handler))
+        .route(
+            "/v1/arrow/matrix",
+            post(arrow::arrow_matrix_handler).layer(DefaultBodyLimit::max(arrow::ARROW_BODY_LIMIT)),
+        )
+        .route(
+            "/v1/arrow/routes",
+            post(arrow::arrow_routes_handler).layer(DefaultBodyLimit::max(arrow::ARROW_BODY_LIMIT)),
+        )
+        .route(
+            "/v1/arrow/od",
+            post(arrow::arrow_od_handler).layer(DefaultBodyLimit::max(arrow::ARROW_BODY_LIMIT)),
+        )
+        .route(
+            "/v1/arrow/service-area",
+            post(arrow::arrow_service_area_handler),
+        )
+        .route(
+            "/v1/arrow/accessibility",
+            post(arrow::arrow_accessibility_handler)
+                .layer(DefaultBodyLimit::max(arrow::ARROW_BODY_LIMIT)),
+        )
+        .route(
+            "/v1/arrow/snap",
+            post(arrow::arrow_snap_handler).layer(DefaultBodyLimit::max(arrow::ARROW_BODY_LIMIT)),
+        )
         .route("/openapi.yaml", get(api_docs::openapi_yaml))
         .route("/docs", get(api_docs::swagger_ui))
         .route("/llms.txt", get(mcp::llms_txt))

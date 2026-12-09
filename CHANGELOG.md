@@ -89,6 +89,32 @@ All notable changes to NetWeevil are in this file.
   before they start, and a job that runs out of memory stops alone. Results
   for the same data and request equal the native ones. See the guide
   "Browser app" for hosting, limits and what the browser build leaves out.
+- Arrow tables next to the JSON API. `POST /v1/arrow/matrix`,
+  `/v1/arrow/routes`, `/v1/arrow/od`, `/v1/arrow/service-area`,
+  `/v1/arrow/accessibility` and `/v1/arrow/snap` run the same analyses as
+  the JSON endpoints and return the same values as an Arrow IPC stream, a
+  Parquet file (`format=parquet`, GeoParquet with a geometry) or CSV
+  (`format=csv`). The matrix endpoint has no cell limit, sends the matrix in
+  blocks, and stops when the client closes the connection. Measured on a
+  Groningen import on a loaded machine, a 1,000 x 1,000 matrix took 1.6 s
+  instead of 8.7 s and a 2,000 x 2,000 matrix 5.9 s instead of 42 s; route
+  and OD batches, whose time is the routing itself, gained 1.0 to 1.2
+  times. See "Arrow tables"
+  in the API pages for the method and all numbers.
+- Python bindings: the `netweevil` package in `bindings/python` (PyO3,
+  built with maturin, `abi3` wheel for CPython 3.9 and later).
+  `netweevil.open` runs the engine in the Python process and
+  `netweevil.connect` is a client of a server with the same methods. Bulk
+  methods take NumPy arrays and return Arrow tables (Arrow PyCapsule
+  interface) or matrices that NumPy views without a copy; every call
+  releases the GIL. Matrices and tables are written as Parquet, CSV, Arrow
+  IPC and OMX. See the guide "Python".
+- `netweevil bench bulk` measures a matrix, a route batch, an OD batch or
+  service areas through the JSON and the Arrow endpoint of a running server
+  and compares the values.
+- The crates `netweevil-columnar` (results as Arrow record batches) and
+  `netweevil-client` (client of the JSON and Arrow endpoints), and
+  `netweevil_api::embed::Service`, the API without a listener.
 - Approximate time-dependent routes, as an option. The request field
   `approximation: {"epsilon": 0.05}` (CLI: `--approximation-epsilon`) lets
   routes, OD pairs and matrix cells with `departure_time` use a
