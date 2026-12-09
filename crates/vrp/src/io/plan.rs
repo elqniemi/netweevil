@@ -485,6 +485,7 @@ impl UnassignedReason {
             Self::Capacity => "capacity",
             Self::Time => "time",
             Self::Distance => "distance",
+            Self::Unreachable => "unreachable",
         }
     }
 }

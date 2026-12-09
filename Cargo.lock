@@ -1446,6 +1446,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "netweevil-fleetplan"
+version = "0.4.0-alpha"
+dependencies = [
+ "anyhow",
+ "netweevil-h3",
+ "netweevil-profile",
+ "netweevil-query",
+ "netweevil-vrp",
+ "rayon",
+ "serde",
+ "serde_json",
+ "time",
+]
+
+[[package]]
 name = "netweevil-h3"
 version = "0.4.0-alpha"
 dependencies = [
