@@ -29,6 +29,7 @@ mod cost_model;
 mod demand;
 mod dto;
 mod dynamic_profiles;
+#[cfg(not(target_family = "wasm"))]
 pub mod embed;
 mod error;
 mod expansion;

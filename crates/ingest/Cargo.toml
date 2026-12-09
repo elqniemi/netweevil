@@ -28,6 +28,7 @@ parquet.workspace = true
 proj4rs.workspace = true
 quick-xml.workspace = true
 rayon.workspace = true
+rusqlite.workspace = true
 rustc-hash.workspace = true
 serde.workspace = true
 serde_json.workspace = true
@@ -35,11 +36,6 @@ serde_yaml.workspace = true
 uuid.workspace = true
 tiff.workspace = true
 tzf-rs.workspace = true
-
-# SQLite is C code with no wasm build here, so GeoPackage sources are
-# read only by native builds.
-[target.'cfg(not(target_family = "wasm"))'.dependencies]
-rusqlite.workspace = true
 
 [dev-dependencies]
 netweevil-profile = { path = "../profile" }

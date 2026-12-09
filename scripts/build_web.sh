@@ -5,7 +5,10 @@
 #   scripts/build_web.sh            engine + site
 #   scripts/build_web.sh --engine   engine only (web/public/engine/netweevil.wasm)
 #
-# Needs the Rust target (`rustup target add wasm32-wasip1`) and pnpm.
+# Needs the Rust target (`rustup target add wasm32-wasip1`), pnpm and the
+# WASI SDK (https://github.com/WebAssembly/wasi-sdk/releases), which compiles
+# SQLite for the target. Unpack it and set WASI_SDK_PATH to its folder; the
+# script also looks in /opt/wasi-sdk and ~/.local/opt/wasi-sdk*.
 # `wasm-opt` is taken from web/node_modules (the binaryen package) when the
 # dependencies are installed; without it the module is used as rustc made it.
 set -euo pipefail
@@ -17,6 +20,22 @@ ENGINE_ONLY=0
 if [[ "${1:-}" == "--engine" ]]; then
   ENGINE_ONLY=1
 fi
+
+if [[ -z "${WASI_SDK_PATH:-}" ]]; then
+  for candidate in /opt/wasi-sdk "$HOME"/.local/opt/wasi-sdk*; do
+    if [[ -x "$candidate/bin/clang" ]]; then
+      WASI_SDK_PATH="$candidate"
+    fi
+  done
+fi
+if [[ -z "${WASI_SDK_PATH:-}" || ! -x "$WASI_SDK_PATH/bin/clang" ]]; then
+  echo "error: the WASI SDK was not found; set WASI_SDK_PATH (see the top of this script)" >&2
+  exit 1
+fi
+export WASI_SDK_PATH
+export CC_wasm32_wasip1="$WASI_SDK_PATH/bin/clang"
+export AR_wasm32_wasip1="$WASI_SDK_PATH/bin/llvm-ar"
+export CFLAGS_wasm32_wasip1="--sysroot=$WASI_SDK_PATH/share/wasi-sysroot ${CFLAGS_wasm32_wasip1:-}"
 
 # simd128 and the other features below are in every browser that has the
 # storage API the app needs. The memory is imported so the page can give

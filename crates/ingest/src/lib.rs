@@ -5,20 +5,15 @@
 //! Imports also assign each node its IANA timezone and, optionally, its
 //! administrative area and DEM height.
 
-// GeoPackage reading is compiled out of wasm builds, with its helpers.
-#![cfg_attr(target_family = "wasm", allow(dead_code))]
-
 mod acceleration;
 mod access;
 mod admin;
-#[cfg(not(target_family = "wasm"))]
 mod audit;
 mod classify;
 mod compact;
 mod conditional;
 pub mod dem;
 mod elevation;
-#[cfg(not(target_family = "wasm"))]
 mod geopackage;
 mod guidance;
 mod import;
@@ -41,7 +36,6 @@ mod update;
 mod vehicle_tags;
 mod wkb;
 
-#[cfg(not(target_family = "wasm"))]
 pub use audit::{
     AttributeDrift, AttributeSchemaDrift, DatasetAuditReport, EdgeAttributeLinkDrift,
     GeometryDrift, GeometrySegment, audit_geopackage_dataset,
