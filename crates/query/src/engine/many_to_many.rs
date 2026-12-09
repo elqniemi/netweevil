@@ -324,7 +324,9 @@ impl<'a> ArcSummaryCache<'a> {
                     }
                 }
                 Some(witness) => {
-                    let (left, right) = arc.children(&context.acceleration.source, witness);
+                    let (left, right) = unpack_children(context.acceleration, arc)
+                        .expect("an arc with a witness has children");
+                    debug_assert_eq!(left.head, witness);
                     let left_key = Self::key(left);
                     let right_key = Self::key(right);
                     let left_known = self.lookup(left_key).is_some();
