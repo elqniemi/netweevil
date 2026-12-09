@@ -651,6 +651,100 @@ paths:
         '503':
           $ref: '#/components/responses/SetupMode'
 
+  /v1/location-allocation:
+    post:
+      tags: [Service areas and accessibility]
+      operationId: locationAllocation
+      summary: Choose facility sites for a demand surface
+      description: |
+        Chooses sites from a set of candidates so that weighted demand is
+        served well over one or more travel modes. The problem can be a
+        p-median, a coverage problem (maximal coverage, set covering), a
+        p-center, a facility location problem with fixed costs, an attendance
+        problem or a market share problem. Sites can have capacities.
+
+        The service builds one sparse cost layer for each mode. A layer has
+        every demand and candidate pair within the mode's cutoff. A street
+        mode uses a loaded profile and gives the same times and distances as
+        `/v1/matrix`. A transit mode uses a loaded feed: one stop-level search
+        for each candidate site, and a straight-line walk (or the configured
+        access mode) at the demand end. Only journeys that board a vehicle
+        count for a transit mode.
+
+        `direction` sets who travels. With `to_facility`, demand travels to
+        the site and a transit `datetime` is the latest arrival. With
+        `from_facility`, the site serves the demand and `datetime` is the
+        departure.
+
+        `combine` sets how the modes make one impedance for each pair, and
+        which population segments can use which mode. `scenarios` solve the
+        same layers again with other weights or another problem.
+
+        Set `async` to run the request as a job. The response then has a
+        `job_id`, and `GET /v1/workspace/jobs/{job_id}` has the same response
+        body in its `result` when the job is done.
+      parameters:
+        - $ref: '#/components/parameters/Format'
+        - name: scenario
+          in: query
+          description: The scenario of the GeoJSON response and of the stored layer. Without it, the base problem.
+          schema: {type: string}
+        - name: max_lines
+          in: query
+          description: The largest number of allocation lines in a GeoJSON response.
+          schema: {type: integer, minimum: 0, default: 50000}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/LocationAllocationExecutionRequest'
+            example:
+              request:
+                analysis_id: clinics
+                demand: {type: layer, layer_id: population, column: population}
+                candidates: {type: h3, resolution: 8}
+                modes:
+                  - {type: street, name: walk, profile_id: pedestrian_north_nl_2026_05, cutoff_s: 1200}
+                  - {type: street, name: car, profile_id: car_north_nl_2026_05, cutoff_s: 1200}
+                problem:
+                  objective:
+                    type: maximize_coverage
+                    coverage:
+                      type: modes
+                      thresholds:
+                        - {mode: walk, max_time_s: 600}
+                        - {mode: car, max_time_s: 900}
+                  facilities: 5
+                  require_coverage:
+                    - type: modes
+                      thresholds: [{mode: car, max_time_s: 1200}]
+      responses:
+        '200':
+          description: |
+            The chosen sites and the allocation. With `async`, the id of the
+            job. The GeoJSON variant has one `Point` feature for each chosen
+            site (property `kind: facility`) and one `LineString` feature for
+            each allocated demand point (property `kind: allocation`), up to
+            `max_lines` lines.
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - $ref: '#/components/schemas/LocationAllocationResponse'
+                  - $ref: '#/components/schemas/JobStarted'
+            application/geo+json:
+              schema:
+                $ref: '#/components/schemas/GeoJsonFeatureCollection'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '415':
+          $ref: '#/components/responses/UnsupportedMediaType'
+        '422':
+          $ref: '#/components/responses/UnprocessableBody'
+        '503':
+          $ref: '#/components/responses/SetupMode'
+
   /v1/match:
     post:
       tags: [Routing]
@@ -5663,6 +5757,292 @@ components:
           $ref: '#/components/schemas/ExecutionContext'
         result:
           $ref: '#/components/schemas/TraceMatchResult'
+    LocationAllocationExecutionRequest:
+      type: object
+      required: [request]
+      properties:
+        request:
+          $ref: '#/components/schemas/LocationAllocationRequest'
+        store_layer:
+          type: string
+          description: Store the allocation as a cell layer with this id. The demand must come from cells. The layer has the columns `weight`, `served`, `impedance`, `time_s` and `facility` (the candidate index).
+        replace_layer:
+          type: boolean
+          default: false
+          description: Replace `store_layer` when it exists.
+        async:
+          type: boolean
+          default: false
+          description: Run the request as a job and return the job id.
+    LocationAllocationRequest:
+      type: object
+      required: [demand, candidates, modes, problem]
+      properties:
+        analysis_id: {type: string}
+        demand:
+          description: The demand surface.
+          oneOf:
+            - type: object
+              required: [type, points]
+              properties:
+                type: {const: points}
+                points:
+                  type: array
+                  items:
+                    type: object
+                    required: [id, lon, lat]
+                    properties:
+                      id: {type: string}
+                      lon: {type: number}
+                      lat: {type: number}
+                      weight: {type: number, default: 1}
+                      segment: {type: string, description: 'The population segment of the point. `combine` can keep a segment from a mode.'}
+                      mode_shares:
+                        type: object
+                        additionalProperties: {type: number}
+                        description: The share of the point's weight for each mode, for a fixed-shares combination.
+                      fields:
+                        type: object
+                        additionalProperties: {type: number}
+                        description: Other weights of the point. A scenario selects one with `weight_field`.
+            - type: object
+              required: [type, layer_id]
+              properties:
+                type: {const: layer}
+                layer_id: {type: string, description: 'A stored cell layer. Each cell with a positive weight is a demand point at the cell center.'}
+                column: {type: string, description: 'The weight column. Use this or `segments`.'}
+                fields: {type: array, items: {type: string}, description: 'Columns to carry as weight fields.'}
+                segments:
+                  type: array
+                  description: One demand point for each cell and segment, with the weight from the segment's column.
+                  items:
+                    type: object
+                    required: [segment, column]
+                    properties:
+                      segment: {type: string}
+                      column: {type: string}
+        candidates:
+          description: The candidate sites.
+          oneOf:
+            - type: object
+              required: [type, points]
+              properties:
+                type: {const: points}
+                points:
+                  type: array
+                  items:
+                    $ref: '#/components/schemas/LocationAllocationSite'
+            - type: object
+              required: [type, layer_id]
+              properties:
+                type: {const: layer}
+                layer_id: {type: string}
+                column: {type: string, description: 'Only cells with a positive value in this column are candidates. Without it, all cells.'}
+                capacity_column: {type: string}
+                fixed_cost_column: {type: string}
+                attractiveness_column: {type: string}
+            - type: object
+              required: [type]
+              properties:
+                type: {const: demand, description: 'Each demand location is a candidate.'}
+            - type: object
+              required: [type, spacing_m]
+              properties:
+                type: {const: grid}
+                spacing_m: {type: number, exclusiveMinimum: 0}
+                bbox: {type: array, items: {type: number}, minItems: 4, maxItems: 4, description: '`[west, south, east, north]`. Without `bbox` and `polygon`, the bounds of the demand.'}
+                polygon: {type: array, items: {type: array, items: {type: array, items: {type: number}}}, description: 'Polygon rings of `[lon, lat]` positions.'}
+            - type: object
+              required: [type, resolution]
+              properties:
+                type: {const: h3}
+                resolution: {type: integer, minimum: 0, maximum: 15}
+                bbox: {type: array, items: {type: number}, minItems: 4, maxItems: 4}
+                polygon: {type: array, items: {type: array, items: {type: array, items: {type: number}}}}
+        sites:
+          type: array
+          description: 'Sites added to the candidates, such as open facilities (`role: required`) and competitors (`role: competitor`).'
+          items:
+            $ref: '#/components/schemas/LocationAllocationSite'
+        modes:
+          type: array
+          minItems: 1
+          maxItems: 8
+          items:
+            oneOf:
+              - type: object
+                required: [type, name]
+                properties:
+                  type: {const: street}
+                  name: {type: string}
+                  profile_id: {type: string, description: 'A loaded profile. Without it, the default profile.'}
+                  cost_model:
+                    $ref: '#/components/schemas/CostModel'
+                  cutoff_s: {type: number, description: 'Pairs with a longer travel time are not in the layer. Default: the cutoff of the mode in `combine`, else 1800.'}
+                  max_distance_m: {type: number}
+                  impedance:
+                    type: string
+                    enum: [time, cost, money, generalized]
+                    default: time
+                    description: The value that the solver uses for the pair. `cost` is the cost that the profile or the cost model optimizes. `money` and `generalized` need a `cost_model`.
+                  value_of_time_per_hour: {type: number, description: 'Money for one hour, for `generalized`.'}
+              - type: object
+                required: [type, name, feed_id, datetime]
+                properties:
+                  type: {const: transit}
+                  name: {type: string}
+                  feed_id: {type: string}
+                  datetime: {type: string, description: 'The latest arrival (`to_facility`) or the departure (`from_facility`).'}
+                  search_window_s: {type: integer}
+                  window:
+                    type: object
+                    required: [step_s, count]
+                    description: Solve `count` times, `step_s` apart, and keep the best or the mean time of each pair. `mean` keeps only pairs that connect in each sample.
+                    properties:
+                      step_s: {type: integer}
+                      count: {type: integer, minimum: 1, maximum: 24}
+                      aggregate: {type: string, enum: [best, mean], default: best}
+                  modes:
+                    $ref: '#/components/schemas/TransitModeOptions'
+                  cutoff_s: {type: number}
+                  impedance: {type: string, enum: [time, money, generalized], default: time}
+                  fare:
+                    type: object
+                    description: A reduced fare for each journey. `flat` plus `per_boarding` for each boarding. Feed fare rules are not applied here.
+                    properties:
+                      flat: {type: number, default: 0}
+                      per_boarding: {type: number, default: 0}
+                  value_of_time_per_hour: {type: number}
+        direction:
+          type: string
+          enum: [to_facility, from_facility]
+          default: to_facility
+        combine:
+          type: object
+          description: 'How the modes make one impedance for each pair: `rule` (for example `{type: best}` or `{type: shares}`) and options for each mode in `modes` (`mode`, `time_weight`, `distance_weight`, `penalty_s`, `cutoff_s`, `max_distance_m`, `segments`, `excluded_segments`).'
+          additionalProperties: true
+        problem:
+          $ref: '#/components/schemas/LocationAllocationProblem'
+        scenarios:
+          type: array
+          items:
+            type: object
+            required: [name]
+            properties:
+              name: {type: string}
+              weight_field: {type: string, description: 'Use this demand field as the weight.'}
+              weights: {type: array, items: {type: number}, description: 'One weight for each demand point.'}
+              problem:
+                $ref: '#/components/schemas/LocationAllocationProblem'
+        options:
+          type: object
+          description: 'Solver options: `seed`, `restarts`, `bounds`, `bound_iterations`, `exact`, `exact_node_limit`.'
+          additionalProperties: true
+        snap_max_distance_m: {type: number}
+        output:
+          type: object
+          properties:
+            allocation: {type: boolean, default: true}
+            max_allocation_rows: {type: integer, default: 250000, description: 'A longer allocation is not in the response. The response then has a warning.'}
+            demand_points: {type: boolean, default: false, description: 'Include the id and position of each demand point.'}
+    LocationAllocationSite:
+      type: object
+      required: [id, lon, lat]
+      properties:
+        id: {type: string}
+        lon: {type: number}
+        lat: {type: number}
+        capacity: {type: number}
+        fixed_cost: {type: number}
+        attractiveness: {type: number}
+        role: {type: string, enum: [candidate, required, competitor], default: candidate}
+    LocationAllocationProblem:
+      type: object
+      required: [objective]
+      properties:
+        objective:
+          type: object
+          required: [type]
+          description: 'The objective and its parameters. For example `{type: maximize_coverage, coverage: {type: impedance, max: 600}}` or `{type: minimize_facilities, target: {type: coverage, coverage: {...}, share: 0.9}}`.'
+          properties:
+            type:
+              type: string
+              enum: [minimize_impedance, maximize_coverage, maximize_attendance, minimize_max_impedance, maximize_market_share, minimize_cost, minimize_facilities]
+          additionalProperties: true
+        facilities: {type: integer, description: 'The number of sites to choose. This includes required sites.'}
+        budget: {type: number, description: 'A limit on the sum of `fixed_cost` of the chosen sites.'}
+        capacitated: {type: boolean, default: false}
+        require_coverage:
+          type: array
+          description: Coverage rules that each demand point must meet.
+          items: {type: object, additionalProperties: true}
+        equity: {type: object, additionalProperties: true}
+        curve: {type: object, additionalProperties: true, description: 'Also solve each facility count in `{min, max}` and report the trade-off.'}
+    LocationAllocationResponse:
+      type: object
+      required: [dataset_id, result]
+      properties:
+        dataset_id: {type: string}
+        stored_layer:
+          $ref: '#/components/schemas/CellLayerSummary'
+        result:
+          type: object
+          required: [direction, demand_count, candidate_count, mode_names, modes, sites, solution, timings]
+          properties:
+            analysis_id: {type: string}
+            direction: {type: string}
+            demand_count: {type: integer}
+            candidate_count: {type: integer}
+            mode_names: {type: array, items: {type: string}}
+            modes:
+              type: array
+              description: How each cost layer was built.
+              items:
+                type: object
+                properties:
+                  name: {type: string}
+                  network: {type: string, enum: [street, transit]}
+                  profile_id: {type: string}
+                  feed_id: {type: string}
+                  impedance: {type: string}
+                  cutoff_s: {type: number}
+                  pairs: {type: integer, description: 'The demand and candidate pairs within the cutoff.'}
+                  unsnapped_demand: {type: integer}
+                  unsnapped_candidates: {type: integer}
+                  build_ms: {type: number}
+                additionalProperties: true
+            sites:
+              type: array
+              description: The chosen sites.
+              items:
+                type: object
+                required: [candidate, id, lon, lat]
+                properties:
+                  candidate: {type: integer}
+                  id: {type: string}
+                  lon: {type: number}
+                  lat: {type: number}
+                additionalProperties: true
+            solution:
+              type: object
+              description: 'The solver result: `status`, `objective`, `chosen` (candidate indexes), `facilities` (load of each site), `allocation` (one row for each demand point with `facility`, `mode`, `impedance`, `time_s`, `distance_m`), `summary` (coverage, percentiles, mode split, segments) and `curve`.'
+              additionalProperties: true
+            scenarios:
+              type: array
+              items:
+                type: object
+                required: [name, sites, solution]
+                properties:
+                  name: {type: string}
+                  sites: {type: array, items: {type: object, additionalProperties: true}}
+                  solution: {type: object, additionalProperties: true}
+            demand:
+              type: array
+              items: {type: object, additionalProperties: true}
+            warnings: {type: array, items: {type: string}}
+            timings:
+              type: object
+              additionalProperties: {type: number}
     LocateRequest:
       type: object
       additionalProperties: false

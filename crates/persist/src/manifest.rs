@@ -165,6 +165,8 @@ pub enum RunKind {
     Od,
     Matrix,
     Accessibility,
+    /// Facility siting (`analyze location-allocation`).
+    LocationAllocation,
     ServiceArea,
     ServiceAreaSequence,
     Betweenness,

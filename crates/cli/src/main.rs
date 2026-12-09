@@ -105,6 +105,9 @@ fn main() -> Result<()> {
             AnalyzeCommand::TransitRoute(args) => analyze_transit_route(&paths, args),
             AnalyzeCommand::TransitBatch(args) => analyze_transit_batch(&paths, args),
             AnalyzeCommand::Trip(args) => analyze_trip(&paths, args),
+            AnalyzeCommand::LocationAllocation(args) => {
+                analyze::analyze_location_allocation(&paths, args)
+            }
             AnalyzeCommand::IndoorRoute(args) => indoor::analyze_indoor_route(&paths, args),
             AnalyzeCommand::DoorToDoor(args) => indoor::analyze_door_to_door(&paths, args),
         },
