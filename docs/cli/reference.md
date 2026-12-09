@@ -1157,6 +1157,8 @@ Options:
           Travel time thresholds in seconds, separated by commas [default: 300 600 900 1200]
       --max-travel-time-s <MAX_TRAVEL_TIME_S>
           Longest travel time in seconds to search from each origin [default: 1200]
+      --impedance <IMPEDANCE>
+          What the thresholds bound. With `money` or `generalized-cost` the thresholds and the longest travel time are in that unit [default: travel-time] [possible values: travel-time, money, generalized-cost]
       --departure-time <DEPARTURE_TIME>
           Override the request departure time (RFC 3339)
       --scenario <SCENARIO>
@@ -1167,6 +1169,8 @@ Options:
           Append a local temporal overlay file (CSV/Parquet); repeatable
       --approximation-epsilon <EPSILON>
           Let time-dependent route searches return a route that costs at most (1 + EPSILON) times the optimum, from 0 to 1. Much faster than the exact search. Applies to routes, OD pairs and matrix cells with a departure time; all other results stay exact
+      --cost-model <COST_MODEL>
+          Route under a cost model file (JSON/YAML): rates, tolls, cost zones and the objective. Replaces the `cost_model` of the request
       --out <OUT>
           Result file. The extension selects the format. Omit it to write JSON to the runs directory
   -h, --help
@@ -1197,6 +1201,8 @@ Options:
           Append a local temporal overlay file (CSV/Parquet); repeatable
       --approximation-epsilon <EPSILON>
           Let time-dependent route searches return a route that costs at most (1 + EPSILON) times the optimum, from 0 to 1. Much faster than the exact search. Applies to routes, OD pairs and matrix cells with a departure time; all other results stay exact
+      --cost-model <COST_MODEL>
+          Route under a cost model file (JSON/YAML): rates, tolls, cost zones and the objective. Replaces the `cost_model` of the request
       --out <OUT>
           Result file. The extension selects the format. Omit it to write JSON to the runs directory
   -h, --help
@@ -1401,11 +1407,12 @@ Put stops in the best visiting order and route the legs
 Usage: netweevil analyze trip [OPTIONS] --dataset <DATASET> --profile <PROFILE> --request <REQUEST>
 
 Options:
-      --dataset <DATASET>  Id of an imported dataset
-      --profile <PROFILE>  Routing profile file (YAML or TOML)
-      --request <REQUEST>  Trip request (.json, .yml or .yaml)
-      --out <OUT>          `.json` writes the full result; `.geojson` writes legs and stops
-  -h, --help               Print help
+      --dataset <DATASET>        Id of an imported dataset
+      --profile <PROFILE>        Routing profile file (YAML or TOML)
+      --request <REQUEST>        Trip request (.json, .yml or .yaml)
+      --cost-model <COST_MODEL>  Route under a cost model file (JSON/YAML): rates, tolls, cost zones and the objective. Replaces the `cost_model` of the request
+      --out <OUT>                `.json` writes the full result; `.geojson` writes legs and stops
+  -h, --help                     Print help
 ```
 
 #### `netweevil analyze location-allocation` { #netweevil-analyze-location-allocation }

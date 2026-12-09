@@ -174,6 +174,7 @@ reaches within each time threshold.
     | `categories[]` | `[]` | `{category_id, destinations}`. `destinations` is a point set document |
     | `thresholds_s` | `[]` | Time thresholds in seconds |
     | `max_travel_time_s` | required | Longest search time from each origin |
+    | `impedance` | `travel_time` | `money` or `generalized_cost` make the thresholds limit money or generalized cost. See [Cost models](cost-models.md#accessibility-by-money-or-generalized-cost) |
 
 The CLI defaults are `--thresholds-s 300,600,900,1200` and
 `--max-travel-time-s 1200`.

@@ -595,6 +595,24 @@ fn money_reach_matches_the_cheapest_routes() {
                 "{label}: within {threshold}: {cheapest:?}"
             );
         }
+        // Out of reach, the error names the money limit, not derived seconds.
+        let near = cheapest.iter().copied().fold(f64::INFINITY, f64::min) / 2.0;
+        let request = accessibility(
+            (0.0, 0.0),
+            &destinations,
+            &[],
+            near,
+            AccessibilityImpedance::Money,
+            Some(zone_model("fastest", true)),
+        );
+        let result = engine
+            .execute_accessibility(&request)
+            .expect("accessibility");
+        assert_eq!(
+            result.rows[0].error.as_deref(),
+            Some(format!("No 'shops' destination was reachable within {near} of money.").as_str()),
+            "{label}"
+        );
         // A service area with the same bound ends where money runs out.
         let mut request = area(
             (0.0, 0.0),

@@ -338,8 +338,21 @@ pub(crate) fn restore_accessibility_result(
                 .map(|limit| crate::accessibility::accessibility_threshold_key(*limit)),
         )
         .collect::<Vec<_>>();
+    let unit = match request.impedance {
+        AccessibilityImpedance::Money => "money",
+        _ => "generalized cost",
+    };
     for row in &mut result.rows {
         row.nearest_travel_time_s = row.nearest_travel_time_s.map(|cost| cost / scale);
+        // The analysis words its limit in the derived seconds.
+        let limit = format!("No '{}' destination was reachable within ", row.category_id);
+        if row
+            .error
+            .as_deref()
+            .is_some_and(|error| error.starts_with(&limit) && error.ends_with(" seconds."))
+        {
+            row.error = Some(format!("{limit}{} of {unit}.", request.max_travel_time_s));
+        }
         row.counts_within_threshold_s = keys
             .iter()
             .filter_map(|(scaled, original)| {
