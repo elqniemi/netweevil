@@ -212,6 +212,7 @@ async fn execute_route_response(
         "request"
     );
     let mut request = payload.request;
+    crate::cost_model::inline_request_cost_model(&state, &mut request.temporal)?;
     let engine_mode = payload.engine_mode;
     if wants_geojson(&query) {
         request.returns.geometry = ReturnGeometry::Full;
@@ -329,6 +330,7 @@ pub(crate) async fn od_handler(
         "request"
     );
     let mut request = payload.request;
+    crate::cost_model::inline_request_cost_model(&state, &mut request.temporal)?;
     let engine_mode = payload.engine_mode;
     if wants_geojson(&query) {
         request.returns.geometry = ReturnGeometry::Full;
@@ -384,6 +386,8 @@ pub(crate) async fn matrix_handler(
         "request"
     );
     let mut request = payload.request;
+    crate::cost_model::inline_request_cost_model(&state, &mut request.origins.temporal)?;
+    crate::cost_model::inline_request_cost_model(&state, &mut request.destinations.temporal)?;
     let engine_mode = payload.engine_mode;
     if wants_geojson(&query) {
         request.origins.returns.geometry = ReturnGeometry::Full;

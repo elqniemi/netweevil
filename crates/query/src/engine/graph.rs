@@ -2,6 +2,7 @@ use std::sync::Arc;
 
 use anyhow::{Context, Result, bail};
 use netweevil_core::{Column, CompiledProfileBundle, DatasetAccelerationBundle, TopologyBundle};
+use rayon::prelude::*;
 
 use crate::*;
 
@@ -801,8 +802,8 @@ impl RoutingGraph {
 
     /// This graph re-costed for `metrics`, sharing every metric-independent
     /// array. Returns `None` when `metrics` changes which edges are
-    /// traversable (a closure), the turn costs or the mode, all of which
-    /// change the adjacency; callers then build a fresh graph. `base_metrics`
+    /// traversable (a closure), the turn times or the mode, all of which
+    /// change the adjacency or the turn table; callers then build a fresh graph. `base_metrics`
     /// must be the metrics this graph was built from, and the hierarchy's
     /// customized weights for `metrics` come from `weights` or, when that is
     /// `None`, from `metrics` itself.
@@ -811,49 +812,62 @@ impl RoutingGraph {
         topology: &TopologyBundle,
         base_metrics: &CompiledProfileBundle,
         metrics: Arc<CompiledProfileBundle>,
-        weights: Option<&CchArcWeights>,
+        weights: &mut Option<CchWeights>,
     ) -> Option<Self> {
         if self.includes_temporal_materialized_directions
             || self.acceleration_includes_failure_penalties
             || metrics.mode != base_metrics.mode
-            || !same_turn_costs(&metrics, base_metrics)
+            || !same_turn_times(&metrics, base_metrics)
             || metrics.edge_metrics.len() != self.edge_costs.len()
         {
             return None;
         }
         let mode_bit = metrics.mode.access_bit();
-        let mut edge_costs = vec![f64::INFINITY; self.edge_costs.len()];
-        for (edge_index, metric) in metrics.edge_metrics.iter().enumerate() {
-            // The builder's static usability: no scenario-materialized
-            // direction and no access that holds only under a time condition.
-            let traversable =
-                netweevil_profile::is_statically_usable(topology, edge_index, mode_bit)
-                    && metric.travel_time_s().is_some();
-            let cost = metric.generalized_cost().filter(|_| traversable);
-            if cost.is_some() != self.edge_costs[edge_index].is_finite() {
-                return None;
-            }
-            if let Some(cost) = cost {
-                edge_costs[edge_index] = cost;
-            }
-        }
+        let edge_costs = metrics
+            .edge_metrics
+            .par_iter()
+            .enumerate()
+            .map(|(edge_index, metric)| {
+                // The builder's static usability: no scenario-materialized
+                // direction and no access that holds only under a time
+                // condition.
+                let traversable =
+                    netweevil_profile::is_statically_usable(topology, edge_index, mode_bit)
+                        && metric.travel_time_s().is_some();
+                let cost = metric.generalized_cost().filter(|_| traversable);
+                (cost.is_some() == self.edge_costs[edge_index].is_finite())
+                    .then(|| cost.unwrap_or(f64::INFINITY))
+            })
+            .collect::<Option<Vec<_>>>()?;
         // The builder's arithmetic: head cost plus turn seconds times the
         // time weight plus the destination-only entry cost, so the costs
         // equal those of a fresh build bit for bit.
         let turn_seconds = self.transition_turn_seconds(topology, base_metrics);
         let weight = metrics.turn_costs.cost_time_weight;
-        let mut transition_costs = vec![0.0_f64; self.transition_edges.len()];
-        for edge_index in 0..edge_costs.len() {
-            for transition_index in self.transition_range(edge_index) {
-                let next_edge = self.transition_edges[transition_index] as usize;
-                let seconds = match turn_seconds {
-                    Some(turn_seconds) => turn_seconds.get(transition_index),
-                    None => turn_penalty_seconds(topology, base_metrics, edge_index, next_edge),
-                };
-                transition_costs[transition_index] = edge_costs[next_edge]
-                    + (seconds * weight
-                        + transition_access_cost(topology, base_metrics, edge_index, next_edge));
-            }
+        // Transition ranges are consecutive in edge order, so the per-edge
+        // rows concatenate to the transition array.
+        let transition_costs = (0..edge_costs.len())
+            .into_par_iter()
+            .flat_map_iter(|edge_index| {
+                let edge_costs = &edge_costs;
+                let metrics = &metrics;
+                self.transition_range(edge_index)
+                    .map(move |transition_index| {
+                        let next_edge = self.transition_edges[transition_index] as usize;
+                        let seconds = match turn_seconds {
+                            Some(turn_seconds) => turn_seconds.get(transition_index),
+                            None => {
+                                turn_penalty_seconds(topology, base_metrics, edge_index, next_edge)
+                            }
+                        };
+                        edge_costs[next_edge]
+                            + (seconds * weight
+                                + transition_access_cost(topology, metrics, edge_index, next_edge))
+                    })
+            })
+            .collect::<Vec<_>>();
+        if transition_costs.len() != self.transition_edges.len() {
+            return None;
         }
         let acceleration = match &self.acceleration {
             Some(base) => Some(Arc::new(base.with_metrics(metrics, weights)?)),
@@ -884,6 +898,25 @@ impl RoutingGraph {
             turn_seconds: self.turn_seconds.clone(),
         })
     }
+}
+
+/// Whether two profiles charge bit-identical turn times. The weight of
+/// that time in the cost may differ: it scales every transition cost and
+/// leaves the adjacency and the turn-seconds table alone.
+fn same_turn_times(left: &CompiledProfileBundle, right: &CompiledProfileBundle) -> bool {
+    let bits = |metrics: &CompiledProfileBundle| {
+        let turns = metrics.turn_costs;
+        [
+            turns.left_penalty_s,
+            turns.right_penalty_s,
+            turns.uturn_penalty_s,
+            turns.traffic_signal_penalty_s,
+            turns.roundabout_entry_penalty_s,
+            turns.destination_only_penalty_s,
+        ]
+        .map(f64::to_bits)
+    };
+    bits(left) == bits(right)
 }
 
 /// Whether two profiles charge bit-identical turn costs.
@@ -1073,26 +1106,39 @@ impl AccelerationGraph {
     fn with_metrics(
         &self,
         metrics: Arc<CompiledProfileBundle>,
-        weights: Option<&CchArcWeights>,
+        weights: &mut Option<CchWeights>,
     ) -> Option<Self> {
         let compiled = metrics.acceleration.as_ref()?;
-        let (upward_weight, downward_weight): (Column<u32>, Column<u32>) = match weights {
-            Some((upward, downward)) => (upward.clone().into(), downward.clone().into()),
-            None if has_weights_for(&metrics, &self.source) => (
-                compiled.upward_weight.clone(),
-                compiled.downward_weight.clone(),
-            ),
-            None => return None,
+        let fits = |upward: &[u32], downward: &[u32]| {
+            upward.len() == self.source.upward_head.len()
+                && downward.len() == self.source.downward_tail.len()
+                && !upward
+                    .par_iter()
+                    .chain(downward.par_iter())
+                    .any(|weight| *weight == netweevil_core::CCH_WEIGHT_OVERFLOW)
         };
-        if upward_weight.len() != self.source.upward_head.len()
-            || downward_weight.len() != self.source.downward_tail.len()
-            || upward_weight
-                .iter()
-                .chain(downward_weight.iter())
-                .any(|weight| *weight == netweevil_core::CCH_WEIGHT_OVERFLOW)
-        {
-            return None;
-        }
+        // Customized weights move into the graph once they are known to
+        // fit; otherwise the caller keeps them for a fresh build.
+        let (upward_weight, downward_weight): (Column<u32>, Column<u32>) = match weights {
+            Some(CchWeights::Arcs((upward, downward))) => {
+                if !fits(upward, downward) {
+                    return None;
+                }
+                let Some(CchWeights::Arcs((upward, downward))) = weights.take() else {
+                    unreachable!("matched above");
+                };
+                (upward.into(), downward.into())
+            }
+            _ if has_weights_for(&metrics, &self.source)
+                && fits(&compiled.upward_weight, &compiled.downward_weight) =>
+            {
+                (
+                    compiled.upward_weight.clone(),
+                    compiled.downward_weight.clone(),
+                )
+            }
+            _ => return None,
+        };
         let ranked = self.ranked.with_weights(upward_weight, downward_weight);
         Some(Self {
             source: self.source.clone(),
@@ -1121,14 +1167,10 @@ pub(crate) enum CchWeights {
     Ranked(RankedCch),
 }
 
-impl CchWeights {
-    pub(crate) fn as_arcs(&self) -> Option<&CchArcWeights> {
-        match self {
-            Self::Arcs(weights) => Some(weights),
-            Self::Ranked(_) => None,
-        }
-    }
-}
+/// The customization tables of one engine's hierarchy and traversable
+/// edges, built by the first derived metric and shared with the engines
+/// derived from it.
+pub(crate) type SharedCustomizer = std::sync::OnceLock<Option<netweevil_profile::CostCustomizer>>;
 
 /// Whether `metrics` carries generalized-cost weights customized on
 /// `source`: arrays of the hierarchy's lengths recorded for its key.
@@ -1155,6 +1197,7 @@ pub(crate) fn customize_loaded_metrics(
     topology: &TopologyBundle,
     metrics: &CompiledProfileBundle,
     dataset_acceleration: Option<&DatasetAccelerationBundle>,
+    customizer: Option<(&SharedCustomizer, &CompiledProfileBundle)>,
 ) -> Option<CchWeights> {
     let (Some(source), Some(compiled)) = (dataset_acceleration, metrics.acceleration.as_ref())
     else {
@@ -1175,6 +1218,16 @@ pub(crate) fn customize_loaded_metrics(
             "compiled profile weights belong to another CCH hierarchy; customizing at load. \
              Recompile the profile to load its weights directly"
         );
+    }
+    // Metrics derived from an engine's own (traffic buckets, cost models)
+    // reuse its customization tables when they route on the same edges.
+    if let Some((shared, base_metrics)) = customizer
+        && let Some(weights) = shared
+            .get_or_init(|| netweevil_profile::CostCustomizer::new(topology, base_metrics, source))
+            .as_ref()
+            .and_then(|customizer| customizer.customize(topology, metrics, source))
+    {
+        return Some(CchWeights::Arcs(weights));
     }
     let weights = netweevil_profile::customize_acceleration(
         topology,

@@ -153,6 +153,10 @@ pub(crate) struct H3DispatchArgs {
     /// Surge supply: `layer:column`, or a cell table.
     #[arg(long)]
     surge_supply: Option<String>,
+    /// Price and route trips under a cost model file (JSON/YAML). Replaces
+    /// the `cost_model` of the request.
+    #[arg(long)]
+    cost_model: Option<PathBuf>,
     /// Result file (JSON). Omit it to write to the runs directory.
     #[arg(long)]
     out: Option<PathBuf>,
@@ -404,6 +408,10 @@ pub(crate) fn h3_dispatch(paths: &WorkspacePaths, args: H3DispatchArgs) -> Resul
             surge.supply = Some(cell_source(paths, source)?);
         }
     }
+    if let Some(path) = &args.cost_model {
+        request.cost_model = Some(netweevil_query::load_cost_model(path)?);
+    }
+    crate::analyze::inline_cost_model_layers(paths, request.cost_model.as_mut())?;
     let (topology, acceleration, _, compiled) =
         crate::analyze::load_route_execution_inputs(paths, &args.dataset, &profile)?;
     let engine = PreparedRoutingEngine::new(

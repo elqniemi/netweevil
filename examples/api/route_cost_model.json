@@ -1,0 +1,26 @@
+{
+  "profile_id": "car_research_v1",
+  "request": {
+    "route_id": "groningen_cost_model",
+    "origin": {"id": "origin", "lon": 6.5362, "lat": 53.2405},
+    "destination": {"id": "destination", "lon": 6.5903, "lat": 53.2101},
+    "snap": {"max_distance_m": 500.0},
+    "cost_model": {
+      "optimize": "generalized",
+      "currency": "EUR",
+      "start_fee": 2.5,
+      "per_km": 1.4,
+      "per_minute": 0.3,
+      "value_of_time_per_hour": 18.0,
+      "breakdown": true,
+      "zones": [
+        {
+          "id": "center",
+          "polygon": [[[6.555, 53.212], [6.575, 53.212], [6.575, 53.225], [6.555, 53.225], [6.555, 53.212]]],
+          "entry_charge": 4.0,
+          "per_km": 0.5
+        }
+      ]
+    }
+  }
+}

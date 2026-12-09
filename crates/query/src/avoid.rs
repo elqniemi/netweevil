@@ -363,7 +363,7 @@ fn segment_touches_polygon(a: [f64; 2], b: [f64; 2], rings: &[Vec<[f64; 2]>]) ->
         || (point_in_ring(a, &rings[0]) && !rings[1..].iter().any(|hole| point_in_ring(a, hole)))
 }
 
-fn point_in_ring(point: [f64; 2], ring: &[[f64; 2]]) -> bool {
+pub(crate) fn point_in_ring(point: [f64; 2], ring: &[[f64; 2]]) -> bool {
     let mut inside = false;
     let mut previous = ring[ring.len() - 1];
     for &current in ring {

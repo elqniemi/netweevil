@@ -89,6 +89,10 @@ pub struct TemporalRequestOptions {
     /// How loaded traffic speeds apply to timed requests.
     #[serde(default, skip_serializing_if = "TrafficMode::is_auto")]
     pub traffic: TrafficMode,
+    /// Money rates, cost zones and the optimization target. Not temporal,
+    /// but request-scoped like `avoid`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cost_model: Option<CostModel>,
 }
 
 /// Traffic semantics of a request with `departure_time` or `arrive_by`.
@@ -132,6 +136,7 @@ impl Default for TemporalRequestOptions {
             constraints: Vec::new(),
             pareto: None,
             traffic: TrafficMode::Auto,
+            cost_model: None,
         }
     }
 }

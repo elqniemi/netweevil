@@ -18,6 +18,7 @@ use tracing::{info, warn};
 
 mod api_docs;
 mod console;
+mod cost_model;
 mod dto;
 mod dynamic_profiles;
 mod error;

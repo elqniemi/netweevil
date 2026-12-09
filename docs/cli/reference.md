@@ -882,6 +882,9 @@ Options:
       --surge-supply <SURGE_SUPPLY>
           Surge supply: `layer:column`, or a cell table
 
+      --cost-model <COST_MODEL>
+          Price and route trips under a cost model file (JSON/YAML). Replaces the `cost_model` of the request
+
       --out <OUT>
           Result file (JSON). Omit it to write to the runs directory
 
@@ -983,6 +986,8 @@ Options:
           Replace the request holidays with a local holiday calendar (JSON/YAML)
       --overlay <OVERLAYS>
           Append a local temporal overlay file (CSV/Parquet); repeatable
+      --cost-model <COST_MODEL>
+          Route under a cost model file (JSON/YAML): rates, tolls, cost zones and the objective. Replaces the `cost_model` of the request
       --out <OUT>
           Result file. The extension selects the format. Omit it to write JSON to the runs directory
   -h, --help
@@ -1019,6 +1024,8 @@ Options:
           Replace the request holidays with a local holiday calendar (JSON/YAML)
       --overlay <OVERLAYS>
           Append a local temporal overlay file (CSV/Parquet); repeatable
+      --cost-model <COST_MODEL>
+          Route under a cost model file (JSON/YAML): rates, tolls, cost zones and the objective. Replaces the `cost_model` of the request
       --out <OUT>
           Directions result (.json); defaults to the runs directory
   -h, --help
@@ -1047,6 +1054,8 @@ Options:
           Replace the request holidays with a local holiday calendar (JSON/YAML)
       --overlay <OVERLAYS>
           Append a local temporal overlay file (CSV/Parquet); repeatable
+      --cost-model <COST_MODEL>
+          Route under a cost model file (JSON/YAML): rates, tolls, cost zones and the objective. Replaces the `cost_model` of the request
       --out <OUT>
           Result file. The extension selects the format. Omit it to write JSON to the runs directory
   -h, --help
@@ -1075,6 +1084,8 @@ Options:
           Replace the request holidays with a local holiday calendar (JSON/YAML)
       --overlay <OVERLAYS>
           Append a local temporal overlay file (CSV/Parquet); repeatable
+      --cost-model <COST_MODEL>
+          Route under a cost model file (JSON/YAML): rates, tolls, cost zones and the objective. Replaces the `cost_model` of the request
       --out <OUT>
           Result file. The extension selects the format. Omit it to write JSON to the runs directory
   -h, --help
@@ -1105,6 +1116,8 @@ Options:
           Replace the request holidays with a local holiday calendar (JSON/YAML)
       --overlay <OVERLAYS>
           Append a local temporal overlay file (CSV/Parquet); repeatable
+      --cost-model <COST_MODEL>
+          Route under a cost model file (JSON/YAML): rates, tolls, cost zones and the objective. Replaces the `cost_model` of the request
       --out <OUT>
           Result file. The extension selects the format. Omit it to write JSON to the runs directory
   -h, --help
@@ -1223,6 +1236,8 @@ Options:
           Replace the request holidays with a local holiday calendar (JSON/YAML)
       --overlay <OVERLAYS>
           Append a local temporal overlay file (CSV/Parquet); repeatable
+      --cost-model <COST_MODEL>
+          Route under a cost model file (JSON/YAML): rates, tolls, cost zones and the objective. Replaces the `cost_model` of the request
       --out <OUT>
           Result file. The extension selects the format. Omit it to write JSON to the runs directory
   -h, --help
@@ -1499,13 +1514,14 @@ Measure routing speed and quality
 Usage: netweevil bench <COMMAND>
 
 Commands:
-  corpus   Write a route corpus with pairs sampled over distance bands
-  run      Measure a workload in this process with one shared routing engine
-  http     Measure a corpus against a running HTTP routing server
-  compare  Compare two benchmark JSON reports of the same corpus
-  trip     Measure trip optimization quality and latency on real stop matrices
-  traffic  Measure bucket customization, live swaps and route latency with traffic
-  help     Print this message or the help of the given subcommand(s)
+  corpus      Write a route corpus with pairs sampled over distance bands
+  run         Measure a workload in this process with one shared routing engine
+  http        Measure a corpus against a running HTTP routing server
+  compare     Compare two benchmark JSON reports of the same corpus
+  trip        Measure trip optimization quality and latency on real stop matrices
+  traffic     Measure bucket customization, live swaps and route latency with traffic
+  cost-model  Measure cost model preparation and route and matrix latency under a cost model
+  help        Print this message or the help of the given subcommand(s)
 
 Options:
   -h, --help  Print help
@@ -1773,6 +1789,25 @@ Options:
           Write the machine-readable report here
   -h, --help
           Print help
+```
+
+#### `netweevil bench cost-model` { #netweevil-bench-cost-model }
+
+```text
+Measure cost model preparation and route and matrix latency under a cost model
+
+Usage: netweevil bench cost-model [OPTIONS] --dataset <DATASET> --profile <PROFILE> --corpus <CORPUS> --cost-model <COST_MODEL>
+
+Options:
+      --dataset <DATASET>            Id of an imported dataset
+      --profile <PROFILE>            Routing profile file (YAML or TOML)
+      --corpus <CORPUS>              Route corpus (CSV) from `bench corpus`
+      --cost-model <COST_MODEL>      Cost model (JSON or YAML) with inline zones
+      --matrix-size <MATRIX_SIZE>    Side length of the matrices, over the first corpus origins and destinations [default: 200]
+      --passes <PASSES>              Number of passes over the corpus for each route measurement [default: 3]
+      --verify-exact <VERIFY_EXACT>  Compare this many corpus routes under the model with the exact engine on the same metric [default: 0]
+      --json <JSON>                  Write the machine-readable report here
+  -h, --help                         Print help
 ```
 
 ### `netweevil api` { #netweevil-api }

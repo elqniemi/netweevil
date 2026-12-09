@@ -30,6 +30,7 @@ fn execute_route_with_optional_edge_names(
     edge_names: Option<&[String]>,
 ) -> Result<RouteResult> {
     ensure_no_avoid([&request.temporal.avoid])?;
+    ensure_no_cost_model([&request.temporal])?;
     crate::vehicle::ensure_no_vehicle([request.temporal.vehicle.as_ref()])?;
     if has_failure_modes(&request.fallback) {
         validate_execution_inputs(topology, metrics)?;
