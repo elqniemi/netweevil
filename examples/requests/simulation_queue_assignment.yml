@@ -1,0 +1,71 @@
+# Queue engine scenario with an OD matrix, link results, emissions and
+# iterative assignment.
+#
+# Run with:
+#   netweevil simulate run examples/requests/simulation_queue_assignment.yml \
+#     --dataset groningen_2026_05 \
+#     --profile examples/profiles/car_research_v1.yml \
+#     --export links-csv --export links-geojson
+#
+# The OD matrix is also in examples/requests/simulation_od_matrix.csv. Pass
+# it with --od-matrix to replace the matrix of this file.
+
+scenario:
+  id: groningen_morning_assignment
+  label: "Morning commute into the city, assigned to an equilibrium"
+  seed: 11
+
+time:
+  engine: queue                  # event-driven link queues
+  duration_s: 14400.0            # 06:00 to 10:00, as seconds from the start
+  warmup_s: 1800.0               # departures before 06:30 do not count
+  stop_when_all_arrived: true
+
+assignment:
+  max_iterations: 6
+  target_gap: 0.02
+  interval_s: 900.0              # link times per 15 minutes
+
+fleets:
+  - fleet_id: commuters
+    profile_id: car_research_v1
+    demand:
+      od_matrix:
+        entries:
+          - { origin: north, destination: centre, trips: 2500 }
+          - { origin: south, destination: centre, trips: 3000 }
+          - { origin: east, destination: centre, trips: 1500 }
+          # A period overrides the departure profile of the fleet.
+          - { origin: centre, destination: south, trips: 600, start_s: 3600, end_s: 10800 }
+    departures:
+      kind: profile              # relative demand per half hour
+      start_s: 0.0
+      interval_s: 1800.0
+      weights: [1, 2, 4, 6, 5, 3, 2, 1]
+    behavior:
+      alternative_route_share: 0.0   # the assignment chooses the routes
+      reroute_eagerness: 0.0
+
+zones:
+  - zone_id: centre
+    polygon: [[6.545, 53.205], [6.590, 53.205], [6.590, 53.232], [6.545, 53.232]]
+    effect: { kind: attract }
+  - zone_id: north
+    polygon: [[6.50, 53.26], [6.66, 53.26], [6.66, 53.33], [6.50, 53.33]]
+    effect: { kind: spawn }
+  - zone_id: south
+    polygon: [[6.50, 53.10], [6.66, 53.10], [6.66, 53.17], [6.50, 53.17]]
+    effect: { kind: spawn }
+  - zone_id: east
+    polygon: [[6.66, 53.17], [6.80, 53.17], [6.80, 53.26], [6.66, 53.26]]
+    effect: { kind: spawn }
+
+traffic:
+  reroute_interval_s: 300.0
+  stuck_time_s: 120.0
+
+output:
+  frame_interval_s: 60.0
+  edge_stats_interval_s: 900.0   # also the width of the link intervals
+  link_intervals: true
+  emissions: true

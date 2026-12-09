@@ -26,6 +26,8 @@ This folder contains request bodies for the NetWeevil HTTP API. The
 | `h3_layer_points.json` | `POST /v1/h3/layers` | none | none |
 | `h3_layer_paint.json` | `POST /v1/h3/layers/city/paint` | none | none |
 | `h3_surge.json` | `POST /v1/h3/surge` | none | none |
+| `simulation_queue.json` | `POST /v1/simulation` | Groningen | `car_research_v1` |
+| `simulation_counts.json` | `POST /v1/simulation/{simulation_id}/counts` | Groningen | none |
 | `dispatch.json` | `POST /v1/dispatch` | Groningen | `car_research_v1` |
 | `dispatch_cost_model.json` | `POST /v1/dispatch` | Groningen | `car_research_v1` |
 | `height.json` | `POST /v1/height` | Hong Kong, imported with `--dem` | any |

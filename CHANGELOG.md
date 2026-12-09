@@ -6,6 +6,32 @@ All notable changes to NetWeevil are in this file.
 
 ### Added
 
+- A second simulation engine and analysis tools for the agent-based
+  simulation. `time.engine: queue` (CLI: `simulate run --engine queue`)
+  processes events on link queues and not ticks over all agents. The tick
+  engine stays the default, and results of scenarios without the new fields
+  do not change. With the queue engine come a warm-up period
+  (`time.warmup_s`), link results per interval (`output.link_intervals`),
+  CO2 and fuel (`output.emissions`), rerouting rounds on live link times,
+  and iterative assignment with a relative gap (`assignment`). Both engines
+  take explicit trips (`demand.trips`), OD matrices over zones
+  (`demand.od_matrix`) and departure profiles (`departures.kind: profile`).
+  The two engines do not give the same travel times; the guide states the
+  difference.
+- Simulation interchange. `simulate run --export` and `simulate export`
+  write MATSim networks, plans and events, SUMO node, edge, route, trip,
+  edge-data and FCD files, CSV tables of links, trajectories, trips and
+  counts, link GeoJSON, and the simulated speeds as a traffic source for
+  `traffic import`. `simulate run --trips` reads trips from CSV, MATSim
+  plans or SUMO route and trip files, and `--od-matrix` reads an OD matrix
+  CSV. `GET /v1/simulation/{id}/links` and `GET /v1/simulation/{id}/export`
+  serve the same data.
+- Simulation comparison and calibration. `simulate compare` and
+  `GET /v1/simulation/{id}/compare/{other_id}` report the deltas of two
+  runs. `simulate run --counts` and `POST /v1/simulation/{id}/counts`
+  compare a run with observed link counts (GEH, RMSE). `simulate calibrate`
+  scales the demand until the run matches the counts. See the guide
+  "Agent-based traffic simulation".
 - Approximate time-dependent routes, as an option. The request field
   `approximation: {"epsilon": 0.05}` (CLI: `--approximation-epsilon`) lets
   routes, OD pairs and matrix cells with `departure_time` use a

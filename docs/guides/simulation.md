@@ -32,6 +32,39 @@ flowchart TD
 The engine plans all agents at the start, but it routes them in windows of
 departures ahead of the clock. Thus the simulation starts at once.
 
+## Engines
+
+`time.engine` selects one of two engines. Both use the same scenario, the
+same capacities and the same signals.
+
+| Engine | How it moves agents | Use it for |
+| --- | --- | --- |
+| `tick` (default) | Moves each active agent on each tick of `tick_s` | Small runs, and results equal to earlier versions |
+| `queue` | Processes events on links. A link is the chain of edges between two junctions | Large runs, link results, emissions, assignment |
+
+The queue engine gives a vehicle its running time when it enters a link.
+The time comes from the density on the link (Greenshields or BPR). At the
+link end the vehicle waits in a first-in-first-out queue for three
+conditions: the signal is green, the outflow headway of the link has
+passed, and the next link has space. A vehicle that waits longer than
+`traffic.stuck_time_s` for space moves on, so that a ring of full links
+cannot stop for good.
+
+The two engines do not give the same travel times. The tick engine counts
+each vehicle in the density of its own edge and lets at most one vehicle
+per tick leave a short edge. On networks with many short edges this slows
+vehicles that drive alone. The queue engine measures density per link and
+applies the outflow headway only between vehicles. On a grid of 100 m
+edges the two engines agree within 15% (a test checks it). On the Groningen
+import, 30 cars that drive alone have a mean delay of 879 s with the tick
+engine and 131 s with the queue engine, on trips of 34 km.
+
+These options need the queue engine: `time.warmup_s`, `assignment`, fixed
+routes of `demand.trips`, `output.link_intervals`, `output.emissions`,
+`output.store_frames: false`, and the `traffic` fields
+`reroute_interval_s`, `stuck_time_s`, `congestion_aware_departures` and
+`route_perturbation`.
+
 ## Prerequisites
 
 - An imported dataset.
@@ -79,6 +112,17 @@ departures ahead of the clock. Thus the simulation starts at once.
 | `--out-dir` | `.netweevil/runs` | Output directory |
 | `--temporal-geojson` | off | Also writes a temporal GeoJSON of agent frames for the QGIS temporal controller |
 | `--min-traversals` | 1 | Smallest number of traversals for an edge in the busy-segments output |
+| `--engine` | from the scenario | `tick` or `queue`. Replaces `time.engine` |
+| `--trips` | none | Trips that replace the demand of a fleet: CSV, MATSim plans, or a SUMO route or trip file |
+| `--keep-routes` | off | Keeps the routes of the trip file (queue engine). Without the flag the engine routes each trip |
+| `--od-matrix` | none | OD matrix CSV that replaces the demand of a fleet |
+| `--demand-fleet` | first fleet | Fleet that takes `--trips` or `--od-matrix` |
+| `--counts` | none | Observed link counts to compare the run with |
+| `--export` | none | An export file. Repeat for each format. See [Exports](#exports) |
+| `--crs` | `utm` | Coordinates of MATSim files: `utm`, `wgs84` or the EPSG code of a UTM zone |
+| `--export-interval-s` | 900 | Interval of the counts, SUMO edge data and traffic exports |
+| `--timezone` | `UTC` | Time zone of the traffic export |
+| `--summary-only` | off | Writes the result without trajectories and frames |
 
 ### Output files
 
@@ -114,8 +158,10 @@ standing background traffic in an area of the ring road.
 | Field | Default | Meaning |
 | --- | --- | --- |
 | `duration_s` | 3600 | Simulated horizon in seconds |
-| `tick_s` | 1.0 | Engine tick. A smaller tick gives finer movement and a slower run |
+| `tick_s` | 1.0 | Engine tick. A smaller tick gives finer movement and a slower run. The queue engine does not use it |
 | `stop_when_all_arrived` | `true` | Ends the run when all agents arrive |
+| `engine` | `tick` | `tick` or `queue`. See [Engines](#engines) |
+| `warmup_s` | 0 | Queue engine. Agents that depart before this time load the network but do not count in the summaries, the link results and the emissions |
 
 ### `fleets[]`
 
@@ -123,8 +169,8 @@ standing background traffic in an area of the ring road.
 | --- | --- |
 | `fleet_id` | Fleet id |
 | `profile_id` | Compiled profile. The travel mode comes from the profile |
-| `agent_count` | Number of agents |
-| `demand` | Origins, destinations or explicit OD pairs |
+| `agent_count` | Number of agents with sampled endpoints. Default 0. Trips and OD matrix trips come on top |
+| `demand` | Origins, destinations, explicit OD pairs, trips or an OD matrix |
 | `departures` | Departure time distribution |
 | `behavior` | Agent behavior |
 | `speed` | Speed and acceleration |
@@ -160,6 +206,7 @@ them when there are fewer pairs than agents.
 | `peak` | `mean_s`, `std_s` | Normal distribution around a peak, clamped at zero |
 | `instant` | `at_s` | All agents at one instant |
 | `poisson` | `start_s`, `rate_per_s` | Poisson arrivals |
+| `profile` | `start_s` (default 0), `interval_s`, `weights` | Relative demand per interval, for example per hour of a day. Departures are uniform inside an interval |
 
 `behavior` values are fleet means. Each agent varies them deterministically
 by `heterogeneity`.
@@ -318,6 +365,20 @@ polygon zones in QGIS or write zones in the scenario file.
 | `signal_cycle_s` | 60 | Signal cycle length |
 | `signal_green_share` | 0.55 | Green share of the cycle |
 | `reroute_budget_per_s` | 80 | Largest number of reroutes per simulated second |
+| `reroute_interval_s` | 300 | Queue engine. Time between rerouting rounds |
+| `stuck_time_s` | 120 | Queue engine. A vehicle that waits this long for space ahead moves on. 0 turns the release off |
+| `congestion_aware_departures` | `false` | Queue engine. Routes of new departures use the link times of the last rerouting round |
+| `route_perturbation` | 0.3 | Queue engine. Relative spread of the edge costs for agents on an alternative route |
+
+In the queue engine, rerouting runs in rounds. An agent becomes a candidate
+when it enters a link in a jam or stands at the head of a blocked queue.
+In each round, a candidate whose remaining route takes at least 1.2 times
+its free-flow time asks for a new route under the live link times. It takes
+the new route when that route is at least 5% faster. One customized routing
+engine serves all candidates of a round. A round with fewer than 8 such
+candidates builds no engine, unless a closure forces a reroute; the agents
+can become candidates again on their next link. The engine of the last
+round serves again while all link times stay within 10% of that round.
 
 ### `output`
 
@@ -328,6 +389,247 @@ polygon zones in QGIS or write zones in the scenario file.
 | `edge_stats_interval_s` | 60 | Width of the congestion bins |
 | `store_trajectories` | `true` | Keeps full agent trajectories in the result |
 | `position_model` | `linear` | `linear` or `trapezoidal` (smooth acceleration for playback) |
+| `store_frames` | `true` | Queue engine. `false` keeps no agent positions |
+| `link_intervals` | `false` | Queue engine. Keeps the link results per `edge_stats_interval_s` |
+| `emissions` | `false` | Queue engine. Estimates CO2 and fuel |
+
+For runs with many agents, set `store_trajectories: false` and
+`store_frames: false`, or pass `--summary-only`. The trajectories of a
+million trips need several gigabytes.
+
+## Demand from trips and OD matrices
+
+`demand.trips` lists explicit trips. Each trip has `depart_s`, `origin` and
+`destination` as `[lon, lat]`, and optionally an `id` and a `route` of
+directed edge ids. The queue engine drives a given route as it is. The CLI
+flag `--trips` reads trips from a file.
+
+`demand.od_matrix` gives trips between scenario zones. The endpoints are
+uniform inside the zone polygons or cells. A fraction of a trip becomes a
+trip with that probability.
+
+```yaml
+demand:
+  od_matrix:
+    scale: 1.0
+    entries:
+      - { origin: north, destination: centre, trips: 2500 }
+      - { origin: centre, destination: south, trips: 600, start_s: 3600, end_s: 10800 }
+```
+
+| Field | Meaning |
+| --- | --- |
+| `entries[].origin`, `destination` | `zone_id` of a scenario zone. Any zone effect works |
+| `entries[].trips` | Number of trips |
+| `entries[].start_s`, `end_s` | Departure period of the entry. Without a period, `departures` of the fleet applies |
+| `scale` | Multiplier on every `trips` value, for example from a calibration |
+
+A fleet takes `trips` or `od_matrix`, not both. The CSV form of a matrix
+has the columns `origin,destination,trips` and optionally `start_s,end_s`.
+See `examples/requests/simulation_od_matrix.csv` and
+`examples/requests/simulation_trips.csv`.
+
+## Link results and emissions
+
+With `output.link_intervals: true`, the queue engine keeps these values for
+each link with traffic in each interval of `edge_stats_interval_s`:
+
+| Value | Meaning |
+| --- | --- |
+| `entered`, `exited` | Vehicles that entered and left the link |
+| `flow_veh_h` | `exited` per hour |
+| `density_pcu_km` | Mean PCU on the link per kilometre |
+| `mean_travel_time_s`, `speed_kph` | Mean time and speed of the vehicles that left the link |
+| `max_queue` | Longest queue at the link end, in vehicles |
+| `co2_g` | CO2 of the vehicles that left the link, with `output.emissions` |
+
+The result has them as `link_intervals`. The exports `links-csv` and
+`links-geojson` and the endpoint `GET /v1/simulation/{id}/links` give them
+as tables and lines. The result of a queue run also has `network`: vehicle
+kilometres, vehicle hours, delay hours, mean speed, the number of events
+and the number of stuck releases.
+
+With `output.emissions: true`, the engine estimates fuel and CO2 from the
+mean speed of each link traversal. The curve is
+`fuel per km = a / v + b + c * v^2`, with the lowest value near 65 km/h for
+cars. Cars and taxis use a petrol car curve, HGV and bus use a scaled
+diesel curve, and bicycles and pedestrians emit nothing. This is an
+average-speed model. It does not see acceleration, gradients or the engine
+of a vehicle. Use it to compare scenarios, not as an inventory.
+
+## Iterative assignment
+
+`assignment` repeats the run to move the route choice toward a dynamic
+user equilibrium. Each iteration simulates all agents with fixed routes.
+Then a share of the agents asks for the fastest route under the link times
+of that run, in the interval in the middle of its trip. An agent changes
+route when the new route is faster by more than `switch_threshold`.
+
+| Field | Default | Meaning |
+| --- | --- | --- |
+| `max_iterations` | 10 | Largest number of runs |
+| `target_gap` | 0.02 | The iterations stop at or below this relative gap |
+| `interval_s` | 900 | Width of the link time intervals |
+| `replan_share` | 0 | Share of the agents that reconsider their route in each iteration. 0 uses `1 / (iteration + 1)`, the method of successive averages |
+| `switch_threshold` | 0.02 | Smallest relative gain for a change of route |
+
+The relative gap of an iteration is the travel time that the replanned
+agents could save, over the travel time that they had. The result has
+`assignment.iterations[]` with the gap, the mean travel time and the number
+of agents that changed route, and `assignment.converged`. The other parts
+of the result are those of the last iteration.
+
+The price of a route uses the link times of one interval and no turn
+costs. Thus the gap is an estimate, and a small gap does not prove an
+equilibrium. Rerouting inside a run is off during an assignment. Set
+`alternative_route_share: 0` so that the assignment alone chooses routes.
+`examples/requests/simulation_queue_assignment.yml` is a full scenario.
+
+## Exports
+
+`simulate run --export <format>` writes files next to the result.
+`simulate export <result.json> --dataset ... --profile ... --export <format>`
+writes them from the result of an earlier run. Link ids and edge ids in all
+files are the directed edge ids of the dataset. Thus a file that NetWeevil
+wrote can be read back against the same dataset import.
+
+| `--export` | File | Contents |
+| --- | --- | --- |
+| `links-csv` | `-links.csv` | Link results per interval (queue engine) |
+| `links-geojson` | `-links.geojson` | One line per link with totals and the slowest interval (queue engine) |
+| `trajectories-csv` | `-trajectories.csv` | `agent_id,fleet_id,seq,edge_id,enter_s,exit_s` |
+| `trips-csv` | `-trips.csv` | The trips with the driven routes |
+| `counts-csv` | `-counts.csv` | `edge_id,start_s,end_s,count`: vehicles that entered each edge per interval |
+| `matsim-network` | `-matsim-network.xml` | MATSim `network.xml` of the first fleet's profile |
+| `matsim-plans` | `-matsim-plans.xml` | MATSim plans (`population_v6`), one person per agent with the driven route |
+| `matsim-events` | `-matsim-events.xml.gz` | MATSim events in time order |
+| `sumo-network` | `-sumo.nod.xml`, `-sumo.edg.xml` | SUMO plain node and edge files |
+| `sumo-routes` | `-sumo.rou.xml` | SUMO vehicles with their edges |
+| `sumo-trips` | `-sumo.trips.xml` | SUMO trips with `fromLonLat` and `toLonLat` |
+| `sumo-edge-data` | `-sumo-edgedata.xml` | SUMO `meandata` per interval |
+| `sumo-fcd` | `-sumo-fcd.xml` | SUMO floating car data from the frames, with longitude and latitude |
+| `traffic` | `-traffic.json`, `-traffic-assignments.csv` | Simulated speeds as a traffic source |
+
+All exports but the network files, the link files and `sumo-fcd` need
+`output.store_trajectories: true`.
+
+### MATSim
+
+The network has one link per directed edge and one node per dataset node.
+`freespeed` is the profile speed, `capacity` is the outflow capacity in
+vehicles per hour, and `permlanes` comes from the storage capacity.
+Coordinates are in the UTM zone of the dataset by default. The file names
+its coordinate system in the `coordinateReferenceSystem` attribute.
+
+```bash
+netweevil simulate run scenario.yml --dataset groningen_2026_05 \
+  --profile examples/profiles/car_research_v1.yml --engine queue \
+  --export matsim-network --export matsim-plans --export matsim-events
+```
+
+`--trips plans.xml` reads MATSim plans. Each leg between two activities of
+the selected plan of a person becomes a trip. The departure is the
+`end_time` of the activity before the leg, or the `dep_time` of the leg.
+Activities need `x` and `y`. Coordinates use the coordinate system that the
+file names, or `--crs`. With `--keep-routes`, a route of numeric link ids
+becomes the fixed route of the trip. `--counts events.xml.gz` reads MATSim
+events and counts the `entered link` events per edge and interval.
+
+Limits: the import reads `EPSG:4326` and UTM zones on WGS84 only. Link ids
+of files from another network do not match the dataset. Import such plans
+without `--keep-routes`, so that the engine routes between the activity
+coordinates. The events export has the event types `actend`, `departure`,
+`PersonEntersVehicle`, `vehicle enters traffic`, `left link`,
+`entered link`, `vehicle leaves traffic`, `PersonLeavesVehicle`, `arrival`
+and `actstart`. NetWeevil does not run MATSim, and these files were not
+loaded into MATSim in the tests.
+
+### SUMO
+
+`sumo-network` writes plain node and edge files with longitude and latitude
+as coordinates. Build a SUMO network from them with:
+
+```bash
+netconvert --node-files simulation-<id>-sumo.nod.xml \
+  --edge-files simulation-<id>-sumo.edg.xml --proj.utm -o net.net.xml
+```
+
+`--trips` reads a SUMO route or trip file: `vehicle` with a `route`
+(inline or by id), `trip` with `from` and `to` edges or with `fromLonLat`
+and `toLonLat`, and `flow` with `number`, `vehsPerHour`, `period` or
+`probability`. Edge ids must be directed edge ids of the dataset. A trip
+between two edges runs between the midpoints of the edges.
+`--counts edgedata.xml` reads SUMO edge data and uses `entered` plus
+`departed` of each edge and interval.
+
+Limits: NetWeevil does not write a `net.xml`; `netconvert` makes it. The
+export has no lanes, connections or signal programs. Departures such as
+`triggered` are not read. These files were not loaded into SUMO in the
+tests.
+
+### Simulated speeds as a traffic source
+
+The `traffic` export writes a [traffic source](traffic.md) with the mean
+simulated speed of each source feature and direction per time-of-day
+bucket. Time 0 of the run is midnight in `--timezone`. A bucket without a
+vehicle stays 0, so the profile speed applies there. The first and the last
+edge of each trip do not count.
+
+```bash
+netweevil simulate run scenario.yml --dataset groningen_2026_05 \
+  --profile examples/profiles/car_research_v1.yml --engine queue --export traffic
+netweevil traffic import .netweevil/runs/simulation-<id>-traffic.json \
+  --dataset groningen_2026_05
+```
+
+Routing requests with a `departure_time` then use the simulated speeds.
+
+## Compare two runs
+
+```bash
+netweevil simulate compare base-result.json other-result.json --out comparison.json
+```
+
+The command prints each measure of the base run and the other run with the
+delta and the delta in percent: agents, arrivals, mean travel time, mean
+delay, mean distance and reroutes, and for queue runs vehicle kilometres,
+vehicle hours, delay hours, mean speed, CO2 and fuel. It also compares the
+fleets with the same `fleet_id`. The JSON has the `--edges` (default 200)
+edges with the largest change in traversals.
+`GET /v1/simulation/{id}/compare/{other_id}` gives the same comparison for
+two runs of the API, as JSON or as GeoJSON lines of the edges.
+
+## Compare with counts and calibrate demand
+
+Observed counts are a CSV with the columns `edge_id,count` and optionally
+`start_s,end_s`. A row without a period covers the whole run. The edge id
+is the directed edge id. `GET /v1/locate` and the debug edge layers show
+it. Counts also come from SUMO edge data or MATSim events.
+
+```bash
+netweevil simulate run scenario.yml --dataset groningen_2026_05 \
+  --profile examples/profiles/car_research_v1.yml --counts counts.csv
+```
+
+The run prints the totals, the RMSE, the mean GEH statistic and the share
+of counts with GEH below 5, and writes
+`simulation-<id>-counts-comparison.csv`. The simulated count of an edge is
+the number of vehicles that entered it in the period. The comparison needs
+`output.store_trajectories: true`.
+
+```bash
+netweevil simulate calibrate scenario.yml --dataset groningen_2026_05 \
+  --profile examples/profiles/car_research_v1.yml \
+  --counts counts.csv --iterations 5 --out calibrated.json
+```
+
+`calibrate` runs the scenario, multiplies the demand by the ratio of the
+observed total to the simulated total, and repeats. It stops when the
+ratio is within `--tolerance` (default 0.02) of 1 or after `--iterations`
+runs. The multiplier applies to `agent_count` and to `od_matrix.scale` of
+every fleet. Explicit trips stay. The command writes the scenario with the
+calibrated demand as JSON. This is one multiplier for all demand. It does
+not change the pattern of the OD matrix.
 
 ## Simulation API
 
@@ -342,6 +644,10 @@ polygon zones in QGIS or write zones in the scenario file.
 | `GET /v1/simulation/{simulation_id}/edges` | Edge statistics |
 | `GET /v1/simulation/{simulation_id}/temporal` | Temporal GeoJSON |
 | `GET /v1/simulation/{simulation_id}/agents/{agent_id}` | One agent |
+| `GET /v1/simulation/{simulation_id}/links` | Link results of a queue run, `format=geojson` or `csv` |
+| `GET /v1/simulation/{simulation_id}/export` | A finished run for MATSim, SUMO or as a table |
+| `GET /v1/simulation/{simulation_id}/compare/{other_id}` | Deltas of another run against this run |
+| `POST /v1/simulation/{simulation_id}/counts` | Comparison with observed link counts |
 
 ### Control commands
 
@@ -365,6 +671,19 @@ simulation runs or is paused.
 | `frames` | `start_s`, `end_s`, `max_agents`, `format` (`json` columnar by default, or `geojson` for the last frame only) |
 | `edges` | `start_s`, `end_s`, `min_occupancy` (mean PCU), `mode` (`bins` by default, or `summary` for busy segments of the full run), `min_traversals` |
 | `temporal` | `start_s`, `end_s`, `max_agents`, `base_datetime` (reference instant of frame timestamps, default `2026-01-01T00:00:00`) |
+| `links` | `format` (`geojson` by default, or `csv`) |
+| `export` | `format` (`matsim-network`, `matsim-plans`, `matsim-events`, `sumo-nodes`, `sumo-edges`, `sumo-routes`, `sumo-trips`, `sumo-edge-data`, `sumo-fcd`, `trajectories-csv`, `trips-csv`, `counts-csv` or `traffic`), `crs`, `interval_s`, `timezone` |
+| `compare/{other_id}` | `edges` (default 200), `format` (`json` by default, or `geojson`) |
+
+`counts` takes `{"counts": [{"edge", "start_s", "end_s", "count"}]}`. See
+`examples/api/simulation_counts.json`. The export `traffic` sends a JSON
+object with the traffic source `document` and its `assignments_csv`.
+
+After a queue run completes, the status response has `summary.network`,
+and `summary.emissions` and `summary.assignment` when the scenario asks for
+them. During an assignment, `status.message` names the iteration and the
+last gap, and `cancel` stops the iterations. `examples/api/simulation_queue.json`
+starts a queue run.
 
 The run state is `pending`, `dispatching`, `running`, `paused`, `completed`,
 `cancelled` or `failed`.
