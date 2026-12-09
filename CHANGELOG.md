@@ -242,6 +242,13 @@ All notable changes to NetWeevil are in this file.
   workspace. The HTTP endpoint checks the `Origin` and `Host` headers and
   takes an optional bearer token (`--mcp-token`). The new crate is
   `netweevil-mcp`. See the guide "AI agents".
+- MCP tools for the new endpoints. `solve_vrp` takes a vehicle routing
+  problem inline or from a file, returns the routes, the totals and the
+  unassigned jobs with the reason, and can run as a job.
+  `distribute_demand` spreads census values over buildings or H3 cells.
+  `route`, `optimize_trip`, `service_area` and `accessibility` take a cost
+  model; the last two take money and generalized cost limits.
+  `import_dataset` takes `compaction`. The tool list is shorter.
 - `docs/llms.txt` and `docs/llms-full.txt`: the documentation for language
   models. `scripts/gen_llms_txt.py` generates them. The API serves them at
   `GET /llms.txt` and `GET /llms-full.txt`.
@@ -268,6 +275,11 @@ All notable changes to NetWeevil are in this file.
 
 ### Fixed
 
+- `POST /v1/demand/distribute` returned the target weight in place of the
+  distributed weight when the targets had a property `weight`. The same
+  was true for `.json` point files of `demand distribute`.
+- The MCP tool `call_api` stored a cell layer on a read-only server when
+  the body had `store_layer`.
 - Location-allocation: a capacitated `minimize_cost` problem with an
   `impedance_cost` other than 1 compared the capacities with scaled weights
   and reported scaled loads. The capacities now apply to the demand weight.

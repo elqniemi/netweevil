@@ -128,3 +128,6 @@ pub(crate) async fn llms_full_txt() -> Response {
     )
         .into_response()
 }
+
+#[cfg(test)]
+mod tests;

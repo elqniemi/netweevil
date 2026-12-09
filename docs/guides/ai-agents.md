@@ -194,19 +194,20 @@ that an agent needs one call for a usual question.
 | `locate` | Snaps points to the network and names the road. |
 | `route` | Calculates a route. Options: via points, directions, alternatives, avoid, money costs, vehicle dimensions, departure time. |
 | `travel_matrix` | Calculates times and distances between many points. Options: pairs only, nearest destinations. |
-| `service_area` | Calculates the area that origins reach within time or distance limits. |
-| `accessibility` | Counts the destinations that each origin reaches within time limits. |
+| `service_area` | Calculates the area that origins reach within time, distance, money or generalized cost limits. |
+| `accessibility` | Counts the destinations that each origin reaches within time, money or generalized cost limits. |
 | `transit_trip` | Plans a public transport journey. |
 | `transit_reach` | Lists the stops, and optionally the area, that public transport reaches. |
-| `optimize_trip` | Finds the best order of stops for one vehicle. |
-| `solve_vrp` | Solves a vehicle routing problem. The server offers it when the build has `POST /v1/vrp`. |
+| `optimize_trip` | Finds the best order of stops for one vehicle, by time or by a cost model. |
+| `solve_vrp` | Plans the routes of a fleet. Returns the routes, the totals and the unassigned jobs with the reason. |
 | `location_allocation` | Chooses facility sites for weighted demand. |
+| `distribute_demand` | Spreads the values of polygons or points over target points or H3 cells. |
 | `match_trace` | Matches a GPS log to roads. |
 | `elevation` | Samples heights at points or along a line. |
 | `indoor_route` | Routes inside an indoor site and door to door. |
 | `h3_cells` | Reads H3 cell layers, summarizes the network per cell and aggregates points. |
 | `start_simulation`, `simulation_status` | Start a traffic simulation, follow it and read its result. |
-| `job_status` | Follows an import job or an activation job. |
+| `job_status` | Follows an import, an activation or a vehicle routing job. |
 | `api_reference` | Looks up an operation of the HTTP API with its request schema. |
 | `call_api` | Calls an operation of the HTTP API that has no tool. |
 
@@ -214,12 +215,49 @@ These tools change state. The server offers them only with `--allow-write`:
 
 | Tool | Effect |
 | --- | --- |
-| `import_dataset` | Imports a street dataset. A long job with progress notifications. |
+| `import_dataset` | Imports a street dataset, with optional [compaction](datasets.md). A long job with progress notifications. |
 | `import_transit_feed` | Imports a GTFS feed. |
 | `activate_workspace` | Loads a dataset, profiles and feeds for all clients. |
 | `update_live_traffic` | Sets or clears live speeds and closures. |
 | `edit_h3_layer` | Creates or paints a stored H3 cell layer. |
 | `delete_workspace_item` | Deletes a dataset, a feed, a layer, a simulation or the result files. |
+
+`distribute_demand` is in the first table, but its option `store_layer`
+writes a [cell layer](h3-cells.md#cell-layers). The server refuses that
+option without `--allow-write`.
+
+### Vehicle routing, demand and costs
+
+`solve_vrp` takes the problem as `problem` or as a JSON file in
+`problem_file`. The problem is the `request` of `POST /v1/vrp` or a VROOM
+problem. See [Vehicle routing](vehicle-routing.md).
+
+```json
+{"name": "solve_vrp", "arguments": {"problem_file": "examples/requests/vrp_groningen.json", "time_limit_s": 10}}
+```
+
+The full plan with the timetable of each route is in the result file.
+`include_geometry` adds a GeoJSON file with the routes and the stops. For a
+large problem, set `wait_seconds`: the search then runs as a job, and
+`job_status` gives the plan when the tool returns before the end.
+
+`distribute_demand` writes its points to a GeoJSON file. Pass the path of
+that file as `demand_file` to `location_allocation`. See
+[Demand data](demand-data.md).
+
+`route`, `optimize_trip`, `service_area` and `accessibility` take `cost`,
+which is a [cost model](cost-models.md):
+
+```json
+{"name": "service_area", "arguments": {
+  "origins": [[6.5675, 53.2189]], "within_money": [5, 10],
+  "cost": {"per_km": 1.4, "per_minute": 0.3, "currency": "EUR"}}}
+```
+
+`service_area` and `accessibility` use `cost` only with `within_money` or
+`within_generalized_cost`. `within_generalized_cost` is not available for a
+profile with `destination_only_penalty_s`, and the example car profile has
+the default of that penalty.
 
 ### Inputs
 
@@ -234,7 +272,7 @@ These tools change state. The server offers them only with `--allow-write`:
 - Every other argument is optional and has a default. The description of
   the argument gives the default and the unit.
 - Long point lists come from a file: `origins_file`, `destinations_file`,
-  `stops_file`, `demand_file`, `candidates_file`. The file is GeoJSON, a
+  `stops_file`, `demand_file`, `candidates_file`, `targets_file`. The file is GeoJSON, a
   JSON array or CSV with `lon`, `lat` and optional `id` and `weight`
   columns.
 - NetWeevil has no geocoder. A tool does not accept an address. The error
@@ -301,7 +339,9 @@ task description with arguments that a user selects in the client.
 - **Read-only by default.** Without `--allow-write` (`--mcp-allow-write`
   for the API), the server does not list the tools that change state. A
   call to one of them returns an error that names the option. `call_api`
-  then accepts `GET` requests and the `POST` requests that only compute.
+  then accepts `GET` requests and the `POST` requests that only compute. A
+  compute request with `store_layer` stores a cell layer, so it needs the
+  option too.
 - **Simulations are allowed by default.** A simulation uses memory and
   processor time in the server, but it stores nothing.
 - **Files stay in the workspace.** A tool reads a file only when the real
@@ -324,8 +364,9 @@ task description with arguments that a user selects in the client.
   the OAuth flow of the MCP specification. Use a reverse proxy with TLS
   when the endpoint is reachable from a network.
 - **Tool annotations.** Each tool states whether it only reads
-  (`readOnlyHint`), whether it can delete (`destructiveHint`) and whether a
-  repeated call changes nothing more (`idempotentHint`). No tool reaches
+  (`readOnlyHint`). A tool that does more states whether it can delete or
+  overwrite (`destructiveHint`) and whether a repeated call changes nothing
+  more (`idempotentHint`). No tool reaches
   the internet (`openWorldHint` is false). Clients use the annotations to
   ask for confirmation.
 
@@ -370,7 +411,8 @@ serves them at `/llms.txt` and `/llms-full.txt`.
 
 `scripts/gen_llms_txt.py` generates the two files from `mkdocs.yml` and the
 pages. Run it after you change the documentation. `--check` reports a stale
-file with exit code 1.
+file with exit code 1. The script tests and the documentation workflow run
+this check.
 
 ## Agent skill
 
@@ -415,17 +457,19 @@ and the size of what a model reads.
 
 The numbers below are from one run of each variant on the Groningen extract
 (504,584 nodes) with a transit feed of three service days. The machine has
-16 cores and was under heavy load from other work (load average about 65).
+16 cores and was under heavy load from other work (load average about 45).
+The three rows with a median of 9 runs are from an earlier run and were not
+repeated.
 Token counts are estimates: characters divided by 4. No language model took
 part: the script shows what a model reads and how many calls a correct plan
 needs.
 
 | Measure | Value |
 | --- | --- |
-| Read-only tasks that pass | 25 of 25 on stdio, on stdio with revision `2025-11-25`, and on Streamable HTTP |
+| Read-only tasks that pass | 28 of 28 on stdio, on stdio with revision `2025-11-25`, and on Streamable HTTP |
 | Tasks that change state (`--allow-write`) | 3 of 3 |
-| Round trips for the 25 read-only tasks | 38 in total, median 1 for each task |
-| Text of the tool results that a model reads | about 10,500 tokens for the 25 tasks, median 268 for each task |
+| Round trips for the 28 read-only tasks | 42 in total, median 1 for each task |
+| Text of the tool results that a model reads | about 11,900 tokens for the 28 tasks, median 298 for each task |
 | Largest single tool result | 8,704 characters (a matrix of 60 by 60 points: the summary rows, with the full matrix in a file) |
 | `tools/list`, 19 read-only tools | 52,526 characters, about 13,100 tokens |
 | `tools/list`, 25 tools with `--allow-write` | 66,119 characters, about 16,500 tokens |
@@ -449,11 +493,12 @@ fixed tool names and do not apply.
 - `avoid.road_types` excludes motorways, tracks and ferries completely.
   `tolls` is a preference only: the route can still use a toll road.
 - The server has no geocoder and no place search.
-- The tool list takes about 13,000 tokens of a model context.
+- The tool list takes about 10,800 tokens, of which about 7,300 tokens are
+  names, descriptions and input schemas. Many clients show a model only
+  that part.
+- `tools/list` does not show every bound of an argument. The server checks
+  the arguments against the full schema, and the error names the bound.
 - `/mcp` is not in `openapi.yaml`, because it is not a REST operation.
-- `docs/llms.txt` and `docs/llms-full.txt` are generated files. They are
-  stale until you run `scripts/gen_llms_txt.py` after a documentation
-  change.
 
 Run it in a workspace that has the dataset `groningen` and the transit feed
 `groningen_ov`:

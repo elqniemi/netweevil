@@ -1,0 +1,38 @@
+{
+ "type": "FeatureCollection",
+ "features": [
+  {
+   "type": "Feature",
+   "properties": {
+    "name": "Centre"
+   },
+   "geometry": {
+    "type": "Polygon",
+    "coordinates": [
+     [
+      [
+       6.555,
+       53.212
+      ],
+      [
+       6.578,
+       53.212
+      ],
+      [
+       6.578,
+       53.224
+      ],
+      [
+       6.555,
+       53.224
+      ],
+      [
+       6.555,
+       53.212
+      ]
+     ]
+    ]
+   }
+  }
+ ]
+}

@@ -11,9 +11,8 @@ fn end_schema(description: &str) -> Value {
         "type": "object",
         "additionalProperties": false,
         "description": format!(
-            "{description} An indoor end is {{\"site_id\": .., \"poi\": \"name or id\"}}, \
-             {{\"site_id\": .., \"space\": \"id\"}} or {{\"site_id\": .., \"lon\": .., \"lat\": .., \
-             \"level\": ..}}. A street end is {{\"lon\": .., \"lat\": ..}} without `site_id`."
+            "{description}: {{site_id, poi}}, {{site_id, space}}, {{site_id, lon, lat, level}} or, on \
+             the street, {{lon, lat}}."
         ),
         "properties": {
             "site_id": {"type": "string"},
@@ -30,23 +29,19 @@ pub(crate) fn tool() -> Tool {
     Tool {
         name: "indoor_route",
         title: "Route inside or between buildings",
-        description: "Finds a walking route inside an imported indoor site (a station, a mall, \
-                      a hospital) between rooms, POIs or positions on a level, and from door \
-                      to door: indoor to a street address, or between two sites, through the \
-                      best entrances. Returns the duration, the length, the climb and the \
-                      sequence of spaces and vertical connections. `describe_workspace` lists \
-                      the indoor sites; the resource `netweevil://indoor/{site_id}` lists the \
-                      levels, POIs and entrances of one. `profile` is `walk`, `wheelchair` \
-                      (step-free), `fastest`, `bike` or `evacuation`.",
+        description: "Walking route inside an indoor site (station, mall, hospital) or from door to \
+                      door: indoor to a street position, or between sites. Returns the duration, \
+                      length, climb and the spaces passed. `describe_workspace` lists the sites; the \
+                      resource `netweevil://indoor/{site_id}` lists the POIs and levels of one.",
         input_schema: object_schema(
             &["origin", "destination"],
             json!({
-                "origin": end_schema("Start."),
-                "destination": end_schema("End."),
-                "profile": {"type": "string", "enum": ["walk", "wheelchair", "fastest", "bike", "evacuation"], "description": "Indoor profile. Default `walk`."},
-                "street_profile": {"type": "string", "description": "Loaded street profile id or mode for the street part of a door-to-door route. Default: the default profile; `foot` is usual."},
-                "include_geometry": {"type": "boolean", "description": "Write the route line to a GeoJSON result file. Default false."},
-                "detail": detail_schema()
+                "origin": end_schema("Start"),
+                "destination": end_schema("End"),
+                "profile": {"type": "string", "enum": ["walk", "wheelchair", "fastest", "bike", "evacuation"], "description": "Default `walk`. `wheelchair` is step-free."},
+                "street_profile": {"type": "string", "description": "Street profile id or mode of a door-to-door route, usually `foot`."},
+                "include_geometry": {"type": "boolean", "description": "Write the line to a GeoJSON file."},
+                "detail": detail_schema("the steps")
             }),
         ),
         output_schema: out_schema(json!({

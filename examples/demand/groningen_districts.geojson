@@ -1,0 +1,215 @@
+{
+ "type": "FeatureCollection",
+ "features": [
+  {
+   "type": "Feature",
+   "properties": {
+    "code": "D01",
+    "name": "District 1",
+    "population": 18200
+   },
+   "geometry": {
+    "type": "Polygon",
+    "coordinates": [
+     [
+      [
+       6.52,
+       53.2
+      ],
+      [
+       6.555,
+       53.2
+      ],
+      [
+       6.555,
+       53.215
+      ],
+      [
+       6.52,
+       53.215
+      ],
+      [
+       6.52,
+       53.2
+      ]
+     ]
+    ]
+   }
+  },
+  {
+   "type": "Feature",
+   "properties": {
+    "code": "D02",
+    "name": "District 2",
+    "population": 14500
+   },
+   "geometry": {
+    "type": "Polygon",
+    "coordinates": [
+     [
+      [
+       6.555,
+       53.2
+      ],
+      [
+       6.59,
+       53.2
+      ],
+      [
+       6.59,
+       53.215
+      ],
+      [
+       6.555,
+       53.215
+      ],
+      [
+       6.555,
+       53.2
+      ]
+     ]
+    ]
+   }
+  },
+  {
+   "type": "Feature",
+   "properties": {
+    "code": "D03",
+    "name": "District 3",
+    "population": 9700
+   },
+   "geometry": {
+    "type": "Polygon",
+    "coordinates": [
+     [
+      [
+       6.59,
+       53.2
+      ],
+      [
+       6.625,
+       53.2
+      ],
+      [
+       6.625,
+       53.215
+      ],
+      [
+       6.59,
+       53.215
+      ],
+      [
+       6.59,
+       53.2
+      ]
+     ]
+    ]
+   }
+  },
+  {
+   "type": "Feature",
+   "properties": {
+    "code": "D04",
+    "name": "District 4",
+    "population": 21300
+   },
+   "geometry": {
+    "type": "Polygon",
+    "coordinates": [
+     [
+      [
+       6.52,
+       53.215
+      ],
+      [
+       6.555,
+       53.215
+      ],
+      [
+       6.555,
+       53.230000000000004
+      ],
+      [
+       6.52,
+       53.230000000000004
+      ],
+      [
+       6.52,
+       53.215
+      ]
+     ]
+    ]
+   }
+  },
+  {
+   "type": "Feature",
+   "properties": {
+    "code": "D05",
+    "name": "District 5",
+    "population": 12100
+   },
+   "geometry": {
+    "type": "Polygon",
+    "coordinates": [
+     [
+      [
+       6.555,
+       53.215
+      ],
+      [
+       6.59,
+       53.215
+      ],
+      [
+       6.59,
+       53.230000000000004
+      ],
+      [
+       6.555,
+       53.230000000000004
+      ],
+      [
+       6.555,
+       53.215
+      ]
+     ]
+    ]
+   }
+  },
+  {
+   "type": "Feature",
+   "properties": {
+    "code": "D06",
+    "name": "District 6",
+    "population": 7600
+   },
+   "geometry": {
+    "type": "Polygon",
+    "coordinates": [
+     [
+      [
+       6.59,
+       53.215
+      ],
+      [
+       6.625,
+       53.215
+      ],
+      [
+       6.625,
+       53.230000000000004
+      ],
+      [
+       6.59,
+       53.230000000000004
+      ],
+      [
+       6.59,
+       53.215
+      ]
+     ]
+    ]
+   }
+  }
+ ]
+}

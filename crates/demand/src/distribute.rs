@@ -27,8 +27,21 @@ pub struct WeightedPoint {
     pub lon: f64,
     pub lat: f64,
     pub weight: f64,
-    #[serde(flatten)]
+    #[serde(flatten, serialize_with = "other_properties")]
     pub properties: Map<String, Value>,
+}
+
+/// The properties without the names of the fields of [`WeightedPoint`]. A
+/// second `weight` in the JSON object would replace the distributed one.
+fn other_properties<S: serde::Serializer>(
+    properties: &Map<String, Value>,
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    serializer.collect_map(
+        properties
+            .iter()
+            .filter(|(key, _)| !["id", "lon", "lat", "weight"].contains(&key.as_str())),
+    )
 }
 
 /// A point that receives polygon values, such as a building.

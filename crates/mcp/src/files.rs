@@ -15,6 +15,8 @@ use crate::tools::ToolError;
 
 /// Largest point file a tool reads.
 const MAX_POINT_FILE_BYTES: u64 = 32 * 1024 * 1024;
+/// Largest JSON file a tool passes to the REST API.
+const MAX_JSON_FILE_BYTES: u64 = 128 * 1024 * 1024;
 
 /// Resolves `raw` to an existing file that the server may read.
 pub(crate) fn resolve_readable(server: &Inner, raw: &str) -> Result<PathBuf, ToolError> {
@@ -65,6 +67,21 @@ pub(crate) fn resolve_readable(server: &Inner, raw: &str) -> Result<PathBuf, Too
         return Err(ToolError::new(format!("`{raw}` is not a file.")));
     }
     Ok(canonical)
+}
+
+/// Reads a JSON file that the server may read.
+pub(crate) fn read_json(server: &Inner, raw: &str) -> Result<Value, ToolError> {
+    let path = resolve_readable(server, raw)?;
+    let size = fs::metadata(&path).map(|meta| meta.len()).unwrap_or(0);
+    if size > MAX_JSON_FILE_BYTES {
+        return Err(ToolError::new(format!(
+            "`{raw}` has {size} bytes; a JSON file can have at most {MAX_JSON_FILE_BYTES}."
+        )));
+    }
+    let bytes =
+        fs::read(&path).map_err(|e| ToolError::new(format!("`{raw}` cannot be read: {e}")))?;
+    serde_json::from_slice(&bytes)
+        .map_err(|error| ToolError::new(format!("`{raw}` is not valid JSON: {error}")))
 }
 
 /// Reads points from a GeoJSON, JSON or CSV file.

@@ -723,6 +723,10 @@ the API give the same result for the same request.
 | `crates/h3` | `netweevil-h3` | H3 cell layers: cell sets with mixed resolutions, point aggregation, coverage and network summaries. |
 | `crates/transit` | `netweevil-transit` | GTFS import, street access (walk, bicycle, car) and transit routing. |
 | `crates/simulate` | `netweevil-simulate` | Agent-based traffic simulation. |
+| `crates/facility` | `netweevil-facility` | The location-allocation solver: p-median, coverage, p-center, fixed-cost, attendance and market share problems on sparse cost matrices. It has no routing. |
+| `crates/siting` | `netweevil-siting` | Location-allocation on the engines: demand and candidate inputs, street and transit cost layers, mode combination, and tables for GeoJSON, CSV and GeoPackage. |
+| `crates/vrp` | `netweevil-vrp` | Vehicle routing solver over matrices it is given, and the interchange formats: VRPLIB, Solomon, VROOM JSON, GeoJSON and CSV. |
+| `crates/fleetplan` | `netweevil-fleetplan` | Vehicle routing on the street network: matrices for each profile and cost model, jobs from points and cell layers, and the result formats. |
 | `crates/report` | `netweevil-report` | Report rendering and local exports. |
 | `crates/mcp` | `netweevil-mcp` | The Model Context Protocol server for AI agents. It calls the HTTP API router in process. |
 | `crates/api` | `netweevil-api` | The Axum HTTP API and the embedded web console. |
@@ -1023,6 +1027,16 @@ flowchart LR
 | `reports/` | `report render` | Rendered reports. |
 | `uploads/`, `profiles/`, `gtfs_scenarios/` | The web console | Uploaded files, profiles and GTFS editor scenarios. |
 | `workspace.json` | `api serve` with arguments, the web console | The selected dataset, profiles, transit feeds and traffic set. |
+
+A dataset imported with `--compact` has a `compaction` object in its
+manifest: the tolerance in metres, the node and edge counts of the source,
+the counts removed, the nodes kept by the crossing and turn rules, and the
+largest deviation. Its topology, acceleration and metric bundles are in the
+same format as those of other datasets. They hold fewer nodes and edges. Its
+source bundle also holds the removed nodes, so `dataset update` and
+`dataset compact` can rebuild the dataset. A manifest without `compaction`
+describes a dataset with every source node. See
+[Compact a dataset](../guides/datasets.md#compact-a-dataset).
 
 ## Compiled profiles
 
@@ -2637,6 +2651,7 @@ reaches within each time threshold.
     | `categories[]` | `[]` | `{category_id, destinations}`. `destinations` is a point set document |
     | `thresholds_s` | `[]` | Time thresholds in seconds |
     | `max_travel_time_s` | required | Longest search time from each origin |
+    | `impedance` | `travel_time` | `money` or `generalized_cost` make the thresholds limit money or generalized cost. See [Cost models](cost-models.md#accessibility-by-money-or-generalized-cost) |
 
 The CLI defaults are `--thresholds-s 300,600,900,1200` and
 `--max-travel-time-s 1200`.
@@ -2840,7 +2855,7 @@ transit catchments, see [Transit](transit.md#transit-service-areas).
 | --- | --- | --- |
 | `analysis_id` | required | Identifier of the result. Must not be empty |
 | `origins[]` | required | One or more `{id, lon, lat, z?}` points |
-| `thresholds[]` | required | `{id?, limit, metric}`. `metric` is `travel_time_s` or `distance_m`. `limit` must be above zero |
+| `thresholds[]` | required | `{id?, limit, metric}`. `metric` is `travel_time_s` or `distance_m`. With a `cost_model` it can be `money` or `generalized_cost`. See [Cost models](cost-models.md#service-areas-by-money-or-generalized-cost). `limit` must be above zero |
 | `snap`, `connectivity` | defaults | As for a route. See [Routing](routing.md#route-request-fields) |
 | `fallback` | strict | Must stay at the default value |
 | `output_mode` | `both` | `network`, `polygon` or `both` |
@@ -3018,6 +3033,540 @@ first origin. See [Regions and elevation](regions-and-elevation.md#time-zones).
 - [Transit](transit.md#transit-service-areas) for transit catchments.
 - [Traffic](traffic.md) for service areas with traffic speeds.
 - [HTTP API reference](../api/reference.md) for the full schema.
+
+<!-- netweevil-docs-page: guides/location-allocation.md | Location-allocation -->
+
+# Location-allocation
+
+Location-allocation chooses sites for facilities from a set of candidates.
+It allocates weighted demand to the chosen sites over one or more travel
+modes. This guide shows the problem types, the demand and candidate inputs,
+street and transit layers, mode combination, capacities, equity, and the
+outputs.
+
+## Prerequisites
+
+- An imported dataset and a compiled profile for each street mode. See
+  [Datasets](datasets.md).
+- For transit modes: an imported GTFS feed. See [Transit](transit.md).
+- For HTTP requests: a running API that loads the profiles and the feeds.
+
+## How it works
+
+1. The demand is a list of weighted points. The candidates are a list of
+   points where a facility can be.
+2. The service builds one sparse cost layer for each travel mode. A layer
+   has each demand and candidate pair within the cutoff of the mode, with
+   its travel time, distance and money.
+3. `combine` makes one impedance for each pair from the layers.
+4. The solver chooses the sites and allocates the demand. It reports the
+   objective, a bound on the optimum and the gap between them.
+
+Pairs that are not in any layer are not connected. Demand that no chosen
+site reaches is reported as unserved.
+
+## Run a problem
+
+=== "CLI"
+
+    ```bash
+    cargo run -p netweevil-cli -- analyze location-allocation \
+      --dataset groningen_2026_05 \
+      --profile examples/profiles/car_north_nl_2026_05.yml \
+      --demand examples/requests/location_allocation/demand.csv \
+      --candidates examples/requests/location_allocation/candidates.geojson \
+      --mode car_north_nl_2026_05:1800 \
+      --problem p-median --facilities 4 \
+      --out .netweevil/runs/clinics.gpkg
+    ```
+
+    `--request <file>` reads a full request. The other flags replace parts
+    of it. Repeat `--profile` for each street mode and `--feed` for each
+    transit feed. `--mode NAME[:CUTOFF_S]` names a profile id or a feed id.
+
+=== "HTTP"
+
+    1. Put the request in the `request` field.
+    2. Send it to `POST /v1/location-allocation`.
+
+    ```bash
+    curl -s -X POST http://127.0.0.1:8080/v1/location-allocation \
+      -H 'content-type: application/json' \
+      --data @examples/api/location_allocation_p_median.json
+    ```
+
+    The envelope is `{request, store_layer?, replace_layer?, async?}`.
+    With `async: true` the response has a `job_id`. `GET
+    /v1/workspace/jobs/{job_id}` has the response body in `result` when the
+    job is done.
+
+## Request fields
+
+| Field | Default | Meaning |
+| --- | --- | --- |
+| `analysis_id` | none | Identifier of the result |
+| `demand` | required | The demand points. See [Demand](#demand) |
+| `candidates` | required | The candidate sites. See [Candidates](#candidates) |
+| `sites[]` | none | Sites added to the candidates, such as open facilities and competitors |
+| `modes[]` | required | 1 to 8 travel modes. See [Street layers](#street-layers) and [Transit layers](#transit-layers) |
+| `direction` | `to_facility` | `to_facility`: demand travels to the site. `from_facility`: the site serves the demand |
+| `combine` | best mode | How the modes make one impedance. See [Combine modes](#combine-modes) |
+| `problem` | required | The objective and its limits. See [Problem types](#problem-types) |
+| `scenarios[]` | none | More solves on the same layers. See [Scenarios](#scenarios) |
+| `options` | defaults | Solver options. See [Solver options](#solver-options) |
+| `snap_max_distance_m` | query default | The largest distance from a point to the street network |
+| `output` | defaults | `allocation` (default `true`), `max_allocation_rows` (default 250000), `demand_points` (default `false`) |
+
+## Problem types
+
+`problem.objective.type` selects the problem.
+
+| `type` | Problem | Parameters |
+| --- | --- | --- |
+| `minimize_impedance` | p-median. Minimize the weighted impedance to the nearest chosen site | `transform`, `unserved_impedance` |
+| `maximize_coverage` | Maximal coverage. Maximize the covered demand weight | `coverage`, `levels` |
+| `minimize_max_impedance` | p-center. Minimize the largest impedance | `weighted` |
+| `minimize_facilities` | Set covering. Find the fewest sites that reach a `target` | `target` |
+| `minimize_cost` | Facility location with fixed costs. Minimize the fixed costs plus `impedance_cost` for each unit of weighted impedance | `impedance_cost`, `transform`, `unserved_impedance` |
+| `maximize_attendance` | Maximize attendance. The weight of a point decreases with the impedance | `decay` |
+| `maximize_market_share` | Market share (Huff model) against sites with `role: competitor` | `decay`, `outside_utility` |
+
+The CLI flag `--problem` sets `p-median`, `max-coverage`, `p-center` or
+`set-cover`. Use `--request` for the other types.
+
+The other fields of `problem`:
+
+| Field | Default | Meaning |
+| --- | --- | --- |
+| `facilities` | none | The number of sites in the solution. This includes required sites. For `minimize_cost` and `minimize_facilities` it is an upper limit |
+| `budget` | none | A limit on the sum of `fixed_cost` of the chosen sites. Required sites cost nothing |
+| `capacitated` | `false` | Obey the `capacity` of each site. See [Capacities](#capacities) |
+| `require_coverage[]` | none | Coverage rules that each demand point must meet. For `minimize_impedance`, `minimize_cost`, `maximize_coverage` without `levels` and `maximize_attendance` |
+| `equity` | none | Optimize for the worst group. See [Equity](#equity) |
+| `curve` | none | `{min, max}`. Also solve each facility count in the range and report the trade-off in `solution.curve` |
+
+Give `facilities` or `budget`, except for `minimize_facilities`.
+
+### Coverage rules
+
+A coverage rule says when a site covers a demand point.
+
+- `{"type": "impedance", "max": 600}` uses the combined impedance.
+- `{"type": "modes", "thresholds": [{"mode": "walk", "max_time_s": 900},
+  {"mode": "car", "max_time_s": 600}]}` uses limits for each mode. `require`
+  is `{"type": "any"}` (default), `{"type": "all"}` or `{"type": "at_least",
+  "count": 2}`. A mode that the segment of a point cannot use is ignored.
+
+`levels` on `maximize_coverage` gives backup coverage. Item `k` is the
+credit for covering site number `k + 1`. `[0, 1]` counts only demand that
+two sites cover.
+
+### Targets of `minimize_facilities`
+
+- `{"type": "coverage", "coverage":, "share": 0.9}`: cover this part
+  of the demand weight. `share: 1` is the set covering problem.
+- `{"type": "mean_impedance", "max": 480}`: the weighted mean impedance is
+  not larger than `max`.
+- `{"type": "market_share", "share": 0.3, "decay":}`: capture this
+  part of the demand weight.
+
+### Decay and transform
+
+`decay` is the willingness to travel. It is 1 at impedance 0. The types are
+`linear` (`cutoff`), `exponential` (`rate`), `power` (`exponent`,
+`min_impedance`), `gaussian` (`sigma`) and `step` (`cutoff`). All except
+`linear` and `step` take an optional `cutoff`.
+
+`transform` changes the cost of an impedance: `linear` (default), `power`
+(`exponent`) or `exponential` (`rate`).
+
+## Demand
+
+`demand.type` selects the source.
+
+| `type` | Fields | Meaning |
+| --- | --- | --- |
+| `points` | `points[]` | Points `{id?, lon, lat, weight?, segment?, mode_shares?, fields?}`. The default weight is 1 |
+| `layer` | `layer_id`, `column` or `segments[]`, `fields[]` | A stored cell layer. Each cell with a positive weight is a demand point at the cell center. See [H3 cells](h3-cells.md) |
+| `geojson` | `geojson`, `columns?` | A GeoJSON feature collection of points |
+| `csv` | `csv`, `columns?` | The text of a CSV table with a header row |
+
+`segment` is the population segment of a point, such as `no_car`. `combine`
+can keep a segment from a mode. `fields` are other weights of the point. A
+scenario selects one with `weight_field`.
+
+With `layer`, `segments: [{"segment": "no_car", "column": "pop_no_car"},
+...]` makes one demand point for each cell and segment.
+
+NetWeevil does not make demand from raw data. Aggregate your points to a
+point table or a cell layer first.
+
+## Candidates
+
+`candidates.type` selects the source.
+
+| `type` | Fields | Meaning |
+| --- | --- | --- |
+| `points` | `points[]` | Sites `{id?, lon, lat, role?, capacity?, fixed_cost?, attractiveness?}` |
+| `layer` | `layer_id`, `column?`, `capacity_column?`, `fixed_cost_column?`, `attractiveness_column?` | The cells of a stored layer. With `column`, only cells with a positive value |
+| `demand` | none | Each demand location is a candidate |
+| `grid` | `spacing_m`, `bbox?`, `polygon?` | A grid of points. Without `bbox` and `polygon`, over the bounds of the demand |
+| `h3` | `resolution`, `bbox?`, `polygon?` | The centers of H3 cells |
+| `geojson` | `geojson`, `columns?` | A GeoJSON feature collection of points |
+| `csv` | `csv`, `columns?` | The text of a CSV table with a header row |
+
+`role` is `candidate` (default), `required` or `competitor`. A required
+site is always in the solution. A competitor is never chosen. It takes
+demand in the market share problem. `grid`, `h3` and `demand` make at most
+50,000 candidates.
+
+## Point tables
+
+The `geojson` and `csv` sources, and the CLI flags `--demand` and
+`--candidates`, read point tables.
+
+- CSV needs a header row. Positions come from a longitude and a latitude
+  column (`lon`, `lng`, `longitude` or `x`; `lat`, `latitude` or `y`), or
+  from a `wkt`, `geometry` or `geom` column of WKT points. QGIS writes the
+  second layout with `GEOMETRY=AS_WKT`.
+- GeoJSON needs `Point` features in WGS84.
+- GeoPackage (CLI only) needs a point layer in WGS84 (EPSG:4326). Name the
+  layer as `FILE.gpkg:LAYER`. A file with one feature table needs no name.
+
+The attribute names are `id`, `weight`, `segment`, `capacity`,
+`fixed_cost`, `attractiveness` and `role`. `columns` gives other names, for
+example `{"columns": {"weight": "population", "id": "postcode"}}`. On the
+CLI, `--demand-column` names the weight column of `--demand`. Each other
+numeric column of a demand table becomes a weight field.
+
+## Street layers
+
+A street mode routes on a loaded profile.
+
+| Field | Default | Meaning |
+| --- | --- | --- |
+| `type` | required | `street` |
+| `name` | required | The name of the mode in `combine`, coverage rules and results |
+| `profile_id` | default profile | A loaded profile |
+| `cutoff_s` | the mode's `cutoff_s` in `combine`, else 1800 | Pairs with a longer travel time are not in the layer |
+| `max_distance_m` | none | Pairs with a longer distance are not in the layer |
+| `impedance` | `time` | `time`, `cost`, `money` or `generalized` |
+| `cost_model` | none | Money rates and zones. See [Cost models](cost-models.md) |
+| `value_of_time_per_hour` | the value of the cost model | Money for one hour, for `generalized` |
+
+`cost` is the cost that the profile or the cost model optimizes. `money`
+and `generalized` need a `cost_model`. The times and distances are the same
+as `POST /v1/matrix` gives.
+
+The cutoff sets the size of a layer and the time to build it. Use the
+smallest cutoff that the problem permits.
+
+## Transit layers
+
+A transit mode uses a loaded GTFS feed.
+
+| Field | Default | Meaning |
+| --- | --- | --- |
+| `type` | required | `transit` |
+| `name`, `feed_id`, `datetime` | required | `datetime` is local time, `YYYY-MM-DDTHH:MM:SS` |
+| `search_window_s` | transit default | How long before the deadline or after the departure rides are searched |
+| `window` | none | `{step_s, count, aggregate}`. Solve `count` times, `step_s` apart, and keep the `best` or the `mean` time of each pair |
+| `modes` | defaults | Access modes, speeds, distances and transfers, as in a transit route request |
+| `cutoff_s` | as for street modes | Pairs with a longer journey are not in the layer |
+| `impedance` | `time` | `time`, `money` or `generalized` |
+| `fare` | none | A reduced fare. See [Fares](#fares) |
+| `fares` | none | Fare rules. See [Fares](#fares) |
+| `value_of_time_per_hour` | none | Money for one hour. Necessary for `generalized` |
+
+With `to_facility`, `datetime` is the latest arrival at the site. With
+`from_facility`, it is the departure from the site.
+
+The time of a pair is measured against `datetime`. With `to_facility` it
+is the time from the latest possible departure to `datetime`, so it
+includes the wait at the site when the vehicle arrives early. With
+`from_facility` it is the time from `datetime` to the arrival, so it
+includes the wait for the first vehicle. `window` with `aggregate: mean`
+reduces the effect of one timetable.
+
+The service runs one stop-level search for each candidate site. The legs
+between a point and a stop are straight lines at the access speed, up to
+`modes.max_access_distance_m` and `modes.max_egress_distance_m`. Only
+journeys that board a vehicle are in a transit layer. Add a street mode for
+trips on foot or by bicycle.
+
+### Fares
+
+`fares` prices each journey with the fare engine of
+[transit routing](transit.md#fares-and-cost-aware-journeys). The source is
+the GTFS Fares V2 or Fares V1 data of the feed, or the fare `model` in the
+request. The money of a pair is the fare of its fastest journey. `cap`
+applies. `optimize` and `street` are refused, because the layer keeps one
+journey for each pair.
+
+```json
+"fares": {
+  "model": {
+    "currency": "EUR",
+    "boarding_fare": 1.12,
+    "per_km": 0.21,
+    "transfer": {"window_s": 2100, "fare": 0.0, "pay_difference": true}
+  }
+}
+```
+
+The mode report of the result has `fare_source`, `fare_currency` and
+`unpriced_stop_rows`. `unpriced_stop_rows` counts the site and stop pairs
+that the rules could not price. Their fare is 0.
+
+`fare` is a reduced form for feeds without fare data: `{"flat": 1.0,
+"per_boarding": 0.5}`. Each journey that boards pays `flat` once and
+`per_boarding` for each boarding. Use `fare` or `fares`, not both.
+
+`money` and `generalized` on a transit mode need `fare` or `fares`.
+`generalized` is the travel time plus the fare at the value of time, in
+seconds.
+
+Many feeds have no fare files. The national feed of the Netherlands from
+OVapi is an example. Dutch fares depend on distance, so a fare `model` with
+`boarding_fare` and `per_km` is the correct form for that feed.
+
+## Combine modes
+
+`combine.rule` sets how the layers make one impedance for each pair.
+
+| `rule.type` | Meaning |
+| --- | --- |
+| `best` | Default. Each demand point uses its mode with the lowest generalized cost |
+| `shares` | Fixed mode shares. Each demand point is divided into one class for each mode. A class travels only by its mode and gets its own site |
+| `logsum` | The logsum of a multinomial logit model with `scale`. More usable modes give a lower impedance |
+
+With `shares`, give `shares` (by mode name), `segment_shares` (by segment
+and mode name) or `mode_shares` on each demand point. Shares of modes that
+a segment cannot use are removed. The remaining shares are scaled to 1.
+
+`combine.modes[]` has options for each mode:
+
+| Field | Default | Meaning |
+| --- | --- | --- |
+| `mode` | required | The `name` of a mode |
+| `time_weight` | 1 | Factor on the impedance |
+| `distance_weight` | 0 | Generalized seconds for each metre. Street modes only |
+| `penalty_s` | 0 | A constant for each trip, such as parking time |
+| `cutoff_s`, `max_distance_m` | none | Pairs beyond these limits cannot use the mode |
+| `segments[]` | all | Only these segments can use the mode |
+| `excluded_segments[]` | none | These segments cannot use the mode |
+
+The generalized cost of a pair by a mode is `time_weight * impedance +
+distance_weight * distance_m + penalty_s`.
+
+## Capacities
+
+Set `capacity` on the sites and `capacitated: true` on the problem. The
+allocation then obeys the capacities. A demand point can be divided between
+sites, and demand can stay unserved when the capacity is too small.
+`solution.facilities[]` reports `weight`, `capacity` and `utilization` for
+each site. A site without `capacity` has no limit.
+
+Capacities work with `minimize_impedance`, `minimize_cost`,
+`maximize_coverage` without `levels` and `maximize_attendance`. They cannot
+be used with `equity` or `require_coverage`.
+
+## Equity
+
+`equity` optimizes for the worst group. The solver minimizes `(1 - blend) *
+overall mean + blend * mean of the worst group`.
+
+| Field | Default | Meaning |
+| --- | --- | --- |
+| `groups` | `segment` | `segment` compares the demand segments. `mode` compares the mode classes of a `shares` combination |
+| `blend` | 1 | 1 optimizes only the worst group. 0 is the objective without equity |
+
+Equity works with `minimize_impedance`, `maximize_coverage` without
+`levels` and `maximize_attendance`. It cannot be used with `capacitated` or
+`require_coverage`.
+
+`solution.summary.segments[]` reports the weight, the served weight and the
+mean and largest impedance of each segment. `summary.gini` is the Gini
+coefficient of the impedance.
+
+## Scenarios
+
+A scenario solves again on the same layers. This costs only the solve.
+
+```json
+"scenarios": [
+  {"name": "elderly", "weight_field": "elderly"},
+  {"name": "five_sites", "problem": {"objective": {"type": "minimize_impedance"}, "facilities": 5}}
+]
+```
+
+`weight_field` uses a demand field as the weight. `weights` gives one
+weight for each demand point. `problem` replaces the problem.
+
+## Solver options
+
+| Field | Default | Meaning |
+| --- | --- | --- |
+| `seed` | 0 | The seed of the random restarts. The same seed gives the same result for any number of threads |
+| `restarts` | by problem size | Random restarts after the first local optimum |
+| `bounds` | `true` | Compute a bound on the optimum and report the gap |
+| `exact` | `true` | Solve small problems to a proven optimum |
+| `exact_node_limit`, `bound_iterations`, `threads` | defaults | Limits of the search |
+| `coverage_breaks[]` | ten steps | The impedances of `summary.coverage_curve` |
+
+## Results
+
+The JSON result has these parts:
+
+| Field | Meaning |
+| --- | --- |
+| `modes[]` | How each layer was built: `pairs`, `cutoff_s`, `build_ms`, the number of unsnapped points and, for transit, the fare source |
+| `sites[]` | The chosen sites with `candidate` (index), `id`, `lon` and `lat` |
+| `solution.status` | `optimal` (proven), `feasible` (a local optimum with a gap) or `infeasible` (a requirement cannot be met; the result is the best attempt) |
+| `solution.objective` | `name`, `sense`, `value`, `bound` and `gap` |
+| `solution.chosen[]` | The indexes of the chosen candidates |
+| `solution.facilities[]` | The load of each site: `weight`, `demand_count`, `capacity`, `utilization`, mean and largest impedance, weight by mode |
+| `solution.allocation[]` | One row for each demand point: `facility`, `mode`, `weight`, `impedance`, `time_s`, `distance_m` |
+| `solution.summary` | Served, unserved and covered weight, percentiles, coverage curve, mode split, segments |
+| `solution.curve[]` | The trade-off of `problem.curve` |
+| `scenarios[]` | `name`, `sites` and `solution` of each scenario |
+| `warnings[]`, `timings` | Warnings, and the time for the layers and the solve |
+
+`store_layer` (CLI: `--store-layer`) stores the allocation as a cell layer.
+The demand must come from cells.
+
+### Tables for GIS software
+
+A solution has four tables.
+
+| Table | Geometry | One row for | Columns |
+| --- | --- | --- | --- |
+| `sites` | Point | each chosen site | `id`, `candidate`, `required`, `weight`, `demand_count`, `capacity`, `utilization`, `mean_impedance`, `max_impedance`, `fixed_cost`, `attractiveness` |
+| `allocation` | Line | each allocated demand point | `demand_id`, `facility_id`, `facility_candidate`, `mode`, `weight`, `impedance`, `time_s`, `distance_m`, `covered`, `captured` |
+| `demand` | Point | each demand point | `id`, `weight`, `segment`, `facility_id`, `facility_candidate`, `mode`, `served_weight`, `impedance`, `time_s`, `distance_m` |
+| `candidates` | Point | each candidate site | `id`, `candidate`, `role`, `capacity`, `fixed_cost`, `attractiveness`, `chosen` |
+
+An allocation line goes from the demand point to its site. It is a straight
+line, not a route.
+
+=== "CLI"
+
+    The extension of `--out` selects the format.
+
+    | `--out` | Content |
+    | --- | --- |
+    | `.json` | The full result |
+    | `.gpkg` | A GeoPackage with the four tables as layers |
+    | `.geojson` | The chosen sites and the allocation lines. With `--table`, one table |
+    | `.csv` | The allocation. With `--table`, one table. Point tables have `lon` and `lat` columns. The line table has `from_lon`, `from_lat`, `to_lon` and `to_lat` |
+
+    `--write TABLE=FILE` writes one more table. Repeat it.
+
+    ```bash
+    cargo run -p netweevil-cli -- analyze location-allocation \
+      --dataset groningen_2026_05 \
+      --profile examples/profiles/car_north_nl_2026_05.yml \
+      --demand examples/requests/location_allocation/demand.csv \
+      --candidates examples/requests/location_allocation/candidates.geojson \
+      --problem max-coverage --coverage 600 --facilities 3 \
+      --out .netweevil/runs/clinics.json \
+      --write sites=.netweevil/runs/clinics_sites.geojson \
+      --write demand=.netweevil/runs/clinics_demand.csv
+    ```
+
+=== "HTTP"
+
+    | Query | Response |
+    | --- | --- |
+    | none | The JSON result |
+    | `format=geojson` | The chosen sites and the allocation lines, up to `max_lines` lines (default 50000) |
+    | `format=geojson&table=<table>` | One table as GeoJSON |
+    | `format=csv` | The allocation as CSV |
+    | `format=csv&table=<table>` | One table as CSV |
+
+    `scenario=<name>` selects a scenario. `format=csv` cannot be used with
+    `async`. The API does not write GeoPackage files.
+
+The `demand` and `candidates` tables are valid inputs. You can edit them in
+QGIS and use them as `--demand` and `--candidates` of the next run. The
+`demand` table does not have the weight fields of the input.
+
+## Worked example
+
+The example files have 40 demand points and 9 candidate sites around the
+city of Groningen. The demand has the segments `car` and `no_car` and the
+weight field `elderly`. The site `martini` is required.
+
+1. Import a dataset and compile the profiles. See [Datasets](datasets.md).
+
+2. Solve a p-median problem by car and write all tables.
+
+    ```bash
+    netweevil analyze location-allocation \
+      --dataset groningen_2026_05 \
+      --profile examples/profiles/car_north_nl_2026_05.yml \
+      --demand examples/requests/location_allocation/demand.csv \
+      --candidates examples/requests/location_allocation/candidates.geojson \
+      --mode car_north_nl_2026_05:1800 \
+      --problem p-median --facilities 4 \
+      --out .netweevil/runs/clinics.gpkg
+    ```
+
+    Open `clinics.gpkg` in QGIS. The layer `sites` has the chosen sites. The
+    layer `allocation` has one line for each demand point.
+
+3. Solve a coverage problem on three modes through the API.
+   `examples/api/location_allocation_coverage.json` has the modes `walk`,
+   `bike` and `car`. The segment `no_car` cannot use `car`, and `car` has a
+   parking penalty of 180 s. A site covers a point within 900 s on foot,
+   600 s by bicycle or 600 s by car. The scenario `elderly` solves again
+   with the field `elderly` as the weight.
+
+    ```bash
+    netweevil api serve --dataset groningen_2026_05 \
+      --default-profile examples/profiles/car_north_nl_2026_05.yml \
+      --profile examples/profiles/cycling_north_nl_2026_05.yml \
+      --profile examples/profiles/pedestrian_north_nl_2026_05.yml
+
+    curl -s -X POST 'http://127.0.0.1:8080/v1/location-allocation?format=csv&table=sites' \
+      -H 'content-type: application/json' \
+      --data @examples/api/location_allocation_coverage.json
+    ```
+
+4. Add a transit mode with fares.
+   `examples/api/location_allocation_transit_fares.json` has a bicycle mode
+   and a transit mode on the feed `ovapi_groningen`. The transit impedance
+   is `generalized`: the journey time plus a distance fare at 12 EUR for
+   each hour. Start the API with `--transit-feed ovapi_groningen` and send
+   the file.
+
+The other example files are `location_allocation_p_median.json` (with a
+`curve` for 2 to 6 sites), `location_allocation_capacitated.json` (fixed
+costs, capacities and fixed mode shares) and
+`location_allocation_equity.json` (a p-median for the worst segment).
+
+## Speed
+
+The time is in the layers, not in the solve. A street layer with a cutoff
+uses two passes. The first pass finds, on travel time only, the pairs that
+can be within the cutoff. The second pass computes the cost of these pairs
+on the profile. A smaller cutoff and fewer candidates give smaller layers.
+The mode report has `candidate_pairs`, `pairs` and the time of each pass.
+
+For a national GTFS feed, clip the feed to the study area before the
+import. `scripts/clip_gtfs.py` keeps the trips that call in a bounding box:
+
+```bash
+python3 scripts/clip_gtfs.py gtfs-nl.zip gtfs-groningen.zip --bbox 6.1,52.8,7.3,53.6
+```
+
+## See also
+
+- [Service areas](service-areas.md)
+- [Transit](transit.md)
+- [Cost models](cost-models.md)
+- [H3 cells](h3-cells.md)
+- `POST /v1/location-allocation` in the [API reference](../api/index.md)
 
 <!-- netweevil-docs-page: guides/request-profiles.md | Request profiles -->
 
@@ -3259,9 +3808,9 @@ netweevil analyze route --dataset groningen \
 ```
 
 `--cost-model` is available for `analyze route`, `directions`,
-`route-batch`, `od`, `matrix` and `betweenness`, and for `h3 dispatch`. The
-file is JSON or YAML. The flag replaces the `cost_model` field of the
-request.
+`route-batch`, `od`, `matrix`, `betweenness`, `trip`, `service-area` and
+`accessibility`, and for `h3 dispatch`. The file is JSON or YAML. The flag
+replaces the `cost_model` field of the request.
 
 In the API, `cost_model` is a field of the request, at the same level as
 `avoid` and `vehicle`:
@@ -3407,6 +3956,132 @@ the generalized cost of the profile. For `generalized` it is in seconds of
 generalized cost, with money converted at the value of time. For `cheapest`
 it is money in an internal scale. Use the `money` component for money.
 
+## Trips and waypoint routes
+
+A trip (`POST /v1/trip`, `analyze trip`) and a waypoint route
+(`POST /v1/waypoints`) accept `cost_model`. In a trip request it is a field
+next to `stops`. In a waypoint request it is a field next to `waypoints`.
+
+- The order of the stops minimizes the objective of the model. With
+  `cheapest`, the trip has the least money.
+- Each leg has the `money` component of its route, without the start fee.
+- The result has `money_start_fee` and `total_money`. The start fee is due
+  once, at the first stop. `total_money` is the start fee plus the money of
+  the legs.
+
+```bash
+netweevil analyze trip --dataset groningen \
+  --profile examples/profiles/car_research_v1.yml \
+  --request examples/requests/trip_cost_model_groningen.json
+```
+
+In GeoJSON output, the feature collection has the members
+`money_start_fee` and `total_money`.
+
+With `per_minute`, the money of a trip counts the travel time of the legs.
+Service time and waiting for a time window are free.
+
+## Matched traces
+
+A trace match (`POST /v1/match`) accepts `cost_model`. The model does not
+change the match: the observations decide the path. Each matching gets
+`components` with the money of the matched path, as for a route. The start
+fee is that of the first matched observation. The travel times are those
+of the profile, not the times between the observations.
+
+## Service areas by money or generalized cost
+
+A service-area threshold can bound money or generalized cost:
+
+| `metric` | `limit` is | Needs `cost_model` |
+| --- | --- | --- |
+| `money` | Money of the path from the origin, without the start fee | Yes |
+| `generalized_cost` | The objective of the model. Without a model, the generalized cost of the profile | No |
+
+```bash
+netweevil analyze service-area --dataset groningen \
+  --profile examples/profiles/car_research_v1.yml \
+  --request examples/requests/service_area_money.json
+```
+
+The request above gives the network that 5 and 10 units of money reach:
+
+```json
+{"thresholds": [{"id": "five_euro", "limit": 5.0, "metric": "money"},
+                {"id": "ten_euro", "limit": 10.0, "metric": "money"}],
+ "cost_model": {"start_fee": 2.5, "per_km": 1.4, "per_minute": 0.3}}
+```
+
+- The start fee is not part of the bound. To include it, subtract it from
+  the limits.
+- With `generalized_cost` and the objective `cheapest`, the limit is in the
+  internal money scale of the model. Use `money` for a money bound.
+- In the result, the `cost_from_origin` and `cost_to_destination` of a
+  segment are in the unit of the threshold. `segment_travel_time_s` stays in
+  seconds.
+- All thresholds of one request must have the same metric when one of them
+  is `money` or `generalized_cost`.
+- The model must charge the network: `per_km`, `per_minute`, `toll_per_km`
+  or a zone charge. A model with only a `start_fee` is rejected for `money`.
+
+The API rejects these requests with a message that says why:
+
+- A `cost_model` with `travel_time_s` or `distance_m` thresholds. The model
+  cannot change those areas.
+- A `money` or `generalized_cost` threshold with `departure_time`,
+  `arrive_by`, a scenario or overlays. These bounds are static.
+- A `generalized_cost` threshold on a profile with
+  `destination_only_penalty_s`. Use `money` or `travel_time_s`.
+- A `cost_model` in a service area sequence.
+
+Search expansion (`POST /v1/expansion`) supports `travel_time_s` and
+`distance_m` only.
+
+## Accessibility by money or generalized cost
+
+An accessibility request has the field `impedance`:
+
+| `impedance` | `thresholds_s` and `max_travel_time_s` are |
+| --- | --- |
+| `travel_time` (default) | Seconds |
+| `money` | Money under the `cost_model`, without the start fee |
+| `generalized_cost` | The objective of the `cost_model`, or the generalized cost of the profile |
+
+```bash
+netweevil analyze accessibility --dataset groningen \
+  --profile examples/profiles/car_research_v1.yml \
+  --origins examples/requests/matrix_origins.csv \
+  --destination shops=examples/requests/matrix_destinations.csv \
+  --impedance money --thresholds-s 5,10 --max-travel-time-s 15 \
+  --cost-model examples/cost_models/city_zone.json
+```
+
+`examples/api/accessibility_money.json` is a request body for
+`POST /v1/accessibility`. Put the `cost_model` in the origin point set.
+
+The field names do not change with the impedance. With `money`,
+`thresholds_s`, `max_travel_time_s` and `nearest_travel_time_s` hold money.
+The result has `impedance` when it is not `travel_time`.
+
+The same limits as for service areas apply: the request must be static, and
+`generalized_cost` is not available with `destination_only_penalty_s`. A
+`cost_model` with the impedance `travel_time` is rejected.
+
+## Timed, scenario and traffic requests
+
+A route request can combine `cost_model` with `departure_time`, a scenario,
+overlays, `approximation` and traffic. The tests cover these cases for
+single routes:
+
+| Request | With a cost model |
+| --- | --- |
+| `departure_time` without time-dependent data | Same route, objective and money as the static request |
+| Scenario or overlay | The search minimizes the objective of the model on the changed network. Closures hold. Distance money follows the route. Time money uses the travel time of the route |
+| `approximation: {epsilon}` | The bound holds on the objective of the model: the objective of the route is at most `1 + epsilon` times the optimum |
+| Traffic (`traffic` profile of `api serve`) | The route minimizes the objective at the traffic travel times. `per_minute` money uses the traffic travel time |
+
+Zone rates per minute are an exception. See [Limits](#limits).
+
 ## Pareto routes and budgets
 
 `pareto` and `constraints` work with the money that edges accrue. Its
@@ -3448,11 +4123,13 @@ body for the API.
 | --- | --- |
 | Route, directions, route batch | Yes |
 | OD pairs, matrix | Yes. Each pair or cell has `money` |
+| Trip, waypoints | Yes. Each leg has `money`. The result has `money_start_fee` and `total_money` |
+| Trace matching | Yes. Each matching has `components`. The match does not change |
+| Service area | With `money` or `generalized_cost` thresholds. Rejected with `travel_time_s` or `distance_m` thresholds |
+| Accessibility | With `impedance: money` or `generalized_cost`. Rejected with `travel_time` |
 | Betweenness | Yes. The paths minimize the objective. No money is reported |
 | Dispatch | Yes |
-| Accessibility, service area, service area sequence | Rejected |
-| Waypoints, trace matching | Rejected |
-| Trip optimization | No `cost_model` field |
+| Service area sequence | Rejected |
 
 A request vehicle that changes the usable edges applies first. An avoid set
 and a cost model can be in one request.
@@ -3506,6 +4183,11 @@ generalized cost of the profile, for searches that need a lower bound.
   uses the static travel times of the profile.
 - Money per edge is stored in single precision. Totals are exact to about
   six significant digits.
+- Money and generalized-cost bounds of service areas and accessibility are
+  static. They take no `departure_time`, scenario or overlay.
+- These bounds use the fixed-point weights of the hierarchy. Money is
+  scaled so that the rounding per edge is as fine as for travel times
+  (1/1024 s).
 
 ## Related pages
 
@@ -3701,6 +4383,7 @@ The envelope is `{profile_id?, request}`.
 | `max_transition_states` | 100,000 | Hard search limit per origin candidate and restriction state |
 | `max_search_states` | 2,000,000 | Hard total search-state budget for the request |
 | `avoid`, `vehicle` | none | As for a route |
+| `cost_model` | none | Reports the money of each matching in `components`. The match does not change. See [Cost models](cost-models.md#matched-traces) |
 
 `accuracy_m` on an observation replaces `gps_accuracy_m` for that
 observation. `snap` accepts the same elevation, attribute, bearing and
@@ -3815,6 +4498,7 @@ the same solver.
 | `snap`, `returns` | defaults | As for a route |
 | `optimizer` | defaults | See [Optimizer options](#optimizer-options) |
 | `vehicle` | profile vehicle | As for a route |
+| `cost_model` | none | The order minimizes the objective of the model, and the legs report money. See [Cost models](cost-models.md#trips-and-waypoint-routes) |
 
 Times (`service_s`, `earliest_s`, `latest_s`, `departure_s`) are seconds on
 one clock, for example seconds since midnight. A vehicle that arrives early
@@ -3858,6 +4542,7 @@ The result then has `late_stops` and a `lateness_s` value for each visit.
 | routes | One route per leg |
 | `visits` | Arrival, wait, service and departure times of each stop |
 | totals | Totals of distance, time and cost |
+| `money_start_fee`, `total_money` | Start fee and total money. With a `cost_model` |
 | `optimization` | Method, proof of optimality, input-order cost, iterations, and matrix, solve and leg timings |
 
 Each stop uses the same snapping as `/v1/route`.
@@ -3959,6 +4644,376 @@ on every instance.
   `optimize_order`.
 - [Batch analysis](batch-analysis.md) for matrices.
 - [HTTP API reference](../api/reference.md) for the full schema.
+
+<!-- netweevil-docs-page: guides/vehicle-routing.md | Vehicle routing -->
+
+# Vehicle routing
+
+Vehicle routing assigns jobs to the vehicles of a fleet and puts the stops
+of each route in order. A job is a delivery or a pickup at a position. A
+shipment is a pickup at one position and a delivery at another by the same
+vehicle.
+
+`POST /v1/vrp` and `netweevil analyze vrp` use the same solver. The solver
+supports:
+
+- capacities in several load dimensions;
+- time windows, service times and release times;
+- skills, and jobs that only some vehicle types can serve;
+- shifts, a maximum route duration, overtime and breaks;
+- several depots, a different end depot and open routes;
+- reloads at depots (multi-trip routes);
+- optional jobs with prizes, and groups of jobs of which one is served;
+- a mixed fleet with a street profile and a cost model for each vehicle
+  type.
+
+For one vehicle and one visiting order, use
+[trip optimization](trip-optimization.md).
+
+## Prerequisites
+
+- An imported dataset and a compiled profile for each profile the fleet
+  uses.
+- For HTTP requests: a running API that loads the profiles.
+
+## Plan routes
+
+=== "CLI"
+
+    ```bash
+    cargo run -p netweevil-cli -- analyze vrp \
+      --dataset groningen \
+      --profile examples/profiles/car_research_v1.yml \
+      --request examples/requests/vrp_groningen.json \
+      --out .netweevil/runs/vrp.geojson
+    ```
+
+    The extension of `--out` selects the format: `.json`, `.geojson`,
+    `.csv` or `.sol`. `--output-format` selects it by name.
+
+=== "HTTP"
+
+    The body is `{"request": ...}`. Add `?format=geojson` for GeoJSON.
+
+    ```bash
+    curl -X POST 'http://127.0.0.1:8080/v1/vrp' \
+      -H 'Content-Type: application/json' \
+      --data @examples/api/vrp.json
+    ```
+
+    Add `"async": true` to the body to run the request as a job. The
+    response then has a `job_id`. `GET /v1/workspace/jobs/{job_id}` reports
+    the iterations and the best cost while the search runs, and has the
+    response body in `result` when the job is done.
+
+`examples/requests/vrp_fixture.json` is a request of three jobs on a short
+street. The tests of the CLI run it.
+
+## How the service builds the problem
+
+1. The service collects the distinct positions of depots, listed vehicles,
+   jobs and shipments.
+2. For each street profile and cost model that a vehicle type uses, the
+   service builds a travel time matrix, a distance matrix and, with a cost
+   model, a money matrix over these positions. The values are those of
+   `/v1/matrix` with the same profile and cost model. Vehicle types with
+   the same profile and cost model share the matrices.
+3. The solver searches for routes of low cost. `objective.minimize` sets
+   the cost of a leg.
+4. The result reports each route with the times, loads, distance and money
+   at each stop.
+
+A request can have at most 12,000 distinct positions.
+
+## Request fields
+
+| Field | Default | Meaning |
+| --- | --- | --- |
+| `analysis_id` | none | Identifier of the result |
+| `fleet` | required | Depots, vehicle types and vehicles. See [Fleet](#fleet) |
+| `jobs[]` | none | See [Jobs](#jobs) |
+| `shipments[]` | none | See [Shipments](#shipments) |
+| `job_layers[]` | none | Jobs from H3 cell layers. See [Jobs from cell layers](#jobs-from-cell-layers) |
+| `objective` | `{minimize: time}` | See [Objective](#objective) |
+| `departure_time` | none | The instant that is second 0 of the plan (RFC 3339). See [Traffic](#traffic) |
+| `traffic_slices_s` | none | Later instants at which travel times are read again |
+| `snap_max_distance_m` | profile default | Largest distance from a position to the network |
+| `options` | defaults | See [Search options](#search-options) |
+| `initial_solution[]` | none | `{vehicle, stops[]}` routes to start the search from |
+| `output.geometry` | `false` | Routes every leg again and gives each route a `geometry` |
+| `output.max_geometry_legs` | 20000 | Beyond this number of legs the geometry is left out |
+
+All times are seconds on one clock. With `departure_time`, second 0 is that
+instant. Without it, choose a zero, for example midnight. A window is
+`{earliest_s, latest_s?}`. A vehicle that arrives early waits. Service must
+start by `latest_s`.
+
+### Fleet
+
+A fleet has `depots`, `vehicle_types` and `vehicles`.
+
+A depot is `{id, lon, lat, time_window?, service_s?}`. `service_s` is the
+time of one reload at the depot.
+
+`vehicles` lists vehicles at their positions:
+`{id, lon, lat, vehicle_type?}`. Each one starts where it stands. This is
+the shape of the vehicles of [ride dispatch](h3-cells.md).
+
+A vehicle type has these fields:
+
+| Field | Default | Meaning |
+| --- | --- | --- |
+| `type_id` | required | Name of the type |
+| `count` | 1, or 0 when `vehicles` lists the type | Vehicles of the type that start at `depot` |
+| `profile_id` | default profile | Street profile of the type |
+| `cost_model` | none | Routes the legs under this [cost model](cost-models.md) and gives each route its money |
+| `depot` | none | Depot where the counted vehicles start and end |
+| `end_depot` | `depot` | Another depot to end at |
+| `open_end` | `false` | The route ends at its last stop |
+| `capacity` | no limit | One value for each load dimension |
+| `fixed_cost` | 0 | Cost of using one vehicle |
+| `cost_per_hour` | 0 | Cost of one hour of route duration |
+| `shift` | none | Window in which the route runs |
+| `latest_start_s` | none | Latest departure from the depot |
+| `max_duration_s` | none | Longest route duration |
+| `max_overtime_s`, `overtime_cost_per_hour` | 0 | Time allowed after the shift, and its cost |
+| `max_distance_m` | none | Longest route. Needs `minimize: distance` |
+| `max_stops` | none | Most stops of a route |
+| `skills` | none | Skills of the vehicles |
+| `breaks[]` | none | `{earliest_s, latest_s, duration_s}` |
+| `reload_depots` | none | Depots where a vehicle can reload and start another trip |
+| `max_reloads` | no limit | Most reloads of a route |
+| `initial_load` | none | Load on board at the start |
+
+`fixed_cost`, `cost_per_hour`, `overtime_cost_per_hour`, prizes and
+`lateness_cost` are in the unit of the objective. The result states the
+unit in `objective.unit`.
+
+Keep a fleet in its own file to use it again. `analyze vrp --fleet FILE`
+replaces the fleet of the request with the file.
+`h3 dispatch --fleet FILE` takes the `vehicles` of the same file. A
+[simulation](simulation.md) fleet has its own file format. Use the same
+`type_id` names in both files so that results can be compared by vehicle
+type.
+
+### Jobs
+
+| Field | Default | Meaning |
+| --- | --- | --- |
+| `id`, `lon`, `lat` | required | Name and position |
+| `delivery` | none | Amounts brought from the depot, one for each load dimension |
+| `pickup` | none | Amounts taken back to the depot |
+| `service_s` | 0 | Service time |
+| `time_windows[]` | none | Service starts in one of the windows |
+| `release_s` | 0 | The vehicle leaves the depot no earlier than this |
+| `required` | `true` | A job that is not required is served when its `prize` is more than its cost |
+| `prize` | 0 | Value of serving a job that is not required |
+| `group` | none | Exactly one job of the jobs with the same group is served |
+| `skills` | none | Skills the vehicle must have |
+| `vehicle_types` | all | Types that can serve the job |
+| `soft_latest_s`, `lateness_cost` | none, 0 | Service after `soft_latest_s` costs `lateness_cost` for each second |
+
+`analyze vrp --jobs FILE` reads jobs from a CSV file or from GeoJSON points.
+The columns or properties are `lon`, `lat`, `id`, `delivery`, `pickup`,
+`service_s`, `earliest_s`, `latest_s`, `prize` and `group`.
+
+### Shipments
+
+A shipment is `{id, pickup, delivery, amount?, required?, prize?, skills?,
+vehicle_types?}`. `pickup` and `delivery` are
+`{lon, lat, service_s?, time_windows?}`. One vehicle does the pickup and
+then the delivery.
+
+### Jobs from cell layers
+
+`job_layers` makes one job for each cell of a stored
+[H3 cell layer](h3-cells.md). The job is at the centre of the cell.
+
+| Field | Default | Meaning |
+| --- | --- | --- |
+| `layer_id` | required | The stored layer |
+| `column` | none | Column with the amount to deliver. Without it each cell is one job with no amount |
+| `pickup_column` | none | Column with the amount to pick up |
+| `dimension` | 0 | Load dimension of the amounts |
+| `max_amount` | none | A cell with more than this becomes several jobs `<cell>#1`, `<cell>#2`, ... |
+| `service_s`, `service_s_per_unit` | 0 | Service time of a job and of each unit of its amount |
+| `time_windows`, `required`, `skills` | as for a job | Apply to every job of the layer |
+| `prize_per_unit` | 0 | Prize of a job that is not required, for each unit |
+| `id_prefix` | empty | Goes before the cell index in the job id |
+
+Cells with an amount of zero make no job. A request can make at most
+200,000 jobs from layers.
+
+`store_layer` (HTTP) or `--store-layer` (CLI) stores the plan as a cell
+layer. The layer has one row for each cell with a job, and the columns
+`amount`, `served`, `unserved`, `route`, `sequence` and `arrival_s`.
+
+### Objective
+
+| `minimize` | Cost of a leg | Needs |
+| --- | --- | --- |
+| `time` | Travel time in seconds | - |
+| `distance` | Distance in metres | - |
+| `money` | Money of the cost model | A `cost_model` on every vehicle type |
+| `generalized` | Travel time plus money at the value of time, in seconds | A `cost_model` on every vehicle type |
+| `cost` | The routing objective of the profile or cost model | - |
+
+With `money` and `generalized`, the start fee of the cost model is charged
+once for each vehicle that is used. `value_of_time_per_hour` replaces the
+value of time of the cost model for `generalized`. `makespan_cost` adds a
+cost for each second of the longest route.
+
+Routes report `distance_m`, `duration_s` and, with a cost model, `money`
+under every objective.
+
+### Search options
+
+| Field | Default | Meaning |
+| --- | --- | --- |
+| `time_limit_s` | none | Wall time of the search |
+| `max_iterations` | none | Iterations for each thread |
+| `max_iterations_without_improvement` | none | Stops when no thread improved for this long |
+| `threads` | processors, at most 16 | Search threads |
+| `seed` | 0 | Seed of the search |
+| `target_cost` | none | Stops at this cost |
+
+The search stops at the first limit it reaches. Without a limit it runs for
+a default number of iterations. A search without `time_limit_s` gives the
+same plan for the same request. `stats.deterministic` reports this.
+
+## Result
+
+| Field | Meaning |
+| --- | --- |
+| `feasible` | `false` when a required job or shipment is unassigned |
+| `summary` | Totals: routes, distance, duration, travel time, service, waiting, money, cost |
+| `routes[]` | One entry for each vehicle that is used |
+| `routes[].stops[]` | The timetable. See below |
+| `routes[].geometry` | `[lon, lat]` positions, with `output.geometry` |
+| `unassigned[]` | `{type, id, index, location, reason}` |
+| `matrices[]` | Profile, cost model, traffic, size and build time of each set of matrices |
+| `stats` | Iterations, threads, time and why the search stopped |
+| `timings` | Milliseconds for the matrices, the search and the geometry |
+| `warnings[]` | Parts of the request that were not applied |
+
+A stop has `type` (`start`, `job`, `pickup`, `delivery`, `reload`, `break`
+or `end`), `id`, `location`, `arrival_s`, `start_s`, `departure_s`,
+`waiting_s`, `service_s`, `load` (on board when the vehicle leaves), and
+`distance_m`, `travel_time_s` and `money` of the route up to the stop.
+
+The reasons for an unassigned job are `no_compatible_vehicle`, `capacity`,
+`time`, `distance`, `unreachable` (no way to or from the position),
+`not_profitable` (an optional job that costs more than its prize),
+`group_alternative` (another job of the group is served) and
+`group_unserved`.
+
+## Formats
+
+Input, by `--input-format` or by the content of the HTTP body:
+
+| Format | CLI | HTTP |
+| --- | --- | --- |
+| NetWeevil request (`.json`, `.yml`) | `--input-format netweevil` | `{"request": ...}` |
+| VROOM problem (`.json`) | `--input-format vroom` | `{"vroom": ...}` or the problem itself as the body |
+| VRPLIB / TSPLIB instance (`.vrp`) | `--input-format vrplib` | - |
+| Solomon instance (`.txt`) | `--input-format solomon` | - |
+
+The CLI tells the format from the file when `--input-format` is `auto`.
+
+Output, by `--output-format` or `?format=`:
+
+| Format | Content |
+| --- | --- |
+| `json` | The full result |
+| `vroom` | A VROOM solution: `code`, `summary`, `unassigned`, `routes` with `steps` |
+| `geojson` | A line for each route, a point for each stop and for each unassigned job. The property `feature_type` is `route`, `stop` or `unassigned` |
+| `csv` | One row for each stop, then one row for each unassigned job |
+| `sol` | A CVRPLIB solution: `Route #n: ...` lines and a `Cost` line |
+
+`analyze vrp --export-problem FILE` also writes the problem that was
+solved, with its matrices, as a VRPLIB instance (`.vrp`) or a Solomon
+instance (`.txt`). A VRPLIB or Solomon file cannot state every part of a
+problem. The command prints a warning for each part that the file does not
+state.
+
+### VROOM problems
+
+A VROOM problem runs on the street network. The `profile` of a vehicle
+names a loaded profile. A name that is not loaded uses the default profile,
+and the result has a warning. A problem with custom `matrices` uses them.
+
+```bash
+curl -X POST 'http://127.0.0.1:8080/v1/vrp' \
+  -H 'Content-Type: application/json' \
+  --data @examples/api/vrp_vroom.json
+```
+
+The response to a bare VROOM problem is a VROOM solution. `options.g`
+asks for route geometry as an encoded polyline. To give search options,
+wrap the problem: `{"vroom":, "options": {"time_limit_s": 5}}`.
+
+These parts of a VROOM problem are not applied: `max_travel_time`,
+`steps`, `max_load` on breaks, and `max_distance` when the cost is travel
+time. `setup` is added to the service time of every job. The `warnings` of
+the result name each part of the problem that was not applied.
+
+### Benchmark instances
+
+A VRPLIB or Solomon instance has its own distances and needs no dataset:
+
+```bash
+cargo run --release -p netweevil-cli -- analyze vrp \
+  --request X-n101-k25.vrp --round nearest \
+  --time-limit 10 --out X-n101-k25.sol
+```
+
+`--round` sets how coordinates become distances: `exact`, `nearest` (the
+CVRPLIB convention for the X instances) or `dimacs` (truncated to one
+decimal, for Solomon and Gehring-Homberger instances).
+`--initial-solution` starts the search from a `.sol` file, a CSV of stops
+or a VROOM solution.
+
+## Traffic
+
+With `departure_time`, the API uses the travel times of the
+[traffic](traffic.md) at that instant, when the workspace has traffic for
+the profile. `matrices[].traffic` names the traffic set. The same travel
+times apply to every leg of the plan, at any time of the day.
+
+`traffic_slices_s` lists later instants in seconds after `departure_time`.
+For each instant that falls in another traffic period, the service builds
+one more travel time matrix. A leg then uses the travel times of the period
+in which it starts. Each slice costs one more matrix build.
+
+Distances and money are those of the departure time in every slice.
+
+The CLI loads no traffic. It uses the travel times of the profile and
+reports a warning when the request has `departure_time`.
+
+## Limits
+
+- `max_distance_m` needs `minimize: distance`. Under another objective the
+  request is refused.
+- Travel times do not change during a leg. Traffic applies by departure
+  period only.
+- Route geometry is one street route for each leg. With traffic slices the
+  geometry is that of the departure time.
+- A simulation fleet and a vehicle routing fleet are separate files. They
+  share the `type_id` names only.
+
+## Compare with PyVRP
+
+`scripts/benchmark_vrp_pyvrp.py` runs the solver and PyVRP on standard
+instances (CVRP X, Solomon, Gehring-Homberger and multi-trip instances) for
+the same wall time and several seeds. It reports the gap of each solver to
+the best-known cost for each instance. Run it on an idle machine:
+
+```bash
+scripts/benchmark_vrp_pyvrp.py --time 30 --seeds 1 2 3 --out vrp-bench.md
+```
+
+The script makes a Python environment with `uv`, downloads the instances
+to `datasets/vrp-bench` and builds the solver in release mode.
 
 <!-- netweevil-docs-page: guides/indoor-routing.md | Indoor routing -->
 
@@ -7123,6 +8178,8 @@ does not download it again.
 | `--dem` | none | DEM to sample. See [Regions and elevation](regions-and-elevation.md#elevation) |
 | `--dem-crs` | none | DEM CRS |
 | `--dem-vertical-datum` | none | Vertical datum label |
+| `--compact` | off | Remove shape nodes within a tolerance. See [Compact a dataset](#compact-a-dataset) |
+| `--tolerance-m` | 1.0 | Tolerance of `--compact` in metres, from 0 to 100 |
 
 Each import assigns IANA time zones. Boundaries add driving sides, border
 crossings and regional profile rules. A DEM adds grades, elevation profiles
@@ -7275,6 +8332,7 @@ The web console uses the workspace endpoints. All writes stay under
 | `mapping` | Upload name of a GeoPackage mapping |
 | `admin_boundaries` | Upload name of a boundaries file |
 | `dem` | `{source, crs?, vertical_datum?}`. `source` is an upload name |
+| `compaction` | `{tolerance_m?, enabled?}`. See [Compact a dataset](#compact-a-dataset) |
 
 !!! note
     All file fields are upload names in `.netweevil/uploads/`, never server
@@ -7282,6 +8340,177 @@ The web console uses the workspace endpoints. All writes stay under
 
 `DELETE /v1/workspace/datasets/{id}` removes a dataset.
 `DELETE /v1/workspace/uploads/{name}` removes an upload.
+
+## Compact a dataset
+
+A NetWeevil network has a node at every vertex of every source way, and an
+edge between each pair of consecutive vertices. Most of these nodes only
+give a road its shape. `--compact` leaves out the shape nodes whose removal
+moves the geometry by at most a tolerance. The edges on both sides of a
+removed node become one edge.
+
+The result is an ordinary dataset with fewer nodes and edges. The topology,
+the CCH and every compiled profile get smaller on disk and in the memory of
+`api serve`. No query code and no bundle format differs.
+
+=== "CLI"
+
+    ```bash
+    cargo run -p netweevil-cli -- dataset import \
+      datasets/groningen-latest.osm.pbf \
+      --name groningen_compact --compact --tolerance-m 1.0
+    ```
+
+    `dataset fetch --import` takes the same two flags. The import prints
+    what it removed. `dataset list` marks a compacted dataset.
+
+=== "HTTP"
+
+    Add `compaction` to the import request.
+    `examples/api/dataset_import_compact.json` is this request body:
+
+    ```json
+    {
+      "sources": ["groningen-latest.osm.pbf"],
+      "name": "groningen_compact",
+      "compaction": {"tolerance_m": 1.0}
+    }
+    ```
+
+    `GET /v1/workspace` reports `compaction` for a compacted dataset.
+
+The tolerance is a distance in metres from 0 to 100. The default is 1.0. A
+tolerance of 0 removes only the nodes that lie exactly on the line between
+their neighbours, which are few. The option works for OSM PBF, Overture and
+GeoPackage sources.
+
+### What stays the same
+
+Compaction keeps these nodes at their source position:
+
+- every node that more than one way uses, or one way uses twice (junctions);
+- the ends of every way;
+- traffic signals, motorway junctions and the via nodes of turn restrictions;
+- every node of a service road and of a ferry, because profiles charge
+  `preferences.service_penalty_s` and `ferry.boarding_cost_s` once for each
+  edge;
+- the node next to a junction when its removal changes the class of a turn
+  there (straight, left, right or U-turn), which the turn penalties read;
+- the nodes next to the junction of a turn restriction, where a route makes
+  the U-turn that gets it around the restriction;
+- both ends of a segment shorter than half a metre.
+
+These values also stay:
+
+- the connections between the kept nodes, the direction and the access of
+  every edge, and the turn restrictions;
+- the attributes of every edge (way id, name, class, speed limit, lanes,
+  surface, conditional tags), because a merged edge is inside one way;
+- the length of the network. A merged edge has the sum of the whole-metre
+  lengths of its segments, and the sums of their ascent, descent and
+  duration;
+- the distance, the travel time and the generalized cost of a route between
+  two kept nodes, for a profile without a slope model.
+
+### What changes
+
+- The node count, the edge count, and the node and edge ids.
+- The geometry between two kept nodes. It moves by at most the tolerance:
+  each removed node is within the tolerance of the edge that replaces it,
+  in three dimensions when the source has heights. Route geometries,
+  isochrone polygons and exports follow the simplified geometry.
+- Where two ways cross without a shared node (a bridge over a road), the
+  simplified edges cross in the same way as the source. A removal that
+  makes two edges cross that did not, or the reverse, is not done.
+- Snapping. A point snaps to the simplified geometry. The geometry is
+  within the tolerance of the source, but the snapped position can move
+  further than that: a point far from a road projects onto an edge with a
+  slightly different direction, and between two roads at nearly the same
+  distance the nearer one can change. See the measured values below.
+- A route that starts or ends part-way along an edge. The share of the edge
+  it uses comes from the simplified geometry, so its cost changes by a
+  small amount.
+- A U-turn at a node in the middle of a way. The uncompacted network allows
+  a U-turn at every node. In a compacted network the route makes it at the
+  nearest kept node.
+- Grades and the slope model, in a dataset with a DEM or source heights. A
+  merged edge has the summed ascent and descent and the steepest grade of
+  its segments. A profile with a slope model computes the speed from these
+  totals, so travel times change. No test bounds this change.
+- `dataset audit` compares a GeoPackage dataset with its source files, and
+  reports the removed nodes of a compacted dataset as geometry drift.
+
+### Change the compaction of an OSM dataset
+
+An OSM import keeps the removed nodes in its
+[source snapshot](#source-snapshot). `dataset compact` rebuilds the dataset
+from the snapshot at another tolerance, without the extract:
+
+```bash
+cargo run -p netweevil-cli -- dataset compact \
+  --dataset groningen_compact --tolerance-m 5.0
+
+cargo run -p netweevil-cli -- dataset compact \
+  --dataset groningen_compact --restore
+```
+
+`--restore` rebuilds the dataset with every source node. Over HTTP, send
+`POST /v1/workspace/datasets/{id}/update` with only `compaction`
+(`{"compaction": {"tolerance_m": 5.0}}` or
+`{"compaction": {"enabled": false}}`). The rebuild orders the CCH again.
+Recompile the profiles afterwards.
+
+`dataset update` keeps the compaction of the dataset: it applies the changes
+to all source nodes and compacts the result at the recorded tolerance.
+Overture and GeoPackage datasets have no source snapshot. Import them again
+to change their compaction.
+
+### Measured on Groningen
+
+The values are for the Geofabrik Groningen extract (504,584 nodes and
+1,040,431 directed edges without compaction) and
+`examples/profiles/car_north_nl_2026_05.yml`. Times are medians of 3
+imports and 5 benchmark runs, taken in turn on a machine that ran other
+work at the same time, so differences of 10 to 20 percent between the
+timing columns are noise.
+
+| | No compaction | 0 m | 1 m | 5 m |
+| --- | --- | --- | --- | --- |
+| Nodes | 504,584 | 504,553 | 355,264 | 273,319 |
+| Directed edges | 1,040,431 | 1,040,372 | 755,695 | 598,470 |
+| CCH shortcuts | 5,225,305 | 5,224,529 | 4,459,709 | 4,023,886 |
+| Topology bundle (MB) | 26.30 | 26.30 | 19.68 | 16.00 |
+| Acceleration bundle (MB) | 79.23 | 79.23 | 62.14 | 52.62 |
+| Metric bundle of the profile (MB) | 31.10 | 31.10 | 25.72 | 22.68 |
+| Source bundle (MB) | 2.24 | 2.24 | 3.07 | 3.45 |
+| All bundles (MB) | 138.96 | 138.94 | 110.70 | 94.82 |
+| Resident memory of `api serve` after load (MB) | 265.7 | 266.9 | 202.0 | 169.9 |
+| Resident memory after 1,000 locates and 300 routes (MB) | 382.8 | 387.4 | 300.3 | 255.1 |
+| Import time (s) | 31.9 | 26.6 | 22.3 | 23.0 |
+| Peak memory of the import (MB) | 706 | 659 | 595 | 516 |
+| Route, mean (ms) | 0.451 | 0.406 | 0.431 | 0.340 |
+| Route with geometry, mean (ms) | 0.398 | 0.422 | 0.349 | 0.326 |
+| 200 x 200 matrix (ms) | 591 | 621 | 578 | 487 |
+| 1,000 points through `/v1/locate` (s) | 0.173 | 0.200 | 0.168 | 0.170 |
+
+Route costs, with the exact engine:
+
+- Between nodes that the 1 m and the 5 m build both keep, 869 routable
+  pairs of 2,000 random pairs have the same distance, travel time and
+  generalized cost as without compaction, at 1 m and at 5 m. The ignored
+  test `real_extract_routes_between_kept_nodes_do_not_change` in
+  `crates/ingest` repeats this for any extract.
+- `examples/perf/groningen_routes.csv` (25 routes): the largest cost
+  difference is 0.18 at 1 m and at 5 m, and the largest distance difference
+  is 2 m.
+- 1,000 random coordinate pairs, many of them 100 m or more from a road:
+  458 routes at 1 m and 248 at 5 m have the same cost. The mean relative
+  cost difference is 2.1 percent at 1 m and 3.4 percent at 5 m. The
+  differences come from snapping: of the 1,000 origins, 928 snap within
+  1 m of the uncompacted position at 1 m, and 919 within 5 m at 5 m. The
+  others move further, by 417 m at most. One origin, 323 m from the
+  nearest road, finds no snap candidate within 500 m at 1 m.
+- At a tolerance of 0 every one of these routes has the same cost.
 
 ## Update an OSM dataset
 
@@ -7803,6 +9032,9 @@ netweevil h3 dispatch --dataset groningen \
   --request examples/requests/dispatch_groningen.json
 ```
 
+`--fleet FILE` takes the `vehicles` from a fleet file instead of the
+request. [Vehicle routing](vehicle-routing.md) reads the same file.
+
 The request lists `vehicles` and `requests`:
 
 ```json
@@ -7871,6 +9103,315 @@ is a ride-hailing scenario with surge and vehicle types.
 - [Traffic](traffic.md)
 - [Simulation](simulation.md)
 - [Batch analysis](batch-analysis.md)
+- [CLI reference](../cli/reference.md)
+
+<!-- netweevil-docs-page: guides/demand-data.md | Demand data -->
+
+# Demand data
+
+This guide shows how to make the inputs that the analyses need from OSM,
+Overture or your own data: demand points, candidate sites, cell layers and
+zones. The commands are in `netweevil demand`.
+
+| Analysis | Input | Command |
+| --- | --- | --- |
+| Location-allocation | Demand points (`--demand`) or a cell layer column (`--demand-layer`) | `demand extract`, `demand distribute` |
+| Location-allocation | Candidate sites (`--candidates`) | `demand extract` with a candidate preset |
+| Simulation | `points` or `cell_layer` demand, `zones` | `demand extract`, `demand distribute`, `demand zones` |
+| Cost models | `zones` with polygons or cells, layer zones | `demand zones`, `--layer` |
+| Matrix, accessibility | Point sets (`id,lon,lat`) | `demand extract`, `demand distribute` |
+| H3 cells | Cell tables and stored layers | `--cells-out`, `--layer` |
+
+```mermaid
+flowchart LR
+    O[OSM PBF or Overture] -->|demand extract| P[Weighted points<br/>id, lon, lat, weight]
+    O -->|demand extract| A[Polygons GeoJSON]
+    O -->|demand extract --layer| L[Cell layer columns]
+    C[Custom points or polygons<br/>GeoJSON, CSV, GeoPackage, GeoParquet] -->|demand distribute| P
+    C -->|demand distribute --layer| L
+    P -->|--targets| D[Dasymetric points]
+    A -->|demand zones| Z[Cost-model or scenario zones]
+    C -->|demand zones| Z
+    P --> LA[Location-allocation]
+    L --> LA
+    L --> S[Simulation demand]
+    Z --> CM[Cost model]
+    Z --> S
+```
+
+## Extract layers from OSM
+
+`netweevil demand extract` reads an OSM extract once and makes one layer for
+each preset or tag filter.
+
+```bash
+netweevil demand extract datasets/groningen-latest.osm.pbf \
+  --preset residential --preset activity --preset schools --preset parks \
+  --out '.netweevil/demand/{layer}.csv' \
+  --resolution 9 --layer groningen
+```
+
+`netweevil demand presets` lists the presets and their tag filters:
+
+| Preset | Features | Weight |
+| --- | --- | --- |
+| `residential` | Residential buildings, and residential land without buildings | Residential floor area in m² |
+| `activity` | Non-residential buildings and POIs (`amenity`, `shop`, `office`, `craft`, `healthcare`, `tourism`) | Floor area in m² |
+| `schools` | `amenity=school,kindergarten,college,university` | 1 per site |
+| `healthcare` | Hospitals, clinics, doctors, dentists, pharmacies | 1 per site |
+| `retail` | Supermarkets, convenience and department stores, malls | 1 per site |
+| `parking` | `amenity=parking` | 1 per site |
+| `charging` | `amenity=charging_station` | 1 per site |
+| `parks` | Parks, gardens, playgrounds, nature reserves | Area in m² |
+| `green` | Forest, grass, meadow, heath and other green land | Area in m² |
+| `water` | Water bodies | Area in m² |
+| `landuse` | All `landuse` polygons, with the value as `class` | Area in m² |
+| `pedestrian` | Pedestrian areas and squares | Area in m² |
+| `low_emission` | `boundary=low_emission_zone` | Area in m² |
+
+The environment presets (`parks` to `low_emission`) keep areas only.
+
+### Residential and activity weights
+
+The floor area of a building is its footprint times its levels. The levels
+come from `building:levels`, else from `height` divided by 3 m, else from
+`--default-levels` (1; apartments 3).
+
+| Building | Residential share | Activity |
+| --- | --- | --- |
+| `house`, `apartments`, `residential`, `terrace`, `detached` and other homes | 1 | No |
+| `commercial`, `retail`, `office`, `industrial`, `school`, `hospital` and other workplaces | 0 | Yes |
+| `yes` with an `amenity`, `shop`, `office` or similar tag | 0 | Yes |
+| `yes` without such a tag | `--unknown-building-share` (0.5) | No |
+
+Buildings smaller than `--min-building-area` (20 m²) are left out.
+Residential land (`landuse=residential`) without a residential building
+inside counts as its area times `--landuse-floor-ratio` (0.3). A POI that
+is not inside an activity building adds `--poi-floor-area` (100 m²). Street
+furniture such as benches and bicycle parking does not count.
+
+To get people instead of floor area, divide by a floor area for each person
+or scale the layer to a known total:
+
+```bash
+--per residential=45            # 45 m² for each resident
+--total residential=596000      # the population of the province
+```
+
+### Custom tag filters
+
+`--filter` makes a layer from any tags. A feature that matches one filter
+is in the layer:
+
+```bash
+netweevil demand extract datasets/groningen-latest.osm.pbf \
+  --filter amenity=parking --filter parking=multi-storey,underground \
+  --name car_parks --weight tag:capacity --out car_parks.csv
+```
+
+| Flag | Meaning |
+| --- | --- |
+| `--filter key` | Any value except `no` |
+| `--filter key=v1,v2` | One of the values |
+| `--name` | Layer name (default `custom`) |
+| `--weight` | `count` (default), `area`, `floor-area` or `tag:KEY`. With `tag:KEY`, features without a number in the tag weigh 1 |
+| `--areas-only` | Keep areas only |
+
+### Outputs
+
+| Flag | Output |
+| --- | --- |
+| `--out` | Weighted points: `.csv`, `.geojson` or `.json`. With `{layer}` in the path, one file for each layer |
+| `--polygons-out` | The areas as GeoJSON, with `layer`, `class`, `name` and `weight` |
+| `--resolution` with `--cells-out` | A cell table with one column for each layer |
+| `--resolution` with `--layer` | Stores one column for each layer in a [cell layer](h3-cells.md#cell-layers) |
+
+A point table has the columns `id,lon,lat,weight,class,layer,name` and, for
+buildings, `floor_area_m2` and `levels`. An area is at its centroid. An area
+of a weighted layer that is larger than two cells of `--split-resolution`
+(10) becomes one point at the centre of each cell it covers, with its area
+share. Thus large residential land does not become one point.
+
+In cells, an area splits its weight between the cells it overlaps by area
+share. A point adds its weight to its cell. The command prints the totals
+of the features and of the cells; they are equal.
+
+### Overture
+
+`demand extract` also reads Overture GeoParquet: a file or a directory of
+the `buildings`, `places` or `base` themes. The presets apply through these
+aliases:
+
+| Overture type | Tags |
+| --- | --- |
+| `building` | `building` (the `class`, or `yes`), `building:levels` (`num_floors`), `height`, `name` |
+| `place` | `overture:category` (`categories.primary`), `name` |
+| `land_use` | `landuse` (the `class`); `leisure=park` and `area:highway=pedestrian` for those subtypes |
+| `water` | `natural=water` |
+
+Every scalar column is also a tag, for example `subtype` or `class`.
+
+```bash
+netweevil demand extract overture/theme=buildings --preset residential \
+  --resolution 9 --layer city
+```
+
+### Speed
+
+The command decodes each part of the PBF once, in parallel: relations, then
+ways, then nodes. On the Groningen province extract (57 MB, 5.7 million
+nodes) with `residential`, `activity` and `schools`, reading takes about
+2.1 s and the whole extraction about 2.3 s (16 cores, shared machine). The
+process uses about 640 MB. `--polygons-out` of all buildings adds time and
+memory for the GeoJSON.
+
+## Distribute custom data
+
+`netweevil demand distribute` reads points or polygons and a value column,
+and writes points or cells.
+
+| Format | Geometry |
+| --- | --- |
+| `.geojson`, `.json` | Point, MultiPoint, Polygon, MultiPolygon. Lines are skipped |
+| `.csv` | Longitude and latitude columns (`lon`, `lng`, `longitude`, `x` / `lat`, `latitude`, `y`), or a WKT column (`wkt`, `geometry`, `geom`). The delimiter is `,`, `;` or a tab. Decimal commas are read |
+| `.gpkg` | One feature table (`--table` when the file has more) |
+| `.parquet` | GeoParquet with WKB geometry |
+
+Convert Shapefile, FlatGeobuf and other formats to GeoPackage first, for
+example with `ogr2ogr -f GPKG out.gpkg in.shp`.
+
+Coordinates are WGS84. A GeoPackage uses the CRS that it declares. For
+other files in a projected CRS, give `--crs`, for example `--crs EPSG:28992`
+for Dutch Rijksdriehoek data. The built-in codes are those of
+[DEM import](regions-and-elevation.md); give a `+proj=` definition for
+other systems.
+
+Empty and negative values are skipped and counted. Census data often use
+negative numbers for values that are kept secret. A value that is not a
+number is an error.
+
+### Polygons to cells
+
+```bash
+netweevil demand distribute buurten.gpkg --value aantal_inwoners \
+  --resolution 9 --layer city --column population
+```
+
+Each polygon splits its value between the cells it overlaps, in proportion
+to the overlap area. The sum of the cells is the sum of the values.
+`--measure` changes what a polygon adds:
+
+| `--measure` | Cell value |
+| --- | --- |
+| `value` (default) | The value of the polygon times its area share |
+| `area` | The overlap area in m² |
+| `share` | The overlap as a share of the cell area, at most 1 |
+
+`share` makes an environment column, for example the share of each cell
+that is park or water.
+
+### Polygons to points (dasymetric)
+
+With `--targets`, the value of each polygon goes to the target points
+inside it, in proportion to `--target-weight`. Buildings from
+`demand extract --preset residential` are good targets:
+
+```bash
+netweevil demand distribute examples/demand/groningen_districts.geojson \
+  --value population \
+  --targets .netweevil/demand/residential.csv --target-weight weight \
+  --out .netweevil/demand/population_points.csv
+```
+
+The result has one point for each building in a polygon, with the share of
+the population and the `zone` it came from. A polygon without a building
+keeps its value at its centroid. Thus the total does not change. Without
+`--targets`, each polygon becomes one point at its centroid, and points
+keep their value.
+
+`POST /v1/demand/distribute` does the same with GeoJSON in the request
+body. `examples/api/demand_distribute.json` is a request body.
+
+## Zones
+
+`netweevil demand zones` turns polygons into the `zones` of a cost model or
+of a simulation scenario. `--fields` is merged into each cost-model zone,
+or is the `effect` of each simulation zone. `--into` adds the zones to a
+model or scenario file.
+
+```bash
+# A charge for the centre, in a copy of an existing model.
+netweevil demand zones examples/demand/groningen_centre_zone.geojson \
+  --for cost-model --fields '{"entry_charge": 4.0, "per_km": 0.5}' \
+  --into examples/cost_models/city_zone.json --out centre_model.json
+
+# Pedestrian areas from OSM closed to cars in a simulation, as cells.
+netweevil demand extract datasets/groningen-latest.osm.pbf \
+  --preset pedestrian --polygons-out pedestrian.geojson
+netweevil demand zones pedestrian.geojson --for simulation \
+  --fields '{"kind": "no_access", "modes": ["car"]}' \
+  --resolution 10 --min-share 0.3 --id pedestrian \
+  --into examples/requests/simulation_scenario.yml --out scenario_pedestrian.yml
+```
+
+Without `--resolution`, each polygon is one zone with the id
+`<--id>_<feature id>`. A cost-model zone keeps the holes of the polygon. A
+simulation zone has the outer ring only. With `--resolution`, the zone is
+the set of cells that the polygons cover to at least `--min-share`. For a
+cost model, each cell has its covered share as weight; use `value_as` in
+`--fields` to make the share a per-cell value.
+
+## End to end: Groningen
+
+These commands make residential demand and school candidates from the
+Groningen extract and choose ten school sites:
+
+```bash
+netweevil dataset import --name groningen datasets/groningen-latest.osm.pbf
+netweevil profile compile --dataset groningen --profile examples/profiles/car_research_v1.yml
+
+netweevil demand extract datasets/groningen-latest.osm.pbf \
+  --preset residential --preset schools --preset healthcare \
+  --out '.netweevil/demand/{layer}.csv' --resolution 9 --layer groningen
+
+netweevil analyze location-allocation --dataset groningen \
+  --profile examples/profiles/car_research_v1.yml \
+  --demand-layer groningen --demand-column residential \
+  --candidates .netweevil/demand/schools.csv \
+  --mode car_research_v1:1800 --problem p-median --facilities 10 \
+  --out schools.geojson
+```
+
+With population from districts on buildings as point demand:
+
+```bash
+netweevil demand distribute examples/demand/groningen_districts.geojson \
+  --value population --targets .netweevil/demand/residential.csv \
+  --target-weight weight --out .netweevil/demand/population_points.csv
+
+netweevil analyze location-allocation --dataset groningen \
+  --profile examples/profiles/car_research_v1.yml \
+  --demand .netweevil/demand/population_points.csv \
+  --candidates .netweevil/demand/healthcare.csv \
+  --mode car_research_v1:900 --problem max-coverage --coverage 300 \
+  --facilities 5 --out healthcare.csv
+```
+
+The districts in `examples/demand/` are synthetic. Their numbers are not
+census data.
+
+The same layer gives a simulation fleet its origins:
+
+```yaml
+demand:
+  origins: {kind: cell_layer, layer_id: groningen, column: residential}
+```
+
+## Related pages
+
+- [H3 cells](h3-cells.md)
+- [Cost models](cost-models.md)
+- [Simulation](simulation.md)
 - [CLI reference](../cli/reference.md)
 
 <!-- netweevil-docs-page: guides/benchmarking.md | Benchmarking -->
@@ -9135,19 +10676,20 @@ that an agent needs one call for a usual question.
 | `locate` | Snaps points to the network and names the road. |
 | `route` | Calculates a route. Options: via points, directions, alternatives, avoid, money costs, vehicle dimensions, departure time. |
 | `travel_matrix` | Calculates times and distances between many points. Options: pairs only, nearest destinations. |
-| `service_area` | Calculates the area that origins reach within time or distance limits. |
-| `accessibility` | Counts the destinations that each origin reaches within time limits. |
+| `service_area` | Calculates the area that origins reach within time, distance, money or generalized cost limits. |
+| `accessibility` | Counts the destinations that each origin reaches within time, money or generalized cost limits. |
 | `transit_trip` | Plans a public transport journey. |
 | `transit_reach` | Lists the stops, and optionally the area, that public transport reaches. |
-| `optimize_trip` | Finds the best order of stops for one vehicle. |
-| `solve_vrp` | Solves a vehicle routing problem. The server offers it when the build has `POST /v1/vrp`. |
+| `optimize_trip` | Finds the best order of stops for one vehicle, by time or by a cost model. |
+| `solve_vrp` | Plans the routes of a fleet. Returns the routes, the totals and the unassigned jobs with the reason. |
 | `location_allocation` | Chooses facility sites for weighted demand. |
+| `distribute_demand` | Spreads the values of polygons or points over target points or H3 cells. |
 | `match_trace` | Matches a GPS log to roads. |
 | `elevation` | Samples heights at points or along a line. |
 | `indoor_route` | Routes inside an indoor site and door to door. |
 | `h3_cells` | Reads H3 cell layers, summarizes the network per cell and aggregates points. |
 | `start_simulation`, `simulation_status` | Start a traffic simulation, follow it and read its result. |
-| `job_status` | Follows an import job or an activation job. |
+| `job_status` | Follows an import, an activation or a vehicle routing job. |
 | `api_reference` | Looks up an operation of the HTTP API with its request schema. |
 | `call_api` | Calls an operation of the HTTP API that has no tool. |
 
@@ -9155,12 +10697,49 @@ These tools change state. The server offers them only with `--allow-write`:
 
 | Tool | Effect |
 | --- | --- |
-| `import_dataset` | Imports a street dataset. A long job with progress notifications. |
+| `import_dataset` | Imports a street dataset, with optional [compaction](datasets.md). A long job with progress notifications. |
 | `import_transit_feed` | Imports a GTFS feed. |
 | `activate_workspace` | Loads a dataset, profiles and feeds for all clients. |
 | `update_live_traffic` | Sets or clears live speeds and closures. |
 | `edit_h3_layer` | Creates or paints a stored H3 cell layer. |
 | `delete_workspace_item` | Deletes a dataset, a feed, a layer, a simulation or the result files. |
+
+`distribute_demand` is in the first table, but its option `store_layer`
+writes a [cell layer](h3-cells.md#cell-layers). The server refuses that
+option without `--allow-write`.
+
+### Vehicle routing, demand and costs
+
+`solve_vrp` takes the problem as `problem` or as a JSON file in
+`problem_file`. The problem is the `request` of `POST /v1/vrp` or a VROOM
+problem. See [Vehicle routing](vehicle-routing.md).
+
+```json
+{"name": "solve_vrp", "arguments": {"problem_file": "examples/requests/vrp_groningen.json", "time_limit_s": 10}}
+```
+
+The full plan with the timetable of each route is in the result file.
+`include_geometry` adds a GeoJSON file with the routes and the stops. For a
+large problem, set `wait_seconds`: the search then runs as a job, and
+`job_status` gives the plan when the tool returns before the end.
+
+`distribute_demand` writes its points to a GeoJSON file. Pass the path of
+that file as `demand_file` to `location_allocation`. See
+[Demand data](demand-data.md).
+
+`route`, `optimize_trip`, `service_area` and `accessibility` take `cost`,
+which is a [cost model](cost-models.md):
+
+```json
+{"name": "service_area", "arguments": {
+  "origins": [[6.5675, 53.2189]], "within_money": [5, 10],
+  "cost": {"per_km": 1.4, "per_minute": 0.3, "currency": "EUR"}}}
+```
+
+`service_area` and `accessibility` use `cost` only with `within_money` or
+`within_generalized_cost`. `within_generalized_cost` is not available for a
+profile with `destination_only_penalty_s`, and the example car profile has
+the default of that penalty.
 
 ### Inputs
 
@@ -9175,7 +10754,7 @@ These tools change state. The server offers them only with `--allow-write`:
 - Every other argument is optional and has a default. The description of
   the argument gives the default and the unit.
 - Long point lists come from a file: `origins_file`, `destinations_file`,
-  `stops_file`, `demand_file`, `candidates_file`. The file is GeoJSON, a
+  `stops_file`, `demand_file`, `candidates_file`, `targets_file`. The file is GeoJSON, a
   JSON array or CSV with `lon`, `lat` and optional `id` and `weight`
   columns.
 - NetWeevil has no geocoder. A tool does not accept an address. The error
@@ -9242,7 +10821,9 @@ task description with arguments that a user selects in the client.
 - **Read-only by default.** Without `--allow-write` (`--mcp-allow-write`
   for the API), the server does not list the tools that change state. A
   call to one of them returns an error that names the option. `call_api`
-  then accepts `GET` requests and the `POST` requests that only compute.
+  then accepts `GET` requests and the `POST` requests that only compute. A
+  compute request with `store_layer` stores a cell layer, so it needs the
+  option too.
 - **Simulations are allowed by default.** A simulation uses memory and
   processor time in the server, but it stores nothing.
 - **Files stay in the workspace.** A tool reads a file only when the real
@@ -9265,8 +10846,9 @@ task description with arguments that a user selects in the client.
   the OAuth flow of the MCP specification. Use a reverse proxy with TLS
   when the endpoint is reachable from a network.
 - **Tool annotations.** Each tool states whether it only reads
-  (`readOnlyHint`), whether it can delete (`destructiveHint`) and whether a
-  repeated call changes nothing more (`idempotentHint`). No tool reaches
+  (`readOnlyHint`). A tool that does more states whether it can delete or
+  overwrite (`destructiveHint`) and whether a repeated call changes nothing
+  more (`idempotentHint`). No tool reaches
   the internet (`openWorldHint` is false). Clients use the annotations to
   ask for confirmation.
 
@@ -9311,7 +10893,8 @@ serves them at `/llms.txt` and `/llms-full.txt`.
 
 `scripts/gen_llms_txt.py` generates the two files from `mkdocs.yml` and the
 pages. Run it after you change the documentation. `--check` reports a stale
-file with exit code 1.
+file with exit code 1. The script tests and the documentation workflow run
+this check.
 
 ## Agent skill
 
@@ -9356,17 +10939,19 @@ and the size of what a model reads.
 
 The numbers below are from one run of each variant on the Groningen extract
 (504,584 nodes) with a transit feed of three service days. The machine has
-16 cores and was under heavy load from other work (load average about 65).
+16 cores and was under heavy load from other work (load average about 45).
+The three rows with a median of 9 runs are from an earlier run and were not
+repeated.
 Token counts are estimates: characters divided by 4. No language model took
 part: the script shows what a model reads and how many calls a correct plan
 needs.
 
 | Measure | Value |
 | --- | --- |
-| Read-only tasks that pass | 25 of 25 on stdio, on stdio with revision `2025-11-25`, and on Streamable HTTP |
+| Read-only tasks that pass | 28 of 28 on stdio, on stdio with revision `2025-11-25`, and on Streamable HTTP |
 | Tasks that change state (`--allow-write`) | 3 of 3 |
-| Round trips for the 25 read-only tasks | 38 in total, median 1 for each task |
-| Text of the tool results that a model reads | about 10,500 tokens for the 25 tasks, median 268 for each task |
+| Round trips for the 28 read-only tasks | 42 in total, median 1 for each task |
+| Text of the tool results that a model reads | about 11,900 tokens for the 28 tasks, median 298 for each task |
 | Largest single tool result | 8,704 characters (a matrix of 60 by 60 points: the summary rows, with the full matrix in a file) |
 | `tools/list`, 19 read-only tools | 52,526 characters, about 13,100 tokens |
 | `tools/list`, 25 tools with `--allow-write` | 66,119 characters, about 16,500 tokens |
@@ -9390,11 +10975,12 @@ fixed tool names and do not apply.
 - `avoid.road_types` excludes motorways, tracks and ferries completely.
   `tolls` is a preference only: the route can still use a toll road.
 - The server has no geocoder and no place search.
-- The tool list takes about 13,000 tokens of a model context.
+- The tool list takes about 10,800 tokens, of which about 7,300 tokens are
+  names, descriptions and input schemas. Many clients show a model only
+  that part.
+- `tools/list` does not show every bound of an argument. The server checks
+  the arguments against the full schema, and the error names the bound.
 - `/mcp` is not in `openapi.yaml`, because it is not a REST operation.
-- `docs/llms.txt` and `docs/llms-full.txt` are generated files. They are
-  stale until you run `scripts/gen_llms_txt.py` after a documentation
-  change.
 
 Run it in a workspace that has the dataset `groningen` and the transit feed
 `groningen_ov`:
@@ -9425,7 +11011,8 @@ use the same address, for example `http://127.0.0.1:8080/`.
 ![Car routes across Hong Kong with travel times](../assets/images/hero-hong-kong-car-routes.jpg)
 
 The console uses Vite, React 19, TanStack Query and MapLibre GL. The basemaps
-(OpenFreeMap Positron, CARTO dark and OpenStreetMap) need no access key.
+(OpenFreeMap Positron, OpenFreeMap Dark and OpenStreetMap) need no access key.
+The console itself loads no fonts or scripts from the network.
 
 ## Start the console
 
@@ -9516,7 +11103,7 @@ when the API has no dataset. All files that Setup makes are in the
 `.netweevil/` state directory of the workspace. NetWeevil does not change
 source files.
 
-1. Read **Where things live**. It lists each folder under `.netweevil/` and its
+1. Read **Folders**. It lists each folder under `.netweevil/` and its
    purpose. Uploads go to `.netweevil/uploads/`. NetWeevil reads files that you
    select by path in their location.
 2. In **Street network**, upload an OSM `.osm.pbf` or Overture `.parquet`
@@ -9528,7 +11115,7 @@ source files.
 5. Optional: edit the YAML of a profile.
 6. Save the profiles. Setup writes them to `.netweevil/profiles/`.
 7. Optional: in **Transit**, import GTFS zip files.
-8. In **Load and go**, select the dataset, the profiles and the feeds.
+8. In **Load**, select the dataset, the profiles and the feeds.
 9. Load the selection. The API compiles each profile at its first load.
 
 Setup saves the selection to `.netweevil/workspace.json`. The next
@@ -9550,7 +11137,7 @@ change the tool.
 
 - Drag a marker to move it.
 - Right-click a marker to remove it.
-- Click **+ Add** to add a route. Each route has its own colour.
+- Click **Add route** to add a route. Each route has its own colour.
 - Use **Scatter routes in view** to add a number of random routes for a load
   test.
 - Use **Paste** to add JSON pairs or `lon,lat,lon,lat` lines.
@@ -9560,8 +11147,8 @@ Other tools show their own point slots. Click the map to add a point to the
 highlighted slot. Tools share slots. For example, matrix origins and
 accessibility origins are the same points.
 
-**Live** is on by default for route tools. The console sends the request again
-when an input changes, and cancels older requests. **Run** (or Enter) also
+**Run on change** is on by default for route tools. The console sends the
+request again when an input changes, and cancels older requests. **Run** (or Enter) also
 zooms to the result.
 
 ### Common controls
@@ -9572,13 +11159,42 @@ zooms to the result.
   profiles. Each profile has its own colour and a row in the results table.
 - Form fields are in groups: snapping, connectivity, fallback, returns,
   alternatives, time and request-defined profiles.
-- **Request** shows the request JSON. An edit of this JSON overrides the form
-  until you reset it.
+- **Request**, the last group of the form, shows the method, the endpoint and
+  the request JSON. An edit of
+  this JSON overrides the form until you click **Use the form** or **Reset**.
 - **Copy curl** copies a shell command for the same request.
 - Endpoints that support `?format=geojson` let you select JSON or GeoJSON for
-  each run.
-- The "–" button next to the tool title hides the settings. The "‹" tab on
+  each run. The selector is in the **Request** section.
+- The run button stays at the bottom of the settings when the form scrolls.
+- The arrow button next to the tool title hides the settings. The arrow tab on
   the map edge hides the panel.
+- Drag the right edge of the panel to change its width. With the keyboard,
+  move the focus to the edge and press the Left or Right arrow key.
+  Double-click the edge to go back to the default width. The console
+  remembers the width.
+- The dataset name in the header opens the dataset details. The API address
+  is there too: click **Change** to use an API at another address.
+
+### Theme and basemap
+
+The console has a light and a dark theme. The button at the right end of the
+header selects **System**, **Light** or **Dark**. **System** follows the
+setting of the operating system. The console remembers the choice.
+
+The basemap selector is next to it:
+
+| Basemap | Contents |
+|---|---|
+| Auto | The light basemap in the light theme and the dark basemap in the dark theme. |
+| Light | OpenFreeMap Positron. |
+| Dark | OpenFreeMap Dark. |
+| OSM | The standard OpenStreetMap tiles. |
+
+The colours of results follow the basemap, not the theme. On a light basemap
+a larger value is darker. On a dark basemap a larger value is brighter. The
+legend shows the colours in use. The categorical colours (routes, legs, point
+slots) are a fixed set of six that stays distinct for the common forms of
+colour-vision deficiency.
 
 ### Results
 
@@ -9588,11 +11204,15 @@ The results panel has these tabs:
 |---|---|
 | Directions | Turn-by-turn steps of the directions tool. Click a step to go to it. |
 | Summary | Key values. With more than one route, a table with one row for each route. |
-| Table | Each row set of the result. You can sort the rows and export CSV. |
+| Table | Each row set of the result. You can sort the rows and export CSV. The table shows all rows. |
 | JSON | The full result. |
 
-You can export the result JSON, the map GeoJSON, the server GeoJSON and the
-request body.
+The header of the results has two buttons. The frame button zooms the map to
+the result. **Download** saves the response JSON, the map features as
+GeoJSON, the GeoJSON from the API or the request JSON.
+
+While a request runs, a bar moves along the top edge of the results. Before
+the first run, the panel says which input is missing.
 
 The map corner has these buttons:
 
@@ -9606,15 +11226,17 @@ The map corner has these buttons:
 | Key | Action |
 |---|---|
 | Enter | Run the request |
-| Escape | Cancel the request |
+| Escape | Close the open menu, panel or dialog. Without one, cancel the request |
 | Delete | Remove the last point of the active route |
 
 ### Performance readout
 
-The readout in the bottom-right corner shows the status, time, size and
-feature count of the last request. Expand it to see:
+After the first request, a line in the bottom-right corner shows the tool,
+time and size of the last request, and the number of requests. A failed
+request shows its HTTP status. Click the line to see:
 
-- first-byte, download and parse times,
+- a chart of recent request times,
+- first-byte, download and parse times and the feature count,
 - minimum, p50, mean, p95 and maximum time for each endpoint,
 - a request log,
 - a benchmark that repeats the last request N times at concurrency C,
@@ -9753,7 +11375,8 @@ The **Cells** tool shows the H3 cell layers of the workspace. It uses the
 1. Select a layer, or type an id and click **Create** to make an empty layer.
 2. Select a column. To paint a new column, type its name and click **Use**.
 3. Read the map. The colour of a cell shows its value in the column, from the
-   column minimum (light) to the maximum (dark). A cell without a value in the
+   column minimum (light) to the maximum (dark) on a light basemap, and from
+   dark to bright on a dark basemap. A cell without a value in the
    column has an outline only. Hover a cell to see all its values.
 
 **CSV** downloads the layer. **Delete** removes the layer.
@@ -9789,7 +11412,8 @@ the layer again. A cell without values in all columns disappears.
 
 Select a demand column and a supply column of the layer, and turn on
 **Surge**. The console sends `POST /v1/h3/surge`. The map colours each cell
-by its surge multiplier: grey at 1×, dark red at the maximum. Turn off
+by its surge multiplier: grey at 1×, dark red at the maximum (pale
+yellow on a dark basemap). Turn off
 **Surge** to show the values again.
 
 ## 3D view
@@ -9853,7 +11477,11 @@ permissive CORS headers.
 bundle from a static host. Set the API base URL in the header.
 
 In development, `window.__netweevil` gives access to the store and run helpers
-from the browser console.
+from the browser console. `window.__netweevilProfile` holds the number of
+React commits and the render time since the page loaded.
+
+The design tokens and the patterns for panels, forms, tables and empty states
+are in `frontend/README.md`. Use them when you add a panel.
 
 Run the checks before you commit a change:
 
@@ -10149,7 +11777,7 @@ This page contains the `--help` output of each `netweevil` command.
 ```text
 Analyze OSM road networks, GTFS transit and traffic on your computer
 
-Usage: netweevil [OPTIONS] <COMMAND>
+Usage: netweevil <COMMAND>
 
 Commands:
   dataset     Import, update, audit and list road network datasets
@@ -10157,6 +11785,7 @@ Commands:
   traffic     Import historical speeds and route with traffic
   indoor      Import, list, show and remove indoor sites
   h3          Build and convert H3 cell layers: population, POIs, network density
+  demand      Build demand, candidate-site and environment layers from OSM, Overture and custom data
   profile     Validate routing profiles and compile them for a dataset
   analyze     Run routing analyses and save each result as a run
   experiment  Run reproducible study files
@@ -10165,16 +11794,12 @@ Commands:
   cache       List and prune compiled profiles and bundle files
   bench       Measure routing speed and quality
   api         Run the HTTP API server
-  mcp         Run the Model Context Protocol (MCP) server for AI agents
   bootstrap   Start the API and web console in setup mode for a new workspace
   help        Print this message or the help of the given subcommand(s)
 
 Options:
-      --output <OUTPUT>  Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
-  -h, --help             Print help
-  -V, --version          Print version
-
-With `--output json`, a command prints one JSON document on stdout when it ends: `ok`, `command`, `messages`, the `files` that it wrote, the `result` when that is a JSON file of at most 1 MB, and `error` with `causes` on failure. Log lines go to stderr. Exit codes: 0 success, 1 failure, 2 wrong arguments.
+  -h, --help     Print help
+  -V, --version  Print version
 ```
 
 ### `netweevil dataset`
@@ -10182,19 +11807,19 @@ With `--output json`, a command prints one JSON document on stdout when it ends:
 ```text
 Import, update, audit and list road network datasets
 
-Usage: netweevil dataset [OPTIONS] <COMMAND>
+Usage: netweevil dataset <COMMAND>
 
 Commands:
-  import  Import a road network from OSM, Overture or GeoPackage sources
-  fetch   Download an OSM extract from Geofabrik or a URL, and optionally import it
-  update  Apply OSM change files or a newer extract to an imported OSM dataset
-  audit   Compare a GeoPackage dataset with its source files
-  list    List the imported datasets
-  help    Print this message or the help of the given subcommand(s)
+  import   Import a road network from OSM, Overture or GeoPackage sources
+  fetch    Download an OSM extract from Geofabrik or a URL, and optionally import it
+  update   Apply OSM change files or a newer extract to an imported OSM dataset
+  compact  Rebuild an imported OSM dataset with shape nodes removed within a tolerance, or with every source node restored
+  audit    Compare a GeoPackage dataset with its source files
+  list     List the imported datasets
+  help     Print this message or the help of the given subcommand(s)
 
 Options:
-      --output <OUTPUT>  Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
-  -h, --help             Print help
+  -h, --help  Print help
 ```
 
 #### `netweevil dataset import`
@@ -10210,8 +11835,6 @@ Arguments:
 Options:
       --name <NAME>
           Id of the new dataset
-      --output <OUTPUT>
-          Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
       --format <FORMAT>
           Source format; detected from the path when omitted [possible values: osm-pbf, overture, gpkg]
       --mapping <MAPPING>
@@ -10224,6 +11847,10 @@ Options:
           DEM CRS as `EPSG:<code>` or a `+proj=` definition; GeoTIFFs normally carry their own, ASCII grids default to longitude/latitude
       --dem-vertical-datum <DEM_VERTICAL_DATUM>
           Vertical datum label recorded with DEM heights (for example `HKPD`)
+      --compact
+          Remove shape nodes whose removal moves the geometry by at most `--tolerance-m`, which makes the dataset smaller in memory and on disk. Junctions, turn restrictions and edge lengths are kept
+      --tolerance-m <TOLERANCE_M>
+          Largest distance in metres that `--compact` may move the geometry between two kept nodes [default: 1]
   -h, --help
           Print help
 ```
@@ -10239,7 +11866,6 @@ Arguments:
   [REGION]  Geofabrik region: a path such as `europe/netherlands` or `europe/germany/berlin`, or a region id or name such as `netherlands` looked up in the Geofabrik index
 
 Options:
-      --output <OUTPUT>  Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
       --url <URL>        Direct `.osm.pbf` URL to download instead of a Geofabrik region
       --list [<FILTER>]  Print the Geofabrik region ids (id, name, parent), optionally filtered by a substring of the id or name
       --out <OUT>        Directory for the downloaded file [default: datasets]
@@ -10262,12 +11888,6 @@ Options:
       --dataset <DATASET>
           Id of an imported OSM dataset
 
-      --output <OUTPUT>
-          Output on stdout: `text`, or `json` for one JSON document when the command ends
-
-          [default: text]
-          [possible values: text, json]
-
       --diff <DIFF>...
           osmChange file (`.osc` or `.osc.gz`); repeat to apply several in order
 
@@ -10289,6 +11909,31 @@ Options:
           Print help (see a summary with '-h')
 ```
 
+#### `netweevil dataset compact`
+
+```text
+Rebuild an imported OSM dataset with shape nodes removed within a tolerance, or with every source node restored.
+
+The rebuild reads the source snapshot of the dataset, not the extract, and orders the CCH again.
+
+Usage: netweevil dataset compact [OPTIONS] --dataset <DATASET>
+
+Options:
+      --dataset <DATASET>
+          Id of an imported OSM dataset
+
+      --tolerance-m <TOLERANCE_M>
+          Largest distance in metres that the geometry between two kept nodes may move
+
+          [default: 1]
+
+      --restore
+          Rebuild with every source node instead of compacting
+
+  -h, --help
+          Print help (see a summary with '-h')
+```
+
 #### `netweevil dataset audit`
 
 ```text
@@ -10298,7 +11943,6 @@ Usage: netweevil dataset audit [OPTIONS] --dataset <DATASET> --against <AGAINST>
 
 Options:
       --dataset <DATASET>     Id of an imported GeoPackage dataset
-      --output <OUTPUT>       Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
       --against <AGAINST>...  Original GeoPackage source(s) to compare against the retained bundle
       --mapping <MAPPING>     GeoPackage field/semantic mapping (YAML or JSON) used at import
       --json                  Emit the full machine-readable audit report
@@ -10310,11 +11954,10 @@ Options:
 ```text
 List the imported datasets
 
-Usage: netweevil dataset list [OPTIONS]
+Usage: netweevil dataset list
 
 Options:
-      --output <OUTPUT>  Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
-  -h, --help             Print help
+  -h, --help  Print help
 ```
 
 ### `netweevil transit`
@@ -10322,7 +11965,7 @@ Options:
 ```text
 Import GTFS feeds and prepare them for transit routing
 
-Usage: netweevil transit [OPTIONS] <COMMAND>
+Usage: netweevil transit <COMMAND>
 
 Commands:
   import     Import a GTFS feed for a window of service days
@@ -10332,8 +11975,7 @@ Commands:
   help       Print this message or the help of the given subcommand(s)
 
 Options:
-      --output <OUTPUT>  Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
-  -h, --help             Print help
+  -h, --help  Print help
 ```
 
 #### `netweevil transit import`
@@ -10348,7 +11990,6 @@ Arguments:
 
 Options:
       --name <NAME>                    Id of the new transit feed
-      --output <OUTPUT>                Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
       --service-start <SERVICE_START>  First service date to import (YYYY-MM-DD)
       --service-days <SERVICE_DAYS>    Number of service days to import from the first date [default: 7]
       --stop-bindings <STOP_BINDINGS>  Optional JSON/CSV stop binding table applied before the bundle is written. The same operation is available later through `transit bindings apply`
@@ -10360,15 +12001,14 @@ Options:
 ```text
 Bind transit stops to exact network nodes or edges
 
-Usage: netweevil transit bindings [OPTIONS] <COMMAND>
+Usage: netweevil transit bindings <COMMAND>
 
 Commands:
   apply  Apply a stop binding table to an imported feed
   help   Print this message or the help of the given subcommand(s)
 
 Options:
-      --output <OUTPUT>  Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
-  -h, --help             Print help
+  -h, --help  Print help
 ```
 
 ##### `netweevil transit bindings apply`
@@ -10378,7 +12018,7 @@ Apply a stop binding table to an imported feed.
 
 The table replaces all current bindings of the feed.
 
-Usage: netweevil transit bindings apply [OPTIONS] --feed <FEED> <BINDINGS>
+Usage: netweevil transit bindings apply --feed <FEED> <BINDINGS>
 
 Arguments:
   <BINDINGS>
@@ -10387,12 +12027,6 @@ Arguments:
 Options:
       --feed <FEED>
           Imported transit feed identifier
-
-      --output <OUTPUT>
-          Output on stdout: `text`, or `json` for one JSON document when the command ends
-
-          [default: text]
-          [possible values: text, json]
 
   -h, --help
           Print help (see a summary with '-h')
@@ -10403,15 +12037,14 @@ Options:
 ```text
 Build stop-to-stop transfer tables over the street network
 
-Usage: netweevil transit transfers [OPTIONS] <COMMAND>
+Usage: netweevil transit transfers <COMMAND>
 
 Commands:
   build  Route transfers between nearby stops with a foot profile
   help   Print this message or the help of the given subcommand(s)
 
 Options:
-      --output <OUTPUT>  Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
-  -h, --help             Print help
+  -h, --help  Print help
 ```
 
 ##### `netweevil transit transfers build`
@@ -10426,12 +12059,6 @@ Usage: netweevil transit transfers build [OPTIONS] --feed <FEED> --dataset <DATA
 Options:
       --feed <FEED>
           Imported transit feed identifier
-
-      --output <OUTPUT>
-          Output on stdout: `text`, or `json` for one JSON document when the command ends
-
-          [default: text]
-          [possible values: text, json]
 
       --dataset <DATASET>
           Street/indoor dataset containing the bound stops
@@ -10461,11 +12088,10 @@ Options:
 ```text
 List the imported transit feeds
 
-Usage: netweevil transit list [OPTIONS]
+Usage: netweevil transit list
 
 Options:
-      --output <OUTPUT>  Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
-  -h, --help             Print help
+  -h, --help  Print help
 ```
 
 ### `netweevil traffic`
@@ -10473,7 +12099,7 @@ Options:
 ```text
 Import historical speeds and route with traffic
 
-Usage: netweevil traffic [OPTIONS] <COMMAND>
+Usage: netweevil traffic <COMMAND>
 
 Commands:
   import      Import a historical speed source for a dataset
@@ -10483,8 +12109,7 @@ Commands:
   help        Print this message or the help of the given subcommand(s)
 
 Options:
-      --output <OUTPUT>  Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
-  -h, --help             Print help
+  -h, --help  Print help
 ```
 
 #### `netweevil traffic import`
@@ -10504,12 +12129,6 @@ Options:
       --dataset <DATASET>
           Id of an imported dataset
 
-      --output <OUTPUT>
-          Output on stdout: `text`, or `json` for one JSON document when the command ends
-
-          [default: text]
-          [possible values: text, json]
-
       --name <NAME>
           Traffic set id; defaults to the source's `traffic_id`
 
@@ -10522,11 +12141,10 @@ Options:
 ```text
 List the imported traffic sets
 
-Usage: netweevil traffic list [OPTIONS]
+Usage: netweevil traffic list
 
 Options:
-      --output <OUTPUT>  Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
-  -h, --help             Print help
+  -h, --help  Print help
 ```
 
 #### `netweevil traffic synthesize`
@@ -10539,8 +12157,6 @@ Usage: netweevil traffic synthesize [OPTIONS] --dataset <DATASET> --name <NAME> 
 Options:
       --dataset <DATASET>
           Id of an imported dataset
-      --output <OUTPUT>
-          Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
       --name <NAME>
           Traffic set id written into the source
       --out <OUT>
@@ -10567,8 +12183,6 @@ Usage: netweevil traffic route [OPTIONS] --dataset <DATASET> --profile <PROFILE>
 Options:
       --dataset <DATASET>
           Id of an imported dataset
-      --output <OUTPUT>
-          Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
       --profile <PROFILE>
           Routing profile file (YAML or TOML) of a motorized mode
       --traffic <TRAFFIC>
@@ -10594,7 +12208,7 @@ Options:
 ```text
 Import, list, show and remove indoor sites
 
-Usage: netweevil indoor [OPTIONS] <COMMAND>
+Usage: netweevil indoor <COMMAND>
 
 Commands:
   import  Import an indoor site from an engine input document or OSM data
@@ -10604,8 +12218,7 @@ Commands:
   help    Print this message or the help of the given subcommand(s)
 
 Options:
-      --output <OUTPUT>  Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
-  -h, --help             Print help
+  -h, --help  Print help
 ```
 
 #### `netweevil indoor import`
@@ -10624,12 +12237,6 @@ Arguments:
 Options:
       --name <NAME>
           Site id (letters, digits, `-`, `_`, `.`)
-
-      --output <OUTPUT>
-          Output on stdout: `text`, or `json` for one JSON document when the command ends
-
-          [default: text]
-          [possible values: text, json]
 
       --label <LABEL>
           Display name; defaults to the id
@@ -10662,11 +12269,10 @@ Options:
 ```text
 List the imported indoor sites
 
-Usage: netweevil indoor list [OPTIONS]
+Usage: netweevil indoor list
 
 Options:
-      --output <OUTPUT>  Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
-  -h, --help             Print help
+  -h, --help  Print help
 ```
 
 #### `netweevil indoor show`
@@ -10674,14 +12280,13 @@ Options:
 ```text
 Print a site's manifest: anchor, levels, entrances and counts
 
-Usage: netweevil indoor show [OPTIONS] <SITE_ID>
+Usage: netweevil indoor show <SITE_ID>
 
 Arguments:
   <SITE_ID>  Site id
 
 Options:
-      --output <OUTPUT>  Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
-  -h, --help             Print help
+  -h, --help  Print help
 ```
 
 #### `netweevil indoor remove`
@@ -10689,14 +12294,13 @@ Options:
 ```text
 Remove a site and its bundle
 
-Usage: netweevil indoor remove [OPTIONS] <SITE_ID>
+Usage: netweevil indoor remove <SITE_ID>
 
 Arguments:
   <SITE_ID>  Site id
 
 Options:
-      --output <OUTPUT>  Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
-  -h, --help             Print help
+  -h, --help  Print help
 ```
 
 ### `netweevil h3`
@@ -10704,7 +12308,7 @@ Options:
 ```text
 Build and convert H3 cell layers: population, POIs, network density
 
-Usage: netweevil h3 [OPTIONS] <COMMAND>
+Usage: netweevil h3 <COMMAND>
 
 Commands:
   aggregate  Count points per H3 cell on one or more resolutions
@@ -10719,8 +12323,7 @@ Commands:
   help       Print this message or the help of the given subcommand(s)
 
 Options:
-      --output <OUTPUT>  Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
-  -h, --help             Print help
+  -h, --help  Print help
 ```
 
 #### `netweevil h3 aggregate`
@@ -10737,12 +12340,6 @@ Arguments:
           Point CSV with a header row
 
 Options:
-      --output <OUTPUT>
-          Output on stdout: `text`, or `json` for one JSON document when the command ends
-
-          [default: text]
-          [possible values: text, json]
-
       --resolutions <RESOLUTIONS>
           H3 resolutions (0 to 15), separated by commas
 
@@ -10785,12 +12382,6 @@ Options:
 
           [default: amenity]
 
-      --output <OUTPUT>
-          Output on stdout: `text`, or `json` for one JSON document when the command ends
-
-          [default: text]
-          [possible values: text, json]
-
       --values <VALUES>
           Tag values to keep, separated by commas; every value without it
 
@@ -10812,11 +12403,10 @@ Options:
 ```text
 Summarize the nodes and edges of a dataset per H3 cell
 
-Usage: netweevil h3 network [OPTIONS] --dataset <DATASET> --resolution <RESOLUTION> --out <OUT>
+Usage: netweevil h3 network --dataset <DATASET> --resolution <RESOLUTION> --out <OUT>
 
 Options:
       --dataset <DATASET>        Id of an imported dataset
-      --output <OUTPUT>          Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
       --resolution <RESOLUTION>  H3 resolution (0 to 15)
       --out <OUT>                Output file: `.csv`, `.geojson` or `.json`
   -h, --help                     Print help
@@ -10831,7 +12421,6 @@ Usage: netweevil h3 cover [OPTIONS] --resolution <RESOLUTION> --out <OUT>
 
 Options:
       --bbox <BBOX>              Bounding box: `min_lon,min_lat,max_lon,max_lat`
-      --output <OUTPUT>          Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
       --polygon <POLYGON>        GeoJSON file with a polygon; its outer ring is covered
       --resolution <RESOLUTION>  H3 resolution (0 to 15)
       --compact                  Replace complete groups of sibling cells by their parent
@@ -10853,12 +12442,6 @@ Arguments:
           Cell table: CSV with a `cell` column, or JSON list of `{cell, weight}`
 
 Options:
-      --output <OUTPUT>
-          Output on stdout: `text`, or `json` for one JSON document when the command ends
-
-          [default: text]
-          [possible values: text, json]
-
       --weight-column <WEIGHT_COLUMN>
           Weight column of a CSV table; `weight` when present without it
 
@@ -10883,12 +12466,6 @@ Arguments:
           Cell table: CSV with a `cell` column, or JSON list of `{cell, weight}`
 
 Options:
-      --output <OUTPUT>
-          Output on stdout: `text`, or `json` for one JSON document when the command ends
-
-          [default: text]
-          [possible values: text, json]
-
       --resolution <RESOLUTION>
           Target H3 resolution (0 to 15)
 
@@ -10907,7 +12484,7 @@ Options:
 ```text
 Store, edit and export cell layers with named values per cell
 
-Usage: netweevil h3 layer [OPTIONS] <COMMAND>
+Usage: netweevil h3 layer <COMMAND>
 
 Commands:
   import  Import a cell table or a point table into a layer
@@ -10919,8 +12496,7 @@ Commands:
   help    Print this message or the help of the given subcommand(s)
 
 Options:
-      --output <OUTPUT>  Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
-  -h, --help             Print help
+  -h, --help  Print help
 ```
 
 ##### `netweevil h3 layer import`
@@ -10939,12 +12515,6 @@ Arguments:
 Options:
       --name <NAME>
           Layer id. An existing layer keeps its other cells and columns
-
-      --output <OUTPUT>
-          Output on stdout: `text`, or `json` for one JSON document when the command ends
-
-          [default: text]
-          [possible values: text, json]
 
       --resolution <RESOLUTION>
           Aggregate the rows as points into cells of this resolution
@@ -10977,11 +12547,10 @@ Options:
 ```text
 List the stored cell layers
 
-Usage: netweevil h3 layer list [OPTIONS]
+Usage: netweevil h3 layer list
 
 Options:
-      --output <OUTPUT>  Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
-  -h, --help             Print help
+  -h, --help  Print help
 ```
 
 ##### `netweevil h3 layer show`
@@ -10989,14 +12558,13 @@ Options:
 ```text
 Print the columns and statistics of a layer
 
-Usage: netweevil h3 layer show [OPTIONS] <LAYER>
+Usage: netweevil h3 layer show <LAYER>
 
 Arguments:
   <LAYER>  Layer id
 
 Options:
-      --output <OUTPUT>  Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
-  -h, --help             Print help
+  -h, --help  Print help
 ```
 
 ##### `netweevil h3 layer export`
@@ -11004,15 +12572,14 @@ Options:
 ```text
 Write a layer as CSV, GeoJSON or JSON
 
-Usage: netweevil h3 layer export [OPTIONS] --out <OUT> <LAYER>
+Usage: netweevil h3 layer export --out <OUT> <LAYER>
 
 Arguments:
   <LAYER>  Layer id
 
 Options:
-      --out <OUT>        Output file: `.csv`, `.geojson` or `.json`
-      --output <OUTPUT>  Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
-  -h, --help             Print help
+      --out <OUT>  Output file: `.csv`, `.geojson` or `.json`
+  -h, --help       Print help
 ```
 
 ##### `netweevil h3 layer paint`
@@ -11027,7 +12594,6 @@ Arguments:
 
 Options:
       --column <COLUMN>          Column to change
-      --output <OUTPUT>          Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
       --op <OP>                  How the value changes the cells [default: set] [possible values: set, add, multiply, clear]
       --value <VALUE>            Value to paint [default: 0]
       --cells <CELLS>            Cell ids, separated by commas
@@ -11042,14 +12608,13 @@ Options:
 ```text
 Delete a stored layer
 
-Usage: netweevil h3 layer remove [OPTIONS] <LAYER>
+Usage: netweevil h3 layer remove <LAYER>
 
 Arguments:
   <LAYER>  Layer id
 
 Options:
-      --output <OUTPUT>  Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
-  -h, --help             Print help
+  -h, --help  Print help
 ```
 
 #### `netweevil h3 surge`
@@ -11064,12 +12629,6 @@ Usage: netweevil h3 surge [OPTIONS] --demand <DEMAND> --supply <SUPPLY> --out <O
 Options:
       --demand <DEMAND>
           Demand: `layer:column`, or a cell table (`.csv` or `.json`)
-
-      --output <OUTPUT>
-          Output on stdout: `text`, or `json` for one JSON document when the command ends
-
-          [default: text]
-          [possible values: text, json]
 
       --supply <SUPPLY>
           Supply: `layer:column`, or a cell table (`.csv` or `.json`)
@@ -11103,17 +12662,14 @@ Options:
       --dataset <DATASET>
           Id of an imported dataset
 
-      --output <OUTPUT>
-          Output on stdout: `text`, or `json` for one JSON document when the command ends
-
-          [default: text]
-          [possible values: text, json]
-
       --profile <PROFILE>
           Routing profile file (YAML or TOML)
 
       --request <REQUEST>
           Dispatch request (JSON) with `vehicles` and `requests`
+
+      --fleet <FLEET>
+          Fleet file as `analyze vrp --fleet` reads it. Its `vehicles` replace those of the request
 
       --surge-demand <SURGE_DEMAND>
           Surge demand: `layer:column`, or a cell table
@@ -11131,12 +12687,186 @@ Options:
           Print help (see a summary with '-h')
 ```
 
+### `netweevil demand`
+
+```text
+Build demand, candidate-site and environment layers from OSM, Overture and custom data
+
+Usage: netweevil demand <COMMAND>
+
+Commands:
+  presets     List the presets of `demand extract`
+  extract     Extract demand, candidate sites and environment layers from an OSM PBF or Overture GeoParquet in one read
+  distribute  Distribute the values of custom points or polygons onto H3 cells or onto points, keeping the total
+  zones       Turn polygons into cost-model or simulation zones
+  help        Print this message or the help of the given subcommand(s)
+
+Options:
+  -h, --help  Print help
+```
+
+#### `netweevil demand presets`
+
+```text
+List the presets of `demand extract`
+
+Usage: netweevil demand presets
+
+Options:
+  -h, --help  Print help
+```
+
+#### `netweevil demand extract`
+
+```text
+Extract demand, candidate sites and environment layers from an OSM PBF or Overture GeoParquet in one read
+
+Usage: netweevil demand extract [OPTIONS] <SOURCE>
+
+Arguments:
+  <SOURCE>  OSM `.osm.pbf` extract, or an Overture GeoParquet file or directory (buildings, places, base land use or water)
+
+Options:
+      --preset <PRESET>
+          A preset layer; repeat it for several layers. See `demand presets`
+      --filter <TAG>
+          Tag filter `key` or `key=value1,value2` of a custom layer; repeat it. A feature that matches any filter belongs to the layer
+      --name <NAME>
+          Name of the custom layer [default: custom]
+      --weight <WEIGHT>
+          Weight of the custom layer: `count`, `area`, `floor-area` or `tag:KEY` [default: count]
+      --areas-only
+          Only areas in the custom layer, for zones and environment layers
+      --out <OUT>
+          Weighted points (`.csv`, `.geojson` or `.json`): one per feature, at the centroid of areas, with `layer`, `class` and `name`. A path with `{layer}` writes one file per layer
+      --polygons-out <POLYGONS_OUT>
+          The area features as GeoJSON polygons, for `demand zones` or QGIS
+      --resolution <RESOLUTION>
+          H3 resolution of `--cells-out` and `--layer`
+      --cells-out <CELLS_OUT>
+          Cell table (`.csv`, `.geojson` or `.json`) with one column per layer. Areas split their weight over cells by area share
+      --layer <LAYER>
+          Store the cells as columns of this cell layer, named after the layers
+      --split-resolution <SPLIT_RESOLUTION>
+          Areas of weighted layers larger than two cells of this resolution become points at the cells they cover in `--out`. 0 keeps one point per area [default: 10]
+      --per <LAYER=M2>
+          Divides the weights of a layer by a floor area per unit, such as `residential=45` for 45 m2 per resident. Repeat it per layer
+      --total <LAYER=TOTAL>
+          Scales the weights of a layer to a known total, such as `residential=590000` residents. Repeat it per layer
+      --default-levels <DEFAULT_LEVELS>
+          Levels of a building without `building:levels` or `height` [default: 1]
+      --min-building-area <MIN_BUILDING_AREA>
+          Buildings with a smaller footprint (m2) are left out [default: 20]
+      --unknown-building-share <UNKNOWN_BUILDING_SHARE>
+          Residential share of a `building=yes` without a non-residential tag [default: 0.5]
+      --poi-floor-area <POI_FLOOR_AREA>
+          Floor area (m2) of one POI outside an activity building [default: 100]
+      --landuse-floor-ratio <LANDUSE_FLOOR_RATIO>
+          Floor area per m2 of residential land without buildings [default: 0.3]
+  -h, --help
+          Print help
+```
+
+#### `netweevil demand distribute`
+
+```text
+Distribute the values of custom points or polygons onto H3 cells or onto points, keeping the total
+
+Usage: netweevil demand distribute [OPTIONS] <INPUT>
+
+Arguments:
+  <INPUT>  Points or polygons: `.geojson`, `.csv` (lon/lat or WKT), `.gpkg` or `.parquet`
+
+Options:
+      --crs <CRS>                      CRS of the data, `EPSG:<code>` or a `+proj=` definition. GeoPackage layers default to their own CRS, other files to WGS84
+      --table <TABLE>                  GeoPackage table, when the file has more than one
+      --id-column <ID_COLUMN>          Column used as the feature id
+      --lon-column <LON_COLUMN>        CSV longitude column (detected: lon, lng, longitude, x)
+      --lat-column <LAT_COLUMN>        CSV latitude column (detected: lat, latitude, y)
+      --wkt-column <WKT_COLUMN>        CSV column with WKT geometry (detected: wkt, geometry, geom)
+      --value <VALUE>                  Column with the value, such as a population; 1 per feature without it. Empty and negative values are skipped
+      --targets <TARGETS>              Points that receive the polygon values in proportion to `--target-weight`, such as buildings from `demand extract` (dasymetric distribution). Read like the input, in WGS84
+      --target-weight <TARGET_WEIGHT>  Weight column of the targets; equal shares without it
+      --out <OUT>                      Weighted points (`.csv`, `.geojson` or `.json`). Polygons without targets become their centroid
+      --resolution <RESOLUTION>        H3 resolution of `--cells-out` and `--layer`
+      --measure <MEASURE>              What a polygon adds to a cell: `value` (by area share), `area` (m2 of overlap) or `share` (covered share of the cell, at most 1) [default: value]
+      --cells-out <CELLS_OUT>          Cell table (`.csv`, `.geojson` or `.json`)
+      --layer <LAYER>                  Store the cells in this cell layer
+      --column <COLUMN>                Layer column; the value column, or `weight`, by default
+  -h, --help                           Print help
+```
+
+#### `netweevil demand zones`
+
+```text
+Turn polygons into cost-model or simulation zones
+
+Usage: netweevil demand zones [OPTIONS] --fields <FIELDS> --out <OUT> <INPUT>
+
+Arguments:
+  <INPUT>
+          Polygons: `.geojson`, `.csv` with WKT, `.gpkg` or `.parquet`
+
+Options:
+      --crs <CRS>
+          CRS of the data, `EPSG:<code>` or a `+proj=` definition. GeoPackage layers default to their own CRS, other files to WGS84
+
+      --table <TABLE>
+          GeoPackage table, when the file has more than one
+
+      --id-column <ID_COLUMN>
+          Column used as the feature id
+
+      --lon-column <LON_COLUMN>
+          CSV longitude column (detected: lon, lng, longitude, x)
+
+      --lat-column <LAT_COLUMN>
+          CSV latitude column (detected: lat, latitude, y)
+
+      --wkt-column <WKT_COLUMN>
+          CSV column with WKT geometry (detected: wkt, geometry, geom)
+
+      --for <TARGET>
+          The document the zones are for
+
+          Possible values:
+          - cost-model: `zones` of a cost model (`--cost-model`)
+          - simulation: `zones` of a simulation scenario
+
+          [default: cost-model]
+
+      --fields <FIELDS>
+          JSON object merged into each cost-model zone, such as `{"cost_factor": 1.5}`, or the `effect` of each simulation zone, such as `{"kind": "speed_factor", "factor": 0.5}`
+
+      --resolution <RESOLUTION>
+          One zone of the cells of this resolution that the polygons cover, instead of one zone per polygon
+
+      --min-share <MIN_SHARE>
+          Smallest covered share of a cell that puts it in the zone
+
+          [default: 0.5]
+
+      --id <ID>
+          Id of the cell zone, and the prefix of polygon zone ids (`<ID>_<feature id>`)
+
+          [default: zone]
+
+      --into <INTO>
+          Cost model or scenario (JSON or YAML) to add the zones to
+
+      --out <OUT>
+          Output document (`.json`, `.yml` or `.yaml`)
+
+  -h, --help
+          Print help (see a summary with '-h')
+```
+
 ### `netweevil profile`
 
 ```text
 Validate routing profiles and compile them for a dataset
 
-Usage: netweevil profile [OPTIONS] <COMMAND>
+Usage: netweevil profile <COMMAND>
 
 Commands:
   validate  Check a routing profile file for errors
@@ -11144,8 +12874,7 @@ Commands:
   help      Print this message or the help of the given subcommand(s)
 
 Options:
-      --output <OUTPUT>  Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
-  -h, --help             Print help
+  -h, --help  Print help
 ```
 
 #### `netweevil profile validate`
@@ -11153,14 +12882,13 @@ Options:
 ```text
 Check a routing profile file for errors
 
-Usage: netweevil profile validate [OPTIONS] <PROFILE>
+Usage: netweevil profile validate <PROFILE>
 
 Arguments:
   <PROFILE>  Routing profile file (YAML or TOML)
 
 Options:
-      --output <OUTPUT>  Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
-  -h, --help             Print help
+  -h, --help  Print help
 ```
 
 #### `netweevil profile compile`
@@ -11168,11 +12896,10 @@ Options:
 ```text
 Compile a routing profile into edge costs for a dataset
 
-Usage: netweevil profile compile [OPTIONS] --dataset <DATASET> --profile <PROFILE>
+Usage: netweevil profile compile --dataset <DATASET> --profile <PROFILE>
 
 Options:
       --dataset <DATASET>  Id of an imported dataset
-      --output <OUTPUT>    Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
       --profile <PROFILE>  Routing profile file (YAML or TOML)
   -h, --help               Print help
 ```
@@ -11182,7 +12909,7 @@ Options:
 ```text
 Run routing analyses and save each result as a run
 
-Usage: netweevil analyze [OPTIONS] <COMMAND>
+Usage: netweevil analyze <COMMAND>
 
 Commands:
   route                  Route between an origin and a destination, with optional vias
@@ -11199,13 +12926,13 @@ Commands:
   transit-batch          Find a public transit journey for each request in a batch file
   trip                   Put stops in the best visiting order and route the legs
   location-allocation    Choose facility sites for a demand surface over one or more travel modes (p-median, coverage, p-center and related problems)
+  vrp                    Plan routes for a fleet of vehicles that serve jobs and shipments (capacities, time windows, pickup and delivery, reloads)
   indoor-route           Route inside an imported indoor site
   door-to-door           Route from a street point or an indoor point to another, through the best pair of site entrances
   help                   Print this message or the help of the given subcommand(s)
 
 Options:
-      --output <OUTPUT>  Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
-  -h, --help             Print help
+  -h, --help  Print help
 ```
 
 #### `netweevil analyze route`
@@ -11218,8 +12945,6 @@ Usage: netweevil analyze route [OPTIONS] --dataset <DATASET> --profile <PROFILE>
 Options:
       --dataset <DATASET>
           Id of an imported dataset
-      --output <OUTPUT>
-          Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
       --profile <PROFILE>
           Routing profile file (YAML or TOML)
       --request <REQUEST>
@@ -11254,8 +12979,6 @@ Usage: netweevil analyze directions [OPTIONS] --dataset <DATASET> --profile <PRO
 Options:
       --dataset <DATASET>
           Id of an imported dataset
-      --output <OUTPUT>
-          Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
       --profile <PROFILE>
           Routing profile file (YAML or TOML)
       --request <REQUEST>
@@ -11296,8 +13019,6 @@ Usage: netweevil analyze route-batch [OPTIONS] --dataset <DATASET> --profile <PR
 Options:
       --dataset <DATASET>
           Id of an imported dataset
-      --output <OUTPUT>
-          Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
       --profile <PROFILE>
           Routing profile file (YAML or TOML)
       --requests <REQUESTS>
@@ -11330,8 +13051,6 @@ Usage: netweevil analyze od [OPTIONS] --dataset <DATASET> --profile <PROFILE> --
 Options:
       --dataset <DATASET>
           Id of an imported dataset
-      --output <OUTPUT>
-          Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
       --profile <PROFILE>
           Routing profile file (YAML or TOML)
       --pairs <PAIRS>
@@ -11364,8 +13083,6 @@ Usage: netweevil analyze matrix [OPTIONS] --dataset <DATASET> --profile <PROFILE
 Options:
       --dataset <DATASET>
           Id of an imported dataset
-      --output <OUTPUT>
-          Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
       --profile <PROFILE>
           Routing profile file (YAML or TOML)
       --origins <ORIGINS>
@@ -11400,8 +13117,6 @@ Usage: netweevil analyze accessibility [OPTIONS] --dataset <DATASET> --profile <
 Options:
       --dataset <DATASET>
           Id of an imported dataset
-      --output <OUTPUT>
-          Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
       --profile <PROFILE>
           Routing profile file (YAML or TOML)
       --origins <ORIGINS>
@@ -11412,6 +13127,8 @@ Options:
           Travel time thresholds in seconds, separated by commas [default: 300 600 900 1200]
       --max-travel-time-s <MAX_TRAVEL_TIME_S>
           Longest travel time in seconds to search from each origin [default: 1200]
+      --impedance <IMPEDANCE>
+          What the thresholds bound. With `money` or `generalized-cost` the thresholds and the longest travel time are in that unit [default: travel-time] [possible values: travel-time, money, generalized-cost]
       --departure-time <DEPARTURE_TIME>
           Override the request departure time (RFC 3339)
       --scenario <SCENARIO>
@@ -11422,6 +13139,8 @@ Options:
           Append a local temporal overlay file (CSV/Parquet); repeatable
       --approximation-epsilon <EPSILON>
           Let time-dependent route searches return a route that costs at most (1 + EPSILON) times the optimum, from 0 to 1. Much faster than the exact search. Applies to routes, OD pairs and matrix cells with a departure time; all other results stay exact
+      --cost-model <COST_MODEL>
+          Route under a cost model file (JSON/YAML): rates, tolls, cost zones and the objective. Replaces the `cost_model` of the request
       --out <OUT>
           Result file. The extension selects the format. Omit it to write JSON to the runs directory
   -h, --help
@@ -11438,8 +13157,6 @@ Usage: netweevil analyze service-area [OPTIONS] --dataset <DATASET> --profile <P
 Options:
       --dataset <DATASET>
           Id of an imported dataset
-      --output <OUTPUT>
-          Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
       --profile <PROFILE>
           Routing profile file (YAML or TOML)
       --request <REQUEST>
@@ -11454,6 +13171,8 @@ Options:
           Append a local temporal overlay file (CSV/Parquet); repeatable
       --approximation-epsilon <EPSILON>
           Let time-dependent route searches return a route that costs at most (1 + EPSILON) times the optimum, from 0 to 1. Much faster than the exact search. Applies to routes, OD pairs and matrix cells with a departure time; all other results stay exact
+      --cost-model <COST_MODEL>
+          Route under a cost model file (JSON/YAML): rates, tolls, cost zones and the objective. Replaces the `cost_model` of the request
       --out <OUT>
           Result file. The extension selects the format. Omit it to write JSON to the runs directory
   -h, --help
@@ -11470,8 +13189,6 @@ Usage: netweevil analyze service-area-sequence [OPTIONS] --dataset <DATASET> --p
 Options:
       --dataset <DATASET>
           Id of an imported dataset
-      --output <OUTPUT>
-          Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
       --profile <PROFILE>
           Routing profile file (YAML or TOML)
       --request <REQUEST>
@@ -11502,8 +13219,6 @@ Usage: netweevil analyze betweenness [OPTIONS] --dataset <DATASET> --profile <PR
 Options:
       --dataset <DATASET>
           Id of an imported dataset
-      --output <OUTPUT>
-          Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
       --profile <PROFILE>
           Routing profile file (YAML or TOML)
       --request <REQUEST>
@@ -11535,7 +13250,6 @@ Usage: netweevil analyze scenario-batch [OPTIONS] --dataset <DATASET> --profile 
 
 Options:
       --dataset <DATASET>  Id of an imported dataset
-      --output <OUTPUT>    Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
       --profile <PROFILE>  Routing profile file (YAML or TOML)
       --request <REQUEST>  Scenario batch request (JSON or YAML)
       --out <OUT>          Result file (JSON). Omit it to write to the runs directory
@@ -11552,12 +13266,6 @@ Usage: netweevil analyze transit-route [OPTIONS] --feed <FEED> --request <REQUES
 Options:
       --feed <FEED>
           Id of an imported transit feed
-
-      --output <OUTPUT>
-          Output on stdout: `text`, or `json` for one JSON document when the command ends
-
-          [default: text]
-          [possible values: text, json]
 
       --request <REQUEST>
           Transit route request (JSON)
@@ -11618,12 +13326,6 @@ Options:
       --feed <FEED>
           Id of an imported transit feed
 
-      --output <OUTPUT>
-          Output on stdout: `text`, or `json` for one JSON document when the command ends
-
-          [default: text]
-          [possible values: text, json]
-
       --requests <REQUESTS>
           Transit batch file (JSON) with a `requests` list
 
@@ -11675,12 +13377,12 @@ Put stops in the best visiting order and route the legs
 Usage: netweevil analyze trip [OPTIONS] --dataset <DATASET> --profile <PROFILE> --request <REQUEST>
 
 Options:
-      --dataset <DATASET>  Id of an imported dataset
-      --output <OUTPUT>    Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
-      --profile <PROFILE>  Routing profile file (YAML or TOML)
-      --request <REQUEST>  Trip request (.json, .yml or .yaml)
-      --out <OUT>          `.json` writes the full result; `.geojson` writes legs and stops
-  -h, --help               Print help
+      --dataset <DATASET>        Id of an imported dataset
+      --profile <PROFILE>        Routing profile file (YAML or TOML)
+      --request <REQUEST>        Trip request (.json, .yml or .yaml)
+      --cost-model <COST_MODEL>  Route under a cost model file (JSON/YAML): rates, tolls, cost zones and the objective. Replaces the `cost_model` of the request
+      --out <OUT>                `.json` writes the full result; `.geojson` writes legs and stops
+  -h, --help                     Print help
 ```
 
 #### `netweevil analyze location-allocation`
@@ -11694,12 +13396,6 @@ Options:
       --dataset <DATASET>
           Id of an imported dataset
 
-      --output <OUTPUT>
-          Output on stdout: `text`, or `json` for one JSON document when the command ends
-
-          [default: text]
-          [possible values: text, json]
-
       --profile <PROFILE>
           Routing profile file (YAML or TOML). Repeat it for every street mode; a mode names a profile by its id and the first is the default
 
@@ -11710,16 +13406,16 @@ Options:
           Location-allocation request (.json, .yml or .yaml), as the `request` of `POST /v1/location-allocation` or the whole payload. The flags below replace parts of it
 
       --demand <DEMAND>
-          Demand points: CSV with `lon`, `lat` and optional `id`, `weight` and `segment` columns, or GeoJSON points with those properties. Other numeric columns become weight fields for scenarios
+          Demand points: CSV with `lon` and `lat` columns (or a `wkt` column of points) and optional `id`, `weight` and `segment` columns, GeoJSON points with those properties, or a GeoPackage point layer as `FILE.gpkg[:LAYER]`. Other numeric columns become weight fields for scenarios
 
       --demand-layer <DEMAND_LAYER>
           Demand from a stored cell layer
 
       --demand-column <DEMAND_COLUMN>
-          Weight column of `--demand-layer`
+          Weight column of `--demand-layer`, or of the `--demand` file in place of `weight`
 
       --candidates <CANDIDATES>
-          Candidate sites: CSV with `lon`, `lat` and optional `id`, `capacity`, `fixed_cost` and `attractiveness` columns, or GeoJSON points with those properties
+          Candidate sites: CSV, GeoJSON points or a GeoPackage point layer (`FILE.gpkg[:LAYER]`) with optional `id`, `role`, `capacity`, `fixed_cost` and `attractiveness` columns
 
       --candidates-layer <CANDIDATES_LAYER>
           Candidate sites from the cells of a stored layer
@@ -11768,7 +13464,119 @@ Options:
           Store the allocation as this cell layer. Needs demand from cells
 
       --out <OUT>
-          Result file. `.json` writes the full result, `.geojson` the chosen sites and allocation lines, `.csv` one allocation row per demand point. Omit it to write JSON to the runs directory
+          Result file. `.json` writes the full result, `.geojson` the chosen sites and allocation lines, `.csv` one allocation row per demand point, `.gpkg` the sites, allocation, demand and candidates layers. Omit it to write JSON to the runs directory
+
+      --table <TABLE>
+          The one table a `.geojson`, `.csv` or `.gpkg` `--out` holds
+
+          Possible values:
+          - sites:      Chosen sites with their load and catchment
+          - allocation: One line per demand point, to the site that serves it
+          - demand:     Demand points with their weight and service
+          - candidates: Every candidate site and whether it was chosen
+
+      --write <TABLE=FILE>
+          Another result file as `TABLE=FILE`, where TABLE is `sites`, `allocation`, `demand` or `candidates` and FILE ends in `.geojson`, `.csv` or `.gpkg`. Repeat it
+
+  -h, --help
+          Print help (see a summary with '-h')
+```
+
+#### `netweevil analyze vrp`
+
+```text
+Plan routes for a fleet of vehicles that serve jobs and shipments (capacities, time windows, pickup and delivery, reloads)
+
+Usage: netweevil analyze vrp [OPTIONS]
+
+Options:
+      --dataset <DATASET>
+          Id of an imported dataset. Not needed for a benchmark instance, nor for a VROOM problem that has its own matrices
+
+      --profile <PROFILE>
+          Routing profile file (YAML or TOML). Repeat it for every profile a vehicle type uses; a type names a profile by its id and the first is the default
+
+      --request <REQUEST>
+          The problem: a vehicle routing request (.json, .yml or .yaml), as the `request` of `POST /v1/vrp` or the whole payload; a VROOM problem (.json); a VRPLIB instance (.vrp); or a Solomon instance (.txt). The flags below replace parts of a request
+
+      --input-format <INPUT_FORMAT>
+          Format of `--request`. `auto` tells by the file name and content
+
+          Possible values:
+          - auto:      By extension and content
+          - netweevil: A NetWeevil vehicle routing request
+          - vroom:     A VROOM problem
+          - vrplib:    A VRPLIB/TSPLIB instance
+          - solomon:   A Solomon instance
+
+          [default: auto]
+
+      --fleet <FLEET>
+          Fleet file (.json, .yml or .yaml) with `depots`, `vehicle_types` and `vehicles`; replaces the fleet of the request. `h3 dispatch --fleet` reads the same file
+
+      --jobs <JOBS>
+          Jobs: CSV with `lon`, `lat` and optional `id`, `delivery`, `pickup`, `service_s`, `earliest_s`, `latest_s`, `prize` and `group` columns, or GeoJSON points with those properties. Replaces the jobs of the request
+
+      --jobs-layer <JOBS_LAYER>
+          Jobs from the cells of a stored layer; replaces the job layers of the request
+
+      --jobs-column <JOBS_COLUMN>
+          Column of `--jobs-layer` with the amount to deliver
+
+      --minimize <MINIMIZE>
+          What a leg costs; replaces the objective of the request
+
+          [possible values: time, distance, money, generalized, cost]
+
+      --departure-time <DEPARTURE_TIME>
+          Instant that is second 0 of the plan (RFC 3339). Travel times are those of this instant where the API has traffic; the CLI loads no traffic and uses the travel times of the profile
+
+      --time-limit <SECONDS>
+          Wall-clock limit of the search in seconds
+
+      --max-iterations <MAX_ITERATIONS>
+          Iteration limit of the search, per thread
+
+      --seed <SEED>
+          Seed of the search
+
+      --threads <THREADS>
+          Search threads. Default: the processors of the machine, at most 16
+
+      --geometry
+          Route every leg again and store the path of each route
+
+      --round <ROUND>
+          How a benchmark instance turns coordinates into distances
+
+          Possible values:
+          - exact:   Full precision
+          - nearest: Nearest integer, as CVRPLIB does for the X instances
+          - dimacs:  Truncated to one decimal, as DIMACS does for Solomon and Gehring-Homberger instances
+
+          [default: exact]
+
+      --initial-solution <INITIAL_SOLUTION>
+          Routes to start from, for a benchmark instance: a CVRPLIB solution (.sol), a CSV of stops (.csv) or a VROOM solution (.json)
+
+      --store-layer <STORE_LAYER>
+          Store the plan as this cell layer. Needs jobs from a cell layer
+
+      --export-problem <FILE>
+          Also write the problem that was solved, with its matrices: a VRPLIB instance (.vrp) or a Solomon instance (.txt)
+
+      --output-format <OUTPUT_FORMAT>
+          Format of the result. Default: by the extension of `--out` (.json, .geojson, .csv, .sol), else `json`
+
+          Possible values:
+          - json:    The full result
+          - vroom:   A VROOM solution
+          - geojson: Routes, stops and unassigned jobs as features
+          - csv:     One row per stop
+          - sol:     A CVRPLIB solution
+
+      --out <OUT>
+          Result file. Omit it to write to the runs directory
 
   -h, --help
           Print help (see a summary with '-h')
@@ -11782,7 +13590,6 @@ Route inside an imported indoor site
 Usage: netweevil analyze indoor-route [OPTIONS] --request <REQUEST>
 
 Options:
-      --output <OUTPUT>    Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
       --request <REQUEST>  Indoor route request (JSON or YAML)
       --out <OUT>          Result file: `.json` writes the result, `.geojson` one feature per segment. Omit it to write JSON to the runs directory
   -h, --help               Print help
@@ -11797,7 +13604,6 @@ Usage: netweevil analyze door-to-door [OPTIONS] --dataset <DATASET> --profile <P
 
 Options:
       --dataset <DATASET>  Id of an imported street dataset
-      --output <OUTPUT>    Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
       --profile <PROFILE>  Street routing profile file (YAML or TOML), compiled for the dataset
       --request <REQUEST>  Door-to-door request (JSON or YAML)
       --out <OUT>          Result file: `.json` writes the result, `.geojson` one feature per leg. Omit it to write JSON to the runs directory
@@ -11809,15 +13615,14 @@ Options:
 ```text
 Run reproducible study files
 
-Usage: netweevil experiment [OPTIONS] <COMMAND>
+Usage: netweevil experiment <COMMAND>
 
 Commands:
   run   Run every scenario in a study file and write a summary
   help  Print this message or the help of the given subcommand(s)
 
 Options:
-      --output <OUTPUT>  Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
-  -h, --help             Print help
+  -h, --help  Print help
 ```
 
 #### `netweevil experiment run`
@@ -11825,14 +13630,13 @@ Options:
 ```text
 Run every scenario in a study file and write a summary
 
-Usage: netweevil experiment run [OPTIONS] <STUDY>
+Usage: netweevil experiment run <STUDY>
 
 Arguments:
   <STUDY>  Study file (YAML or TOML). Paths in the file are relative to it
 
 Options:
-      --output <OUTPUT>  Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
-  -h, --help             Print help
+  -h, --help  Print help
 ```
 
 ### `netweevil simulate`
@@ -11840,7 +13644,7 @@ Options:
 ```text
 Validate and run agent-based traffic simulations
 
-Usage: netweevil simulate [OPTIONS] <COMMAND>
+Usage: netweevil simulate <COMMAND>
 
 Commands:
   validate  Validate a simulation scenario file without running it
@@ -11848,8 +13652,7 @@ Commands:
   help      Print this message or the help of the given subcommand(s)
 
 Options:
-      --output <OUTPUT>  Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
-  -h, --help             Print help
+  -h, --help  Print help
 ```
 
 #### `netweevil simulate validate`
@@ -11857,14 +13660,13 @@ Options:
 ```text
 Validate a simulation scenario file without running it
 
-Usage: netweevil simulate validate [OPTIONS] <SCENARIO>
+Usage: netweevil simulate validate <SCENARIO>
 
 Arguments:
   <SCENARIO>  Scenario file (YAML, TOML or JSON)
 
 Options:
-      --output <OUTPUT>  Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
-  -h, --help             Print help
+  -h, --help  Print help
 ```
 
 #### `netweevil simulate run`
@@ -11880,8 +13682,6 @@ Arguments:
 Options:
       --dataset <DATASET>
           Id of an imported dataset
-      --output <OUTPUT>
-          Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
       --profile <PROFILES>
           Profile files; every fleet's profile_id must resolve to one of these (compile them first with `netweevil profile compile`)
       --out-dir <OUT_DIR>
@@ -11899,15 +13699,14 @@ Options:
 ```text
 Render reports from run manifests
 
-Usage: netweevil report [OPTIONS] <COMMAND>
+Usage: netweevil report <COMMAND>
 
 Commands:
   render  Render a run manifest as a Markdown or HTML report
   help    Print this message or the help of the given subcommand(s)
 
 Options:
-      --output <OUTPUT>  Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
-  -h, --help             Print help
+  -h, --help  Print help
 ```
 
 #### `netweevil report render`
@@ -11921,9 +13720,8 @@ Arguments:
   <MANIFEST>  Run manifest (JSON) of an analysis or simulation run
 
 Options:
-      --out <OUT>        Output path. Use `.md` for Markdown or `.html` for HTML. Any other path becomes a directory with both reports and the run files. Omit it to print Markdown
-      --output <OUTPUT>  Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
-  -h, --help             Print help
+      --out <OUT>  Output path. Use `.md` for Markdown or `.html` for HTML. Any other path becomes a directory with both reports and the run files. Omit it to print Markdown
+  -h, --help       Print help
 ```
 
 ### `netweevil cache`
@@ -11931,7 +13729,7 @@ Options:
 ```text
 List and prune compiled profiles and bundle files
 
-Usage: netweevil cache [OPTIONS] <COMMAND>
+Usage: netweevil cache <COMMAND>
 
 Commands:
   list   List datasets, compiled profiles and transit feeds in the workspace
@@ -11939,8 +13737,7 @@ Commands:
   help   Print this message or the help of the given subcommand(s)
 
 Options:
-      --output <OUTPUT>  Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
-  -h, --help             Print help
+  -h, --help  Print help
 ```
 
 #### `netweevil cache list`
@@ -11948,11 +13745,10 @@ Options:
 ```text
 List datasets, compiled profiles and transit feeds in the workspace
 
-Usage: netweevil cache list [OPTIONS]
+Usage: netweevil cache list
 
 Options:
-      --output <OUTPUT>  Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
-  -h, --help             Print help
+  -h, --help  Print help
 ```
 
 #### `netweevil cache prune`
@@ -11968,12 +13764,6 @@ Options:
       --dry-run
           List what would be removed without deleting anything
 
-      --output <OUTPUT>
-          Output on stdout: `text`, or `json` for one JSON document when the command ends
-
-          [default: text]
-          [possible values: text, json]
-
   -h, --help
           Print help (see a summary with '-h')
 ```
@@ -11983,7 +13773,7 @@ Options:
 ```text
 Measure routing speed and quality
 
-Usage: netweevil bench [OPTIONS] <COMMAND>
+Usage: netweevil bench <COMMAND>
 
 Commands:
   corpus      Write a route corpus with pairs sampled over distance bands
@@ -11996,8 +13786,7 @@ Commands:
   help        Print this message or the help of the given subcommand(s)
 
 Options:
-      --output <OUTPUT>  Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
-  -h, --help             Print help
+  -h, --help  Print help
 ```
 
 #### `netweevil bench corpus`
@@ -12012,12 +13801,6 @@ Usage: netweevil bench corpus [OPTIONS] --dataset <DATASET> --profile <PROFILE> 
 Options:
       --dataset <DATASET>
           Id of an imported dataset
-
-      --output <OUTPUT>
-          Output on stdout: `text`, or `json` for one JSON document when the command ends
-
-          [default: text]
-          [possible values: text, json]
 
       --profile <PROFILE>
           Routing profile file (YAML or TOML)
@@ -12052,12 +13835,6 @@ Usage: netweevil bench run [OPTIONS] --dataset <DATASET> --profile <PROFILE> --c
 Options:
       --dataset <DATASET>
           Id of an imported dataset
-
-      --output <OUTPUT>
-          Output on stdout: `text`, or `json` for one JSON document when the command ends
-
-          [default: text]
-          [possible values: text, json]
 
       --profile <PROFILE>
           Routing profile file (YAML or TOML)
@@ -12140,12 +13917,6 @@ Measure a corpus against a running HTTP routing server
 Usage: netweevil bench http [OPTIONS] --corpus <CORPUS>
 
 Options:
-      --output <OUTPUT>
-          Output on stdout: `text`, or `json` for one JSON document when the command ends
-
-          [default: text]
-          [possible values: text, json]
-
       --url <URL>
           Base URL of the routing server
 
@@ -12221,11 +13992,10 @@ Options:
 ```text
 Compare two benchmark JSON reports of the same corpus
 
-Usage: netweevil bench compare [OPTIONS] --baseline <BASELINE> --candidate <CANDIDATE>
+Usage: netweevil bench compare --baseline <BASELINE> --candidate <CANDIDATE>
 
 Options:
       --baseline <BASELINE>    Reference report
-      --output <OUTPUT>        Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
       --candidate <CANDIDATE>  Report being judged against the baseline
   -h, --help                   Print help
 ```
@@ -12240,8 +14010,6 @@ Usage: netweevil bench trip [OPTIONS] --dataset <DATASET> --profile <PROFILE> --
 Options:
       --dataset <DATASET>
           Id of an imported dataset
-      --output <OUTPUT>
-          Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
       --profile <PROFILE>
           Routing profile file (YAML or TOML)
       --corpus <CORPUS>
@@ -12270,8 +14038,6 @@ Usage: netweevil bench traffic [OPTIONS] --dataset <DATASET> --profile <PROFILE>
 Options:
       --dataset <DATASET>
           Id of an imported dataset
-      --output <OUTPUT>
-          Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
       --profile <PROFILE>
           Routing profile file (YAML or TOML) of a motorized mode
       --traffic <TRAFFIC>
@@ -12303,7 +14069,6 @@ Usage: netweevil bench cost-model [OPTIONS] --dataset <DATASET> --profile <PROFI
 
 Options:
       --dataset <DATASET>            Id of an imported dataset
-      --output <OUTPUT>              Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
       --profile <PROFILE>            Routing profile file (YAML or TOML)
       --corpus <CORPUS>              Route corpus (CSV) from `bench corpus`
       --cost-model <COST_MODEL>      Cost model (JSON or YAML) with inline zones
@@ -12319,15 +14084,14 @@ Options:
 ```text
 Run the HTTP API server
 
-Usage: netweevil api [OPTIONS] <COMMAND>
+Usage: netweevil api <COMMAND>
 
 Commands:
   serve  Start the HTTP API and the web console
   help   Print this message or the help of the given subcommand(s)
 
 Options:
-      --output <OUTPUT>  Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
-  -h, --help             Print help
+  -h, --help  Print help
 ```
 
 #### `netweevil api serve`
@@ -12342,12 +14106,6 @@ Usage: netweevil api serve [OPTIONS]
 Options:
       --dataset <DATASET>
           Dataset to load. Without it the selection saved in `.netweevil/workspace.json` is used, or the API starts in setup mode
-
-      --output <OUTPUT>
-          Output on stdout: `text`, or `json` for one JSON document when the command ends
-
-          [default: text]
-          [possible values: text, json]
 
       --default-profile <DEFAULT_PROFILE>
           Routing profile file that requests use when they name no profile
@@ -12369,86 +14127,6 @@ Options:
       --console-dir <CONSOLE_DIR>
           Built web console (`frontend/dist`) to serve at `/`; auto-detected
 
-      --no-mcp
-          Do not serve the MCP endpoint for AI agents at `/mcp`
-
-      --mcp-allow-write
-          Offer the MCP tools that change state (imports, activation, traffic updates, layer edits, deletes). Without it MCP is read-only
-
-      --mcp-token <TOKEN>
-          Bearer token that MCP requests must send. The default is the environment variable `NETWEEVIL_MCP_TOKEN`. On an address that is not localhost, `/mcp` is served only with a token
-
-      --mcp-allow-origin <ORIGIN>
-          Browser origin that may call `/mcp` besides localhost; repeatable
-
-      --mcp-import-dir <DIR>
-          Directory outside the workspace from which the MCP import tools may read source files; repeatable
-
-  -h, --help
-          Print help (see a summary with '-h')
-```
-
-### `netweevil mcp`
-
-```text
-Run the Model Context Protocol (MCP) server for AI agents
-
-Usage: netweevil mcp [OPTIONS] <COMMAND>
-
-Commands:
-  serve  Serve the Model Context Protocol on stdin and stdout
-  help   Print this message or the help of the given subcommand(s)
-
-Options:
-      --output <OUTPUT>  Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
-  -h, --help             Print help
-```
-
-#### `netweevil mcp serve`
-
-```text
-Serve the Model Context Protocol on stdin and stdout.
-
-AI agent clients start this command and talk to it over the standard streams. The command answers at once and loads the dataset in the background. Logs go to stderr. Without `--dataset` it uses the selection saved in `.netweevil/workspace.json`. The HTTP form of the same server is the `/mcp` endpoint of `netweevil api serve`.
-
-Usage: netweevil mcp serve [OPTIONS]
-
-Options:
-      --dataset <DATASET>
-          Dataset to load. Without it the selection saved in `.netweevil/workspace.json` is used
-
-      --output <OUTPUT>
-          Output on stdout: `text`, or `json` for one JSON document when the command ends
-
-          [default: text]
-          [possible values: text, json]
-
-      --default-profile <DEFAULT_PROFILE>
-          Routing profile file that tools use when a call names no profile
-
-      --profile <PROFILES>
-          Additional routing profile file to load; repeatable
-
-      --transit-feed <TRANSIT_FEEDS>
-          Id of an imported transit feed to load; repeatable
-
-      --traffic <TRAFFIC>
-          Historical traffic set for departure times
-
-      --workspace <DIR>
-          Workspace directory (the one that holds `.netweevil/`). The default is the current directory. Use it when the client cannot set the working directory of the command
-
-      --allow-write
-          Offer the tools that change state (imports, activation, traffic updates, layer edits, deletes). Without it the server is read-only
-
-      --import-dir <DIR>
-          Directory outside the workspace from which the import tools may read source files; repeatable
-
-      --response-chars <CHARS>
-          Target size of one tool response in characters (about 4 characters per token). Tools shorten lists to stay near it
-
-          [default: 16000]
-
   -h, --help
           Print help (see a summary with '-h')
 ```
@@ -12462,7 +14140,6 @@ Usage: netweevil bootstrap [OPTIONS]
 
 Options:
       --bind <BIND>                Address and port to listen on [default: 127.0.0.1:8080]
-      --output <OUTPUT>            Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
       --console-dir <CONSOLE_DIR>  Built web console (`frontend/dist`) to serve at `/`; the copy embedded in this binary is used when present
       --no-open                    Do not open the console in the default browser
   -h, --help                       Print help
@@ -12570,6 +14247,8 @@ geometry. These operations accept the switch:
 - `/v1/betweenness`, `/v1/scenario-batch`
 - `/v1/transit-service-area`
 - `/v1/indoor/route`, `/v1/door-to-door/route`
+- `/v1/vrp` (also `vroom`, `csv` and `sol`; route lines follow the streets
+  only with `output.geometry`)
 - `/v1/simulation/{simulation_id}/frames` (last frame only)
 
 Some operations always send GeoJSON, for example `/v1/expansion`,

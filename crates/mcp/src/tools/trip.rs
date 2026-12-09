@@ -3,8 +3,9 @@
 use serde_json::{Map, Value, json};
 
 use crate::input::{
-    check_bounds, detail_schema, flag, is_detailed, number, object_schema, parse_point,
-    points_file_schema, profile_schema, snap_options, snap_schema, text,
+    brief_cost_schema, check_bounds, cost_model, detail_schema, flag, is_detailed, number,
+    object_schema, parse_point, points_file_schema, profile_schema, snap_options, snap_schema,
+    text,
 };
 use crate::output::{compact_line, distance_text, duration_text, out_schema, round};
 use crate::tools::{Access, Tool, ToolContext, ToolError, ToolFuture, ToolOutput};
@@ -15,43 +16,42 @@ pub(crate) fn tool() -> Tool {
     Tool {
         name: "optimize_trip",
         title: "Best order to visit stops",
-        description: "Solves the travelling salesman problem for one vehicle: finds the order \
-                      of the stops with the least total travel time, and returns the order, \
-                      arrival times and totals. Stops can have a service time and a time \
-                      window. `mode` fixes the start, the end, both or neither; the default \
-                      `roundtrip` starts and ends at the first stop. Up to 16 free stops are \
-                      solved exactly. For several vehicles, capacities or pickups and \
-                      deliveries use `solve_vrp` when it is offered.",
+        description: "Finds the best order of stops for one vehicle (travelling salesman), with \
+                      service times and time windows. Returns the order, arrival times and totals. \
+                      The default `roundtrip` starts and ends at the first stop. For several \
+                      vehicles or capacities use `solve_vrp`.",
         input_schema: object_schema(
             &[],
             json!({
                 "stops": {
                     "type": "array", "minItems": 2, "maxItems": MAX_STOPS,
-                    "description": "The stops. Each is a point ([lon, lat] or {lon, lat, id}) or {point, service_min, earliest_min, latest_min}: minutes spent at the stop and the time window in which service must start, in minutes on the axis of `start_time_min`. Id prefix `s`.",
+                    "description": "Each [lon, lat], {lon, lat, id} or {point, service_min, earliest_min, latest_min}: minutes at the stop and the window in which service starts.",
                     "items": {"type": ["array", "object", "string"]}
                 },
-                "stops_file": points_file_schema("the stops"),
-                "mode": {"type": "string", "enum": ["roundtrip", "fixed_start", "fixed_end", "fixed_endpoints", "open"], "description": "`roundtrip` (default): start at the first stop and return to it. `fixed_start`: start at the first stop, end anywhere. `fixed_end`: end at the last stop. `fixed_endpoints`: first to last. `open`: any start and end."},
-                "start_time_min": {"type": "number", "description": "The trip cannot start before this time, in minutes on the same axis as the time windows. Default 0."},
-                "allow_late": {"type": "boolean", "description": "When no order meets all time windows, return the order with the least lateness instead of an error. Default false."},
+                "stops_file": points_file_schema("stops"),
+                "mode": {"type": "string", "enum": ["roundtrip", "fixed_start", "fixed_end", "fixed_endpoints", "open"], "description": "`fixed_` keeps the first stop, the last stop or both. `open`: any start and end."},
+                "start_time_min": {"type": "number", "description": "Earliest start, on the axis of the windows."},
+                "allow_late": {"type": "boolean", "description": "Accept the order with the least lateness when no order meets all windows."},
                 "profile": profile_schema(),
-                "include_geometry": {"type": "boolean", "description": "Write the trip line to a GeoJSON result file. Default false."},
+                "cost": brief_cost_schema("Money model. The order minimizes its `optimize`; the result has `money`."),
+                "include_geometry": {"type": "boolean", "description": "Write the line to a GeoJSON file."},
                 "max_snap_distance_m": snap_schema(),
-                "detail": detail_schema()
+                "detail": detail_schema("the distance, time and money of each leg")
             }),
         ),
         output_schema: out_schema(json!({
             "profile": {"type": "string"},
-            "order": {"type": "array", "items": {"type": "string"}, "description": "Stop ids in visit order. A roundtrip ends with its start."},
+            "order": {"type": "array", "items": {"type": "string"}, "description": "Stop ids. A roundtrip ends with its start."},
             "distance_m": {"type": "number"},
-            "travel_s": {"type": "number", "description": "Driving time without service and waiting."},
-            "total_s": {"type": "number", "description": "From start to end, with service and waiting."},
-            "saved_s": {"type": "number", "description": "Travel time saved compared with the input order."},
-            "optimal": {"type": "boolean", "description": "True when the order is proven optimal."},
+            "travel_s": {"type": "number", "description": "Without service and waiting."},
+            "total_s": {"type": "number", "description": "With service and waiting."},
+            "saved_s": {"type": "number", "description": "Against the input order."},
+            "optimal": {"type": "boolean", "description": "Proven optimal."},
             "time_windows_met": {"type": "boolean"},
+            "money": {"type": "object", "description": "With `cost`.", "properties": {"total": {"type": "number"}, "start_fee": {"type": "number"}, "currency": {"type": "string"}}},
             "visits": {
                 "type": "array",
-                "items": {"type": "object", "required": ["stop", "arrival_min"], "properties": {"stop": {"type": "string"}, "arrival_min": {"type": "number"}, "wait_min": {"type": "number"}, "departure_min": {"type": "number"}, "late_min": {"type": "number"}, "leg_distance_m": {"type": "number"}, "leg_duration_s": {"type": "number"}}}
+                "items": {"type": "object", "required": ["stop", "arrival_min"], "properties": {"stop": {"type": "string"}, "arrival_min": {"type": "number"}, "wait_min": {"type": "number"}, "departure_min": {"type": "number"}, "late_min": {"type": "number"}, "leg_distance_m": {"type": "number"}, "leg_duration_s": {"type": "number"}, "leg_money": {"type": "number"}}}
             },
             "method": {"type": "string"}
         })),
@@ -146,6 +146,10 @@ fn run(ctx: &ToolContext, args: Value) -> ToolFuture<'_> {
                 "penalty_breakdown": false, "explain_cost_derivation": false,
             }),
         );
+        let cost = cost_model(&args);
+        if let Some(cost) = &cost {
+            request.insert("cost_model".to_string(), cost.clone());
+        }
         let body = json!({"profile_id": profile, "request": request});
         let reply = ctx
             .api("POST", "/v1/trip", Some(&body))
@@ -206,6 +210,9 @@ fn run(ctx: &ToolContext, args: Value) -> ToolFuture<'_> {
                             .unwrap_or(0.0)
                             .round()
                     );
+                    if let Some(money) = leg["summary"]["components"]["money"].as_f64() {
+                        row["leg_money"] = json!(round(money, 2));
+                    }
                 }
                 row
             })
@@ -224,12 +231,27 @@ fn run(ctx: &ToolContext, args: Value) -> ToolFuture<'_> {
             "time_windows_met": result["time_windows_met"],
             "visits": visits,
         });
-        if let (Some(input), Some(cost)) = (
+        // Another objective than the fastest order is not in seconds.
+        let in_seconds = cost
+            .as_ref()
+            .and_then(|cost| text(cost, "optimize"))
+            .is_none_or(|optimize| optimize == "fastest");
+        if let (true, Some(input), Some(cost)) = (
+            in_seconds,
             optimization["input_order_cost"].as_f64(),
             optimization["cost"].as_f64(),
         ) && input > cost
         {
             out["saved_s"] = json!((input - cost).round());
+        }
+        if let (Some(cost), Some(total)) = (&cost, result["total_money"].as_f64()) {
+            out["money"] = json!({
+                "total": round(total, 2),
+                "start_fee": result["money_start_fee"],
+            });
+            if let Some(currency) = text(cost, "currency") {
+                out["money"]["currency"] = json!(currency);
+            }
         }
         if detailed {
             out["method"] = optimization["method"].clone();
@@ -253,6 +275,10 @@ fn run(ctx: &ToolContext, args: Value) -> ToolFuture<'_> {
                 ", heuristic"
             }
         );
+        if let Some(total) = out["money"]["total"].as_f64() {
+            let currency = out["money"]["currency"].as_str().unwrap_or("money units");
+            summary.push_str(&format!(" Cost {total} {currency}."));
+        }
         if result["time_windows_met"] == false {
             summary.push_str(&format!(
                 " Time windows are NOT all met: {} late in total.",

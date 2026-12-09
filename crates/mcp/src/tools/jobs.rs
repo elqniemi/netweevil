@@ -7,7 +7,7 @@ use serde_json::{Value, json};
 
 use crate::input::{integer, object_schema, text};
 use crate::output::out_schema;
-use crate::tools::{Access, Tool, ToolContext, ToolError, ToolFuture, ToolOutput};
+use crate::tools::{Access, Tool, ToolContext, ToolError, ToolFuture, ToolOutput, vrp};
 
 /// Longest wait of one tool call, in seconds.
 pub(crate) const MAX_WAIT_S: u64 = 3600;
@@ -17,10 +17,7 @@ pub(crate) fn wait_schema(default_s: u64) -> Value {
         "type": "integer",
         "minimum": 0,
         "maximum": MAX_WAIT_S,
-        "description": format!(
-            "Seconds to wait for the job before the tool returns. Default {default_s}. The job \
-             keeps running after that; follow it with `job_status`."
-        )
+        "description": format!("Longest wait for the job, which continues after it. Default {default_s}.")
     })
 }
 
@@ -33,25 +30,24 @@ pub(crate) fn job_properties() -> Value {
         "percent": {"type": ["number", "null"]},
         "elapsed_s": {"type": ["number", "null"]},
         "error": {"type": "string"},
-        "result": {"type": "object", "description": "The job result, when the job is done."}
+        "result": {"type": "object"}
     })
 }
 
 pub(crate) fn tool() -> Tool {
     let mut properties = job_properties();
-    properties["jobs"] = json!({"type": "array", "items": {"type": "object"}, "description": "All jobs, when no `job_id` was given."});
+    properties["jobs"] = json!({"type": "array", "items": {"type": "object"}, "description": "All jobs, without `job_id`."});
     Tool {
         name: "job_status",
         title: "Status of background jobs",
-        description: "Reports one background job of the workspace (a dataset import, a transit \
-                      feed import, a dataset update or an activation) or lists all of them. \
-                      With `wait_seconds` the tool waits for the job to finish and reports \
-                      progress while it waits. Jobs live in the server process: a restart \
-                      forgets them. For simulations use `simulation_status`.",
+        description: "Reports one background job (an import, a dataset update, an activation, a \
+                      vehicle routing or location-allocation job) with its result, or lists all. \
+                      Can wait for the job. A server restart forgets the jobs. For simulations \
+                      use `simulation_status`.",
         input_schema: object_schema(
             &[],
             json!({
-                "job_id": {"type": "string", "description": "The job to report. Leave it out to list every job."},
+                "job_id": {"type": "string", "description": "Leave it out to list every job."},
                 "wait_seconds": wait_schema(0)
             }),
         ),
@@ -79,11 +75,19 @@ fn run(ctx: &ToolContext, args: Value) -> ToolFuture<'_> {
         };
         let wait = integer(&args, "wait_seconds").unwrap_or(0);
         let job = wait_for_job(ctx, job_id, wait).await?;
-        Ok(ToolOutput::new(job_output(&job)))
+        Ok(job_output(ctx, &job))
     })
 }
 
-/// One job as a short row.
+/// Results above this size go to a file, not into the response.
+const MAX_INLINE_RESULT_CHARS: usize = 4000;
+
+fn small_result(job: &Value) -> Option<&Value> {
+    let result = job.get("result").filter(|result| result.is_object())?;
+    (result.to_string().len() <= MAX_INLINE_RESULT_CHARS).then_some(result)
+}
+
+/// One job as a short row. A large result is left out.
 pub(crate) fn job_row(job: &Value) -> Value {
     let mut row = json!({
         "job_id": job["job_id"],
@@ -95,15 +99,38 @@ pub(crate) fn job_row(job: &Value) -> Value {
     if let Some(error) = job["error"].as_str() {
         row["error"] = json!(error);
     }
-    if job["result"].is_object() {
-        row["result"] = job["result"].clone();
+    if let Some(result) = small_result(job) {
+        row["result"] = result.clone();
     }
     row
 }
 
-/// The tool output for one job.
-pub(crate) fn job_output(job: &Value) -> Value {
+/// The tool output for one job. The result of a vehicle routing job is
+/// shown as `solve_vrp` shows it; another large result goes to a file.
+pub(crate) fn job_output(ctx: &ToolContext, job: &Value) -> ToolOutput {
     let mut out = job_row(job);
+    let mut links = Vec::new();
+    if job["kind"] == vrp::VRP_JOB_KIND && job["result"]["result"]["routes"].is_array() {
+        let solution = vrp::solution_output(ctx, &job["result"], false);
+        out["summary"] = json!(format!(
+            "Job {} is done. {}",
+            job["job_id"].as_str().unwrap_or("?"),
+            solution.structured["summary"].as_str().unwrap_or("")
+        ));
+        out["result"] = solution.structured;
+        return ToolOutput {
+            structured: out,
+            links: solution.links,
+        };
+    }
+    if job["result"].is_object() && small_result(job).is_none() {
+        links.extend(ctx.server.0.results.write(
+            ctx.tool_name,
+            false,
+            &job["result"],
+            "Result of the job",
+        ));
+    }
     let id = job["job_id"].as_str().unwrap_or("?");
     let label = job["label"].as_str().unwrap_or("job");
     out["summary"] = json!(match job["state"].as_str() {
@@ -127,7 +154,10 @@ pub(crate) fn job_output(job: &Value) -> Value {
             "Call `job_status` with job_id `{id}` and `wait_seconds` to follow the job."
         ));
     }
-    out
+    ToolOutput {
+        structured: out,
+        links,
+    }
 }
 
 /// Polls a job until it finishes or `wait_s` passes. Sends progress

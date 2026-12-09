@@ -9,7 +9,7 @@ measure how many round trips a task needs and how much text a model reads.
 |---|---|
 | `mcp_client.py` | A small MCP client for stdio and Streamable HTTP. It speaks revision 2026-07-28 (stateless) and the `initialize` handshake of 2025-11-25. It has no dependencies outside the Python standard library. |
 | `run_eval.py` | The tasks. Each task is the sequence of tool calls for one question, with a check of the answer. |
-| `data/` | Small input files for the tasks: demand points, candidate sites and delivery stops in Groningen. |
+| `data/` | Small input files for the tasks: demand points, districts with inhabitants, candidate sites and delivery stops in Groningen. |
 | `results/` | The transcripts and summaries of the last recorded runs. |
 
 ## Setup

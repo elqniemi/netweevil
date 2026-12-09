@@ -4,14 +4,14 @@
   "passed": 3,
   "round_trips_total": 15,
   "round_trips_median": 5,
-  "response_tokens_total": 2683,
-  "response_tokens_median": 603,
-  "response_tokens_max_task": 1695,
-  "max_single_response_chars": 4526,
-  "tools": 25,
-  "tools_list_chars": 66119,
-  "tools_list_tokens": 16530,
-  "handshake_ms": 12,
+  "response_tokens_total": 2684,
+  "response_tokens_median": 607,
+  "response_tokens_max_task": 1693,
+  "max_single_response_chars": 4522,
+  "tools": 27,
+  "tools_list_chars": 53008,
+  "tools_list_tokens": 13252,
+  "handshake_ms": 11,
   "transport": "stdio",
   "revision": "2026-07-28"
  },
@@ -25,12 +25,12 @@
    "round_trips": 6,
    "tool_errors": 0,
    "request_chars": 2232,
-   "response_chars": 6773,
-   "response_tokens": 1695,
-   "max_response_chars": 4526,
-   "wire_response_chars": 14808,
+   "response_chars": 6765,
+   "response_tokens": 1693,
+   "max_response_chars": 4522,
+   "wire_response_chars": 14796,
    "progress_notifications": 0,
-   "seconds": 5.257
+   "seconds": 5.1
   },
   {
    "task": "h3_layer_edit",
@@ -41,12 +41,12 @@
    "round_trips": 4,
    "tool_errors": 0,
    "request_chars": 1592,
-   "response_chars": 1539,
-   "response_tokens": 385,
-   "max_response_chars": 928,
-   "wire_response_chars": 4020,
+   "response_chars": 1535,
+   "response_tokens": 384,
+   "max_response_chars": 924,
+   "wire_response_chars": 4014,
    "progress_notifications": 0,
-   "seconds": 0.012
+   "seconds": 0.003
   },
   {
    "task": "import_and_delete",
@@ -57,12 +57,12 @@
    "round_trips": 5,
    "tool_errors": 1,
    "request_chars": 1783,
-   "response_chars": 2404,
-   "response_tokens": 603,
+   "response_chars": 2418,
+   "response_tokens": 607,
    "max_response_chars": 1284,
-   "wire_response_chars": 5940,
-   "progress_notifications": 11,
-   "seconds": 19.076
+   "wire_response_chars": 5968,
+   "progress_notifications": 9,
+   "seconds": 18.098
   }
  ]
 }

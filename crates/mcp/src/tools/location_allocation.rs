@@ -4,7 +4,7 @@ use serde_json::{Map, Value, json};
 
 use crate::input::{
     Point, check_bounds, detail_schema, integer, is_detailed, number, object_schema,
-    points_file_schema, points_from, profile_schema, text,
+    points_file_schema, points_from, points_schema, profile_schema, text,
 };
 use crate::output::{duration_text, fit_rows, out_schema, round};
 use crate::tools::{Access, Tool, ToolContext, ToolError, ToolFuture, ToolOutput};
@@ -17,7 +17,7 @@ fn weighted_points_schema(description: &str) -> Value {
         "type": "array",
         "minItems": 1,
         "maxItems": 500,
-        "description": format!("{description} Items: [lon, lat] or {{lon, lat, id, weight}}; `weight` defaults to 1."),
+        "description": format!("{description}: [lon, lat] or {{lon, lat, id, weight}}."),
         "items": {"type": ["array", "object", "string"]}
     })
 }
@@ -26,39 +26,33 @@ pub(crate) fn tool() -> Tool {
     Tool {
         name: "location_allocation",
         title: "Choose facility sites",
-        description: "Chooses which candidate sites to open so that the demand is served best, \
-                      using network travel times. Objectives: `minimize_travel_time` (p-median: \
-                      least total weighted travel time), `maximize_coverage` (most demand \
-                      within `within_minutes`), `minimize_worst_case` (p-center: smallest \
-                      longest trip) and `minimize_facilities` (fewest sites that cover \
-                      `coverage_share` of the demand within `within_minutes`). Returns the \
-                      chosen sites with the demand each serves, the coverage and the travel \
-                      time statistics; the allocation of every demand point goes to a result \
-                      file. Use it for \"where should we open 3 depots\" questions. To compare \
-                      given sites without choosing, use `accessibility`.",
+        description: "Chooses which candidate sites to open so that they serve the demand best by \
+                      travel time: \"where should we open 3 depots\". Returns the chosen sites with \
+                      the demand of each, the coverage and the travel times; the allocation of each \
+                      demand point goes to a file. To compare given sites use `accessibility`.",
         input_schema: object_schema(
             &["objective"],
             json!({
-                "demand": weighted_points_schema("Demand points, for example customers or households. Id prefix `d`."),
-                "demand_file": points_file_schema("the demand points (a `weight` column or property sets the weight)"),
-                "demand_layer": {"type": "object", "additionalProperties": false, "required": ["layer_id"], "description": "Use a stored H3 cell layer as demand instead of points.", "properties": {"layer_id": {"type": "string"}, "column": {"type": "string", "description": "Weight column of the layer."}}},
-                "candidates": weighted_points_schema("Candidate sites. Id prefix `c`."),
-                "candidates_file": points_file_schema("the candidate sites"),
-                "candidate_grid_m": {"type": "number", "minimum": 100, "maximum": 50000, "description": "Instead of candidate points: a regular grid of candidates with this spacing over the demand area."},
-                "existing": weighted_points_schema("Sites that are already open and stay open. Id prefix `e`."),
-                "objective": {"type": "string", "enum": ["minimize_travel_time", "maximize_coverage", "minimize_worst_case", "minimize_facilities"]},
-                "facilities": {"type": "integer", "minimum": 1, "maximum": 1000, "description": "Number of sites in the solution, the `existing` ones included. Required except for `minimize_facilities`."},
-                "within_minutes": {"type": "number", "minimum": 0.5, "maximum": 600, "description": "Coverage limit. Required for `maximize_coverage` and `minimize_facilities`."},
-                "coverage_share": {"type": "number", "minimum": 0.01, "maximum": 1, "description": "Share of the demand weight that `minimize_facilities` must cover. Default 0.9."},
-                "max_minutes": {"type": "number", "minimum": 1, "maximum": 600, "description": "Trips longer than this are treated as not possible. Default 30, or `within_minutes` when that is larger."},
-                "direction": {"type": "string", "enum": ["to_facility", "from_facility"], "description": "Whether the demand travels to the site (default) or the site serves the demand."},
+                "demand": weighted_points_schema("Demand points"),
+                "demand_file": points_file_schema("demand"),
+                "demand_layer": {"type": "object", "additionalProperties": false, "required": ["layer_id"], "description": "A stored H3 cell layer as the demand.", "properties": {"layer_id": {"type": "string"}, "column": {"type": "string"}}},
+                "candidates": points_schema("Candidate sites", 500),
+                "candidates_file": points_file_schema("candidates"),
+                "candidate_grid_m": {"type": "number", "minimum": 100, "maximum": 50000, "description": "Candidates on a grid over the demand area, instead of points."},
+                "existing": points_schema("Sites that stay open", 500),
+                "objective": {"type": "string", "enum": ["minimize_travel_time", "maximize_coverage", "minimize_worst_case", "minimize_facilities"], "description": "p-median, most demand within `within_minutes`, p-center, or fewest sites that cover `coverage_share` within `within_minutes`."},
+                "facilities": {"type": "integer", "minimum": 1, "maximum": 1000, "description": "Number of sites, `existing` included. Not needed for `minimize_facilities`."},
+                "within_minutes": {"type": "number", "minimum": 0.5, "maximum": 600, "description": "Time that counts as covered."},
+                "coverage_share": {"type": "number", "minimum": 0.01, "maximum": 1, "description": "Default 0.9."},
+                "max_minutes": {"type": "number", "minimum": 1, "maximum": 600, "description": "Longest possible trip. Default 30."},
+                "direction": {"type": "string", "enum": ["to_facility", "from_facility"], "description": "Who travels. Default `to_facility`."},
                 "profile": profile_schema(),
-                "detail": detail_schema()
+                "detail": detail_schema("the objective value and the gap")
             }),
         ),
         output_schema: out_schema(json!({
             "profile": {"type": "string"},
-            "status": {"type": "string", "description": "`optimal`, or how the search ended."},
+            "status": {"type": "string", "description": "`optimal`, `feasible` or `infeasible`."},
             "sites": {
                 "type": "array",
                 "items": {"type": "object", "required": ["id", "location"], "properties": {"id": {"type": "string"}, "location": {"type": "array", "items": {"type": "number"}}, "demand_points": {"type": "integer"}, "demand_weight": {"type": "number"}, "mean_s": {"type": ["number", "null"]}, "max_s": {"type": ["number", "null"]}, "existing": {"type": "boolean"}}}
@@ -66,15 +60,15 @@ pub(crate) fn tool() -> Tool {
             "demand_count": {"type": "integer"},
             "candidate_count": {"type": "integer"},
             "total_weight": {"type": "number"},
-            "served_weight": {"type": "number", "description": "Demand weight that reaches a chosen site within `max_minutes`."},
-            "covered_weight": {"type": ["number", "null"], "description": "Demand weight within `within_minutes`."},
+            "served_weight": {"type": "number", "description": "Weight that reaches a site."},
+            "covered_weight": {"type": ["number", "null"], "description": "Weight within `within_minutes`."},
             "covered_share": {"type": ["number", "null"]},
-            "mean_s": {"type": ["number", "null"], "description": "Weighted mean travel time of the served demand."},
+            "mean_s": {"type": ["number", "null"], "description": "Weighted mean travel time."},
             "max_s": {"type": ["number", "null"]},
             "median_s": {"type": ["number", "null"]},
             "unsnapped_demand": {"type": "integer"},
             "objective_value": {"type": ["number", "null"]},
-            "gap": {"type": ["number", "null"], "description": "Relative gap to the bound; 0 is proven optimal."}
+            "gap": {"type": ["number", "null"], "description": "Relative gap to the bound."}
         })),
         access: Access::Read,
         idempotent: true,
@@ -194,7 +188,7 @@ fn run(ctx: &ToolContext, args: Value) -> ToolFuture<'_> {
             "modes": [Value::Object(mode)],
             "direction": text(&args, "direction").unwrap_or("to_facility"),
             "problem": problem,
-            "output": {"allocation": true, "demand_points": false},
+            "output": {"allocation": true, "demand_points": true},
         });
         if !existing.is_empty() {
             request["sites"] = existing
@@ -237,7 +231,7 @@ fn run(ctx: &ToolContext, args: Value) -> ToolFuture<'_> {
                     "id": chosen["id"],
                     "location": [round(chosen["lon"].as_f64().unwrap_or(0.0), 5), round(chosen["lat"].as_f64().unwrap_or(0.0), 5)],
                     "demand_points": load["demand_count"],
-                    "demand_weight": load["weight"],
+                    "demand_weight": load["weight"].as_f64().map(|weight| round(weight, 2)),
                     "mean_s": seconds(&load["mean_impedance"]),
                     "max_s": seconds(&load["max_impedance"]),
                 });
@@ -247,8 +241,9 @@ fn run(ctx: &ToolContext, args: Value) -> ToolFuture<'_> {
                 row
             })
             .collect::<Vec<_>>();
-        let total = stats["total_weight"].as_f64().unwrap_or(0.0);
-        let covered = stats["covered_weight"].as_f64();
+        let weight = |value: &Value| value.as_f64().map(|weight| round(weight, 2));
+        let total = weight(&stats["total_weight"]).unwrap_or(0.0);
+        let covered = weight(&stats["covered_weight"]);
         let median = stats["percentiles"]
             .as_array()
             .and_then(|rows| rows.iter().find(|row| row["percentile"] == 50.0))
@@ -269,7 +264,7 @@ fn run(ctx: &ToolContext, args: Value) -> ToolFuture<'_> {
             "demand_count": result["demand_count"],
             "candidate_count": result["candidate_count"],
             "total_weight": total,
-            "served_weight": stats["served_weight"],
+            "served_weight": weight(&stats["served_weight"]),
             "covered_weight": covered,
             "covered_share": covered.filter(|_| total > 0.0).map(|covered| round(covered / total, 3)),
             "mean_s": seconds(&stats["mean_impedance"]),
@@ -286,6 +281,12 @@ fn run(ctx: &ToolContext, args: Value) -> ToolFuture<'_> {
             if site_count > 12 { ", ..." } else { "" },
             solution["status"].as_str().unwrap_or("?")
         );
+        if solution["status"] == "infeasible" {
+            summary.push_str(
+                " The target cannot be met with these candidates and limits; this is the best \
+                 attempt.",
+            );
+        }
         if let (Some(covered), Some(within)) = (covered, within_s) {
             summary.push_str(&format!(
                 " {covered} of {total} demand weight ({:.0}%) is within {}.",
@@ -304,7 +305,7 @@ fn run(ctx: &ToolContext, args: Value) -> ToolFuture<'_> {
                 duration_text(stats["max_impedance"].as_f64().unwrap_or(0.0))
             ));
         }
-        let unserved = stats["unserved_weight"].as_f64().unwrap_or(0.0);
+        let unserved = weight(&stats["unserved_weight"]).unwrap_or(0.0);
         if unserved > 0.0 {
             summary.push_str(&format!(
                 " {unserved} demand weight reaches no chosen site within {}.",
