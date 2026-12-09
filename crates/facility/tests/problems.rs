@@ -613,6 +613,61 @@ fn capacitated_p_median_is_optimal() {
 }
 
 #[test]
+fn capacitated_fixed_charge_location_is_optimal() {
+    for seed in SEEDS {
+        let (mut rng, _, m, times, demand) = instance(seed, None);
+        let total: f64 = demand.iter().map(|point| point.weight).sum();
+        let mut candidates = sites(m);
+        for site in candidates.iter_mut() {
+            site.fixed_cost = 20.0 + 5.0 * rng.below(8) as f64;
+            site.capacity = Some((total * (0.25 + 0.2 * rng.unit())).round());
+        }
+        let capacity: Vec<f64> = candidates
+            .iter()
+            .map(|site| site.capacity.unwrap())
+            .collect();
+        let unserved = 2.0 * max_time(&times);
+        // Far from 1, so weights in the wrong unit would show.
+        let rate = 0.01;
+        let cost_of = |set: &[u32]| {
+            set.iter()
+                .map(|&site| candidates[site as usize].fixed_cost)
+                .sum::<f64>()
+                + rate * reference_transport(&demand, &times, &capacity, set, unserved)
+        };
+        let (best, _) = brute(&subsets_up_to(m, m), cost_of);
+        let mut problem = Problem::new(Objective::MinimizeCost {
+            impedance_cost: rate,
+            transform: ImpedanceTransform::Linear,
+            unserved_impedance: None,
+        });
+        problem.capacitated = true;
+        let result = solve(&request(
+            demand.clone(),
+            candidates.clone(),
+            vec![layer(seed, &times)],
+            problem,
+        ))
+        .unwrap();
+        let solution = &result.solution;
+        assert_close(solution.objective.value, best);
+        assert_close(solution.objective.value, cost_of(&solution.chosen));
+        // Loads are in demand weight: within capacity, and every demand
+        // point is accounted for.
+        for site in &solution.facilities {
+            assert!(site.weight <= site.capacity.unwrap() + 1e-6, "{site:?}");
+        }
+        let mut allocated = vec![0.0; demand.len()];
+        for entry in &solution.allocation {
+            allocated[entry.demand as usize] += entry.weight;
+        }
+        for (point, got) in demand.iter().zip(&allocated) {
+            assert_close(point.weight, *got);
+        }
+    }
+}
+
+#[test]
 fn capacitated_coverage_is_optimal() {
     for seed in SEEDS {
         let (mut rng, _, m, times, demand) = instance(seed, None);

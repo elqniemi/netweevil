@@ -63,6 +63,10 @@ pub(crate) struct Family {
     /// Summed weight of the main rows.
     pub weight: f64,
     pub coverage: Option<Arc<Csr>>,
+    /// The factor on the row weights of the instance: the impedance cost
+    /// of a fixed-charge problem, else 1. Capacitated flows are in
+    /// instance units.
+    flow_scale: f64,
 }
 
 impl Family {
@@ -296,6 +300,7 @@ impl Prepared<'_> {
         let rows_n = self.rows.len();
         let mut weight = row_weight.to_vec();
         let mut coverage = None;
+        let mut flow_scale = 1.0;
         let (mut rows, default, kind) = match &problem.objective {
             Objective::MinimizeImpedance {
                 transform,
@@ -317,6 +322,7 @@ impl Prepared<'_> {
                 let (rows, default) =
                     self.impedance_rows(transform, self.unserved(*unserved_impedance)?)?;
                 weight.iter_mut().for_each(|value| *value *= impedance_cost);
+                flow_scale = *impedance_cost;
                 (rows, default, Kind::Cost)
             }
             Objective::MaximizeCoverage { coverage: rule, .. } => {
@@ -373,6 +379,7 @@ impl Prepared<'_> {
             constraints,
             weight: total,
             coverage,
+            flow_scale,
         })
     }
 
@@ -422,12 +429,27 @@ impl Prepared<'_> {
                 problem.equity.is_none(),
                 "equity cannot be combined with capacities"
             );
-            let (outcome, allocation) = capacity::solve(
-                &family.inst,
-                &self.capacities(),
-                options,
-                effort == Effort::Full,
-            );
+            // Capacities in the units of the instance weights, and the
+            // flows back in demand weight.
+            let scale = family.flow_scale;
+            let capacities = self
+                .capacities()
+                .into_iter()
+                .map(|capacity| {
+                    if capacity.is_finite() {
+                        capacity * scale
+                    } else {
+                        capacity
+                    }
+                })
+                .collect::<Vec<_>>();
+            let (outcome, mut allocation) =
+                capacity::solve(&family.inst, &capacities, options, effort == Effort::Full);
+            if scale > 0.0 && scale != 1.0 {
+                for flow in &mut allocation.flows {
+                    flow.2 /= scale;
+                }
+            }
             flows = Some(allocation.flows);
             let value = family.value(outcome.cost);
             let bound = outcome.bound.map(|bound| family.value(bound));
