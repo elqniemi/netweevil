@@ -16,8 +16,8 @@ use axum::extract::{Path as AxumPath, Query, State};
 use futures_util::StreamExt;
 use netweevil_core::SourceFormat;
 use netweevil_ingest::{
-    DEFAULT_MAX_FILL_GROWTH, DatasetImportOptions, DatasetUpdateInput, DatasetUpdateOptions,
-    DemImportOptions, ReorderPolicy, import_dataset, update_dataset,
+    CompactionOptions, DEFAULT_MAX_FILL_GROWTH, DatasetImportOptions, DatasetUpdateInput,
+    DatasetUpdateOptions, DemImportOptions, ReorderPolicy, import_dataset, update_dataset,
 };
 use netweevil_persist::manifest::now_rfc3339;
 use netweevil_persist::{
@@ -72,6 +72,9 @@ pub(crate) struct DatasetSummary {
     pub(crate) node_count: Option<u64>,
     pub(crate) edge_count: Option<u64>,
     pub(crate) has_acceleration: bool,
+    /// Shape-node removal of the dataset, when it was compacted.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) compaction: Option<netweevil_persist::manifest::DatasetCompaction>,
     pub(crate) compiled_profile_ids: Vec<String>,
     pub(crate) active: bool,
 }
@@ -159,6 +162,7 @@ fn build_workspace_info(workspace: &Workspace) -> Result<WorkspaceInfo> {
             node_count: manifest.topology_meta.as_ref().map(|meta| meta.node_count),
             edge_count: manifest.topology_meta.as_ref().map(|meta| meta.edge_count),
             has_acceleration: manifest.acceleration_bundle.is_some(),
+            compaction: manifest.compaction,
         })
         .collect();
 
@@ -526,6 +530,42 @@ pub(crate) struct DatasetImportRequest {
     /// DEM to sample for node heights and edge grades.
     #[serde(default)]
     pub(crate) dem: Option<DemImportRequest>,
+    /// Remove shape nodes within a tolerance to shrink the network.
+    #[serde(default)]
+    pub(crate) compaction: Option<CompactionRequest>,
+}
+
+/// Network compaction of an import or update.
+#[derive(Debug, Clone, Copy, Deserialize)]
+pub(crate) struct CompactionRequest {
+    /// `false` imports every source node; in an update it restores them.
+    #[serde(default = "default_true")]
+    pub(crate) enabled: bool,
+    /// Largest distance in metres the geometry between kept nodes may
+    /// move; 1 when absent.
+    #[serde(default)]
+    pub(crate) tolerance_m: Option<f64>,
+}
+
+fn default_true() -> bool {
+    true
+}
+
+impl CompactionRequest {
+    fn options(self) -> Result<Option<CompactionOptions>, ApiError> {
+        if !self.enabled {
+            return Ok(None);
+        }
+        let options = CompactionOptions {
+            tolerance_m: self
+                .tolerance_m
+                .unwrap_or(netweevil_ingest::DEFAULT_COMPACTION_TOLERANCE_M),
+        };
+        options
+            .validate()
+            .map_err(|error| ApiError::bad_request(error.to_string()))?;
+        Ok(Some(options))
+    }
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -592,6 +632,11 @@ pub(crate) async fn import_dataset_handler(
         })
         .transpose()
         .map_err(|error| ApiError::bad_request(error.to_string()))?;
+    let compaction = payload
+        .compaction
+        .map(CompactionRequest::options)
+        .transpose()?
+        .flatten();
     let name = payload.name.clone();
     let label = format!("Import dataset '{name}'");
     let source_label = sources
@@ -614,6 +659,7 @@ pub(crate) async fn import_dataset_handler(
                     mapping,
                     admin_boundaries,
                     dem,
+                    compaction,
                 },
                 |event| job.progress(event.stage.label(), &event.message, event.stage_percent),
             )?;
@@ -1273,6 +1319,10 @@ pub(crate) struct DatasetUpdateRequest {
     pub(crate) reorder: ReorderMode,
     #[serde(default)]
     pub(crate) max_fill_growth: Option<f64>,
+    /// Instead of `diffs` or `source`: rebuild the dataset from its source
+    /// snapshot with this compaction.
+    #[serde(default)]
+    pub(crate) compaction: Option<CompactionRequest>,
 }
 
 /// Applies change files (or a newer extract) to an OSM dataset in the
@@ -1297,9 +1347,14 @@ pub(crate) async fn update_dataset_handler(
     let resolve = |raw: &str| {
         resolve_upload(&paths, raw).map_err(|error| ApiError::bad_request(error.to_string()))
     };
-    let input = match (payload.source.as_deref(), payload.diffs.is_empty()) {
-        (Some(source), true) => DatasetUpdateInput::Source(resolve(source)?),
-        (None, false) => DatasetUpdateInput::OsmChanges(
+    let input = match (
+        payload.source.as_deref(),
+        payload.diffs.is_empty(),
+        payload.compaction,
+    ) {
+        (None, true, Some(compaction)) => DatasetUpdateInput::Compaction(compaction.options()?),
+        (Some(source), true, None) => DatasetUpdateInput::Source(resolve(source)?),
+        (None, false, None) => DatasetUpdateInput::OsmChanges(
             payload
                 .diffs
                 .iter()
@@ -1308,11 +1363,14 @@ pub(crate) async fn update_dataset_handler(
         ),
         _ => {
             return Err(ApiError::bad_request(
-                "give either `diffs` (osmChange files) or `source` (an OSM PBF extract)",
+                "give one of `diffs` (osmChange files), `source` (an OSM PBF extract) or `compaction`",
             ));
         }
     };
     let reorder = match payload.reorder {
+        // A changed compaction changes the edge set everywhere, so the
+        // previous order does not carry over.
+        _ if payload.compaction.is_some() => ReorderPolicy::Always,
         ReorderMode::Auto => ReorderPolicy::Auto {
             max_fill_growth: payload.max_fill_growth.unwrap_or(DEFAULT_MAX_FILL_GROWTH),
         },

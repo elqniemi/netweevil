@@ -110,6 +110,8 @@ does not download it again.
 | `--dem` | none | DEM to sample. See [Regions and elevation](regions-and-elevation.md#elevation) |
 | `--dem-crs` | none | DEM CRS |
 | `--dem-vertical-datum` | none | Vertical datum label |
+| `--compact` | off | Remove shape nodes within a tolerance. See [Compact a dataset](#compact-a-dataset) |
+| `--tolerance-m` | 1.0 | Tolerance of `--compact` in metres, from 0 to 100 |
 
 Each import assigns IANA time zones. Boundaries add driving sides, border
 crossings and regional profile rules. A DEM adds grades, elevation profiles
@@ -262,6 +264,7 @@ The web console uses the workspace endpoints. All writes stay under
 | `mapping` | Upload name of a GeoPackage mapping |
 | `admin_boundaries` | Upload name of a boundaries file |
 | `dem` | `{source, crs?, vertical_datum?}`. `source` is an upload name |
+| `compaction` | `{tolerance_m?, enabled?}`. See [Compact a dataset](#compact-a-dataset) |
 
 !!! note
     All file fields are upload names in `.netweevil/uploads/`, never server
@@ -269,6 +272,177 @@ The web console uses the workspace endpoints. All writes stay under
 
 `DELETE /v1/workspace/datasets/{id}` removes a dataset.
 `DELETE /v1/workspace/uploads/{name}` removes an upload.
+
+## Compact a dataset
+
+A NetWeevil network has a node at every vertex of every source way, and an
+edge between each pair of consecutive vertices. Most of these nodes only
+give a road its shape. `--compact` leaves out the shape nodes whose removal
+moves the geometry by at most a tolerance. The edges on both sides of a
+removed node become one edge.
+
+The result is an ordinary dataset with fewer nodes and edges. The topology,
+the CCH and every compiled profile get smaller on disk and in the memory of
+`api serve`. No query code and no bundle format differs.
+
+=== "CLI"
+
+    ```bash
+    cargo run -p netweevil-cli -- dataset import \
+      datasets/groningen-latest.osm.pbf \
+      --name groningen_compact --compact --tolerance-m 1.0
+    ```
+
+    `dataset fetch --import` takes the same two flags. The import prints
+    what it removed. `dataset list` marks a compacted dataset.
+
+=== "HTTP"
+
+    Add `compaction` to the import request.
+    `examples/api/dataset_import_compact.json` is this request body:
+
+    ```json
+    {
+      "sources": ["groningen-latest.osm.pbf"],
+      "name": "groningen_compact",
+      "compaction": {"tolerance_m": 1.0}
+    }
+    ```
+
+    `GET /v1/workspace` reports `compaction` for a compacted dataset.
+
+The tolerance is a distance in metres from 0 to 100. The default is 1.0. A
+tolerance of 0 removes only the nodes that lie exactly on the line between
+their neighbours, which are few. The option works for OSM PBF, Overture and
+GeoPackage sources.
+
+### What stays the same
+
+Compaction keeps these nodes at their source position:
+
+- every node that more than one way uses, or one way uses twice (junctions);
+- the ends of every way;
+- traffic signals, motorway junctions and the via nodes of turn restrictions;
+- every node of a service road and of a ferry, because profiles charge
+  `preferences.service_penalty_s` and `ferry.boarding_cost_s` once for each
+  edge;
+- the node next to a junction when its removal changes the class of a turn
+  there (straight, left, right or U-turn), which the turn penalties read;
+- the nodes next to the junction of a turn restriction, where a route makes
+  the U-turn that gets it around the restriction;
+- both ends of a segment shorter than half a metre.
+
+These values also stay:
+
+- the connections between the kept nodes, the direction and the access of
+  every edge, and the turn restrictions;
+- the attributes of every edge (way id, name, class, speed limit, lanes,
+  surface, conditional tags), because a merged edge is inside one way;
+- the length of the network. A merged edge has the sum of the whole-metre
+  lengths of its segments, and the sums of their ascent, descent and
+  duration;
+- the distance, the travel time and the generalized cost of a route between
+  two kept nodes, for a profile without a slope model.
+
+### What changes
+
+- The node count, the edge count, and the node and edge ids.
+- The geometry between two kept nodes. It moves by at most the tolerance:
+  each removed node is within the tolerance of the edge that replaces it,
+  in three dimensions when the source has heights. Route geometries,
+  isochrone polygons and exports follow the simplified geometry.
+- Where two ways cross without a shared node (a bridge over a road), the
+  simplified edges cross in the same way as the source. A removal that
+  makes two edges cross that did not, or the reverse, is not done.
+- Snapping. A point snaps to the simplified geometry. The geometry is
+  within the tolerance of the source, but the snapped position can move
+  further than that: a point far from a road projects onto an edge with a
+  slightly different direction, and between two roads at nearly the same
+  distance the nearer one can change. See the measured values below.
+- A route that starts or ends part-way along an edge. The share of the edge
+  it uses comes from the simplified geometry, so its cost changes by a
+  small amount.
+- A U-turn at a node in the middle of a way. The uncompacted network allows
+  a U-turn at every node. In a compacted network the route makes it at the
+  nearest kept node.
+- Grades and the slope model, in a dataset with a DEM or source heights. A
+  merged edge has the summed ascent and descent and the steepest grade of
+  its segments. A profile with a slope model computes the speed from these
+  totals, so travel times change. No test bounds this change.
+- `dataset audit` compares a GeoPackage dataset with its source files, and
+  reports the removed nodes of a compacted dataset as geometry drift.
+
+### Change the compaction of an OSM dataset
+
+An OSM import keeps the removed nodes in its
+[source snapshot](#source-snapshot). `dataset compact` rebuilds the dataset
+from the snapshot at another tolerance, without the extract:
+
+```bash
+cargo run -p netweevil-cli -- dataset compact \
+  --dataset groningen_compact --tolerance-m 5.0
+
+cargo run -p netweevil-cli -- dataset compact \
+  --dataset groningen_compact --restore
+```
+
+`--restore` rebuilds the dataset with every source node. Over HTTP, send
+`POST /v1/workspace/datasets/{id}/update` with only `compaction`
+(`{"compaction": {"tolerance_m": 5.0}}` or
+`{"compaction": {"enabled": false}}`). The rebuild orders the CCH again.
+Recompile the profiles afterwards.
+
+`dataset update` keeps the compaction of the dataset: it applies the changes
+to all source nodes and compacts the result at the recorded tolerance.
+Overture and GeoPackage datasets have no source snapshot. Import them again
+to change their compaction.
+
+### Measured on Groningen
+
+The values are for the Geofabrik Groningen extract (504,584 nodes and
+1,040,431 directed edges without compaction) and
+`examples/profiles/car_north_nl_2026_05.yml`. Times are medians of 3
+imports and 5 benchmark runs, taken in turn on a machine that ran other
+work at the same time, so differences of 10 to 20 percent between the
+timing columns are noise.
+
+| | No compaction | 0 m | 1 m | 5 m |
+| --- | --- | --- | --- | --- |
+| Nodes | 504,584 | 504,553 | 355,264 | 273,319 |
+| Directed edges | 1,040,431 | 1,040,372 | 755,695 | 598,470 |
+| CCH shortcuts | 5,225,305 | 5,224,529 | 4,459,709 | 4,023,886 |
+| Topology bundle (MB) | 26.30 | 26.30 | 19.68 | 16.00 |
+| Acceleration bundle (MB) | 79.23 | 79.23 | 62.14 | 52.62 |
+| Metric bundle of the profile (MB) | 31.10 | 31.10 | 25.72 | 22.68 |
+| Source bundle (MB) | 2.24 | 2.24 | 3.07 | 3.45 |
+| All bundles (MB) | 138.96 | 138.94 | 110.70 | 94.82 |
+| Resident memory of `api serve` after load (MB) | 265.7 | 266.9 | 202.0 | 169.9 |
+| Resident memory after 1,000 locates and 300 routes (MB) | 382.8 | 387.4 | 300.3 | 255.1 |
+| Import time (s) | 31.9 | 26.6 | 22.3 | 23.0 |
+| Peak memory of the import (MB) | 706 | 659 | 595 | 516 |
+| Route, mean (ms) | 0.451 | 0.406 | 0.431 | 0.340 |
+| Route with geometry, mean (ms) | 0.398 | 0.422 | 0.349 | 0.326 |
+| 200 x 200 matrix (ms) | 591 | 621 | 578 | 487 |
+| 1,000 points through `/v1/locate` (s) | 0.173 | 0.200 | 0.168 | 0.170 |
+
+Route costs, with the exact engine:
+
+- Between nodes that the 1 m and the 5 m build both keep, 869 routable
+  pairs of 2,000 random pairs have the same distance, travel time and
+  generalized cost as without compaction, at 1 m and at 5 m. The ignored
+  test `real_extract_routes_between_kept_nodes_do_not_change` in
+  `crates/ingest` repeats this for any extract.
+- `examples/perf/groningen_routes.csv` (25 routes): the largest cost
+  difference is 0.18 at 1 m and at 5 m, and the largest distance difference
+  is 2 m.
+- 1,000 random coordinate pairs, many of them 100 m or more from a road:
+  458 routes at 1 m and 248 at 5 m have the same cost. The mean relative
+  cost difference is 2.1 percent at 1 m and 3.4 percent at 5 m. The
+  differences come from snapping: of the 1,000 origins, 928 snap within
+  1 m of the uncompacted position at 1 m, and 919 within 5 m at 5 m. The
+  others move further, by 417 m at most. One origin, 323 m from the
+  nearest road, finds no snap candidate within 500 m at 1 m.
+- At a tolerance of 0 every one of these routes has the same cost.
 
 ## Update an OSM dataset
 

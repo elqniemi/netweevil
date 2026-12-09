@@ -43,6 +43,8 @@ This folder contains request bodies for the NetWeevil HTTP API. The
 | `ile_de_france_matrix.json` | `POST /v1/matrix` | Île-de-France | default profile |
 | `indoor_route.json` | `POST /v1/indoor/route` | indoor site `demo` | `wheelchair` (indoor) |
 | `door_to_door.json` | `POST /v1/door-to-door/route` | Groningen and indoor site `demo` | `pedestrian_research_v1`, `wheelchair` (indoor) |
+| `dataset_import_compact.json` | `POST /v1/workspace/datasets/import` | upload `groningen-latest.osm.pbf` | none |
+| `dataset_update_compact.json` | `POST /v1/workspace/datasets/{id}/update` | an imported OSM dataset | none |
 | `groningen_province_admin_bounds.geojson` | `dataset import --admin-boundaries` | Groningen | none |
 
 The Groningen and North Netherlands examples use points in the city of

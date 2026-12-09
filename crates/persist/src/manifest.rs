@@ -49,6 +49,42 @@ pub struct DatasetManifest {
     /// The most recent `dataset update`, absent until the first one.
     #[serde(default)]
     pub last_update: Option<DatasetUpdateRecord>,
+    /// Shape-node removal applied by the import (`--compact`); absent for a
+    /// dataset that keeps every source node. Updates apply it again.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub compaction: Option<DatasetCompaction>,
+}
+
+/// What network compaction removed from a dataset.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct DatasetCompaction {
+    /// Largest distance, in metres, the geometry between kept nodes may
+    /// move.
+    pub tolerance_m: f64,
+    /// Topology nodes and directed edges of the source before removal.
+    #[serde(default)]
+    pub source_node_count: u64,
+    #[serde(default)]
+    pub source_edge_count: u64,
+    /// Nodes that are not junctions, way ends or tagged nodes, and so
+    /// could be removed at a large enough tolerance.
+    #[serde(default)]
+    pub candidate_node_count: u64,
+    #[serde(default)]
+    pub removed_node_count: u64,
+    #[serde(default)]
+    pub removed_edge_count: u64,
+    /// Nodes kept because removing them would have changed which edges
+    /// cross.
+    #[serde(default)]
+    pub crossing_kept_node_count: u64,
+    /// Nodes kept because removing them would have changed the class of a
+    /// turn at a junction (straight, left, right or U-turn).
+    #[serde(default)]
+    pub turn_kept_node_count: u64,
+    /// Largest distance of a removed node from the edge that replaces it.
+    #[serde(default)]
+    pub max_deviation_m: f64,
 }
 
 /// Shortcut density of the last full CCH ordering.
