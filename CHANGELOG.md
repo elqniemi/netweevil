@@ -37,8 +37,16 @@ All notable changes to NetWeevil are in this file.
   Fares V2 or V1 of the feed, or a fare model). The money of a pair is the
   fare of its fastest journey. The reduced `fare` (`flat`, `per_boarding`)
   stays for feeds without fare data.
-- `scripts/clip_gtfs.py` clips a GTFS feed to a bounding box before the
-  import.
+- GTFS import of a part of a feed. `netweevil transit import` takes
+  `--clip-dataset`, `--clip-admin-area`, `--bbox`, `--polygon`, `--buffer-m`,
+  `--trips touching|inside|whole`, `--outside-stops`, `--agency`,
+  `--route-type` and `--route`. `POST /v1/workspace/transit/import` and the
+  MCP tool `import_transit_feed` take the same options in `clip`. The filter
+  reads the feed as streams and keeps stops, stations, pathways, calendars,
+  shapes, transfers, frequencies, fares and translations consistent. The
+  console has the box "Keep only the area of dataset" in the transit step.
+- `netweevil transit clip` writes the filtered feed as a GTFS zip file. It
+  replaces `scripts/clip_gtfs.py`, which is removed.
 - Vehicle routing on the street network. `POST /v1/vrp` and
   `netweevil analyze vrp` assign jobs and shipments to a fleet and order the
   stops of each route. The service builds travel time, distance and money

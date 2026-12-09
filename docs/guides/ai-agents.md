@@ -215,7 +215,7 @@ These tools change state. The server offers them only with `--allow-write`:
 | Tool | Effect |
 | --- | --- |
 | `import_dataset` | Imports a street dataset. A long job with progress notifications. |
-| `import_transit_feed` | Imports a GTFS feed. |
+| `import_transit_feed` | Imports a GTFS feed. `clip` keeps the trips of a region. |
 | `activate_workspace` | Loads a dataset, profiles and feeds for all clients. |
 | `update_live_traffic` | Sets or clears live speeds and closures. |
 | `edit_h3_layer` | Creates or paints a stored H3 cell layer. |
