@@ -26,6 +26,10 @@ use rustc_hash::FxHashMap;
 
 use crate::*;
 
+mod sparse;
+pub use sparse::SparseMatrixStats;
+pub(crate) use sparse::{SparseLimits, SparseTotalsRequest, sparse_many_to_many_totals};
+
 /// Whether a request can use arc summaries instead of explicit unpacking:
 /// it must not ask for anything that needs the per-edge path.
 pub(crate) fn summary_only_returns(returns: &ReturnConfig) -> bool {
