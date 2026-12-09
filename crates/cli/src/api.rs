@@ -4,7 +4,8 @@ use std::path::PathBuf;
 use anyhow::{Context, Result};
 use clap::{Args, Subcommand};
 use netweevil_api::{
-    ApiServeOptions, discover_console_dir, embedded_console_available, serve as serve_api,
+    ApiServeOptions, McpConfig, McpServeOptions, discover_console_dir, embedded_console_available,
+    serve_mcp_stdio, serve_with_mcp,
 };
 use netweevil_persist::{WorkspacePaths, read_workspace_config};
 
@@ -41,6 +42,105 @@ pub(crate) struct ApiServeArgs {
     /// Built web console (`frontend/dist`) to serve at `/`; auto-detected.
     #[arg(long)]
     console_dir: Option<PathBuf>,
+    /// Do not serve the MCP endpoint for AI agents at `/mcp`.
+    #[arg(long)]
+    no_mcp: bool,
+    /// Offer the MCP tools that change state (imports, activation, traffic
+    /// updates, layer edits, deletes). Without it MCP is read-only.
+    #[arg(long)]
+    mcp_allow_write: bool,
+    /// Bearer token that MCP requests must send. The default is the
+    /// environment variable `NETWEEVIL_MCP_TOKEN`. On an address that is not
+    /// localhost, `/mcp` is served only with a token.
+    #[arg(long, value_name = "TOKEN")]
+    mcp_token: Option<String>,
+    /// Browser origin that may call `/mcp` besides localhost; repeatable.
+    #[arg(long = "mcp-allow-origin", value_name = "ORIGIN")]
+    mcp_allow_origins: Vec<String>,
+    /// Directory outside the workspace from which the MCP import tools may
+    /// read source files; repeatable.
+    #[arg(long = "mcp-import-dir", value_name = "DIR")]
+    mcp_import_dirs: Vec<PathBuf>,
+}
+
+#[derive(Subcommand, Debug)]
+pub(crate) enum McpCommand {
+    /// Serve the Model Context Protocol on stdin and stdout.
+    ///
+    /// AI agent clients start this command and talk to it over the standard
+    /// streams. The command answers at once and loads the dataset in the
+    /// background. Logs go to stderr. Without `--dataset` it uses the
+    /// selection saved in `.netweevil/workspace.json`. The HTTP form of the
+    /// same server is the `/mcp` endpoint of `netweevil api serve`.
+    Serve(McpServeArgs),
+}
+
+#[derive(Args, Debug)]
+pub(crate) struct McpServeArgs {
+    /// Dataset to load. Without it the selection saved in
+    /// `.netweevil/workspace.json` is used.
+    #[arg(long, requires = "default_profile")]
+    dataset: Option<String>,
+    /// Routing profile file that tools use when a call names no profile.
+    #[arg(long, requires = "dataset")]
+    default_profile: Option<PathBuf>,
+    /// Additional routing profile file to load; repeatable.
+    #[arg(long = "profile")]
+    profiles: Vec<PathBuf>,
+    /// Id of an imported transit feed to load; repeatable.
+    #[arg(long = "transit-feed")]
+    transit_feeds: Vec<String>,
+    /// Historical traffic set for departure times.
+    #[arg(long, requires = "dataset")]
+    traffic: Option<String>,
+    /// Workspace directory (the one that holds `.netweevil/`). The default
+    /// is the current directory. Use it when the client cannot set the
+    /// working directory of the command.
+    #[arg(long, value_name = "DIR")]
+    workspace: Option<PathBuf>,
+    /// Offer the tools that change state (imports, activation, traffic
+    /// updates, layer edits, deletes). Without it the server is read-only.
+    #[arg(long)]
+    allow_write: bool,
+    /// Directory outside the workspace from which the import tools may read
+    /// source files; repeatable.
+    #[arg(long = "import-dir", value_name = "DIR")]
+    import_dirs: Vec<PathBuf>,
+    /// Target size of one tool response in characters (about 4 characters
+    /// per token). Tools shorten lists to stay near it.
+    #[arg(long, default_value_t = 16000, value_name = "CHARS")]
+    response_chars: usize,
+}
+
+pub(crate) fn mcp_serve(paths: WorkspacePaths, args: McpServeArgs) -> Result<()> {
+    let paths = match &args.workspace {
+        Some(dir) => {
+            // Relative profile paths and tool file paths start here.
+            std::env::set_current_dir(dir)
+                .with_context(|| format!("entering workspace directory {}", dir.display()))?;
+            let dir = std::env::current_dir().context("resolving current directory")?;
+            WorkspacePaths::discover(dir)?
+        }
+        None => paths,
+    };
+    let options = ApiServeOptions {
+        // Not used on stdio.
+        bind: SocketAddr::from(([127, 0, 0, 1], 0)),
+        dataset_id: args.dataset,
+        default_profile: args.default_profile,
+        profiles: args.profiles,
+        transit_feeds: args.transit_feeds,
+        traffic: args.traffic,
+        console_dir: None,
+    };
+    let config = McpConfig {
+        allow_write: args.allow_write,
+        import_dirs: args.import_dirs,
+        response_char_budget: args.response_chars.clamp(2000, 90_000),
+        ..McpConfig::default()
+    };
+    let runtime = tokio::runtime::Runtime::new().context("creating MCP runtime")?;
+    runtime.block_on(serve_mcp_stdio(paths, options, config))
 }
 
 /// `netweevil bootstrap`: the beginner entry point. Creates the workspace,
@@ -61,6 +161,19 @@ pub(crate) struct BootstrapArgs {
 }
 
 pub(crate) fn api_serve(paths: WorkspacePaths, args: ApiServeArgs) -> Result<()> {
+    let mcp = McpServeOptions {
+        enabled: !args.no_mcp,
+        config: McpConfig {
+            allow_write: args.mcp_allow_write,
+            bearer_token: args
+                .mcp_token
+                .or_else(|| std::env::var("NETWEEVIL_MCP_TOKEN").ok())
+                .filter(|token| !token.is_empty()),
+            allowed_origins: args.mcp_allow_origins,
+            import_dirs: args.mcp_import_dirs,
+            ..McpConfig::default()
+        },
+    };
     run_server(
         paths,
         ApiServeOptions {
@@ -73,6 +186,7 @@ pub(crate) fn api_serve(paths: WorkspacePaths, args: ApiServeArgs) -> Result<()>
             console_dir: args.console_dir,
         },
         false,
+        mcp,
     )
 }
 
@@ -92,15 +206,21 @@ pub(crate) fn bootstrap(paths: WorkspacePaths, args: BootstrapArgs) -> Result<()
             console_dir: args.console_dir,
         },
         true,
+        McpServeOptions::default(),
     )
 }
 
-fn run_server(paths: WorkspacePaths, options: ApiServeOptions, banner: bool) -> Result<()> {
+fn run_server(
+    paths: WorkspacePaths,
+    options: ApiServeOptions,
+    banner: bool,
+    mcp: McpServeOptions,
+) -> Result<()> {
     if banner {
         print_bootstrap_banner(&paths, &options)?;
     }
     let runtime = tokio::runtime::Runtime::new().context("creating API runtime")?;
-    runtime.block_on(serve_api(paths, options))
+    runtime.block_on(serve_with_mcp(paths, options, mcp))
 }
 
 /// `0.0.0.0` listens everywhere but is not a browsable address.

@@ -28,6 +28,7 @@ This folder contains request bodies for the NetWeevil HTTP API. The
 | `h3_surge.json` | `POST /v1/h3/surge` | none | none |
 | `dispatch.json` | `POST /v1/dispatch` | Groningen | `car_research_v1` |
 | `dispatch_cost_model.json` | `POST /v1/dispatch` | Groningen | `car_research_v1` |
+| `mcp_tools_call.json` | `POST /mcp` (MCP `tools/call`, tool `route`) | Groningen | a bicycle profile |
 | `height.json` | `POST /v1/height` | Hong Kong, imported with `--dem` | any |
 | `ile_de_france_route_car.json` | `POST /v1/route` | Île-de-France | default profile |
 | `ile_de_france_route_pedestrian.json` | `POST /v1/route` | Île-de-France | `pedestrian_research_v1` |

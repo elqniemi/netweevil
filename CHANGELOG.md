@@ -123,6 +123,26 @@ All notable changes to NetWeevil are in this file.
   to `request`; `analyze transit-route` takes `--indoor-profile`.
 - Web console: **Indoor route** and **Door to door** tools with a site and
   level picker that shows the site's level on the map.
+- A Model Context Protocol server for AI agents. `netweevil mcp serve`
+  serves it on stdio, and `api serve` serves it at `POST /mcp` (Streamable
+  HTTP) with the engine state of the API. It has task-level tools for
+  routes, matrices, service areas, transit, trip order, location-allocation,
+  trace matching, H3 cells, simulations and imports, and it has resources
+  and prompts. The server is read-only by default: `--allow-write`
+  (`--mcp-allow-write` on `api serve`) offers the tools that change the
+  workspace. The HTTP endpoint checks the `Origin` and `Host` headers and
+  takes an optional bearer token (`--mcp-token`). The new crate is
+  `netweevil-mcp`. See the guide "AI agents".
+- `docs/llms.txt` and `docs/llms-full.txt`: the documentation for language
+  models. `scripts/gen_llms_txt.py` generates them. The API serves them at
+  `GET /llms.txt` and `GET /llms-full.txt`.
+- An agent skill in `agents/skills/netweevil/` and an evaluation script for
+  the MCP server in `agents/eval/`.
+- CLI: the global option `--output json`. A command then prints one JSON
+  document on stdout with `ok`, `command`, `messages`, `files` and, for a
+  JSON result file of at most 1 MB, `result`. On failure the document has
+  `error` and `causes`. Exit codes are 0 (success), 1 (failure) and 2 (wrong
+  arguments).
 
 ### Fixed
 
@@ -138,6 +158,7 @@ All notable changes to NetWeevil are in this file.
   without a string copy per edge and component. The results do not change.
 - Simulation: point and zone demand no longer copy the weights for each
   sampled endpoint.
+- CLI: log lines go to stderr in every mode. Before, they went to stdout.
 ## 0.4.0-alpha - 2026-10-28
 
 ### Breaking changes
