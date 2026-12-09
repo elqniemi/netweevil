@@ -17,6 +17,7 @@ use tower_http::trace::TraceLayer;
 use tracing::{info, warn};
 
 mod api_docs;
+mod barebones;
 mod console;
 mod dto;
 mod dynamic_profiles;
@@ -143,6 +144,14 @@ fn router(state: ApiState, console_dir: Option<&Path>) -> Router {
         .route("/v1/profiles", get(handlers::list_profiles))
         .route("/v1/profiles/{profile_id}", get(handlers::get_profile))
         .route("/v1/route", post(handlers::route_handler))
+        .route(
+            "/v1/route/barebones",
+            post(barebones::barebones_route_handler),
+        )
+        .route(
+            "/v1/route/barebones/batch",
+            post(barebones::barebones_batch_handler),
+        )
         .route("/v1/directions", post(handlers::directions_handler))
         .route("/v1/match", post(trace_matching::trace_match_handler))
         .route("/v1/locate", post(locate::locate_handler))

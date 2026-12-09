@@ -6,6 +6,13 @@ All notable changes to NetWeevil are in this file.
 
 ### Added
 
+- Barebones routes. `POST /v1/route/barebones` returns only the status,
+  travel time, distance, generalized cost and an optional encoded polyline,
+  with the same values as `POST /v1/route`. `POST /v1/route/barebones/batch`
+  routes many pairs in parallel and returns flat arrays.
+  `analyze route --barebones`, `bench run --barebones` and
+  `bench http --backend netweevil-barebones` use them. See "Barebones
+  routes" in the routing guide.
 - H3 cells as a spatial layer. The new `netweevil-h3` crate holds cell sets
   with mixed resolutions (the finest cell applies), point aggregation,
   resampling and area coverage. Cells resolve at import or setup time and do

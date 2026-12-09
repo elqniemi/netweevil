@@ -90,6 +90,7 @@ netweevil bench run \
 | `--matrix-size` | 100 | Side length of the `matrix` workload |
 | `--threshold-s` | 900 | Time limit of the `service-area` workload |
 | `--service-area-output` | `network` | `network` (summary without geometry) or `polygon` (isochrone polygons with geometry) |
+| `--barebones` | off | Runs the route workloads as [barebones routes](routing.md#barebones-routes). `route-geometry` then asks for a 6-digit polyline |
 | `--json` | none | Writes the report |
 
 | Workload | Meaning |
@@ -102,6 +103,9 @@ netweevil bench run \
 Route workloads request summaries only. Thus the timings measure the search,
 not geometry serialization. Use `route-geometry` to measure the geometry
 path.
+
+A `--barebones` report keeps the workload name. Thus `bench compare` can
+compare it with a full-route report of the same corpus.
 
 `--engine exact` ignores the CCH acceleration bundle. Use it to see what the
 acceleration gives. Use `--limit` when the exact engine is slow.
@@ -129,7 +133,8 @@ netweevil bench http --url http://127.0.0.1:8002 \
 | Flag | Default | Meaning |
 | --- | --- | --- |
 | `--url` | `http://127.0.0.1:8080` | Base URL of the server |
-| `--backend` | `netweevil` | `netweevil` (`POST /v1/route`), `osrm` or `valhalla` |
+| `--backend` | `netweevil` | `netweevil` (`POST /v1/route`), `netweevil-barebones` (`POST /v1/route/barebones`), `osrm` or `valhalla` |
+| `--geometry` | off | NetWeevil backends only. Asks for `full` geometry, or a 6-digit polyline from the barebones route. The report workload is then `route-geometry` |
 | `--profile-id` | server default | `profile_id` for the NetWeevil API |
 | `--osrm-profile` | `driving` | OSRM profile path segment |
 | `--valhalla-costing` | `auto` | Valhalla costing model |

@@ -11,6 +11,7 @@ mod accessibility;
 mod alternatives;
 mod annotations;
 mod avoid;
+mod barebones;
 mod batch;
 mod betweenness;
 mod diagnostics;
@@ -45,6 +46,7 @@ pub use annotations::{RouteAdminSpan, RouteElevationProfile, RouteRegions};
 pub(crate) use annotations::{annotate_route, wants_annotations};
 pub use avoid::{AvoidOptions, AvoidPoint, AvoidPolygon};
 pub(crate) use avoid::{ResolvedAvoid, ensure_no_avoid, resolve_avoid};
+pub use barebones::*;
 pub use batch::*;
 pub(crate) use betweenness::execute_betweenness_with_graph;
 pub use betweenness::{

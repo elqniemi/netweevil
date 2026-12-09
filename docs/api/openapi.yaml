@@ -351,6 +351,127 @@ paths:
         '503':
           $ref: '#/components/responses/SetupMode'
 
+  /v1/route/barebones:
+    post:
+      tags: [Routing]
+      operationId: routeBarebones
+      summary: Calculate a route with totals only
+      description: |
+        Calculates the same static route as `POST /v1/route` and returns only
+        the status, the travel time, the distance, the generalized cost and,
+        on request, an encoded polyline. The values equal
+        `summary.total_travel_time_s`, `summary.total_distance_m` and
+        `summary.total_generalized_cost` of `POST /v1/route` for the same
+        points and snap distance.
+
+        The service skips the path analysis, the node and edge paths, segment
+        rows, breakdowns, annotations, diagnostics and the snapped point
+        records. The response has no `{service, result}` envelope and no
+        GeoJSON form.
+
+        An unreachable pair gives `status: no_route`, and a point without a
+        routable edge within `snap_max_distance_m` gives `status: no_snap`,
+        both with HTTP 200. `POST /v1/route` answers these cases with HTTP 400.
+
+        Only static routes are supported. Unknown request fields (for example
+        `departure_time`, `avoid` or `alternatives`) give HTTP 422.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/BarebonesRouteExecutionRequest'
+            examples:
+              summary:
+                summary: Totals only
+                value:
+                  request:
+                    origin: [6.5665, 53.2194]
+                    destination: [6.5303, 53.2410]
+              polyline:
+                summary: Totals and a 6-digit polyline
+                value:
+                  profile_id: car_research_v1
+                  request:
+                    origin: [6.5665, 53.2194]
+                    destination: [6.5303, 53.2410]
+                    snap_max_distance_m: 250.0
+                    geometry: polyline6
+      responses:
+        '200':
+          description: The route totals, or a status without values.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BarebonesRoute'
+              examples:
+                ok:
+                  value: {status: ok, travel_time_s: 497.7275587426721, distance_m: 5357, generalized_cost: 468.50584445695773}
+                no_route:
+                  value: {status: no_route}
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '415':
+          $ref: '#/components/responses/UnsupportedMediaType'
+        '422':
+          $ref: '#/components/responses/UnprocessableBody'
+        '500':
+          $ref: '#/components/responses/InternalError'
+        '503':
+          $ref: '#/components/responses/SetupMode'
+  /v1/route/barebones/batch:
+    post:
+      tags: [Routing]
+      operationId: routeBarebonesBatch
+      summary: Calculate many routes with totals only
+      description: |
+        Calculates one barebones route for each
+        `[origin_lon, origin_lat, destination_lon, destination_lat]` pair, in
+        parallel, and returns flat arrays in pair order. Entry `i` of each
+        array belongs to pair `i`. Values are `null` unless the status is
+        `ok`. Each entry equals the answer of `POST /v1/route/barebones` for
+        that pair. Equal coordinates are snapped once.
+
+        One invalid coordinate rejects the whole batch with HTTP 400. The
+        request body limit of the service applies (2 MB, about 30 000 pairs).
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/BarebonesBatchExecutionRequest'
+            example:
+              request:
+                pairs:
+                  - [6.5665, 53.2194, 6.5303, 53.2410]
+                  - [6.5665, 53.2194, 6.5641, 53.2108]
+                geometry: none
+      responses:
+        '200':
+          description: Flat arrays in pair order.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BarebonesBatchResult'
+              example:
+                status: [ok, no_route]
+                travel_time_s: [497.7275587426721, null]
+                distance_m: [5357, null]
+                generalized_cost: [468.50584445695773, null]
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '415':
+          $ref: '#/components/responses/UnsupportedMediaType'
+        '422':
+          $ref: '#/components/responses/UnprocessableBody'
+        '500':
+          $ref: '#/components/responses/InternalError'
+        '503':
+          $ref: '#/components/responses/SetupMode'
   /v1/directions:
     post:
       tags: [Routing]
@@ -4354,6 +4475,121 @@ components:
             alternatives:
               $ref: '#/components/schemas/AlternativeRouteOptions'
         - $ref: '#/components/schemas/TemporalRequestOptions'
+    BarebonesRouteExecutionRequest:
+      type: object
+      required: [request]
+      properties:
+        profile_id:
+          $ref: '#/components/schemas/ProfileId'
+        engine_mode:
+          $ref: '#/components/schemas/EngineMode'
+        request:
+          $ref: '#/components/schemas/BarebonesRouteRequest'
+    BarebonesRouteRequest:
+      type: object
+      additionalProperties: false
+      required: [origin, destination]
+      properties:
+        origin:
+          $ref: '#/components/schemas/LonLat'
+        destination:
+          $ref: '#/components/schemas/LonLat'
+        snap_max_distance_m:
+          type: number
+          minimum: 0
+          default: 500
+          description: Largest distance from a point to its network position, as `snap.max_distance_m` of a route request.
+        geometry:
+          $ref: '#/components/schemas/BarebonesGeometry'
+    BarebonesBatchExecutionRequest:
+      type: object
+      required: [request]
+      properties:
+        profile_id:
+          $ref: '#/components/schemas/ProfileId'
+        engine_mode:
+          $ref: '#/components/schemas/EngineMode'
+        request:
+          $ref: '#/components/schemas/BarebonesBatchRequest'
+    BarebonesBatchRequest:
+      type: object
+      additionalProperties: false
+      required: [pairs]
+      properties:
+        pairs:
+          type: array
+          description: '`[origin_lon, origin_lat, destination_lon, destination_lat]` per route.'
+          items:
+            type: array
+            items: {type: number}
+            minItems: 4
+            maxItems: 4
+        snap_max_distance_m:
+          type: number
+          minimum: 0
+          default: 500
+        geometry:
+          $ref: '#/components/schemas/BarebonesGeometry'
+    LonLat:
+      type: array
+      description: '`[lon, lat]` in WGS84 degrees.'
+      items: {type: number}
+      minItems: 2
+      maxItems: 2
+    BarebonesGeometry:
+      type: string
+      enum: [none, polyline5, polyline6]
+      default: none
+      description: |
+        `polyline5` and `polyline6` add the route geometry of `POST /v1/route`
+        as an encoded polyline (latitude first) with 5 or 6 decimal places.
+        Elevation is not included.
+    BarebonesStatus:
+      type: string
+      enum: [ok, no_route, no_snap]
+      description: |
+        `no_route`: both points snapped, but no legal route connects them.
+        `no_snap`: a point has no routable edge or node within
+        `snap_max_distance_m`.
+    BarebonesRoute:
+      type: object
+      required: [status]
+      properties:
+        status:
+          $ref: '#/components/schemas/BarebonesStatus'
+        travel_time_s:
+          type: number
+          description: 'Equals `summary.total_travel_time_s` of `POST /v1/route`. Only with `status: ok`.'
+        distance_m:
+          type: integer
+          description: 'Equals `summary.total_distance_m`. Only with `status: ok`.'
+        generalized_cost:
+          type: number
+          description: 'The optimized cost. Equals `summary.total_generalized_cost`. Only with `status: ok`.'
+        geometry:
+          type: string
+          description: 'Encoded polyline. Only with `status: ok` and a requested geometry.'
+    BarebonesBatchResult:
+      type: object
+      required: [status, travel_time_s, distance_m, generalized_cost]
+      properties:
+        status:
+          type: array
+          items:
+            $ref: '#/components/schemas/BarebonesStatus'
+        travel_time_s:
+          type: array
+          items: {type: [number, 'null']}
+        distance_m:
+          type: array
+          items: {type: [integer, 'null']}
+        generalized_cost:
+          type: array
+          items: {type: [number, 'null']}
+        geometry:
+          type: array
+          description: Only when geometry was requested.
+          items: {type: [string, 'null']}
     RouteExecutionRequest:
       type: object
       required: [request]

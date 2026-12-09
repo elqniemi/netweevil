@@ -1,0 +1,9 @@
+{
+  "profile_id": "car_research_v1",
+  "request": {
+    "origin": [6.5665, 53.2194],
+    "destination": [6.5303, 53.2410],
+    "snap_max_distance_m": 500.0,
+    "geometry": "polyline6"
+  }
+}

@@ -1,4 +1,5 @@
 mod avoid;
+mod barebones;
 mod conditional_turns;
 pub(crate) mod fixtures;
 mod many_to_many;

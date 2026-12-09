@@ -983,6 +983,8 @@ Options:
           Replace the request holidays with a local holiday calendar (JSON/YAML)
       --overlay <OVERLAYS>
           Append a local temporal overlay file (CSV/Parquet); repeatable
+      --barebones
+          Write only the status, travel time, distance and generalized cost, like `POST /v1/route/barebones`. A request geometry other than `none` adds a 6-digit encoded polyline. Static requests only; `--out` must be a .json file
       --out <OUT>
           Result file. The extension selects the format. Omit it to write JSON to the runs directory
   -h, --help
@@ -1599,6 +1601,9 @@ Options:
           
           [default: route]
 
+      --barebones
+          Run the route workloads on the barebones engine of `POST /v1/route/barebones`; `route-geometry` asks for a 6-digit polyline
+
       --limit <LIMIT>
           Only use the first N corpus rows
 
@@ -1648,9 +1653,10 @@ Options:
           API that the server provides
 
           Possible values:
-          - netweevil: The NetWeevil HTTP API (`POST /v1/route`)
-          - osrm:      An OSRM `route` service (`GET /route/v1/{profile}/...`)
-          - valhalla:  A Valhalla route service (`POST /route`)
+          - netweevil:           The NetWeevil HTTP API (`POST /v1/route`)
+          - netweevil-barebones: The NetWeevil barebones route (`POST /v1/route/barebones`)
+          - osrm:                An OSRM `route` service (`GET /route/v1/{profile}/...`)
+          - valhalla:            A Valhalla route service (`POST /route`)
           
           [default: netweevil]
 
@@ -1674,6 +1680,9 @@ Options:
 
       --profile-id <PROFILE_ID>
           `profile_id` sent to the NetWeevil API; omitted means the server default
+
+      --geometry
+          Ask the NetWeevil backends for geometry: `full` from `/v1/route`, a 6-digit polyline from `/v1/route/barebones`
 
       --osrm-profile <OSRM_PROFILE>
           OSRM profile path segment
