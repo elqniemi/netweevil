@@ -315,6 +315,137 @@ fn directions_run_writes_the_api_result_and_a_run_manifest() {
     );
 }
 
+#[test]
+fn location_allocation_run_merges_flags_into_the_request_and_writes_every_format() {
+    let root = std::env::temp_dir().join(format!(
+        "netweevil-cli-siting-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    let paths = WorkspacePaths::discover(&root).expect("workspace");
+    publish_street_dataset(&paths, "street");
+    let profile_path = repository().join("examples/profiles/car_research_v1.yml");
+    crate::profile::profile_compile(&paths, "street", &profile_path).expect("profile compiles");
+    let demand_path = root.join("demand.csv");
+    std::fs::write(
+        &demand_path,
+        "id,lon,lat,weight,segment,elderly\n\
+         west,6.5001,53.2,4,\"car\",1\n\
+         mid,6.5022,53.2,1,car,0\n\
+         east,6.5044,53.2,2,car,3\n",
+    )
+    .unwrap();
+    let candidates_path = root.join("sites.geojson");
+    std::fs::write(
+        &candidates_path,
+        serde_json::json!({"type": "FeatureCollection", "features": [
+            {"type": "Feature", "properties": {"id": "w", "capacity": 10},
+             "geometry": {"type": "Point", "coordinates": [6.5002, 53.2]}},
+            {"type": "Feature", "properties": {"id": "e"},
+             "geometry": {"type": "Point", "coordinates": [6.5043, 53.2]}}
+        ]})
+        .to_string(),
+    )
+    .unwrap();
+    // The file asks for two facilities by p-center; the flags replace both.
+    let request_path = root.join("siting.json");
+    std::fs::write(
+        &request_path,
+        serde_json::json!({"request": {
+            "analysis_id": "cli-siting",
+            "demand": {"type": "points", "points": []},
+            "candidates": {"type": "demand"},
+            "problem": {"objective": {"type": "minimize_max_impedance"}, "facilities": 2},
+            "scenarios": [{"name": "elderly", "weight_field": "elderly"}]
+        }})
+        .to_string(),
+    )
+    .unwrap();
+    let read_json = |path: &Path| -> serde_json::Value {
+        serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap()
+    };
+    let run = |out: &str, extra: &[&str]| {
+        let out = root.join(out);
+        let mut args = vec![
+            "location-allocation",
+            "--dataset",
+            "street",
+            "--profile",
+            profile_path.to_str().unwrap(),
+            "--request",
+            request_path.to_str().unwrap(),
+            "--demand",
+            demand_path.to_str().unwrap(),
+            "--candidates",
+            candidates_path.to_str().unwrap(),
+            "--mode",
+            "car_research_v1:600",
+            "--problem",
+            "p-median",
+            "--facilities",
+            "1",
+            "--out",
+            out.to_str().unwrap(),
+        ];
+        args.extend(extra);
+        let AnalyzeCommand::LocationAllocation(args) = parse_analyze(&args) else {
+            panic!("expected analyze location-allocation command");
+        };
+        location_allocation::run_location_allocation_analysis(&paths, &args)
+            .map(|(_, stored)| stored)
+    };
+    let outcome = (|| -> Result<_> {
+        let json = run("result.json", &[])?;
+        let geojson = run("result.geojson", &["--scenario", "elderly"])?;
+        let csv = run("result.csv", &["--direction", "from-facility"])?;
+        Ok((
+            read_json(&json.result_path),
+            read_json(&json.manifest_path),
+            read_json(&geojson.result_path),
+            std::fs::read_to_string(&csv.result_path)?,
+            run("result.txt", &[]).is_err(),
+            run("result.json", &["--mode", "bike"])
+                .unwrap_err()
+                .to_string(),
+        ))
+    })();
+    let _ = std::fs::remove_dir_all(&root);
+    let (result, manifest, geojson, csv, bad_extension, bad_mode) =
+        outcome.expect("location-allocation runs succeed");
+
+    assert_eq!(result["analysis_id"], "cli-siting");
+    assert_eq!(result["demand_count"], 3);
+    assert_eq!(result["candidate_count"], 2);
+    assert_eq!(result["modes"][0]["cutoff_s"], 600.0);
+    assert_eq!(
+        result["solution"]["objective"]["name"],
+        "weighted_impedance"
+    );
+    // The heavy western demand wins the single facility.
+    assert_eq!(result["sites"][0]["id"], "w");
+    assert_eq!(result["scenarios"][0]["name"], "elderly");
+    assert_eq!(manifest["run_kind"], "location_allocation");
+    assert_eq!(manifest["dataset_id"], "street");
+    assert_eq!(manifest["effective_request"]["problem"]["facilities"], 1);
+    assert_eq!(
+        manifest["effective_request"]["modes"][0]["profile_id"],
+        "car_research_v1"
+    );
+    assert!(manifest["effective_request"]["demand"]["file"].is_string());
+
+    // The elderly scenario picks the eastern site.
+    let features = geojson["features"].as_array().unwrap();
+    assert_eq!(features[0]["properties"]["kind"], "facility");
+    assert_eq!(features[0]["properties"]["id"], "e");
+    assert_eq!(csv.lines().count(), 4);
+    assert!(csv.lines().nth(1).unwrap().starts_with("west,"));
+    assert!(bad_extension);
+    assert!(bad_mode.contains("neither a --profile id"), "{bad_mode}");
+}
+
 /// Writes a two-way, 300 m "Hoofdstraat" over four nodes as dataset `id`.
 fn publish_street_dataset(paths: &WorkspacePaths, id: &str) {
     use netweevil_core::{

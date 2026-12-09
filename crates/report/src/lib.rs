@@ -209,7 +209,8 @@ pub fn load_run_result_summary(manifest: &RunManifest) -> Result<Option<RunResul
                 warnings: service_area.warnings,
             })
         }
-        RunKind::Betweenness
+        RunKind::LocationAllocation
+        | RunKind::Betweenness
         | RunKind::ServiceAreaSequence
         | RunKind::ScenarioBatch
         | RunKind::Experiment

@@ -1386,6 +1386,7 @@ dependencies = [
  "netweevil-query",
  "netweevil-simulate",
  "netweevil-site",
+ "netweevil-siting",
  "netweevil-transit",
  "rayon",
  "serde",
@@ -1415,6 +1416,7 @@ dependencies = [
  "netweevil-report",
  "netweevil-simulate",
  "netweevil-site",
+ "netweevil-siting",
  "netweevil-transit",
  "serde",
  "serde_json",
@@ -1605,6 +1607,22 @@ dependencies = [
  "netweevil-transit",
  "serde",
  "serde_json",
+]
+
+[[package]]
+name = "netweevil-siting"
+version = "0.4.0-alpha"
+dependencies = [
+ "anyhow",
+ "netweevil-facility",
+ "netweevil-h3",
+ "netweevil-query",
+ "netweevil-transit",
+ "rayon",
+ "rustc-hash",
+ "serde",
+ "serde_json",
+ "time",
 ]
 
 [[package]]

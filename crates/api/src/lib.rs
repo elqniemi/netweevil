@@ -32,6 +32,7 @@ mod height;
 mod indoor;
 mod jobs;
 mod locate;
+mod location_allocation;
 mod network;
 mod simulation;
 mod state;
@@ -156,6 +157,10 @@ fn router(state: ApiState, console_dir: Option<&Path>) -> Router {
         .route("/v1/directions", post(handlers::directions_handler))
         .route("/v1/match", post(trace_matching::trace_match_handler))
         .route("/v1/locate", post(locate::locate_handler))
+        .route(
+            "/v1/location-allocation",
+            post(location_allocation::location_allocation_handler),
+        )
         .route("/v1/expansion", post(expansion::expansion_handler))
         .route("/v1/height", post(height::height_handler))
         .route("/v1/waypoints", post(waypoints::waypoints_handler))
