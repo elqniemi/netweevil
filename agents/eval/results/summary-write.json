@@ -1,0 +1,68 @@
+{
+ "totals": {
+  "tasks": 3,
+  "passed": 3,
+  "round_trips_total": 15,
+  "round_trips_median": 5,
+  "response_tokens_total": 2683,
+  "response_tokens_median": 603,
+  "response_tokens_max_task": 1695,
+  "max_single_response_chars": 4526,
+  "tools": 25,
+  "tools_list_chars": 66119,
+  "tools_list_tokens": 16530,
+  "handshake_ms": 12,
+  "transport": "stdio",
+  "revision": "2026-07-28"
+ },
+ "tasks": [
+  {
+   "task": "live_traffic",
+   "question": "Close the roads around the Grote Markt for an event and see how the drive to the station changes; then reopen.",
+   "ok": true,
+   "error": null,
+   "answer": "before 6.9 min, during the closure 8.2 min, after 6.9 min; 79 road update(s) published. 79 live entries, 79 active now.",
+   "round_trips": 6,
+   "tool_errors": 0,
+   "request_chars": 2232,
+   "response_chars": 6773,
+   "response_tokens": 1695,
+   "max_response_chars": 4526,
+   "wire_response_chars": 14808,
+   "progress_notifications": 0,
+   "seconds": 5.257
+  },
+  {
+   "task": "h3_layer_edit",
+   "question": "Store the household demand as an H3 layer, double the demand in the city centre, then delete the layer.",
+   "ok": true,
+   "error": null,
+   "answer": "Layer `eval_demand` now has 43 cell(s). Layer `eval_demand` now has 43 cell(s); 7 changed. 43 cell(s). Totals: demand 5080.0. The 3 largest by `demand` are listed. Deleted h3_layer `eval_demand`.",
+   "round_trips": 4,
+   "tool_errors": 0,
+   "request_chars": 1592,
+   "response_chars": 1539,
+   "response_tokens": 385,
+   "max_response_chars": 928,
+   "wire_response_chars": 4020,
+   "progress_notifications": 0,
+   "seconds": 0.012
+  },
+  {
+   "task": "import_and_delete",
+   "question": "Import the Groningen extract as a second dataset, follow the job, then delete it.",
+   "ok": true,
+   "error": null,
+   "answer": "Job dataset-import-1 (Import dataset 'eval_copy') is done. Deleted dataset `eval_copy`.",
+   "round_trips": 5,
+   "tool_errors": 1,
+   "request_chars": 1783,
+   "response_chars": 2404,
+   "response_tokens": 603,
+   "max_response_chars": 1284,
+   "wire_response_chars": 5940,
+   "progress_notifications": 11,
+   "seconds": 19.076
+  }
+ ]
+}
