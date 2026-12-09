@@ -21,8 +21,9 @@ use super::{
     TrafficSpeedPolicy, bucket_edge_metrics, next_live_snapshot,
 };
 use crate::temporal::{
-    EXACT_TEMPORAL_ROUTE_WARNING, TemporalCandidatePath, build_temporal_route_result,
-    context_from_request, execute_temporal_route_with_graph, replay_temporal_edge_path,
+    EXACT_TEMPORAL_ROUTE_WARNING, GOAL_DIRECTED_TEMPORAL_ROUTE_WARNING, TemporalCandidatePath,
+    build_temporal_route_result, context_from_request, execute_temporal_route_with_graph,
+    replay_temporal_edge_path,
 };
 use crate::{
     AnalysisOutcome, ConditionalTurns, EngineMode, FallbackPolicy, HopSelectionInfo, MatrixResult,
@@ -762,12 +763,12 @@ impl TrafficRouter {
             &context,
             edge_names,
         )?;
-        if let Some(warning) = result
-            .warnings
-            .iter_mut()
-            .find(|warning| warning.as_str() == EXACT_TEMPORAL_ROUTE_WARNING)
-        {
-            *warning = "Time-dependent route with traffic speeds integrated along every edge used the exact multi-label edge search; static CCH acceleration was intentionally bypassed.".to_string();
+        for warning in &mut result.warnings {
+            if warning.as_str() == EXACT_TEMPORAL_ROUTE_WARNING {
+                *warning = "Time-dependent route with traffic speeds integrated along every edge used the exact multi-label edge search; static CCH acceleration was intentionally bypassed.".to_string();
+            } else if warning.as_str() == GOAL_DIRECTED_TEMPORAL_ROUTE_WARNING {
+                *warning = "Time-dependent route with traffic speeds integrated along every edge used the exact goal-directed multi-label edge search; the static CCH gave lower bounds only.".to_string();
+            }
         }
         let historical = self.shared.historical.as_deref();
         let departure = result

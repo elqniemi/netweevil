@@ -1,5 +1,6 @@
-//! The `approximation` request option: bounded-suboptimal time-dependent
-//! routes against the exact label search on the same requests.
+//! The goal-directed time-dependent label search against the exhaustive
+//! label search on the same requests: exact by default, and
+//! bounded-suboptimal with the `approximation` request option.
 
 use std::sync::Arc;
 
@@ -9,6 +10,7 @@ use netweevil_core::{
     TrafficSpeedBundle,
 };
 
+use crate::temporal::with_exhaustive_label_search;
 use crate::{
     ApproximationOptions, LiveTrafficDirection, LiveTrafficUpdate, PreparedRoutingEngine,
     RouteRequest, RouteResult, ScenarioFeatureOverride, ScenarioOverlay, TrafficMode,
@@ -163,8 +165,33 @@ fn assert_bound(
     for (origin, destination) in pairs() {
         let mut request = timed_request(nodes, origin, destination);
         prepare(&mut request);
-        let exact = route(&request);
+        let exact = with_exhaustive_label_search(|| route(&request));
         assert!(exact.approximation.is_none());
+        assert!(
+            exact
+                .warnings
+                .iter()
+                .any(|warning| warning.contains("exact multi-label edge search")),
+            "{:?}",
+            exact.warnings
+        );
+        // Without the option the goal-directed search runs with epsilon 0:
+        // the optimal cost, and no approximation report.
+        let default = route(&request);
+        assert!(default.approximation.is_none());
+        assert!(
+            default
+                .warnings
+                .iter()
+                .any(|warning| warning.contains("exact goal-directed multi-label edge search")),
+            "{:?}",
+            default.warnings
+        );
+        assert_eq!(
+            cost(&default),
+            cost(&exact),
+            "{origin}->{destination}: the default route must cost what the exhaustive search finds"
+        );
         for epsilon in [0.0, 0.02, 0.2, 1.0] {
             let approximate = route(&with_epsilon(&request, epsilon));
             let report = approximate
@@ -206,6 +233,26 @@ fn approximate_time_dependent_routes_keep_the_bound() {
         |request| request.temporal.scenario = Some(roadworks()),
         |request| engine.execute_route(request).expect("route"),
     );
+}
+
+#[test]
+fn goal_directed_routes_match_the_exhaustive_search_when_waiting_is_allowed() {
+    let (topology, nodes) = grid();
+    let mut metrics = profile_metrics(&topology);
+    // Waiting for the street that opens at 08:33 competes with the detour.
+    metrics.temporal.allow_wait = true;
+    metrics.temporal.max_wait_s = 600.0;
+    let engine = cch_engine(topology, &metrics);
+    for departure in [DEPARTURE, "2026-10-05T08:27:10Z", "2026-10-05T08:32:40Z"] {
+        assert_bound(
+            &nodes,
+            |request| {
+                request.temporal.scenario = Some(roadworks());
+                request.temporal.departure_time = Some(departure.to_string());
+            },
+            |request| engine.execute_route(request).expect("route"),
+        );
+    }
 }
 
 #[test]
@@ -378,8 +425,11 @@ fn requests_without_approximation_are_unchanged() {
         exact
             .warnings
             .iter()
-            .any(|warning| warning.contains("exact multi-label edge search"))
+            .any(|warning| warning.contains("exact goal-directed multi-label edge search"))
     );
+    let exhaustive = with_exhaustive_label_search(|| engine.execute_route(&request).unwrap());
+    assert_eq!(cost(&exact), cost(&exhaustive));
+    assert_eq!(exact.summary.arrival_time, exhaustive.summary.arrival_time);
     let json = serde_json::to_value(&exact).unwrap();
     assert!(json.get("approximation").is_none());
     let request_json = serde_json::to_value(&request).unwrap();
