@@ -118,6 +118,8 @@ nav:
           - Benchmarking: guides/benchmarking.md
           - Reports and experiments: guides/reports-and-experiments.md
           - Hong Kong tutorial: guides/hong-kong-tutorial.md
+      - Agents:
+          - AI agents: guides/ai-agents.md
   - Tools:
       - Web console: tools/web-console.md
       - QGIS plugin: tools/qgis-plugin.md

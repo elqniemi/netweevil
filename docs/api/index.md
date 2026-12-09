@@ -30,6 +30,10 @@ The service also sends its own description:
 - `GET /openapi.yaml` sends the OpenAPI document.
 - `GET /docs` sends a Swagger UI page. The page loads Swagger UI from a CDN.
   Thus the browser must have internet access.
+- `GET /llms.txt` and `GET /llms-full.txt` send the documentation as
+  Markdown for language models.
+- `POST /mcp` is the Model Context Protocol endpoint for AI agents. See
+  [AI agents](../guides/ai-agents.md).
 
 ## Content types
 

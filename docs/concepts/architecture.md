@@ -19,6 +19,7 @@ the API give the same result for the same request.
 | `crates/transit` | `netweevil-transit` | GTFS import, street access (walk, bicycle, car) and transit routing. |
 | `crates/simulate` | `netweevil-simulate` | Agent-based traffic simulation. |
 | `crates/report` | `netweevil-report` | Report rendering and local exports. |
+| `crates/mcp` | `netweevil-mcp` | The Model Context Protocol server for AI agents. It calls the HTTP API router in process. |
 | `crates/api` | `netweevil-api` | The Axum HTTP API and the embedded web console. |
 | `crates/cli` | `netweevil-cli` | The `netweevil` binary. |
 
@@ -32,6 +33,7 @@ uses. Development dependencies are not shown.
 graph TD
     cli[netweevil-cli]
     api[netweevil-api]
+    mcp[netweevil-mcp]
     ingest[netweevil-ingest]
     report[netweevil-report]
     simulate[netweevil-simulate]
@@ -56,6 +58,7 @@ graph TD
     cli --> site
     cli --> core
 
+    api --> mcp
     api --> ingest
     api --> simulate
     api --> persist
@@ -65,6 +68,8 @@ graph TD
     api --> site
     api --> h3
     api --> core
+
+    mcp --> persist
 
     ingest --> persist
     ingest --> indoor

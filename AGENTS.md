@@ -23,11 +23,13 @@ The main production surfaces are:
 - `crates/h3`: H3 cell layers: mixed-resolution cell sets, point aggregation, coverage, network summaries. Cells resolve at import or setup time only.
 - `crates/transit`: GTFS import and street-access (walk/bicycle/car) plus transit routing.
 - `crates/simulate`: agent-based traffic simulation.
+- `crates/mcp`: the Model Context Protocol server for AI agents: tools, resources and prompts over stdio and `/mcp`. It calls the REST router in process and does not depend on `crates/api`.
 - `crates/api`: HTTP handlers, the router, and the OpenAPI document server (`docs/api/openapi.yaml` must match the router; a test checks it).
 - `crates/cli`: the `netweevil` command and its subcommands.
 - `frontend/`: the React web console, embedded into the executable at build time.
 - `examples/`: profiles, request fixtures, API payloads, and performance route corpora.
 - `scripts/`: packaging and performance helper scripts.
+- `agents/`: the agent skill package and the MCP evaluation scripts.
 - `docs/`: the MkDocs (Material) site source: getting started, concepts, guides, CLI and API reference.
 
 ## Development Commands
@@ -48,6 +50,7 @@ pnpm --dir frontend test
 python3 -m unittest discover -s scripts -p 'test_*.py'
 uvx --with-requirements docs/requirements.txt mkdocs build --strict
 scripts/gen_cli_reference.sh   # after CLI help changes
+python3 scripts/gen_llms_txt.py   # after docs changes (llms.txt, llms-full.txt)
 ```
 
 Useful CLI probes:

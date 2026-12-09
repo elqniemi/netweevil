@@ -1,0 +1,70 @@
+# NetWeevil
+
+> Local network analysis for OSM routing research, GTFS transit, traffic simulation and QGIS workflows.
+
+NetWeevil runs on one computer and uses local data only. An AI agent can use it in three ways:
+
+- The MCP server: `netweevil mcp serve` (stdio) or the `/mcp` endpoint of `netweevil api serve` (Streamable HTTP). It has task-level tools for routes, travel matrices, service areas, transit trips and the other analyses. Start with the tool `describe_workspace`.
+- The HTTP API: JSON over HTTP, described by the OpenAPI document at `/openapi.yaml` of a running service.
+- The `netweevil` command-line interface: every analysis prints one JSON document with `--output json`.
+
+Coordinates are WGS84 in `[lon, lat]` order. Distances are in metres and times are in seconds unless a field name says otherwise. There is no geocoder: requests take coordinates, not addresses.
+
+All pages in one file: [llms-full.txt](https://elqniemi.github.io/netweevil/llms-full.txt). API description: [openapi.yaml](https://elqniemi.github.io/netweevil/api/openapi.yaml).
+
+## Start
+
+- [Home](https://elqniemi.github.io/netweevil/): NetWeevil is a local network analysis system. It imports street networks from OpenStreetMap, Overture Maps and GeoPackage files. It calculates routes and network analyses on your computer.
+
+## Getting started
+
+- [Installation](https://elqniemi.github.io/netweevil/getting-started/installation/): You can install NetWeevil in three ways:
+- [Quickstart](https://elqniemi.github.io/netweevil/getting-started/quickstart/): This procedure imports the Groningen street network, compiles two profiles and calculates a route. It uses the CLI first and then the HTTP API.
+- [Docker](https://elqniemi.github.io/netweevil/getting-started/docker/): The repository contains a `Dockerfile` and a `docker-compose.yml` file. The image contains the `netweevil` binary with the web console embedded.
+
+## Concepts
+
+- [Architecture](https://elqniemi.github.io/netweevil/concepts/architecture/): NetWeevil is a Rust workspace. Each crate has one area of responsibility. The `netweevil` binary and the HTTP API use the same crates. Thus the CLI and the API give the same result for the same request.
+- [State directory](https://elqniemi.github.io/netweevil/concepts/state-layout/): NetWeevil writes all its state to one directory: `.netweevil/`. The state directory is in the workspace. The workspace is the current directory of the `netweevil` command. NetWeevil does not change source files.
+- [Profiles](https://elqniemi.github.io/netweevil/concepts/profiles/): A profile is a document that tells NetWeevil how to move on the street network. It sets the travel mode, the speeds, the excluded roads, the turn costs and the cost objective. The same dataset can have many profiles.
+- [Routing engine](https://elqniemi.github.io/netweevil/concepts/routing-engine/): NetWeevil uses an edge-based Customizable Contraction Hierarchy (CCH) to calculate routes quickly. The work has three phases:
+- [Indoor and surface routing](https://elqniemi.github.io/netweevil/concepts/indoor-routing/): The `netweevil-indoor` crate routes on walkable surfaces and on node/edge networks, indoors and outdoors, across levels. The CLI and the API use it for indoor sites: see the indoor routing guide.
+
+## Guides
+
+- [Routing](https://elqniemi.github.io/netweevil/guides/routing/): This guide shows how to calculate a street route between two points. It also covers alternatives, avoid areas, vehicle dimensions, failure modes, waypoints, turn-by-turn directions, location inspection, search ...
+- [Batch analysis](https://elqniemi.github.io/netweevil/guides/batch-analysis/): This guide shows how to run many street routes in one operation. It covers route batches, origin-destination (OD) pairs, travel-time matrices, accessibility counts, edge betweenness and scenario batches.
+- [Service areas](https://elqniemi.github.io/netweevil/guides/service-areas/): A service area is the part of the street network that origins reach within a time or distance limit. This guide shows how to calculate service areas, polygons, inbound service areas and service-area sequences over time.
+- [Request profiles](https://elqniemi.github.io/netweevil/guides/request-profiles/): `POST /v1/route` accepts a profile in the request. Use this to test profile changes without a profile file and a restart. NetWeevil compiles the profile in memory and customizes the CCH weights of the dataset.
+- [Cost models](https://elqniemi.github.io/netweevil/guides/cost-models/): A cost model adds money to street routing. It gives rates per kilometre and per minute, a start fee, toll rates and cost zones.
+- [Snap constraints](https://elqniemi.github.io/netweevil/guides/snap-constraints/): Snapping attaches each input point to a directed road. Use snap constraints to require a travel direction or a side of the road at a point. An example is a pickup on the curb side of the street.
+- [Trace matching](https://elqniemi.github.io/netweevil/guides/trace-matching/): Trace matching attaches a sequence of GPS observations to the roads of a prepared street profile. Use it to rebuild the path of a vehicle or a person from noisy positions.
+- [Trip optimization](https://elqniemi.github.io/netweevil/guides/trip-optimization/): Trip optimization puts stops in the best visiting order and routes the legs. It is similar to OSRM `/trip` or Valhalla `optimized_route`. It supports up to 2,000 stops, service times and time windows.
+- [Indoor routing](https://elqniemi.github.io/netweevil/guides/indoor-routing/): This guide shows how to import an indoor site, route inside it, and show it on a map. An indoor site is a building, a station or a campus that the indoor engine routes on. A workspace can hold many sites.
+- [Transit](https://elqniemi.github.io/netweevil/guides/transit/): This guide shows how to import a GTFS feed and plan door-to-door public transport journeys. A journey has three parts:
+- [Multilayer and temporal routing](https://elqniemi.github.io/netweevil/guides/multilayer-temporal-routing/): This guide shows how to import a lossless 3D pedestrian network from GeoPackages and route on it with time-dependent rules. It covers:
+- [Traffic](https://elqniemi.github.io/netweevil/guides/traffic/): This guide shows how to route motor vehicles with time-of-week historical speeds and with live speed or closure updates. Requests with a `departure_time` use the traffic data.
+- [Simulation](https://elqniemi.github.io/netweevil/guides/simulation/): The simulation moves fleets of agents over the directed edge graph of a dataset. Each fleet uses one compiled profile. The engine is a mesoscopic queue model:
+- [Regions and elevation](https://elqniemi.github.io/netweevil/guides/regions-and-elevation/): Each dataset import assigns an IANA time zone to each network node. Two more inputs are optional: country and state boundaries, and a digital elevation model (DEM).
+- [Terrain](https://elqniemi.github.io/netweevil/guides/terrain/): The web console can show local DEM terrain under the surveyed network. This guide shows how to prepare the Hong Kong terrain tiles and how to show them.
+- [Datasets](https://elqniemi.github.io/netweevil/guides/datasets/): A dataset is an imported road or path network in the workspace. This guide shows how to import OSM, Overture Maps and GeoPackage sources.
+- [H3 cells](https://elqniemi.github.io/netweevil/guides/h3-cells/): This guide shows how to use H3 hexagonal cells as a spatial layer: for population and POI distributions, for traffic by area and for simulation demand and zones.
+- [AI agents](https://elqniemi.github.io/netweevil/guides/ai-agents/): This guide shows how an AI agent uses NetWeevil. An agent is a language model that calls tools: a coding assistant, a chat client with tool support or your own program.
+
+## Tools
+
+- [Web console](https://elqniemi.github.io/netweevil/tools/web-console/): The web console is a map application for the NetWeevil HTTP API. It sends requests to every API endpoint and shows the results on a map. It also gives a setup flow for a new workspace.
+- [QGIS plugin](https://elqniemi.github.io/netweevil/tools/qgis-plugin/): The NetWeevil QGIS plugin sends requests to a running NetWeevil HTTP API. It loads the results into the QGIS project as layers.
+
+## Reference
+
+- [CLI reference](https://elqniemi.github.io/netweevil/cli/reference/): This page contains the `--help` output of each `netweevil` command.
+- [HTTP API](https://elqniemi.github.io/netweevil/api/): The NetWeevil API is a local HTTP service. It runs routing and network analyses on one imported street dataset. It also runs GTFS transit queries, live traffic updates, agent simulations and the workspace setup flow.
+
+## Optional
+
+- [Benchmarking](https://elqniemi.github.io/netweevil/guides/benchmarking/): `netweevil bench` measures routing throughput and latency in the process or over HTTP. It also compares two runs. It reads compiled bundles and does not change them.
+- [Reports and experiments](https://elqniemi.github.io/netweevil/guides/reports-and-experiments/): Each CLI analysis writes a run manifest next to its result. This guide shows how to run a study file with several analyses, and how to render a run manifest as a report.
+- [Hong Kong tutorial](https://elqniemi.github.io/netweevil/guides/hong-kong-tutorial/): This tutorial imports a full Hong Kong example:
+- [Contributing](https://elqniemi.github.io/netweevil/project/contributing/)
+- [Roadmap](https://elqniemi.github.io/netweevil/project/roadmap/): This page lists improvements that the maintainers plan. The list has no order of priority and no dates. To work on an item, open an issue first.
