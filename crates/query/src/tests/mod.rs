@@ -1,9 +1,11 @@
 mod approximation;
 mod avoid;
+mod barebones;
 mod conditional_turns;
 pub(crate) mod fixtures;
 mod many_to_many;
 mod policies;
+mod route_components;
 mod routing;
 mod seeded_service_area;
 mod snap_constraints;

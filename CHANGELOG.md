@@ -15,6 +15,13 @@ All notable changes to NetWeevil are in this file.
   bound cannot hold for a request, the route is exact and `reason` says why.
   Results without the field do not change. See the guide "Multilayer and
   temporal routing".
+- Barebones routes. `POST /v1/route/barebones` returns only the status,
+  travel time, distance, generalized cost and an optional encoded polyline,
+  with the same values as `POST /v1/route`. `POST /v1/route/barebones/batch`
+  routes many pairs in parallel and returns flat arrays.
+  `analyze route --barebones`, `bench run --barebones` and
+  `bench http --backend netweevil-barebones` use them. See "Barebones
+  routes" in the routing guide.
 - H3 cells as a spatial layer. The new `netweevil-h3` crate holds cell sets
   with mixed resolutions (the finest cell applies), point aggregation,
   resampling and area coverage. Cells resolve at import or setup time and do
@@ -113,6 +120,8 @@ All notable changes to NetWeevil are in this file.
 
 ### Changed
 
+- Route summaries of profiles with cost components total each component
+  without a string copy per edge and component. The results do not change.
 - Simulation: point and zone demand no longer copy the weights for each
   sampled endpoint.
 ## 0.4.0-alpha - 2026-10-28

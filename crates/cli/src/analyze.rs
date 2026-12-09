@@ -122,6 +122,12 @@ pub(crate) struct RouteArgs {
     request: PathBuf,
     #[command(flatten)]
     temporal: TemporalOverrideArgs,
+    /// Write only the status, travel time, distance and generalized cost,
+    /// like `POST /v1/route/barebones`. A request geometry other than
+    /// `none` adds a 6-digit encoded polyline. Static requests only;
+    /// `--out` must be a .json file.
+    #[arg(long)]
+    barebones: bool,
     /// Result file. The extension selects the format. Omit it to write
     /// JSON to the runs directory.
     #[arg(long)]
@@ -560,6 +566,24 @@ pub(crate) fn analyze_route(paths: &WorkspacePaths, args: RouteArgs) -> Result<(
     profile.validate()?;
     let mut request = load_route_request(&args.request)?;
     args.temporal.apply_to(&mut request.temporal)?;
+    if args.barebones {
+        let (result, stored) = barebones::run_barebones_route_analysis(
+            paths,
+            &args.dataset,
+            &profile,
+            &args.request,
+            &request,
+            args.out,
+        )?;
+        println!(
+            "barebones route '{}': {}",
+            request.route_id,
+            serde_json::to_string(&result.status)?.trim_matches('"')
+        );
+        println!("route result written to {}", stored.result_path.display());
+        println!("run manifest written to {}", stored.manifest_path.display());
+        return Ok(());
+    }
     let stored = match run_route_analysis(
         paths,
         &args.dataset,
@@ -2585,6 +2609,8 @@ fn csv_escape(value: &str) -> String {
         value.to_string()
     }
 }
+
+mod barebones;
 
 #[cfg(test)]
 mod tests;

@@ -909,11 +909,23 @@ pub(crate) fn analyze_route_path(
     let mut network_distance_m = 0_u64;
     let mut network_travel_time_s = 0.0;
     let mut network_generalized_cost = 0.0;
-    let mut component_totals = metrics
+    // One accumulator per distinct component name; components that share a
+    // name add into one slot in component order.
+    let mut component_names = Vec::<&str>::new();
+    let component_slots = metrics
         .components
         .iter()
-        .map(|component| (component.name.clone(), 0.0))
-        .collect::<std::collections::BTreeMap<_, _>>();
+        .map(|component| {
+            component_names
+                .iter()
+                .position(|name| *name == component.name)
+                .unwrap_or_else(|| {
+                    component_names.push(&component.name);
+                    component_names.len() - 1
+                })
+        })
+        .collect::<Vec<_>>();
+    let mut component_totals = vec![0.0_f64; component_names.len()];
     let mut penalty_s = 0.0;
     let mut penalty_cost = 0.0;
     let mut previous_edge_index = None;
@@ -934,7 +946,7 @@ pub(crate) fn analyze_route_path(
         network_distance_m += (edge.length_m as f64 * factor).round() as u64;
         network_travel_time_s += metric.travel_time_s().unwrap_or_default() * factor;
         network_generalized_cost += metric.generalized_cost().unwrap_or_default() * factor;
-        for component in &metrics.components {
+        for (component, &slot) in metrics.components.iter().zip(&component_slots) {
             let overlay_multiplier =
                 if component.overlay_name.is_some() && !component.invert_overlay {
                     0.0
@@ -942,8 +954,7 @@ pub(crate) fn analyze_route_path(
                     1.0
                 };
             if let Some(value) = component.edge_values.get(edge_index) {
-                *component_totals.entry(component.name.clone()).or_default() +=
-                    f64::from(*value) * factor * overlay_multiplier;
+                component_totals[slot] += f64::from(*value) * factor * overlay_multiplier;
             }
         }
 
@@ -1122,7 +1133,11 @@ pub(crate) fn analyze_route_path(
             network_distance_m,
             network_travel_time_s,
             network_generalized_cost,
-            components: component_totals,
+            components: component_names
+                .into_iter()
+                .map(str::to_string)
+                .zip(component_totals)
+                .collect(),
             waiting_time_s: 0.0,
             departure_time: None,
             arrival_time: None,

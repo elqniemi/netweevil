@@ -70,6 +70,10 @@ Analysis responses use one response envelope:
 The `service` object identifies the dataset, the profile and the engine that
 calculated the result.
 
+`POST /v1/route/barebones` and `POST /v1/route/barebones/batch` send their
+result without this envelope. See
+[Barebones routes](../guides/routing.md#barebones-routes).
+
 ## GeoJSON format switch
 
 Some operations accept the query parameter `format=geojson`:

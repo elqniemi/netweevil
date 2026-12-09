@@ -12,6 +12,8 @@ This folder contains request bodies for the NetWeevil HTTP API. The
 | `route_truck_vehicle.json` | `POST /v1/route` | Groningen | `truck_hgv_v1` |
 | `route_profile_overrides.json` | `POST /v1/route` | North Netherlands | `car_north_nl_2026_05` |
 | `route_traffic.json` | `POST /v1/route` | North Netherlands | `car_north_nl_2026_05` |
+| `route_barebones.json` | `POST /v1/route/barebones` | Groningen | `car_research_v1` |
+| `route_barebones_batch.json` | `POST /v1/route/barebones/batch` | Groningen | `car_research_v1` |
 | `north_nl_directions.json` | `POST /v1/directions` | North Netherlands | default profile |
 | `north_nl_waypoints.json` | `POST /v1/waypoints` | North Netherlands | `car_north_nl_2026_05` |
 | `north_nl_match.json` | `POST /v1/match` | North Netherlands | `car_north_nl_2026_05` |
