@@ -59,7 +59,7 @@ use crate::simulate::{SimulateCommand, simulate_run, simulate_validate};
 use crate::traffic::{TrafficCommand, traffic_command};
 use crate::transit::{
     TransitBindingsCommand, TransitCommand, TransitTransfersCommand, transit_apply_bindings,
-    transit_build_transfers, transit_import, transit_list,
+    transit_build_transfers, transit_clip, transit_import, transit_list,
 };
 
 fn main() -> std::process::ExitCode {
@@ -103,6 +103,7 @@ fn run(cli: Cli) -> Result<()> {
         },
         Command::Transit { command: transit } => match transit {
             TransitCommand::Import(args) => transit_import(&paths, args),
+            TransitCommand::Clip(args) => transit_clip(&paths, args),
             TransitCommand::Bindings { command } => match command {
                 TransitBindingsCommand::Apply(args) => transit_apply_bindings(&paths, args),
             },
