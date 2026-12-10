@@ -1048,6 +1048,15 @@ source bundle also holds the removed nodes, so `dataset update` and
 describes a dataset with every source node. See
 [Compact a dataset](../guides/datasets.md#compact-a-dataset).
 
+A dataset imported with `--compact=junction` has `"mode": "junction"` in
+that object, with the number of polyline points and the largest shift along
+an edge. Its topology bundle has the tag `topology_v3` and three more
+sections: for each edge a polyline row and a direction bit, the offsets of
+the rows, and the points. A point is a longitude and a latitude in 1e-7
+degrees, the share of the edge length before it, and a height. Both
+directions of an edge share one row. A dataset without polylines is written
+as `topology_v2`.
+
 ## Compiled profiles
 
 A compiled profile manifest has the id `<dataset_id>-<profile_id>`. It
@@ -1110,8 +1119,8 @@ no value wider than it needs:
 
 Each bundle starts with a tag that names its layout. The reader accepts the
 tags `topology` and `acceleration` of earlier builds (stored adjacency
-lists, 64-bit offsets) next to the current `topology_v2` and
-`acceleration_v2`, so a dataset that an earlier build imported loads
+lists, 64-bit offsets) next to the current `topology_v2`, `topology_v3`
+(junction datasets) and `acceleration_v2`, so a dataset that an earlier build imported loads
 without a re-import. A new import writes the current layout. On the
 Groningen extract the current layout takes 106 MB for all bundles of an
 uncompacted dataset with one profile. The earlier layout took 139 MB.
@@ -1403,6 +1412,14 @@ flowchart TB
 | Rank | The position of a state in the elimination order. |
 | Lower triangle | For an arc `x -> y`, a middle state `v` with a lower rank and the arcs `x -> v` and `v -> y`. |
 | Weight unit | 1/1024 of the metric unit. |
+
+A directed road edge joins two nodes of the topology. In most datasets it
+is the straight segment between two consecutive vertices of a source way.
+In a dataset imported with `--compact=junction` it runs from one junction
+to the next and has a polyline. The hierarchy and the search do not differ:
+the states are the edges of the dataset. Snapping, geometry and guidance
+read the polyline. See
+[Junction mode](../guides/datasets.md#junction-mode).
 
 ## Dataset build
 
@@ -8676,7 +8693,7 @@ does not download it again.
 | `--dem` | none | DEM to sample. See [Regions and elevation](regions-and-elevation.md#elevation) |
 | `--dem-crs` | none | DEM CRS |
 | `--dem-vertical-datum` | none | Vertical datum label |
-| `--compact` | off | Remove shape nodes within a tolerance. See [Compact a dataset](#compact-a-dataset) |
+| `--compact[=MODE]` | off | Remove shape nodes. `tolerance` (the default mode) or `junction`. See [Compact a dataset](#compact-a-dataset) |
 | `--tolerance-m` | 1.0 | Tolerance of `--compact` in metres, from 0 to 100 |
 
 Each import assigns IANA time zones. Boundaries add driving sides, border
@@ -8832,7 +8849,7 @@ The web console uses the workspace endpoints. All writes stay under
 | `mapping` | Upload name of a GeoPackage mapping |
 | `admin_boundaries` | Upload name of a boundaries file |
 | `dem` | `{source, crs?, vertical_datum?}`. `source` is an upload name |
-| `compaction` | `{tolerance_m?, enabled?}`. See [Compact a dataset](#compact-a-dataset) |
+| `compaction` | `{mode?, tolerance_m?, enabled?}`. See [Compact a dataset](#compact-a-dataset) |
 
 !!! note
     All file fields are upload names in `.netweevil/uploads/`, never server
@@ -8968,6 +8985,180 @@ Recompile the profiles afterwards.
 to all source nodes and compacts the result at the recorded tolerance.
 Overture and GeoPackage datasets have no source snapshot. Import them again
 to change their compaction.
+
+### Junction mode
+
+`--compact=junction` removes every node that only gives a way its shape,
+at any distance from the line. An edge runs from one kept node to the
+next. The shape between them is a polyline, stored once for both
+directions of the edge and simplified to the tolerance. `--compact`
+without a value, and `--compact=tolerance`, are the mode described above.
+
+=== "CLI"
+
+    ```bash
+    cargo run -p netweevil-cli -- dataset import \
+      datasets/groningen-latest.osm.pbf \
+      --name groningen_junction --compact=junction --tolerance-m 1.0
+
+    cargo run -p netweevil-cli -- dataset compact \
+      --dataset groningen_junction --mode junction --tolerance-m 5.0
+    ```
+
+=== "HTTP"
+
+    `examples/api/dataset_import_junction.json` is this request body:
+
+    ```json
+    {
+      "sources": ["groningen-latest.osm.pbf"],
+      "name": "groningen_junction",
+      "compaction": {"mode": "junction", "tolerance_m": 1.0}
+    }
+    ```
+
+    `mode` is `tolerance` (the default) or `junction`. The update request
+    takes the same object.
+
+The node and edge counts do not depend on the tolerance. The tolerance sets
+only how many points the polylines hold. The nodes in the list under
+[What stays the same](#what-stays-the-same) stay nodes, with these
+differences:
+
+- The node next to a junction that decides a turn class becomes a polyline
+  point. The turn class reads the first and the last piece of the polyline.
+- The polyline keeps every source point within 30 m of each end of an
+  edge. Turn classes and guidance headings near a junction are those of the
+  uncompacted network.
+- The node where a way turns back on itself (a heading change of 160
+  degrees or more over 20 m, a hairpin) stays a node, so guidance gives its
+  instruction there.
+- A way from a node back to the same node keeps two inner nodes, and one of
+  two ways between the same two nodes keeps one. No edge runs from a node to
+  itself and no two edges of one direction join the same two nodes.
+
+What a junction dataset keeps:
+
+- Each edge has the sum of the whole-metre lengths, ascent, descent and
+  duration of the source segments it replaces, and the same access,
+  attributes and turn restrictions.
+- A route between two kept nodes has the cost of the uncompacted network,
+  within the rounding of the search (see
+  [Rounding error](../concepts/routing-engine.md#rounding-error)).
+- A point snaps onto the polyline. The snap distance differs from that of
+  the uncompacted network by at most the tolerance.
+- A position on an edge is a share of its length. Each polyline point
+  stores the share of the source length that lies before it, so a route
+  that starts or ends part-way along an edge is charged for the source
+  length up to the snapped place. Between two polyline points the place of
+  a removed node moves along the edge by at most the value the import
+  prints as "largest shift along an edge". It is at most the tolerance in
+  the datasets measured here.
+- Route geometries, isochrones, vector tiles, `/v1/network`, guidance,
+  annotations, avoid areas, betweenness, H3 summaries, transit access, the
+  simulation and the SUMO export read the polyline. No operation refuses a
+  junction dataset.
+
+What differs from the uncompacted network:
+
+- A route between coordinates differs in distance by at most
+  `2 * (2 * tolerance + largest shift) + 0.04` metres while both ends snap
+  to the same place of the same road. Between two roads at nearly the same
+  distance the nearer one can change, as in tolerance mode.
+- A U-turn in the middle of a way is made at the next kept node, which is
+  the next junction, way end or hairpin.
+- A service area in the default `overlap` boundary mode counts every edge
+  that crosses the limit as a whole. The edges are longer, so the polygon
+  is larger. Use `cut_at_boundary` for areas that match the uncompacted
+  network.
+- Cost-model zones and H3 edge counts place an edge at its middle. A long
+  edge that crosses a zone border is inside or outside as a whole.
+- A profile with a slope model computes one speed for the whole edge from
+  the summed ascent and descent, as in tolerance mode.
+- The height profile of a transit walk leg has one value for each edge.
+- The MATSim export writes links without geometry. Their lengths are exact.
+- Polyline points are stored as 1e-7 degrees, about 1 cm.
+- Guidance text can differ where the uncompacted network has an edge
+  shorter than 30 m between a junction and a shape node. Guidance treats
+  such an edge as part of the junction.
+
+`dataset update` keeps the mode and the tolerance of the dataset. The
+topology bundle of a junction dataset has the tag `topology_v3`. A build
+from before this mode cannot read it. Other datasets keep their format.
+
+#### Check a junction dataset
+
+`bench verify junction` compares a junction dataset with the uncompacted
+import of the same source. See
+[Verify a junction dataset](benchmarking.md#verify-a-junction-dataset).
+
+#### Measured on Groningen, junction mode
+
+One run for each value, with `examples/profiles/car_research_v3.yml`, on a
+machine that ran other work (load average 3 to 7). Differences of 10 to 20
+percent in the times are noise. The first two columns were measured with
+an earlier build of the same change.
+
+| | No compaction | Tolerance 1 m | Junction 1 m | Junction 5 m |
+| --- | --- | --- | --- | --- |
+| Nodes | 504,584 | 355,264 | 207,169 | 207,169 |
+| Directed edges | 1,040,431 | 755,695 | 473,011 | 473,011 |
+| CCH shortcuts | 5,225,305 | 4,459,709 | 3,635,752 | 3,635,752 |
+| Polyline points | 0 | 0 | 250,378 | 219,000 |
+| Topology bundle (MB) | 6.30 | 4.80 | 5.14 | 4.91 |
+| Acceleration bundle (MB) | 66.75 | 53.08 | 39.13 | 39.13 |
+| Metric bundle of the profile (MB) | 31.12 | 25.74 | 20.09 | 20.09 |
+| Source bundle (MB) | 2.24 | 3.07 | 3.72 | 3.72 |
+| Names bundle (MB) | 0.08 | 0.08 | 0.08 | 0.08 |
+| All bundles (MB) | 106.49 | 86.77 | 68.16 | 67.93 |
+| Resident memory of `api serve` after load (MB) | 258.4 | 198.2 | 147.6 | 147.1 |
+| Resident memory after 2,000 locates (MB) | 265.4 | 204.8 | 152.6 | 152.0 |
+| Import time (s) | 10.07 | 9.47 | 5.82 | 6.26 |
+| Peak memory of the import (MB) | 699 | 571 | 457 | 458 |
+| `/v1/locate`, mean of 2,000 points (ms) | 0.575 | 0.721 | 0.585 | 0.409 |
+| Route, mean of 2,000 (ms) | 0.46 | 0.41 | 0.34 | 0.31 |
+| Route with geometry, mean (ms) | 0.46 | 0.43 | 0.34 | 0.32 |
+| 200 x 200 matrix, mean of 5 (ms) | 250 | 219 | 186 | 186 |
+
+`bench verify junction` against the uncompacted dataset, 2,000 random
+junction pairs, 2,000 coordinate pairs within 30 m of junctions, 200
+guidance routes and 20 service areas of 300 s:
+
+| | Car, 1 m | Car, 5 m | Bicycle, 1 m | Pedestrian, 1 m |
+| --- | --- | --- | --- | --- |
+| Edges that are not the sum of their source segments | 0 | 0 | 0 | 0 |
+| Largest distance between polyline and source (m) | 1.000 | 5.000 | 1.000 | 1.000 |
+| Largest shift along an edge (m) | 1.000 | 4.738 | 1.000 | 1.000 |
+| Junction pairs routed on both | 1,956 | 1,956 | 1,934 | 1,937 |
+| Of them with another cost | 0 | 0 | 0 | 0 |
+| Largest cost difference between junctions | 0.0034 | 0.0034 | 0.228 | 5.34 |
+| Junction pairs routed on the junction dataset only | 5 | 5 | 5 | 4 |
+| Coordinate pairs routed on both | 1,954 | 1,979 | 1,927 | 1,941 |
+| Bound for coordinate routes (m) | 6.04 | 29.52 | 6.04 | 6.04 |
+| Coordinate routes beyond the bound | 0 | 0 | 0 | 0 |
+| Coordinate routes with an end on another road | 0 | 0 | 1 | 1 |
+| Guidance: same text / other text | 193 / 0 | 193 / 0 | 192 / 1 | 193 / 4 |
+| Service area, `cut_at_boundary`: mean / largest area difference (%) | 0.06 / 0.65 | 0.11 / 0.65 | 0.26 / 1.41 | 0.69 / 3.30 |
+| Service area, `overlap`: mean / largest area difference (%) | 8.4 / 32.4 | 8.3 / 32.1 | 17.4 / 106.9 | 22.3 / 77.7 |
+
+The car run at 5 m also read `examples/perf/groningen_routes.csv` (25
+routes). The profiles are `car_research_v3`,
+`bicycle_cycle_path_preferred_v1` and `pedestrian_research_v1`.
+
+- A cost counts as another cost when it differs by more than 0.01 plus
+  1/2048 for each edge of the two routes. The largest differences of the
+  bicycle and pedestrian runs are at junctions the profile cannot use: the
+  point snaps to the nearest usable edge, 65 and 47 such pairs. They are
+  held to the bound for coordinate routes. One of them snaps to another
+  road.
+- The pairs routed on the junction dataset only have an end whose eight
+  nearest snap candidates in the uncompacted network are all on a part
+  that the other end cannot reach. The junction dataset has fewer nodes,
+  so its candidates reach further. No pair routed on the uncompacted
+  dataset only.
+- Of the 2,000 routes of a corpus made on the uncompacted dataset, `bench
+  run` routes all at 1 m and all but 3 at 5 m. The 3 have an end that snaps
+  to another road.
 
 ### Measured on Groningen
 
@@ -10567,6 +10758,7 @@ error when a result differs.
 | `bench verify sparse-matrix` | Sparse cutoff matrix | Dense cost matrix with the same cutoffs, pair by pair |
 | `bench verify timed` | Default engine for routes with `departure_time` | Exhaustive label search, route by route |
 | `bench verify static` | Static routes with one query for all snap orientations | One hierarchy search for each pair of orientations |
+| `bench verify snap-frame` | Static routes that snap in the frame of the point | The same routes with the earlier snap projection, and the exact engine |
 
 ```bash
 netweevil bench verify sparse-matrix --dataset groningen \
@@ -10582,6 +10774,19 @@ netweevil bench verify static --dataset groningen \
   --profile examples/profiles/car_research_v3.yml \
   --corpus examples/perf/groningen_routes.csv --random 3000
 ```
+
+`verify snap-frame` routes each pair twice: with the snap projection in the
+frame of the point, and in the frame of the tail node of each edge, which
+was the rule before. In the earlier frame the two directions of a two-way
+edge got snapped positions millimetres apart. Routing took them for two
+places and kept one direction, so a route could pass its destination and
+come back from the next node. The check fails when a route got costlier by
+more than `--noise-cost`, when a pair has a route in one frame only, or when
+the accelerated and the exact engine give different costs. On Groningen
+with `car_research_v3`, 2,025 pairs (25 corpus rows and 2,000 random pairs):
+1,946 routed, 1,721 with the same path (cost differences up to 0.008), 3
+with another path at the same cost, 222 cheaper (the largest saving is
+221.9 cost units), 0 costlier, 0 engine differences.
 
 `verify sparse-matrix` samples points near network nodes. It reports the
 pairs that only one matrix has and the pairs with other values.
@@ -10615,6 +10820,53 @@ differences.
 `verify static` compares the complete route result, with geometry and edge
 path, as JSON. It then times both paths in alternating passes on one thread
 and reports the hierarchy searches for each route.
+
+## Verify a junction dataset
+
+`bench verify junction` compares a dataset imported with
+`--compact=junction` with the uncompacted import of the same source. Both
+need the profile compiled.
+
+```bash
+netweevil bench verify junction \
+  --dataset groningen_junction --reference groningen \
+  --profile examples/profiles/car_research_v3.yml \
+  --corpus examples/perf/groningen_routes.csv \
+  --json junction_check.json
+```
+
+| Flag | Default | Meaning |
+| --- | --- | --- |
+| `--random` | 2000 | Random pairs of junctions, and as many pairs of coordinates near them |
+| `--jitter-m` | 30 | Largest distance of a coordinate from its junction |
+| `--seed` | 1 | Random seed |
+| `--corpus` | none | Route corpus to add to the coordinate pairs. Repeat for more |
+| `--guidance` | 200 | Junction pairs whose instruction text is compared |
+| `--service-areas` | 20 | Service areas compared, in both boundary modes |
+| `--service-area-s` | 300 | Limit of the service areas in seconds |
+| `--noise-cost` | 0.01 | Cost difference that counts as equal |
+| `--show` | 5 | Examples printed for each kind of difference |
+
+The command exits with an error when:
+
+- a node has no node of the reference at its place, an edge is not a chain
+  of reference edges, a reference edge is replaced by no edge or by more
+  than one, or the turns out of an edge differ;
+- the length, ascent, travel time or cost of an edge is not the sum over
+  its chain;
+- a polyline is further than the tolerance plus 0.02 m from its chain;
+- a route between two junctions differs in cost by more than `--noise-cost`
+  plus 1/2048 for each edge of the two routes;
+- a pair routes on the reference only;
+- a route between coordinates differs in distance by more than
+  `2 * (2 * tolerance + largest shift along an edge) + 0.04` metres while
+  both ends snap within half of that of the same place.
+
+It reports without failing: pairs that route on the junction dataset only,
+routes with an end that snaps to another place, junctions the profile
+cannot snap to (held to the coordinate bound), guidance text differences
+and service area differences. The datasets guide has the
+[values for Groningen](datasets.md#measured-on-groningen-junction-mode).
 
 ## Related pages
 
@@ -12960,7 +13212,7 @@ This page contains the `--help` output of each `netweevil` command.
 ```text
 Analyze OSM road networks, GTFS transit and traffic on your computer
 
-Usage: netweevil <COMMAND>
+Usage: netweevil [OPTIONS] <COMMAND>
 
 Commands:
   dataset     Import, update, audit and list road network datasets
@@ -12977,12 +13229,16 @@ Commands:
   cache       List and prune compiled profiles and bundle files
   bench       Measure routing speed and quality
   api         Run the HTTP API server
+  mcp         Run the Model Context Protocol (MCP) server for AI agents
   bootstrap   Start the API and web console in setup mode for a new workspace
   help        Print this message or the help of the given subcommand(s)
 
 Options:
-  -h, --help     Print help
-  -V, --version  Print version
+      --output <OUTPUT>  Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
+  -h, --help             Print help
+  -V, --version          Print version
+
+With `--output json`, a command prints one JSON document on stdout when it ends: `ok`, `command`, `messages`, the `files` that it wrote, the `result` when that is a JSON file of at most 1 MB, and `error` with `causes` on failure. Log lines go to stderr. Exit codes: 0 success, 1 failure, 2 wrong arguments.
 ```
 
 ### `netweevil dataset`
@@ -12990,7 +13246,7 @@ Options:
 ```text
 Import, update, audit and list road network datasets
 
-Usage: netweevil dataset <COMMAND>
+Usage: netweevil dataset [OPTIONS] <COMMAND>
 
 Commands:
   import   Import a road network from OSM, Overture or GeoPackage sources
@@ -13002,7 +13258,8 @@ Commands:
   help     Print this message or the help of the given subcommand(s)
 
 Options:
-  -h, --help  Print help
+      --output <OUTPUT>  Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
+  -h, --help             Print help
 ```
 
 #### `netweevil dataset import`
@@ -13013,29 +13270,53 @@ Import a road network from OSM, Overture or GeoPackage sources
 Usage: netweevil dataset import [OPTIONS] --name <NAME> <SOURCES>...
 
 Arguments:
-  <SOURCES>...  OSM `.osm.pbf` extract, an Overture transportation GeoParquet file, or a directory of Overture parquet files
+  <SOURCES>...
+          OSM `.osm.pbf` extract, an Overture transportation GeoParquet file, or a directory of Overture parquet files
 
 Options:
       --name <NAME>
           Id of the new dataset
+
+      --output <OUTPUT>
+          Output on stdout: `text`, or `json` for one JSON document when the command ends
+
+          [default: text]
+          [possible values: text, json]
+
       --format <FORMAT>
-          Source format; detected from the path when omitted [possible values: osm-pbf, overture, gpkg]
+          Source format; detected from the path when omitted
+
+          [possible values: osm-pbf, overture, gpkg]
+
       --mapping <MAPPING>
           GeoPackage field/semantic mapping (YAML or JSON)
+
       --admin-boundaries <ADMIN_BOUNDARIES>
           Country (admin_level 2) and state (admin_level 4) boundaries as GeoJSON or OSM PBF, used instead of the boundary relations in an OSM extract (for extracts that cut them)
+
       --dem <DEM>
           DEM (ESRI ASCII grid `.asc` or GeoTIFF) sampled for node heights and edge grades of OSM and Overture sources
+
       --dem-crs <DEM_CRS>
           DEM CRS as `EPSG:<code>` or a `+proj=` definition; GeoTIFFs normally carry their own, ASCII grids default to longitude/latitude
+
       --dem-vertical-datum <DEM_VERTICAL_DATUM>
           Vertical datum label recorded with DEM heights (for example `HKPD`)
-      --compact
-          Remove shape nodes whose removal moves the geometry by at most `--tolerance-m`, which makes the dataset smaller in memory and on disk. Junctions, turn restrictions and edge lengths are kept
+
+      --compact[=<MODE>]
+          Make the dataset smaller in memory and on disk. `--compact` removes the shape nodes whose removal moves the geometry by at most `--tolerance-m`. `--compact=junction` removes every node that is not a junction: an edge then runs from junction to junction and keeps its shape as a polyline within `--tolerance-m`. Junctions, turn restrictions and edge lengths are kept in both modes
+
+          Possible values:
+          - tolerance: Remove shape nodes within the tolerance; edges are straight
+          - junction:  Keep only junctions as nodes; edges keep a polyline within the tolerance
+
       --tolerance-m <TOLERANCE_M>
-          Largest distance in metres that `--compact` may move the geometry between two kept nodes [default: 1]
+          Largest distance in metres that `--compact` may move the geometry between two kept nodes
+
+          [default: 1]
+
   -h, --help
-          Print help
+          Print help (see a summary with '-h')
 ```
 
 #### `netweevil dataset fetch`
@@ -13049,6 +13330,7 @@ Arguments:
   [REGION]  Geofabrik region: a path such as `europe/netherlands` or `europe/germany/berlin`, or a region id or name such as `netherlands` looked up in the Geofabrik index
 
 Options:
+      --output <OUTPUT>  Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
       --url <URL>        Direct `.osm.pbf` URL to download instead of a Geofabrik region
       --list [<FILTER>]  Print the Geofabrik region ids (id, name, parent), optionally filtered by a substring of the id or name
       --out <OUT>        Directory for the downloaded file [default: datasets]
@@ -13070,6 +13352,12 @@ Usage: netweevil dataset update [OPTIONS] --dataset <DATASET> <--diff <DIFF>...|
 Options:
       --dataset <DATASET>
           Id of an imported OSM dataset
+
+      --output <OUTPUT>
+          Output on stdout: `text`, or `json` for one JSON document when the command ends
+
+          [default: text]
+          [possible values: text, json]
 
       --diff <DIFF>...
           osmChange file (`.osc` or `.osc.gz`); repeat to apply several in order
@@ -13105,10 +13393,25 @@ Options:
       --dataset <DATASET>
           Id of an imported OSM dataset
 
+      --output <OUTPUT>
+          Output on stdout: `text`, or `json` for one JSON document when the command ends
+
+          [default: text]
+          [possible values: text, json]
+
       --tolerance-m <TOLERANCE_M>
           Largest distance in metres that the geometry between two kept nodes may move
 
           [default: 1]
+
+      --mode <MODE>
+          `tolerance` removes shape nodes within the tolerance. `junction` keeps only junctions as nodes and gives each edge a polyline
+
+          Possible values:
+          - tolerance: Remove shape nodes within the tolerance; edges are straight
+          - junction:  Keep only junctions as nodes; edges keep a polyline within the tolerance
+
+          [default: tolerance]
 
       --restore
           Rebuild with every source node instead of compacting
@@ -13126,6 +13429,7 @@ Usage: netweevil dataset audit [OPTIONS] --dataset <DATASET> --against <AGAINST>
 
 Options:
       --dataset <DATASET>     Id of an imported GeoPackage dataset
+      --output <OUTPUT>       Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
       --against <AGAINST>...  Original GeoPackage source(s) to compare against the retained bundle
       --mapping <MAPPING>     GeoPackage field/semantic mapping (YAML or JSON) used at import
       --json                  Emit the full machine-readable audit report
@@ -13137,10 +13441,11 @@ Options:
 ```text
 List the imported datasets
 
-Usage: netweevil dataset list
+Usage: netweevil dataset list [OPTIONS]
 
 Options:
-  -h, --help  Print help
+      --output <OUTPUT>  Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
+  -h, --help             Print help
 ```
 
 ### `netweevil transit`
@@ -13148,7 +13453,7 @@ Options:
 ```text
 Import GTFS feeds and prepare them for transit routing
 
-Usage: netweevil transit <COMMAND>
+Usage: netweevil transit [OPTIONS] <COMMAND>
 
 Commands:
   import     Import a GTFS feed for a window of service days
@@ -13158,7 +13463,8 @@ Commands:
   help       Print this message or the help of the given subcommand(s)
 
 Options:
-  -h, --help  Print help
+      --output <OUTPUT>  Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
+  -h, --help             Print help
 ```
 
 #### `netweevil transit import`
@@ -13173,6 +13479,7 @@ Arguments:
 
 Options:
       --name <NAME>                    Id of the new transit feed
+      --output <OUTPUT>                Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
       --service-start <SERVICE_START>  First service date to import (YYYY-MM-DD)
       --service-days <SERVICE_DAYS>    Number of service days to import from the first date [default: 7]
       --stop-bindings <STOP_BINDINGS>  Optional JSON/CSV stop binding table applied before the bundle is written. The same operation is available later through `transit bindings apply`
@@ -13184,14 +13491,15 @@ Options:
 ```text
 Bind transit stops to exact network nodes or edges
 
-Usage: netweevil transit bindings <COMMAND>
+Usage: netweevil transit bindings [OPTIONS] <COMMAND>
 
 Commands:
   apply  Apply a stop binding table to an imported feed
   help   Print this message or the help of the given subcommand(s)
 
 Options:
-  -h, --help  Print help
+      --output <OUTPUT>  Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
+  -h, --help             Print help
 ```
 
 ##### `netweevil transit bindings apply`
@@ -13201,7 +13509,7 @@ Apply a stop binding table to an imported feed.
 
 The table replaces all current bindings of the feed.
 
-Usage: netweevil transit bindings apply --feed <FEED> <BINDINGS>
+Usage: netweevil transit bindings apply [OPTIONS] --feed <FEED> <BINDINGS>
 
 Arguments:
   <BINDINGS>
@@ -13210,6 +13518,12 @@ Arguments:
 Options:
       --feed <FEED>
           Imported transit feed identifier
+
+      --output <OUTPUT>
+          Output on stdout: `text`, or `json` for one JSON document when the command ends
+
+          [default: text]
+          [possible values: text, json]
 
   -h, --help
           Print help (see a summary with '-h')
@@ -13220,14 +13534,15 @@ Options:
 ```text
 Build stop-to-stop transfer tables over the street network
 
-Usage: netweevil transit transfers <COMMAND>
+Usage: netweevil transit transfers [OPTIONS] <COMMAND>
 
 Commands:
   build  Route transfers between nearby stops with a foot profile
   help   Print this message or the help of the given subcommand(s)
 
 Options:
-  -h, --help  Print help
+      --output <OUTPUT>  Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
+  -h, --help             Print help
 ```
 
 ##### `netweevil transit transfers build`
@@ -13242,6 +13557,12 @@ Usage: netweevil transit transfers build [OPTIONS] --feed <FEED> --dataset <DATA
 Options:
       --feed <FEED>
           Imported transit feed identifier
+
+      --output <OUTPUT>
+          Output on stdout: `text`, or `json` for one JSON document when the command ends
+
+          [default: text]
+          [possible values: text, json]
 
       --dataset <DATASET>
           Street/indoor dataset containing the bound stops
@@ -13271,10 +13592,11 @@ Options:
 ```text
 List the imported transit feeds
 
-Usage: netweevil transit list
+Usage: netweevil transit list [OPTIONS]
 
 Options:
-  -h, --help  Print help
+      --output <OUTPUT>  Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
+  -h, --help             Print help
 ```
 
 ### `netweevil traffic`
@@ -13282,7 +13604,7 @@ Options:
 ```text
 Import historical speeds and route with traffic
 
-Usage: netweevil traffic <COMMAND>
+Usage: netweevil traffic [OPTIONS] <COMMAND>
 
 Commands:
   import      Import a historical speed source for a dataset
@@ -13292,7 +13614,8 @@ Commands:
   help        Print this message or the help of the given subcommand(s)
 
 Options:
-  -h, --help  Print help
+      --output <OUTPUT>  Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
+  -h, --help             Print help
 ```
 
 #### `netweevil traffic import`
@@ -13312,6 +13635,12 @@ Options:
       --dataset <DATASET>
           Id of an imported dataset
 
+      --output <OUTPUT>
+          Output on stdout: `text`, or `json` for one JSON document when the command ends
+
+          [default: text]
+          [possible values: text, json]
+
       --name <NAME>
           Traffic set id; defaults to the source's `traffic_id`
 
@@ -13324,10 +13653,11 @@ Options:
 ```text
 List the imported traffic sets
 
-Usage: netweevil traffic list
+Usage: netweevil traffic list [OPTIONS]
 
 Options:
-  -h, --help  Print help
+      --output <OUTPUT>  Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
+  -h, --help             Print help
 ```
 
 #### `netweevil traffic synthesize`
@@ -13340,6 +13670,8 @@ Usage: netweevil traffic synthesize [OPTIONS] --dataset <DATASET> --name <NAME> 
 Options:
       --dataset <DATASET>
           Id of an imported dataset
+      --output <OUTPUT>
+          Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
       --name <NAME>
           Traffic set id written into the source
       --out <OUT>
@@ -13366,6 +13698,8 @@ Usage: netweevil traffic route [OPTIONS] --dataset <DATASET> --profile <PROFILE>
 Options:
       --dataset <DATASET>
           Id of an imported dataset
+      --output <OUTPUT>
+          Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
       --profile <PROFILE>
           Routing profile file (YAML or TOML) of a motorized mode
       --traffic <TRAFFIC>
@@ -13391,7 +13725,7 @@ Options:
 ```text
 Import, list, show and remove indoor sites
 
-Usage: netweevil indoor <COMMAND>
+Usage: netweevil indoor [OPTIONS] <COMMAND>
 
 Commands:
   import  Import an indoor site from an engine input document or OSM data
@@ -13401,7 +13735,8 @@ Commands:
   help    Print this message or the help of the given subcommand(s)
 
 Options:
-  -h, --help  Print help
+      --output <OUTPUT>  Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
+  -h, --help             Print help
 ```
 
 #### `netweevil indoor import`
@@ -13420,6 +13755,12 @@ Arguments:
 Options:
       --name <NAME>
           Site id (letters, digits, `-`, `_`, `.`)
+
+      --output <OUTPUT>
+          Output on stdout: `text`, or `json` for one JSON document when the command ends
+
+          [default: text]
+          [possible values: text, json]
 
       --label <LABEL>
           Display name; defaults to the id
@@ -13452,10 +13793,11 @@ Options:
 ```text
 List the imported indoor sites
 
-Usage: netweevil indoor list
+Usage: netweevil indoor list [OPTIONS]
 
 Options:
-  -h, --help  Print help
+      --output <OUTPUT>  Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
+  -h, --help             Print help
 ```
 
 #### `netweevil indoor show`
@@ -13463,13 +13805,14 @@ Options:
 ```text
 Print a site's manifest: anchor, levels, entrances and counts
 
-Usage: netweevil indoor show <SITE_ID>
+Usage: netweevil indoor show [OPTIONS] <SITE_ID>
 
 Arguments:
   <SITE_ID>  Site id
 
 Options:
-  -h, --help  Print help
+      --output <OUTPUT>  Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
+  -h, --help             Print help
 ```
 
 #### `netweevil indoor remove`
@@ -13477,13 +13820,14 @@ Options:
 ```text
 Remove a site and its bundle
 
-Usage: netweevil indoor remove <SITE_ID>
+Usage: netweevil indoor remove [OPTIONS] <SITE_ID>
 
 Arguments:
   <SITE_ID>  Site id
 
 Options:
-  -h, --help  Print help
+      --output <OUTPUT>  Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
+  -h, --help             Print help
 ```
 
 ### `netweevil h3`
@@ -13491,7 +13835,7 @@ Options:
 ```text
 Build and convert H3 cell layers: population, POIs, network density
 
-Usage: netweevil h3 <COMMAND>
+Usage: netweevil h3 [OPTIONS] <COMMAND>
 
 Commands:
   aggregate  Count points per H3 cell on one or more resolutions
@@ -13506,7 +13850,8 @@ Commands:
   help       Print this message or the help of the given subcommand(s)
 
 Options:
-  -h, --help  Print help
+      --output <OUTPUT>  Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
+  -h, --help             Print help
 ```
 
 #### `netweevil h3 aggregate`
@@ -13523,6 +13868,12 @@ Arguments:
           Point CSV with a header row
 
 Options:
+      --output <OUTPUT>
+          Output on stdout: `text`, or `json` for one JSON document when the command ends
+
+          [default: text]
+          [possible values: text, json]
+
       --resolutions <RESOLUTIONS>
           H3 resolutions (0 to 15), separated by commas
 
@@ -13565,6 +13916,12 @@ Options:
 
           [default: amenity]
 
+      --output <OUTPUT>
+          Output on stdout: `text`, or `json` for one JSON document when the command ends
+
+          [default: text]
+          [possible values: text, json]
+
       --values <VALUES>
           Tag values to keep, separated by commas; every value without it
 
@@ -13586,10 +13943,11 @@ Options:
 ```text
 Summarize the nodes and edges of a dataset per H3 cell
 
-Usage: netweevil h3 network --dataset <DATASET> --resolution <RESOLUTION> --out <OUT>
+Usage: netweevil h3 network [OPTIONS] --dataset <DATASET> --resolution <RESOLUTION> --out <OUT>
 
 Options:
       --dataset <DATASET>        Id of an imported dataset
+      --output <OUTPUT>          Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
       --resolution <RESOLUTION>  H3 resolution (0 to 15)
       --out <OUT>                Output file: `.csv`, `.geojson` or `.json`
   -h, --help                     Print help
@@ -13604,6 +13962,7 @@ Usage: netweevil h3 cover [OPTIONS] --resolution <RESOLUTION> --out <OUT>
 
 Options:
       --bbox <BBOX>              Bounding box: `min_lon,min_lat,max_lon,max_lat`
+      --output <OUTPUT>          Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
       --polygon <POLYGON>        GeoJSON file with a polygon; its outer ring is covered
       --resolution <RESOLUTION>  H3 resolution (0 to 15)
       --compact                  Replace complete groups of sibling cells by their parent
@@ -13625,6 +13984,12 @@ Arguments:
           Cell table: CSV with a `cell` column, or JSON list of `{cell, weight}`
 
 Options:
+      --output <OUTPUT>
+          Output on stdout: `text`, or `json` for one JSON document when the command ends
+
+          [default: text]
+          [possible values: text, json]
+
       --weight-column <WEIGHT_COLUMN>
           Weight column of a CSV table; `weight` when present without it
 
@@ -13649,6 +14014,12 @@ Arguments:
           Cell table: CSV with a `cell` column, or JSON list of `{cell, weight}`
 
 Options:
+      --output <OUTPUT>
+          Output on stdout: `text`, or `json` for one JSON document when the command ends
+
+          [default: text]
+          [possible values: text, json]
+
       --resolution <RESOLUTION>
           Target H3 resolution (0 to 15)
 
@@ -13667,7 +14038,7 @@ Options:
 ```text
 Store, edit and export cell layers with named values per cell
 
-Usage: netweevil h3 layer <COMMAND>
+Usage: netweevil h3 layer [OPTIONS] <COMMAND>
 
 Commands:
   import  Import a cell table or a point table into a layer
@@ -13679,7 +14050,8 @@ Commands:
   help    Print this message or the help of the given subcommand(s)
 
 Options:
-  -h, --help  Print help
+      --output <OUTPUT>  Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
+  -h, --help             Print help
 ```
 
 ##### `netweevil h3 layer import`
@@ -13698,6 +14070,12 @@ Arguments:
 Options:
       --name <NAME>
           Layer id. An existing layer keeps its other cells and columns
+
+      --output <OUTPUT>
+          Output on stdout: `text`, or `json` for one JSON document when the command ends
+
+          [default: text]
+          [possible values: text, json]
 
       --resolution <RESOLUTION>
           Aggregate the rows as points into cells of this resolution
@@ -13730,10 +14108,11 @@ Options:
 ```text
 List the stored cell layers
 
-Usage: netweevil h3 layer list
+Usage: netweevil h3 layer list [OPTIONS]
 
 Options:
-  -h, --help  Print help
+      --output <OUTPUT>  Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
+  -h, --help             Print help
 ```
 
 ##### `netweevil h3 layer show`
@@ -13741,13 +14120,14 @@ Options:
 ```text
 Print the columns and statistics of a layer
 
-Usage: netweevil h3 layer show <LAYER>
+Usage: netweevil h3 layer show [OPTIONS] <LAYER>
 
 Arguments:
   <LAYER>  Layer id
 
 Options:
-  -h, --help  Print help
+      --output <OUTPUT>  Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
+  -h, --help             Print help
 ```
 
 ##### `netweevil h3 layer export`
@@ -13755,14 +14135,15 @@ Options:
 ```text
 Write a layer as CSV, GeoJSON or JSON
 
-Usage: netweevil h3 layer export --out <OUT> <LAYER>
+Usage: netweevil h3 layer export [OPTIONS] --out <OUT> <LAYER>
 
 Arguments:
   <LAYER>  Layer id
 
 Options:
-      --out <OUT>  Output file: `.csv`, `.geojson` or `.json`
-  -h, --help       Print help
+      --out <OUT>        Output file: `.csv`, `.geojson` or `.json`
+      --output <OUTPUT>  Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
+  -h, --help             Print help
 ```
 
 ##### `netweevil h3 layer paint`
@@ -13777,6 +14158,7 @@ Arguments:
 
 Options:
       --column <COLUMN>          Column to change
+      --output <OUTPUT>          Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
       --op <OP>                  How the value changes the cells [default: set] [possible values: set, add, multiply, clear]
       --value <VALUE>            Value to paint [default: 0]
       --cells <CELLS>            Cell ids, separated by commas
@@ -13791,13 +14173,14 @@ Options:
 ```text
 Delete a stored layer
 
-Usage: netweevil h3 layer remove <LAYER>
+Usage: netweevil h3 layer remove [OPTIONS] <LAYER>
 
 Arguments:
   <LAYER>  Layer id
 
 Options:
-  -h, --help  Print help
+      --output <OUTPUT>  Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
+  -h, --help             Print help
 ```
 
 #### `netweevil h3 surge`
@@ -13812,6 +14195,12 @@ Usage: netweevil h3 surge [OPTIONS] --demand <DEMAND> --supply <SUPPLY> --out <O
 Options:
       --demand <DEMAND>
           Demand: `layer:column`, or a cell table (`.csv` or `.json`)
+
+      --output <OUTPUT>
+          Output on stdout: `text`, or `json` for one JSON document when the command ends
+
+          [default: text]
+          [possible values: text, json]
 
       --supply <SUPPLY>
           Supply: `layer:column`, or a cell table (`.csv` or `.json`)
@@ -13845,6 +14234,12 @@ Options:
       --dataset <DATASET>
           Id of an imported dataset
 
+      --output <OUTPUT>
+          Output on stdout: `text`, or `json` for one JSON document when the command ends
+
+          [default: text]
+          [possible values: text, json]
+
       --profile <PROFILE>
           Routing profile file (YAML or TOML)
 
@@ -13875,7 +14270,7 @@ Options:
 ```text
 Build demand, candidate-site and environment layers from OSM, Overture and custom data
 
-Usage: netweevil demand <COMMAND>
+Usage: netweevil demand [OPTIONS] <COMMAND>
 
 Commands:
   presets     List the presets of `demand extract`
@@ -13885,7 +14280,8 @@ Commands:
   help        Print this message or the help of the given subcommand(s)
 
 Options:
-  -h, --help  Print help
+      --output <OUTPUT>  Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
+  -h, --help             Print help
 ```
 
 #### `netweevil demand presets`
@@ -13893,10 +14289,11 @@ Options:
 ```text
 List the presets of `demand extract`
 
-Usage: netweevil demand presets
+Usage: netweevil demand presets [OPTIONS]
 
 Options:
-  -h, --help  Print help
+      --output <OUTPUT>  Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
+  -h, --help             Print help
 ```
 
 #### `netweevil demand extract`
@@ -13910,6 +14307,8 @@ Arguments:
   <SOURCE>  OSM `.osm.pbf` extract, or an Overture GeoParquet file or directory (buildings, places, base land use or water)
 
 Options:
+      --output <OUTPUT>
+          Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
       --preset <PRESET>
           A preset layer; repeat it for several layers. See `demand presets`
       --filter <TAG>
@@ -13962,6 +14361,7 @@ Arguments:
 
 Options:
       --crs <CRS>                      CRS of the data, `EPSG:<code>` or a `+proj=` definition. GeoPackage layers default to their own CRS, other files to WGS84
+      --output <OUTPUT>                Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
       --table <TABLE>                  GeoPackage table, when the file has more than one
       --id-column <ID_COLUMN>          Column used as the feature id
       --lon-column <LON_COLUMN>        CSV longitude column (detected: lon, lng, longitude, x)
@@ -13993,6 +14393,12 @@ Arguments:
 Options:
       --crs <CRS>
           CRS of the data, `EPSG:<code>` or a `+proj=` definition. GeoPackage layers default to their own CRS, other files to WGS84
+
+      --output <OUTPUT>
+          Output on stdout: `text`, or `json` for one JSON document when the command ends
+
+          [default: text]
+          [possible values: text, json]
 
       --table <TABLE>
           GeoPackage table, when the file has more than one
@@ -14049,7 +14455,7 @@ Options:
 ```text
 Validate routing profiles and compile them for a dataset
 
-Usage: netweevil profile <COMMAND>
+Usage: netweevil profile [OPTIONS] <COMMAND>
 
 Commands:
   validate  Check a routing profile file for errors
@@ -14057,7 +14463,8 @@ Commands:
   help      Print this message or the help of the given subcommand(s)
 
 Options:
-  -h, --help  Print help
+      --output <OUTPUT>  Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
+  -h, --help             Print help
 ```
 
 #### `netweevil profile validate`
@@ -14065,13 +14472,14 @@ Options:
 ```text
 Check a routing profile file for errors
 
-Usage: netweevil profile validate <PROFILE>
+Usage: netweevil profile validate [OPTIONS] <PROFILE>
 
 Arguments:
   <PROFILE>  Routing profile file (YAML or TOML)
 
 Options:
-  -h, --help  Print help
+      --output <OUTPUT>  Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
+  -h, --help             Print help
 ```
 
 #### `netweevil profile compile`
@@ -14079,10 +14487,11 @@ Options:
 ```text
 Compile a routing profile into edge costs for a dataset
 
-Usage: netweevil profile compile --dataset <DATASET> --profile <PROFILE>
+Usage: netweevil profile compile [OPTIONS] --dataset <DATASET> --profile <PROFILE>
 
 Options:
       --dataset <DATASET>  Id of an imported dataset
+      --output <OUTPUT>    Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
       --profile <PROFILE>  Routing profile file (YAML or TOML)
   -h, --help               Print help
 ```
@@ -14092,7 +14501,7 @@ Options:
 ```text
 Run routing analyses and save each result as a run
 
-Usage: netweevil analyze <COMMAND>
+Usage: netweevil analyze [OPTIONS] <COMMAND>
 
 Commands:
   route                  Route between an origin and a destination, with optional vias
@@ -14115,7 +14524,8 @@ Commands:
   help                   Print this message or the help of the given subcommand(s)
 
 Options:
-  -h, --help  Print help
+      --output <OUTPUT>  Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
+  -h, --help             Print help
 ```
 
 #### `netweevil analyze route`
@@ -14128,6 +14538,8 @@ Usage: netweevil analyze route [OPTIONS] --dataset <DATASET> --profile <PROFILE>
 Options:
       --dataset <DATASET>
           Id of an imported dataset
+      --output <OUTPUT>
+          Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
       --profile <PROFILE>
           Routing profile file (YAML or TOML)
       --request <REQUEST>
@@ -14162,6 +14574,8 @@ Usage: netweevil analyze directions [OPTIONS] --dataset <DATASET> --profile <PRO
 Options:
       --dataset <DATASET>
           Id of an imported dataset
+      --output <OUTPUT>
+          Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
       --profile <PROFILE>
           Routing profile file (YAML or TOML)
       --request <REQUEST>
@@ -14202,6 +14616,8 @@ Usage: netweevil analyze route-batch [OPTIONS] --dataset <DATASET> --profile <PR
 Options:
       --dataset <DATASET>
           Id of an imported dataset
+      --output <OUTPUT>
+          Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
       --profile <PROFILE>
           Routing profile file (YAML or TOML)
       --requests <REQUESTS>
@@ -14234,6 +14650,8 @@ Usage: netweevil analyze od [OPTIONS] --dataset <DATASET> --profile <PROFILE> --
 Options:
       --dataset <DATASET>
           Id of an imported dataset
+      --output <OUTPUT>
+          Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
       --profile <PROFILE>
           Routing profile file (YAML or TOML)
       --pairs <PAIRS>
@@ -14266,6 +14684,8 @@ Usage: netweevil analyze matrix [OPTIONS] --dataset <DATASET> --profile <PROFILE
 Options:
       --dataset <DATASET>
           Id of an imported dataset
+      --output <OUTPUT>
+          Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
       --profile <PROFILE>
           Routing profile file (YAML or TOML)
       --origins <ORIGINS>
@@ -14300,6 +14720,8 @@ Usage: netweevil analyze accessibility [OPTIONS] --dataset <DATASET> --profile <
 Options:
       --dataset <DATASET>
           Id of an imported dataset
+      --output <OUTPUT>
+          Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
       --profile <PROFILE>
           Routing profile file (YAML or TOML)
       --origins <ORIGINS>
@@ -14340,6 +14762,8 @@ Usage: netweevil analyze service-area [OPTIONS] --dataset <DATASET> --profile <P
 Options:
       --dataset <DATASET>
           Id of an imported dataset
+      --output <OUTPUT>
+          Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
       --profile <PROFILE>
           Routing profile file (YAML or TOML)
       --request <REQUEST>
@@ -14372,6 +14796,8 @@ Usage: netweevil analyze service-area-sequence [OPTIONS] --dataset <DATASET> --p
 Options:
       --dataset <DATASET>
           Id of an imported dataset
+      --output <OUTPUT>
+          Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
       --profile <PROFILE>
           Routing profile file (YAML or TOML)
       --request <REQUEST>
@@ -14402,6 +14828,8 @@ Usage: netweevil analyze betweenness [OPTIONS] --dataset <DATASET> --profile <PR
 Options:
       --dataset <DATASET>
           Id of an imported dataset
+      --output <OUTPUT>
+          Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
       --profile <PROFILE>
           Routing profile file (YAML or TOML)
       --request <REQUEST>
@@ -14433,6 +14861,7 @@ Usage: netweevil analyze scenario-batch [OPTIONS] --dataset <DATASET> --profile 
 
 Options:
       --dataset <DATASET>  Id of an imported dataset
+      --output <OUTPUT>    Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
       --profile <PROFILE>  Routing profile file (YAML or TOML)
       --request <REQUEST>  Scenario batch request (JSON or YAML)
       --out <OUT>          Result file (JSON). Omit it to write to the runs directory
@@ -14449,6 +14878,12 @@ Usage: netweevil analyze transit-route [OPTIONS] --feed <FEED> --request <REQUES
 Options:
       --feed <FEED>
           Id of an imported transit feed
+
+      --output <OUTPUT>
+          Output on stdout: `text`, or `json` for one JSON document when the command ends
+
+          [default: text]
+          [possible values: text, json]
 
       --request <REQUEST>
           Transit route request (JSON)
@@ -14509,6 +14944,12 @@ Options:
       --feed <FEED>
           Id of an imported transit feed
 
+      --output <OUTPUT>
+          Output on stdout: `text`, or `json` for one JSON document when the command ends
+
+          [default: text]
+          [possible values: text, json]
+
       --requests <REQUESTS>
           Transit batch file (JSON) with a `requests` list
 
@@ -14561,6 +15002,7 @@ Usage: netweevil analyze trip [OPTIONS] --dataset <DATASET> --profile <PROFILE> 
 
 Options:
       --dataset <DATASET>        Id of an imported dataset
+      --output <OUTPUT>          Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
       --profile <PROFILE>        Routing profile file (YAML or TOML)
       --request <REQUEST>        Trip request (.json, .yml or .yaml)
       --cost-model <COST_MODEL>  Route under a cost model file (JSON/YAML): rates, tolls, cost zones and the objective. Replaces the `cost_model` of the request
@@ -14578,6 +15020,12 @@ Usage: netweevil analyze location-allocation [OPTIONS] --dataset <DATASET> --pro
 Options:
       --dataset <DATASET>
           Id of an imported dataset
+
+      --output <OUTPUT>
+          Output on stdout: `text`, or `json` for one JSON document when the command ends
+
+          [default: text]
+          [possible values: text, json]
 
       --profile <PROFILE>
           Routing profile file (YAML or TOML). Repeat it for every street mode; a mode names a profile by its id and the first is the default
@@ -14676,6 +15124,12 @@ Options:
       --dataset <DATASET>
           Id of an imported dataset. Not needed for a benchmark instance, nor for a VROOM problem that has its own matrices
 
+      --output <OUTPUT>
+          Output on stdout: `text`, or `json` for one JSON document when the command ends
+
+          [default: text]
+          [possible values: text, json]
+
       --profile <PROFILE>
           Routing profile file (YAML or TOML). Repeat it for every profile a vehicle type uses; a type names a profile by its id and the first is the default
 
@@ -14773,6 +15227,7 @@ Route inside an imported indoor site
 Usage: netweevil analyze indoor-route [OPTIONS] --request <REQUEST>
 
 Options:
+      --output <OUTPUT>    Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
       --request <REQUEST>  Indoor route request (JSON or YAML)
       --out <OUT>          Result file: `.json` writes the result, `.geojson` one feature per segment. Omit it to write JSON to the runs directory
   -h, --help               Print help
@@ -14787,6 +15242,7 @@ Usage: netweevil analyze door-to-door [OPTIONS] --dataset <DATASET> --profile <P
 
 Options:
       --dataset <DATASET>  Id of an imported street dataset
+      --output <OUTPUT>    Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
       --profile <PROFILE>  Street routing profile file (YAML or TOML), compiled for the dataset
       --request <REQUEST>  Door-to-door request (JSON or YAML)
       --out <OUT>          Result file: `.json` writes the result, `.geojson` one feature per leg. Omit it to write JSON to the runs directory
@@ -14798,14 +15254,15 @@ Options:
 ```text
 Run reproducible study files
 
-Usage: netweevil experiment <COMMAND>
+Usage: netweevil experiment [OPTIONS] <COMMAND>
 
 Commands:
   run   Run every scenario in a study file and write a summary
   help  Print this message or the help of the given subcommand(s)
 
 Options:
-  -h, --help  Print help
+      --output <OUTPUT>  Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
+  -h, --help             Print help
 ```
 
 #### `netweevil experiment run`
@@ -14813,13 +15270,14 @@ Options:
 ```text
 Run every scenario in a study file and write a summary
 
-Usage: netweevil experiment run <STUDY>
+Usage: netweevil experiment run [OPTIONS] <STUDY>
 
 Arguments:
   <STUDY>  Study file (YAML or TOML). Paths in the file are relative to it
 
 Options:
-  -h, --help  Print help
+      --output <OUTPUT>  Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
+  -h, --help             Print help
 ```
 
 ### `netweevil simulate`
@@ -14827,7 +15285,7 @@ Options:
 ```text
 Validate and run agent-based traffic simulations
 
-Usage: netweevil simulate <COMMAND>
+Usage: netweevil simulate [OPTIONS] <COMMAND>
 
 Commands:
   validate   Validate a simulation scenario file without running it
@@ -14838,7 +15296,8 @@ Commands:
   help       Print this message or the help of the given subcommand(s)
 
 Options:
-  -h, --help  Print help
+      --output <OUTPUT>  Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
+  -h, --help             Print help
 ```
 
 #### `netweevil simulate validate`
@@ -14846,13 +15305,14 @@ Options:
 ```text
 Validate a simulation scenario file without running it
 
-Usage: netweevil simulate validate <SCENARIO>
+Usage: netweevil simulate validate [OPTIONS] <SCENARIO>
 
 Arguments:
   <SCENARIO>  Scenario file (YAML, TOML or JSON)
 
 Options:
-  -h, --help  Print help
+      --output <OUTPUT>  Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
+  -h, --help             Print help
 ```
 
 #### `netweevil simulate run`
@@ -14869,6 +15329,12 @@ Arguments:
 Options:
       --dataset <DATASET>
           Id of an imported dataset
+
+      --output <OUTPUT>
+          Output on stdout: `text`, or `json` for one JSON document when the command ends
+
+          [default: text]
+          [possible values: text, json]
 
       --profile <PROFILES>
           Profile files; every fleet's profile_id must resolve to one of these (compile them first with `netweevil profile compile`)
@@ -14962,6 +15428,12 @@ Options:
       --dataset <DATASET>
           Id of an imported dataset
 
+      --output <OUTPUT>
+          Output on stdout: `text`, or `json` for one JSON document when the command ends
+
+          [default: text]
+          [possible values: text, json]
+
       --profile <PROFILES>
           Profile files; every fleet's profile_id must resolve to one of these (compile them first with `netweevil profile compile`)
 
@@ -15018,9 +15490,10 @@ Arguments:
   <OTHER>  Result file of the run to compare with the base
 
 Options:
-      --out <OUT>      Write the comparison as JSON
-      --edges <EDGES>  Edges with the largest change in traversals to list in the JSON [default: 200]
-  -h, --help           Print help
+      --out <OUT>        Write the comparison as JSON
+      --output <OUTPUT>  Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
+      --edges <EDGES>    Edges with the largest change in traversals to list in the JSON [default: 200]
+  -h, --help             Print help
 ```
 
 #### `netweevil simulate calibrate`
@@ -15037,6 +15510,12 @@ Arguments:
 Options:
       --dataset <DATASET>
           Id of an imported dataset
+
+      --output <OUTPUT>
+          Output on stdout: `text`, or `json` for one JSON document when the command ends
+
+          [default: text]
+          [possible values: text, json]
 
       --profile <PROFILES>
           Profile files; every fleet's profile_id must resolve to one of these (compile them first with `netweevil profile compile`)
@@ -15078,14 +15557,15 @@ Options:
 ```text
 Render reports from run manifests
 
-Usage: netweevil report <COMMAND>
+Usage: netweevil report [OPTIONS] <COMMAND>
 
 Commands:
   render  Render a run manifest as a Markdown or HTML report
   help    Print this message or the help of the given subcommand(s)
 
 Options:
-  -h, --help  Print help
+      --output <OUTPUT>  Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
+  -h, --help             Print help
 ```
 
 #### `netweevil report render`
@@ -15099,8 +15579,9 @@ Arguments:
   <MANIFEST>  Run manifest (JSON) of an analysis or simulation run
 
 Options:
-      --out <OUT>  Output path. Use `.md` for Markdown or `.html` for HTML. Any other path becomes a directory with both reports and the run files. Omit it to print Markdown
-  -h, --help       Print help
+      --out <OUT>        Output path. Use `.md` for Markdown or `.html` for HTML. Any other path becomes a directory with both reports and the run files. Omit it to print Markdown
+      --output <OUTPUT>  Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
+  -h, --help             Print help
 ```
 
 ### `netweevil cache`
@@ -15108,7 +15589,7 @@ Options:
 ```text
 List and prune compiled profiles and bundle files
 
-Usage: netweevil cache <COMMAND>
+Usage: netweevil cache [OPTIONS] <COMMAND>
 
 Commands:
   list   List datasets, compiled profiles and transit feeds in the workspace
@@ -15116,7 +15597,8 @@ Commands:
   help   Print this message or the help of the given subcommand(s)
 
 Options:
-  -h, --help  Print help
+      --output <OUTPUT>  Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
+  -h, --help             Print help
 ```
 
 #### `netweevil cache list`
@@ -15124,10 +15606,11 @@ Options:
 ```text
 List datasets, compiled profiles and transit feeds in the workspace
 
-Usage: netweevil cache list
+Usage: netweevil cache list [OPTIONS]
 
 Options:
-  -h, --help  Print help
+      --output <OUTPUT>  Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
+  -h, --help             Print help
 ```
 
 #### `netweevil cache prune`
@@ -15143,6 +15626,12 @@ Options:
       --dry-run
           List what would be removed without deleting anything
 
+      --output <OUTPUT>
+          Output on stdout: `text`, or `json` for one JSON document when the command ends
+
+          [default: text]
+          [possible values: text, json]
+
   -h, --help
           Print help (see a summary with '-h')
 ```
@@ -15152,7 +15641,7 @@ Options:
 ```text
 Measure routing speed and quality
 
-Usage: netweevil bench <COMMAND>
+Usage: netweevil bench [OPTIONS] <COMMAND>
 
 Commands:
   corpus      Write a route corpus with pairs sampled over distance bands
@@ -15163,10 +15652,12 @@ Commands:
   traffic     Measure bucket customization, live swaps and route latency with traffic
   cost-model  Measure cost model preparation and route and matrix latency under a cost model
   bulk        Measure a bulk workload against a running API through the JSON endpoint and the Arrow endpoint, and compare the values they return
+  verify      Check that two engine paths give the same results on a dataset
   help        Print this message or the help of the given subcommand(s)
 
 Options:
-  -h, --help  Print help
+      --output <OUTPUT>  Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
+  -h, --help             Print help
 ```
 
 #### `netweevil bench corpus`
@@ -15181,6 +15672,12 @@ Usage: netweevil bench corpus [OPTIONS] --dataset <DATASET> --profile <PROFILE> 
 Options:
       --dataset <DATASET>
           Id of an imported dataset
+
+      --output <OUTPUT>
+          Output on stdout: `text`, or `json` for one JSON document when the command ends
+
+          [default: text]
+          [possible values: text, json]
 
       --profile <PROFILE>
           Routing profile file (YAML or TOML)
@@ -15215,6 +15712,12 @@ Usage: netweevil bench run [OPTIONS] --dataset <DATASET> --profile <PROFILE> --c
 Options:
       --dataset <DATASET>
           Id of an imported dataset
+
+      --output <OUTPUT>
+          Output on stdout: `text`, or `json` for one JSON document when the command ends
+
+          [default: text]
+          [possible values: text, json]
 
       --profile <PROFILE>
           Routing profile file (YAML or TOML)
@@ -15297,6 +15800,12 @@ Measure a corpus against a running HTTP routing server
 Usage: netweevil bench http [OPTIONS] --corpus <CORPUS>
 
 Options:
+      --output <OUTPUT>
+          Output on stdout: `text`, or `json` for one JSON document when the command ends
+
+          [default: text]
+          [possible values: text, json]
+
       --url <URL>
           Base URL of the routing server
 
@@ -15372,10 +15881,11 @@ Options:
 ```text
 Compare two benchmark JSON reports of the same corpus
 
-Usage: netweevil bench compare --baseline <BASELINE> --candidate <CANDIDATE>
+Usage: netweevil bench compare [OPTIONS] --baseline <BASELINE> --candidate <CANDIDATE>
 
 Options:
       --baseline <BASELINE>    Reference report
+      --output <OUTPUT>        Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
       --candidate <CANDIDATE>  Report being judged against the baseline
   -h, --help                   Print help
 ```
@@ -15390,6 +15900,8 @@ Usage: netweevil bench trip [OPTIONS] --dataset <DATASET> --profile <PROFILE> --
 Options:
       --dataset <DATASET>
           Id of an imported dataset
+      --output <OUTPUT>
+          Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
       --profile <PROFILE>
           Routing profile file (YAML or TOML)
       --corpus <CORPUS>
@@ -15418,6 +15930,8 @@ Usage: netweevil bench traffic [OPTIONS] --dataset <DATASET> --profile <PROFILE>
 Options:
       --dataset <DATASET>
           Id of an imported dataset
+      --output <OUTPUT>
+          Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
       --profile <PROFILE>
           Routing profile file (YAML or TOML) of a motorized mode
       --traffic <TRAFFIC>
@@ -15449,6 +15963,7 @@ Usage: netweevil bench cost-model [OPTIONS] --dataset <DATASET> --profile <PROFI
 
 Options:
       --dataset <DATASET>            Id of an imported dataset
+      --output <OUTPUT>              Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
       --profile <PROFILE>            Routing profile file (YAML or TOML)
       --corpus <CORPUS>              Route corpus (CSV) from `bench corpus`
       --cost-model <COST_MODEL>      Cost model (JSON or YAML) with inline zones
@@ -15467,6 +15982,12 @@ Measure a bulk workload against a running API through the JSON endpoint and the 
 Usage: netweevil bench bulk [OPTIONS] --corpus <CORPUS> --workload <WORKLOAD>
 
 Options:
+      --output <OUTPUT>
+          Output on stdout: `text`, or `json` for one JSON document when the command ends
+
+          [default: text]
+          [possible values: text, json]
+
       --url <URL>
           Base URL of a running `netweevil api serve`
 
@@ -15518,19 +16039,253 @@ Options:
           Print help (see a summary with '-h')
 ```
 
+#### `netweevil bench verify`
+
+```text
+Check that two engine paths give the same results on a dataset
+
+Usage: netweevil bench verify [OPTIONS] <COMMAND>
+
+Commands:
+  sparse-matrix  Compare the sparse cutoff matrix with the dense cost matrix, cell by cell
+  timed          Compare time-dependent routes of the default engine with the exhaustive label search, route by route
+  static         Compare static routes of the orientation query with one hierarchy search per pair of snap orientations, result by result, and time both
+  snap-frame     Compare static routes that snap in the frame of the point with routes that snap in the frame of each edge's tail node (the earlier rule), and the accelerated engine with the exact one. Fails when a route got costlier or the engines disagree
+  junction       Compare a dataset imported with `--compact=junction` with the uncompacted import of the same source: junction topology, edge sums, polyline distance, route costs between junctions, routes between coordinates, guidance text and service areas
+  help           Print this message or the help of the given subcommand(s)
+
+Options:
+      --output <OUTPUT>  Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
+  -h, --help             Print help
+```
+
+##### `netweevil bench verify sparse-matrix`
+
+```text
+Compare the sparse cutoff matrix with the dense cost matrix, cell by cell
+
+Usage: netweevil bench verify sparse-matrix [OPTIONS] --dataset <DATASET> --profile <PROFILE>
+
+Options:
+      --dataset <DATASET>
+          Id of an imported dataset
+      --output <OUTPUT>
+          Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
+      --profile <PROFILE>
+          Routing profile file (YAML or TOML)
+      --rows <ROWS>
+          Number of row points (the streamed side) [default: 20000]
+      --columns <COLUMNS>
+          Number of column points (the indexed side) [default: 500]
+      --max-time-s <MAX_TIME_S>
+          Keep pairs whose best path takes at most this long, in seconds
+      --max-cost <MAX_COST>
+          Keep pairs whose optimized cost is at most this
+      --max-distance-m <MAX_DISTANCE_M>
+          Keep pairs whose best path is at most this long, in metres
+      --columns-are-origins
+          Route from the columns to the rows instead of from the rows to the columns
+      --jitter-m <JITTER_M>
+          Largest distance of a sampled point from its network node, in metres [default: 150]
+      --seed <SEED>
+          Seed of the point sample [default: 1]
+      --show <SHOW>
+          Print at most this many differing pairs [default: 20]
+      --json <JSON>
+          Write the machine-readable report here
+  -h, --help
+          Print help
+```
+
+##### `netweevil bench verify timed`
+
+```text
+Compare time-dependent routes of the default engine with the exhaustive label search, route by route
+
+Usage: netweevil bench verify timed [OPTIONS] --dataset <DATASET> --profile <PROFILE>
+
+Options:
+      --dataset <DATASET>
+          Id of an imported dataset
+
+      --output <OUTPUT>
+          Output on stdout: `text`, or `json` for one JSON document when the command ends
+
+          [default: text]
+          [possible values: text, json]
+
+      --profile <PROFILE>
+          Routing profile file (YAML or TOML)
+
+      --traffic <TRAFFIC>
+          Id of an imported historical traffic set, for the traffic variants
+
+      --corpus <CORPUS>
+          Route corpora (CSV) from `bench corpus`; may be given several times
+
+      --random <RANDOM>
+          Number of random pairs added to the corpus rows
+
+          [default: 1000]
+
+      --conditional-share <CONDITIONAL_SHARE>
+          Share of the random pairs that start next to an edge with a schedule or at a time-conditional turn restriction of the dataset
+
+          [default: 0.3]
+
+      --min-distance-m <MIN_DISTANCE_M>
+          Shortest straight-line distance of a random pair, in metres
+
+          [default: 100]
+
+      --max-distance-m <MAX_DISTANCE_M>
+          Longest straight-line distance of a pair, in metres. Corpus rows beyond it are skipped: the exhaustive search of a long route takes minutes
+
+          [default: 3000]
+
+      --departures <DEPARTURES>
+          Departures; each pair takes one in turn
+
+          [default: 2026-10-05T08:15:00+02:00 2026-10-05T12:30:00+02:00 2026-10-05T17:30:00+02:00 2026-10-04T03:00:00+02:00 2026-10-03T22:45:00+02:00]
+
+      --variants <VARIANTS>
+          Request kinds; each pair takes one in turn. The default is every kind the inputs allow
+
+          Possible values:
+          - plain:           Only `departure_time`: the schedules and conditional restrictions of the dataset apply
+          - closure:         A scenario that closes features of the static route for a window around the departure
+          - blocked:         A scenario that closes features of the static route for good
+          - slow:            A scenario that slows features of the static route down
+          - holiday:         The departure date as a public holiday
+          - traffic:         Traffic speeds integrated along every edge (needs `--traffic`)
+          - traffic-closure: `traffic` together with `closure`
+
+      --seed <SEED>
+          Seed of the random pairs and of the scenarios
+
+          [default: 1]
+
+      --concurrency <CONCURRENCY>
+          Number of threads
+
+          [default: 4]
+
+      --tolerance <TOLERANCE>
+          Largest accepted relative difference of the generalized cost
+
+          [default: 0.000000001]
+
+      --only <ONLY>
+          Run only the requests with these ids, as a report names them
+
+      --show <SHOW>
+          Print at most this many differing routes
+
+          [default: 20]
+
+      --json <JSON>
+          Write the machine-readable report here
+
+  -h, --help
+          Print help (see a summary with '-h')
+```
+
+##### `netweevil bench verify static`
+
+```text
+Compare static routes of the orientation query with one hierarchy search per pair of snap orientations, result by result, and time both
+
+Usage: netweevil bench verify static [OPTIONS] --dataset <DATASET> --profile <PROFILE>
+
+Options:
+      --dataset <DATASET>          Id of an imported dataset
+      --output <OUTPUT>            Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
+      --profile <PROFILE>          Routing profile file (YAML or TOML)
+      --corpus <CORPUS>            Route corpora (CSV) from `bench corpus`; may be given several times
+      --random <RANDOM>            Number of random pairs added to the corpus rows. Both ends are points near uniformly sampled network nodes [default: 3000]
+      --jitter-m <JITTER_M>        Largest distance of a random point from its network node, in metres [default: 30]
+      --seed <SEED>                Seed of the random pairs [default: 1]
+      --repetitions <REPETITIONS>  Timed passes over all pairs per engine path, after the pass that compares the results. The passes of the two paths alternate [default: 5]
+      --show <SHOW>                Print at most this many differing routes [default: 10]
+      --json <JSON>                Write the report as JSON to this path
+  -h, --help                       Print help
+```
+
+##### `netweevil bench verify snap-frame`
+
+```text
+Compare static routes that snap in the frame of the point with routes that snap in the frame of each edge's tail node (the earlier rule), and the accelerated engine with the exact one. Fails when a route got costlier or the engines disagree
+
+Usage: netweevil bench verify snap-frame [OPTIONS] --dataset <DATASET> --profile <PROFILE>
+
+Options:
+      --dataset <DATASET>        Id of an imported dataset
+      --output <OUTPUT>          Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
+      --profile <PROFILE>        Routing profile file (YAML or TOML)
+      --corpus <CORPUS>          Route corpora (CSV) from `bench corpus`; may be given several times
+      --random <RANDOM>          Number of random pairs added to the corpus rows [default: 2000]
+      --jitter-m <JITTER_M>      Largest distance of a random point from its network node, in metres [default: 30]
+      --seed <SEED>              Seed of the random pairs [default: 1]
+      --noise-cost <NOISE_COST>  Cost differences up to this count as equal. The two frames place a snapped point millimetres apart, which changes the cost of the first and last edge by that share [default: 0.01]
+      --show <SHOW>              Print at most this many routes per group [default: 10]
+      --json <JSON>              Write the report as JSON to this path
+  -h, --help                     Print help
+```
+
+##### `netweevil bench verify junction`
+
+```text
+Compare a dataset imported with `--compact=junction` with the uncompacted import of the same source: junction topology, edge sums, polyline distance, route costs between junctions, routes between coordinates, guidance text and service areas
+
+Usage: netweevil bench verify junction [OPTIONS] --dataset <DATASET> --reference <REFERENCE> --profile <PROFILE>
+
+Options:
+      --dataset <DATASET>
+          Id of the dataset imported with `--compact=junction`
+      --output <OUTPUT>
+          Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
+      --reference <REFERENCE>
+          Id of the uncompacted import of the same source
+      --profile <PROFILE>
+          Routing profile file (YAML or TOML), compiled on both datasets
+      --corpus <CORPUS>
+          Route corpora (CSV) from `bench corpus`; may be given several times. Their rows are routed between coordinates
+      --random <RANDOM>
+          Number of random pairs of junctions, and of random pairs of coordinates [default: 2000]
+      --jitter-m <JITTER_M>
+          Largest distance of a random coordinate from its junction, in metres [default: 30]
+      --seed <SEED>
+          Seed of the random pairs [default: 1]
+      --guidance <GUIDANCE>
+          Number of junction pairs whose guidance text is compared [default: 200]
+      --service-areas <SERVICE_AREAS>
+          Number of junctions whose service area is compared [default: 20]
+      --service-area-s <SERVICE_AREA_S>
+          Travel time limit of the service areas, in seconds [default: 300]
+      --noise-cost <NOISE_COST>
+          Cost differences between junctions up to this count as equal, on top of the rounding of the search. The engine searches on weights in units of 1/1024, so a route of `n` edges is within `n / 2048` of the cheapest; the two datasets give routes of different edge counts [default: 0.01]
+      --show <SHOW>
+          Print at most this many examples per group [default: 5]
+      --json <JSON>
+          Write the report as JSON to this path
+  -h, --help
+          Print help
+```
+
 ### `netweevil api`
 
 ```text
 Run the HTTP API server
 
-Usage: netweevil api <COMMAND>
+Usage: netweevil api [OPTIONS] <COMMAND>
 
 Commands:
   serve  Start the HTTP API and the web console
   help   Print this message or the help of the given subcommand(s)
 
 Options:
-  -h, --help  Print help
+      --output <OUTPUT>  Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
+  -h, --help             Print help
 ```
 
 #### `netweevil api serve`
@@ -15545,6 +16300,12 @@ Usage: netweevil api serve [OPTIONS]
 Options:
       --dataset <DATASET>
           Dataset to load. Without it the selection saved in `.netweevil/workspace.json` is used, or the API starts in setup mode
+
+      --output <OUTPUT>
+          Output on stdout: `text`, or `json` for one JSON document when the command ends
+
+          [default: text]
+          [possible values: text, json]
 
       --default-profile <DEFAULT_PROFILE>
           Routing profile file that requests use when they name no profile
@@ -15566,6 +16327,86 @@ Options:
       --console-dir <CONSOLE_DIR>
           Built web console (`frontend/dist`) to serve at `/`; auto-detected
 
+      --no-mcp
+          Do not serve the MCP endpoint for AI agents at `/mcp`
+
+      --mcp-allow-write
+          Offer the MCP tools that change state (imports, activation, traffic updates, layer edits, deletes). Without it MCP is read-only
+
+      --mcp-token <TOKEN>
+          Bearer token that MCP requests must send. The default is the environment variable `NETWEEVIL_MCP_TOKEN`. On an address that is not localhost, `/mcp` is served only with a token
+
+      --mcp-allow-origin <ORIGIN>
+          Browser origin that may call `/mcp` besides localhost; repeatable
+
+      --mcp-import-dir <DIR>
+          Directory outside the workspace from which the MCP import tools may read source files; repeatable
+
+  -h, --help
+          Print help (see a summary with '-h')
+```
+
+### `netweevil mcp`
+
+```text
+Run the Model Context Protocol (MCP) server for AI agents
+
+Usage: netweevil mcp [OPTIONS] <COMMAND>
+
+Commands:
+  serve  Serve the Model Context Protocol on stdin and stdout
+  help   Print this message or the help of the given subcommand(s)
+
+Options:
+      --output <OUTPUT>  Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
+  -h, --help             Print help
+```
+
+#### `netweevil mcp serve`
+
+```text
+Serve the Model Context Protocol on stdin and stdout.
+
+AI agent clients start this command and talk to it over the standard streams. The command answers at once and loads the dataset in the background. Logs go to stderr. Without `--dataset` it uses the selection saved in `.netweevil/workspace.json`. The HTTP form of the same server is the `/mcp` endpoint of `netweevil api serve`.
+
+Usage: netweevil mcp serve [OPTIONS]
+
+Options:
+      --dataset <DATASET>
+          Dataset to load. Without it the selection saved in `.netweevil/workspace.json` is used
+
+      --output <OUTPUT>
+          Output on stdout: `text`, or `json` for one JSON document when the command ends
+
+          [default: text]
+          [possible values: text, json]
+
+      --default-profile <DEFAULT_PROFILE>
+          Routing profile file that tools use when a call names no profile
+
+      --profile <PROFILES>
+          Additional routing profile file to load; repeatable
+
+      --transit-feed <TRANSIT_FEEDS>
+          Id of an imported transit feed to load; repeatable
+
+      --traffic <TRAFFIC>
+          Historical traffic set for departure times
+
+      --workspace <DIR>
+          Workspace directory (the one that holds `.netweevil/`). The default is the current directory. Use it when the client cannot set the working directory of the command
+
+      --allow-write
+          Offer the tools that change state (imports, activation, traffic updates, layer edits, deletes). Without it the server is read-only
+
+      --import-dir <DIR>
+          Directory outside the workspace from which the import tools may read source files; repeatable
+
+      --response-chars <CHARS>
+          Target size of one tool response in characters (about 4 characters per token). Tools shorten lists to stay near it
+
+          [default: 16000]
+
   -h, --help
           Print help (see a summary with '-h')
 ```
@@ -15579,6 +16420,7 @@ Usage: netweevil bootstrap [OPTIONS]
 
 Options:
       --bind <BIND>                Address and port to listen on [default: 127.0.0.1:8080]
+      --output <OUTPUT>            Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
       --console-dir <CONSOLE_DIR>  Built web console (`frontend/dist`) to serve at `/`; the copy embedded in this binary is used when present
       --no-open                    Do not open the console in the default browser
   -h, --help                       Print help

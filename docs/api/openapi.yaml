@@ -11582,6 +11582,15 @@ components:
         removal moves the geometry by at most `tolerance_m`. Junctions, turn
         restrictions, edge lengths and durations stay.
       properties:
+        mode:
+          type: string
+          enum: [tolerance, junction]
+          default: tolerance
+          description: >-
+            `tolerance` removes the shape nodes within `tolerance_m` and keeps
+            straight edges. `junction` removes every shape node: an edge runs
+            from junction to junction and keeps its shape as a polyline
+            simplified to `tolerance_m`.
         enabled:
           type: boolean
           default: true
@@ -11617,6 +11626,16 @@ components:
         max_deviation_m:
           type: number
           description: Largest distance of a removed node from the edge that replaces it.
+        mode:
+          type: string
+          enum: [tolerance, junction]
+          description: Present when it is `junction`.
+        shape_point_count:
+          type: integer
+          description: Junction mode. Interior points of the edge polylines.
+        max_along_shift_m:
+          type: number
+          description: Junction mode. Largest distance in metres along an edge between the place of a removed node on the polyline and its place on the source segments.
     DatasetUpdateRequest:
       type: object
       properties:

@@ -433,6 +433,53 @@ differences.
 path, as JSON. It then times both paths in alternating passes on one thread
 and reports the hierarchy searches for each route.
 
+## Verify a junction dataset
+
+`bench verify junction` compares a dataset imported with
+`--compact=junction` with the uncompacted import of the same source. Both
+need the profile compiled.
+
+```bash
+netweevil bench verify junction \
+  --dataset groningen_junction --reference groningen \
+  --profile examples/profiles/car_research_v3.yml \
+  --corpus examples/perf/groningen_routes.csv \
+  --json junction_check.json
+```
+
+| Flag | Default | Meaning |
+| --- | --- | --- |
+| `--random` | 2000 | Random pairs of junctions, and as many pairs of coordinates near them |
+| `--jitter-m` | 30 | Largest distance of a coordinate from its junction |
+| `--seed` | 1 | Random seed |
+| `--corpus` | none | Route corpus to add to the coordinate pairs. Repeat for more |
+| `--guidance` | 200 | Junction pairs whose instruction text is compared |
+| `--service-areas` | 20 | Service areas compared, in both boundary modes |
+| `--service-area-s` | 300 | Limit of the service areas in seconds |
+| `--noise-cost` | 0.01 | Cost difference that counts as equal |
+| `--show` | 5 | Examples printed for each kind of difference |
+
+The command exits with an error when:
+
+- a node has no node of the reference at its place, an edge is not a chain
+  of reference edges, a reference edge is replaced by no edge or by more
+  than one, or the turns out of an edge differ;
+- the length, ascent, travel time or cost of an edge is not the sum over
+  its chain;
+- a polyline is further than the tolerance plus 0.02 m from its chain;
+- a route between two junctions differs in cost by more than `--noise-cost`
+  plus 1/2048 for each edge of the two routes;
+- a pair routes on the reference only;
+- a route between coordinates differs in distance by more than
+  `2 * (2 * tolerance + largest shift along an edge) + 0.04` metres while
+  both ends snap within half of that of the same place.
+
+It reports without failing: pairs that route on the junction dataset only,
+routes with an end that snaps to another place, junctions the profile
+cannot snap to (held to the coordinate bound), guidance text differences
+and service area differences. The datasets guide has the
+[values for Groningen](datasets.md#measured-on-groningen-junction-mode).
+
 ## Related pages
 
 - [Routing](routing.md#response-speed).

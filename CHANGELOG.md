@@ -76,6 +76,22 @@ All notable changes to NetWeevil are in this file.
   `dataset update` keeps the compaction of a dataset. The dataset manifest
   records it as `compaction`. Imports without the option do not change. See
   "Compact a dataset" in the datasets guide.
+- Junction compaction, a second compaction mode. `dataset import
+  --compact=junction [--tolerance-m 1.0]` and `dataset compact --mode
+  junction` (API: `compaction: {"mode": "junction", "tolerance_m": 1.0}`)
+  remove every node that only gives a way its shape. An edge runs from
+  junction to junction and keeps its shape as a polyline that both
+  directions share, simplified to the tolerance. Edge lengths, ascents and
+  durations are the sums of the source segments, so routes between
+  junctions keep their cost. Snapping, route geometry, guidance, service
+  areas, tiles, `/v1/network`, transit access and the simulation read the
+  polyline. On the Groningen extract the dataset has 207,169 nodes and
+  473,011 directed edges (504,584 and 1,040,431 without compaction) and
+  all bundles with one car profile take 68 MB (106 MB without). `bench
+  verify junction` compares a junction dataset with the uncompacted import.
+  The topology bundle of a junction dataset has the tag `topology_v3`;
+  other datasets and existing bundles do not change. See "Junction mode"
+  in the datasets guide.
 - `netweevil_ingest::build_network_from_pbf_bytes` builds the topology, the
   edge names and the CCH from an OSM PBF extract held in memory, without a
   workspace or files.
