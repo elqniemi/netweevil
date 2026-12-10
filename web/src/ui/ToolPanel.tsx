@@ -32,6 +32,7 @@ import { EDITORS } from "../editors/defs";
 import { fmtNumber } from "./format";
 import { StructuredField } from "./StructuredField";
 import { VrpImport, type InstanceSource } from "./VrpImport";
+import { AltitudeFields } from "./MapTools";
 import { Icon } from "./icons";
 import { TrafficStatus } from "../panels/TrafficStatus";
 import { IndoorPicker } from "../panels/IndoorPicker";
@@ -230,6 +231,7 @@ function RoutesEditor({ tool }: { tool: ToolDef }) {
               </div>
             ))}
           {row(route, index, "destination", "B", route.origin ? "Click the map to set the end" : "Then the end")}
+          {index === Math.min(activeRoute, routes.length - 1) && <AltitudeFields route={route} index={index} />}
           {route.origin && route.destination && (
             <div className="route-actions">
               <button type="button" className="btn btn-quiet btn-small" onClick={() => swapRoute(index)}>

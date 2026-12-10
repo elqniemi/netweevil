@@ -8,6 +8,7 @@ use anyhow::{Context, Result};
 use axum::Router;
 use axum::body::Body;
 use axum::http::{Request, header};
+use netweevil_ingest::ElevationSampler;
 use netweevil_persist::WorkspacePaths;
 use tower::ServiceExt;
 
@@ -49,10 +50,19 @@ pub struct InProcessResponse {
     pub body: Vec<u8>,
 }
 
+/// The stored heights of the loaded dataset.
+pub struct LoadedHeights {
+    pub dataset_id: String,
+    /// Latitude of a place in the network, for the ground size of a cell.
+    pub lat: f64,
+    pub sampler: Option<Arc<ElevationSampler>>,
+}
+
 /// The API router over one workspace, driven by direct calls.
 pub struct InProcessApi {
     router: Router,
     runtime: tokio::runtime::Runtime,
+    workspace: Arc<Workspace>,
 }
 
 impl InProcessApi {
@@ -63,14 +73,31 @@ impl InProcessApi {
             .enable_time()
             .build()
             .context("creating the in-process API runtime")?;
+        let workspace = Arc::new(Workspace::new(paths, None));
         let state = ApiState {
-            workspace: Arc::new(Workspace::new(paths, None)),
+            workspace: Arc::clone(&workspace),
             simulations: Arc::new(SimulationRegistry::default()),
         };
         Ok(Self {
             router: crate::router(state, None),
             runtime,
+            workspace,
         })
+    }
+
+    /// The stored heights of the loaded dataset, for hosts that draw them.
+    /// `None` when no dataset is loaded; the sampler is `None` when the
+    /// dataset was imported without a height file.
+    pub fn loaded_heights(&self) -> Result<Option<LoadedHeights>> {
+        let Some(runtime) = self.workspace.runtime() else {
+            return Ok(None);
+        };
+        let nodes = &runtime.topology.nodes;
+        Ok(Some(LoadedHeights {
+            dataset_id: runtime.dataset_manifest.dataset_id.0.clone(),
+            lat: nodes.get(nodes.len() / 2).map_or(0.0, |node| node.lat()),
+            sampler: runtime.elevation_sampler().map_err(anyhow::Error::msg)?,
+        }))
     }
 
     /// Runs one request to completion. `path_and_query` is what follows the

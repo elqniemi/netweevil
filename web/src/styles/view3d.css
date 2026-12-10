@@ -1,0 +1,161 @@
+/* The 3D view: its switch and panel over the map, beside the zoom buttons. */
+
+.map-tools {
+  position: absolute;
+  top: 10px;
+  right: 49px;
+  z-index: 4;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  max-width: calc(100% - 64px);
+  pointer-events: none;
+}
+
+.map-tools > * {
+  pointer-events: auto;
+}
+
+.map-tool-row {
+  display: inline-flex;
+  gap: 2px;
+  padding: 2px;
+  border-radius: var(--radius-2);
+  background: var(--surface);
+  box-shadow: var(--shadow-1);
+}
+
+.map-tool-btn {
+  min-width: 36px;
+  height: 25px;
+  padding: 0 var(--space-2);
+  border: 0;
+  border-radius: var(--radius-1);
+  background: transparent;
+  color: var(--ink);
+  font: inherit;
+  font-size: var(--text-sm);
+  font-weight: var(--weight-medium);
+  cursor: pointer;
+}
+
+.map-tool-btn:hover {
+  background: var(--surface-hover);
+}
+
+.map-tool-btn.is-active {
+  background: var(--accent-weak);
+  color: var(--accent-ink);
+}
+
+.style-panel {
+  display: flex;
+  flex-direction: column;
+  width: min(304px, calc(100vw - 72px));
+  max-height: min(560px, calc(100dvh - 200px));
+  margin-top: var(--space-2);
+  padding: 0 var(--space-4) var(--space-3);
+  overflow-y: auto;
+  border-radius: var(--radius-2);
+  background: var(--surface);
+  box-shadow: var(--shadow-1);
+}
+
+.style-section {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: var(--space-2);
+  padding: var(--space-3) 0 var(--space-4);
+}
+
+.style-section + .style-section {
+  border-top: 1px solid var(--line);
+}
+
+.style-section > .btn {
+  align-self: flex-start;
+}
+
+.style-section-title {
+  font-weight: var(--weight-strong);
+}
+
+.style-note {
+  margin: 0;
+  font-size: var(--text-sm);
+  color: var(--ink-3);
+}
+
+.style-slider {
+  display: grid;
+  grid-template-columns: 84px 1fr 40px;
+  align-items: center;
+  gap: var(--space-2);
+  font-size: var(--text-sm);
+  color: var(--ink-2);
+}
+
+.style-slider input {
+  min-width: 0;
+}
+
+.style-slider output {
+  color: var(--ink);
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+
+.altitude-inputs {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: var(--space-2);
+}
+
+.elevation-ramp {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  font-size: var(--text-sm);
+  font-variant-numeric: tabular-nums;
+  color: var(--ink-2);
+}
+
+/* The two ends of `elevationColor` in src/geo/elevation.ts. */
+.elevation-ramp i {
+  flex: 1;
+  height: 8px;
+  border-radius: 2px;
+  background: linear-gradient(90deg, rgb(37 99 235), rgb(249 115 22));
+}
+
+.reference-layer {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  font-size: var(--text-sm);
+}
+
+.reference-layer span {
+  flex: 1;
+  overflow-wrap: anywhere;
+}
+
+.file-button:focus-within {
+  outline: 2px solid var(--focus);
+  outline-offset: 1px;
+}
+
+.map-3d-error {
+  position: absolute;
+  top: 56px;
+  right: 49px;
+  z-index: 5;
+  max-width: 320px;
+  padding: var(--space-3);
+  border-radius: var(--radius-2);
+  background: var(--surface);
+  box-shadow: var(--shadow-1);
+  font-size: var(--text-sm);
+  color: var(--danger);
+}

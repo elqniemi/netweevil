@@ -190,7 +190,49 @@ street route to one.
 The import form takes a height file (GeoTIFF, SRTM `.hgt` or ESRI ASCII
 grid). "Heights" then gives the height at clicked points or a profile
 along a line. Tested with an ASCII grid; a GeoTIFF and an `.hgt` file were
-not tried in the browser. The app has no 3D or terrain view.
+not tried in the browser. The same heights are the terrain of the 3D view.
+
+### 3D view
+
+"3D" above the map tilts it and draws results at their elevations, as the
+[web console](../tools/web-console.md#3d-view) does. Drag with the right
+mouse button, or with two fingers, to turn and tilt; the compass turns the
+map back to north. Switching 3D off restores the flat map and its camera
+angles.
+
+"Style" holds the controls of the view: tilt, vertical exaggeration, the
+x-ray basemap for geometry below the ground, colours by elevation and an
+altitude slice. "Local reference layers" opens GeoJSON files with heights,
+such as platforms or exits, up to 50 MB each. They are drawn in the 3D view
+only and are not kept after a reload. In 3D the ends of a route have an
+altitude field, which chooses between levels at one place.
+
+"DEM terrain" draws the ground. The terrain comes from the height file that
+was imported with the dataset: the engine cuts map tiles from it in the
+page, and nothing is fetched. A dataset imported without a height file has
+no relief. The view then stays flat, and the panel says so; import the
+dataset again with a file under "Terrain heights" to see relief. The import
+keeps the heights of the area of the network, so the ground is at zero
+beyond it. Along the edge the last known height is repeated.
+
+What is drawn at which height:
+
+- Routes and other lines on the network have the heights of the network.
+  With a height file these are sampled at the import. Indoor routes and
+  levels have the heights of their site.
+- Points and straight lines without a height take the ground height of the
+  imported file.
+- Reach polygons and cells lie on the terrain while it is shown, and at
+  0 m otherwise.
+- Vehicles and street loads of a simulation lie on the ground. The x-ray
+  basemap has no effect on them.
+
+The first switch to 3D loads the part of the app that draws it
+(970 kB, 270 kB compressed). Offline, 3D works once it has been used.
+
+3D is meant for a graphics card. Where WebGL is drawn in software, each
+frame takes 10 to 30 times as long as on the flat map: about one second
+for a batch of 200 routes, and more with terrain.
 
 ### Timetables
 
@@ -383,7 +425,12 @@ and clean-up. They do what the matching CLI commands do.
   while it runs need the server.
 - **Anything that fetches from the network**: tile servers other than the
   base map, remote DEM downloads, feed downloads by URL.
-- **A 3D or terrain view.**
+- **Parts of the console's 3D view.** Platform surfaces and boarding points
+  of stations need a station file next to the timetable and a table that
+  binds stops to the network; only the command line reads those. Platforms
+  in a GeoJSON file can be opened as a local reference layer. Terrain tiles
+  prepared with the scripts of the [terrain guide](terrain.md) cannot be
+  loaded; the terrain is always the height file of the dataset.
 - **Parts of the console's editors**: express variants of existing routes
   and the surge view of cell layers.
 - **A form for a whole profile document** given with a request; it is

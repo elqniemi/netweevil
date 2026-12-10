@@ -66,7 +66,9 @@ use simulation::SimulationRegistry;
 use state::{ApiState, Workspace, load_service_runtime};
 
 pub use console::embedded_console_available;
-pub use in_process::{InProcessApi, InProcessResponse, JobProgress, set_job_progress_hook};
+pub use in_process::{
+    InProcessApi, InProcessResponse, JobProgress, LoadedHeights, set_job_progress_hook,
+};
 pub use mcp::{McpServeOptions, serve_mcp_stdio};
 pub use netweevil_mcp::McpConfig;
 pub use state::ApiServeOptions;

@@ -24,6 +24,9 @@ import {
 } from "../state/store";
 import { stopLetter } from "../tools/clock";
 import { TOOL_BY_ID } from "../tools/catalog";
+import { MapTools } from "../ui/MapTools";
+import { AREA_FILLS } from "./areas3d";
+import { useThreeD } from "./threeD";
 import { attachCellBrush } from "./cellBrush";
 import { setCells } from "./cellSource";
 import { addLineLayers, attachLineHandlers, lineClick, lineCursor, syncLineLayers } from "./lineLayers";
@@ -221,7 +224,7 @@ function placing(): boolean {
   return tool.slots.length > 0;
 }
 
-const HOVER_LAYERS = ["results-line", "results-line-dashed", "results-point", "results-badge", "results-fill", "sim-edges", "sim-agents"];
+const HOVER_LAYERS = ["results-line", "results-line-dashed", "results-point", "results-badge", "results-fill", "sim-edges", "sim-agents", ...AREA_FILLS];
 
 export function MapView() {
   const containerRef = useRef<HTMLDivElement | null>(null);
@@ -401,7 +404,7 @@ export function MapView() {
       const hit = layers.length ? map.queryRenderedFeatures(event.point, { layers })[0] : undefined;
       if (hit) {
         setState({ hoverInfo: { x: event.point.x, y: event.point.y, props: hit.properties ?? {} } });
-      } else if (getState().hoverInfo) {
+      } else if (getState().hoverInfo && !getState().hoverInfo?.props._overlay) {
         setState({ hoverInfo: null });
       }
       if (!map.queryRenderedFeatures(event.point, { layers: map.getLayer("inputs-point") ? ["inputs-point"] : [] }).length) {
@@ -420,6 +423,8 @@ export function MapView() {
       ready.current = false;
     };
   }, []);
+
+  const threeD = useThreeD(mapRef, placing);
 
   // Basemap follows the theme unless the user picked one.
   const shownBasemap = useRef(basemap);
@@ -460,7 +465,12 @@ export function MapView() {
     map.flyTo({ center: [flyRequest.lon, flyRequest.lat], zoom: flyRequest.zoom, duration: 300 });
   }, [flyRequest]);
 
-  return <div ref={containerRef} className="map" role="application" aria-label="Map" />;
+  return (
+    <>
+      <div ref={containerRef} className="map" role="application" aria-label="Map" />
+      <MapTools {...threeD} />
+    </>
+  );
 }
 
 /** Keeps a fitted result clear of the panels that float over the map. */
