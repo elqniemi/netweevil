@@ -3,17 +3,19 @@
  * and the result as map features and rows.
  */
 
-import type { NetworkEdgesMeta, ServiceInfo, SimulationFrame, SimulationFramesResponse, SimulationInfo } from "../api/types";
+import type { NetworkEdgesMeta, ServiceInfo } from "../api/types";
 import { planMatrix, type MatrixPlan } from "../engine/budget";
 import { EngineError, EngineFailure, type EngineReply, type Progress } from "../engine/client";
 import { fmtNumber } from "../ui/format";
 import { PALETTE, cleanFeatures, extractFeatures, ramp, routeColor, styleFeatures, type Feature, type FeatureCollection } from "../geo/features";
 import { styleNetworkFeatures, type NetworkLegend } from "../geo/network";
+import { DRAW_BASE as base, scalarOnly } from "../geo/properties";
 import { addTransitConnections } from "../geo/transitConnections";
 import { heightFeatures, tripFeatures } from "../geo/trip";
 import { TOOL_BY_ID, isHeavy } from "../tools/catalog";
 import { fieldDefaults, requestPath, type BuildContext, type ToolDef } from "../tools/registry";
 import { describeFailure, engine } from "./engine";
+import { cancelSimulation, simulate } from "./simulation";
 import { completeRoutes, getForm, getPoints, getState, requestFit, setState, subscribe, type JobProblem, type ResponseFormat, type ResultRecord, type RunRecord, type ToolId } from "./store";
 
 const EMPTY: FeatureCollection = { type: "FeatureCollection", features: [] };
@@ -146,8 +148,6 @@ function mergeRunFeatures(runs: RunRecord[]): FeatureCollection {
   return { type: "FeatureCollection", features };
 }
 
-const base = { _width: 1, _opacity: 1, _radius: 5, _dash: 0, _fill: 0, _sort: 0 };
-
 /** H3 cells of a GeoJSON reply, shaded by the first count-like property. */
 function cellFeatures(data: unknown): FeatureCollection {
   const collection = data as FeatureCollection | null;
@@ -253,12 +253,6 @@ function countOf(row: Record<string, unknown>): number {
   return max;
 }
 
-function scalarOnly(object: Record<string, unknown>): Record<string, unknown> {
-  const out: Record<string, unknown> = {};
-  for (const [key, value] of Object.entries(object)) if (value === null || typeof value !== "object") out[key] = value;
-  return out;
-}
-
 function thresholdCounts(row: Record<string, unknown>): Record<string, unknown> {
   const out: Record<string, unknown> = {};
   const counts = row.counts_within_threshold_s;
@@ -329,7 +323,7 @@ export async function runTool(toolId: ToolId, options: RunOptions = {}): Promise
     let record: ResultRecord;
     if (toolId === "traffic") record = await runTraffic(tool, plan.requests[0]);
     else if (toolId === "vrp") record = await runVrp(tool, plan.requests[0], controller.signal, onProgress);
-    else if (toolId === "simulation") record = await runSimulation(tool, plan.requests[0], controller.signal, onProgress);
+    else if (toolId === "simulation") record = await runSimulation(tool, plan.requests[0], controller, onProgress);
     else if (toolId === "matrix" && !plan.raw && matrixPlanFor(toolId)?.streamed) record = await runStreamedMatrix(tool, plan.requests[0], matrixPlanFor(toolId)!, controller.signal, onProgress);
     else record = await runRequests(tool, plan, controller.signal, onProgress);
     if (controller.signal.aborted) return;
@@ -359,8 +353,9 @@ export async function runTool(toolId: ToolId, options: RunOptions = {}): Promise
   }
 }
 
+/** Cancels what runs. A simulation ends and keeps what it has computed so far. */
 export function abortRun(): void {
-  activeController?.abort();
+  if (!cancelSimulation()) activeController?.abort();
 }
 
 function runRecord(tool: ToolDef, request: PlannedRequest, reply: EngineReply | null, error: string | undefined, count: number): RunRecord {
@@ -566,104 +561,22 @@ async function runVrp(tool: ToolDef, request: PlannedRequest, signal: AbortSigna
 
 // --- Simulation -------------------------------------------------------------------------
 
-let simulationFrames: SimulationFrame[] = [];
-let playTimer: ReturnType<typeof setInterval> | null = null;
-
-
-function frameFeatures(frame: SimulationFrame, fleets: string[]): FeatureCollection {
-  const features: Feature[] = [];
-  const agents = frame.agents;
-  for (let index = 0; index < agents.id.length; index++) {
-    features.push({
-      type: "Feature",
-      id: index,
-      geometry: { type: "Point", coordinates: [agents.lon[index], agents.lat[index]] },
-      properties: { id: agents.id[index], fleet: agents.fleet[index], speed_kph: Math.round(agents.speed_mps[index] * 3.6), _color: routeColor(Math.max(0, fleets.indexOf(agents.fleet[index])) + 1) },
-    });
-  }
-  return { type: "FeatureCollection", features };
-}
-
-function simulationFleets(): string[] {
-  const seen: string[] = [];
-  for (const frame of simulationFrames) for (const fleet of frame.agents.fleet) if (!seen.includes(fleet)) seen.push(fleet);
-  return seen;
-}
-
-/** Shows one recorded moment of the simulation on the map. */
-export function showSimulationFrame(index: number): void {
-  if (!simulationFrames.length) return;
-  const clamped = Math.max(0, Math.min(index, simulationFrames.length - 1));
-  const frame = simulationFrames[clamped];
-  setState((prev) => ({ simulation: { ...prev.simulation, frameIndex: clamped, timeS: frame.t, agents: frameFeatures(frame, simulationFleets()) } }));
-}
-
-export function playSimulation(playing: boolean): void {
-  if (playTimer) clearInterval(playTimer);
-  playTimer = null;
-  setState((prev) => ({ simulation: { ...prev.simulation, playing } }));
-  if (!playing) return;
-  playTimer = setInterval(() => {
-    const view = getState().simulation;
-    if (!view.playing || !simulationFrames.length) return;
-    showSimulationFrame(view.frameIndex + 1 >= simulationFrames.length ? 0 : view.frameIndex + 1);
-  }, 120);
-}
-
-async function runSimulation(tool: ToolDef, request: PlannedRequest, signal: AbortSignal, onProgress: (progress: Progress) => void): Promise<ResultRecord> {
-  playSimulation(false);
-  simulationFrames = [];
-  onProgress({ stage: "Simulation", message: "Simulating", percent: null, memoryBytes: 0 });
-  // The simulation lives in the worker that ran it, so everything about it goes to the same one.
-  const created = await engine().call<{ simulation_id: string }>("POST", "/v1/simulation", request.body, { signal, onProgress });
-  const id = encodeURIComponent(created.data.simulation_id);
-  const info = await engine().call<SimulationInfo>("GET", `/v1/simulation/${id}`, undefined, { signal });
-  const frames = await engine().call<SimulationFramesResponse>("GET", `/v1/simulation/${id}/frames?start_s=0&max_agents=3000`, undefined, { signal });
-  simulationFrames = frames.data.frames ?? [];
-  let edges: FeatureCollection = EMPTY;
+/** The simulation, shown in the result panel while it runs (`simulation.ts`). */
+async function runSimulation(tool: ToolDef, request: PlannedRequest, controller: AbortController, onProgress: (progress: Progress) => void): Promise<ResultRecord> {
+  const shown: ResultRecord = { tool: tool.id, path: tool.path, runs: [], features: EMPTY, wallMs: 0, live: false, underWay: true };
+  setState({ result: shown, selectedRun: null, resultsOpen: true });
+  // Removing the result from the map gives the run up, also while it is paused.
+  const unsubscribe = subscribe(() => {
+    if (getState().result !== shown) controller.abort();
+  });
   try {
-    const edgeReply = await engine().call("GET", `/v1/simulation/${id}/edges?mode=summary&min_traversals=2&format=geojson`, undefined, { signal });
-    edges = styleSimulationEdges(extractFeatures(edgeReply.data));
-  } catch {
-    edges = EMPTY;
+    const outcome = await simulate(request.body, controller.signal, onProgress);
+    const run: RunRecord = { label: tool.label, routeIndex: null, profile: null, colorIndex: 0, requestBody: request.body, response: outcome.response, engineMs: outcome.engineMs, bytes: outcome.bytes, features: outcome.edges, error: outcome.error };
+    return { tool: tool.id, path: tool.path, runs: [run], features: mergeRunFeatures([run]), wallMs: 0, live: false };
+  } finally {
+    unsubscribe();
+    if (getState().result === shown && controller.signal.aborted) setState({ result: null });
   }
-  await engine().call("DELETE", `/v1/simulation/${id}`).catch(() => undefined);
-  setState((prev) => ({ simulation: { ...prev.simulation, id: created.data.simulation_id, frameIndex: 0, frameCount: simulationFrames.length, playing: false, timeS: 0, agents: null, edges } }));
-  if (simulationFrames.length) {
-    showSimulationFrame(0);
-    playSimulation(true);
-  }
-  const status = info.data.status;
-  const response = {
-    result: {
-      summary: {
-        state: status.state,
-        simulated_s: status.sim_time_s,
-        agents: status.agents_total,
-        arrived: status.agents_arrived,
-        still_travelling: status.agents_active,
-        not_departed: status.agents_pending,
-        failed: status.agents_failed,
-        moments_recorded: simulationFrames.length,
-      },
-      fleets: status.fleets,
-    },
-    simulation: info.data,
-  };
-  const run: RunRecord = { label: tool.label, routeIndex: null, profile: null, colorIndex: 0, requestBody: request.body, response, engineMs: created.engineMs, bytes: frames.bytes, features: edges, error: info.data.error };
-  return { tool: tool.id, path: tool.path, runs: [run], features: mergeRunFeatures([run]), wallMs: 0, live: false };
-}
-
-function styleSimulationEdges(collection: FeatureCollection): FeatureCollection {
-  const values = collection.features.map((feature) => Number(feature.properties.traversals ?? feature.properties.mean_occupancy ?? 0));
-  const max = Math.max(1, ...values);
-  return {
-    type: "FeatureCollection",
-    features: collection.features.map((feature, index) => {
-      const share = Math.sqrt(values[index] / max);
-      return { ...feature, properties: { ...scalarOnly(feature.properties), ...base, _kind: "edges", _synthetic: true, _color: ramp(share), _t: share, _width: 1 + 4 * share, _opacity: 0.85, _sort: values[index] } };
-    }),
-  };
 }
 
 /**
@@ -706,6 +619,10 @@ export function explainRunError(message: string): JobProblem | null {
 export function restyleResult(): void {
   const result = getState().result;
   if (!result) return;
+  if (result.underWay) {
+    setState((prev) => ({ simulation: { ...prev.simulation, edges: prev.simulation.edges ? recolor(prev.simulation.edges) : null } }));
+    return;
+  }
   const tool = TOOL_BY_ID[result.tool];
   const runs = result.runs.map((run) => {
     if (run.error) return run;

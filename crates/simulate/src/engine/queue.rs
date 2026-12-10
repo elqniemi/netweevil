@@ -1444,6 +1444,8 @@ impl SimulationRunner {
         }
         self.last_plans = plans;
 
+        // The last report during the run may be older than its end.
+        self.publish_queue_fleet_status(&sim);
         let wall_ms = wall.elapsed_ms();
         let result =
             self.build_queue_result(&sim, unrouted, link_intervals, final_t, wall_ms, cancelled);

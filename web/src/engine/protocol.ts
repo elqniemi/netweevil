@@ -1,5 +1,7 @@
 /** Messages between the page and an engine worker. */
 
+import type { SliceOptions, SliceReply } from "./simulation";
+
 export type WorkerRole =
   /** Owns the stored state: imports, activation and anything that writes. */
   | "writer"
@@ -77,7 +79,13 @@ export interface JoinFilesMessage {
   fileName: string;
 }
 
-export type WorkerRequest = InitMessage | CallMessage | OpMessage | MountMessage | UnmountMessage | RescanMessage | MatrixStreamMessage | JoinFilesMessage;
+/** Advances a started simulation until it pauses or finishes (`simulation.ts`). Other requests are handled between its slices. */
+export interface SimulationRunMessage extends SliceOptions {
+  type: "simulation-run";
+  id: number;
+}
+
+export type WorkerRequest = InitMessage | CallMessage | OpMessage | MountMessage | UnmountMessage | RescanMessage | MatrixStreamMessage | JoinFilesMessage | SimulationRunMessage;
 
 export interface ReadyMessage {
   type: "ready";
@@ -106,6 +114,8 @@ export interface ProgressMessage {
   message: string;
   percent: number | null;
   memoryBytes: number;
+  /** The slice a running simulation finished. */
+  slice?: SliceReply;
 }
 
 export type FatalKind =

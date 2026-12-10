@@ -68,13 +68,21 @@ impl InProcessApi {
             simulations: Arc::new(SimulationRegistry::default()),
         };
         Ok(Self {
-            router: crate::router(state, None),
+            router: crate::router(state.clone(), None)
+                .merge(crate::simulation_session::router(state)),
             runtime,
         })
     }
 
     /// Runs one request to completion. `path_and_query` is what follows the
     /// host in a URL, such as `/v1/route?format=geojson`.
+    ///
+    /// Two requests exist only here, for a host that has to interrupt a
+    /// simulation and has no second thread to do it from:
+    /// `POST /in-process/simulation` takes the body of `POST /v1/simulation`
+    /// and starts the simulation without running it, and
+    /// `POST /in-process/simulation/{simulation_id}/advance` runs one slice
+    /// (`wall_ms`, `sim_s`) and returns the status with the new frames.
     pub fn call(
         &self,
         method: &str,

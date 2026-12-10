@@ -20,10 +20,10 @@ use netweevil_simulate::interchange::{
     trips_to_csv, write_matsim_events,
 };
 use netweevil_simulate::{
-    SimulationCommand, SimulationHandle, SimulationResult, SimulationRunner, SimulationScenario,
-    SimulationStatus, build_link_graph, compare_counts, compare_results, edge_bins_to_geojson,
-    edge_usage_to_geojson, frames_to_temporal_geojson, network_bounds_bbox,
-    traffic_source_from_trajectories, trajectory_to_geojson,
+    Frame, SimNetwork, SimulationCommand, SimulationHandle, SimulationResult, SimulationRun,
+    SimulationRunner, SimulationScenario, SimulationStatus, build_link_graph, compare_counts,
+    compare_results, edge_bins_to_geojson, edge_usage_to_geojson, frames_to_temporal_geojson,
+    network_bounds_bbox, traffic_source_from_trajectories, trajectory_to_geojson,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -40,6 +40,9 @@ pub(crate) struct SimulationEntry {
     pub(crate) handle: SimulationHandle,
     pub(crate) topology: Arc<TopologyBundle>,
     pub(crate) result: Arc<OnceLock<Result<Arc<SimulationResult>, String>>>,
+    /// The run itself, when the caller advances it (`simulation_session`).
+    /// Removing the entry frees it.
+    pub(crate) run: Mutex<Option<SimulationRun>>,
 }
 
 #[derive(Default)]
@@ -49,7 +52,7 @@ pub(crate) struct SimulationRegistry {
 }
 
 impl SimulationRegistry {
-    fn insert(&self, entry: Arc<SimulationEntry>) {
+    pub(crate) fn insert(&self, entry: Arc<SimulationEntry>) {
         self.entries
             .lock()
             .expect("simulation registry lock poisoned")
@@ -154,10 +157,12 @@ fn entry_info(entry: &SimulationEntry, include_summary: bool) -> SimulationInfo 
     }
 }
 
-pub(crate) async fn create_simulation(
-    State(state): State<ApiState>,
-    Json(payload): Json<SimulationCreateRequest>,
-) -> Result<Json<SimulationCreateResponse>, ApiError> {
+/// Checks the scenario and builds its runner, and the registry entry of
+/// the simulation. The entry is not registered yet.
+pub(crate) async fn prepare_simulation(
+    state: &ApiState,
+    payload: SimulationCreateRequest,
+) -> Result<(SimulationRunner, SimulationEntry), ApiError> {
     let mut scenario = payload.scenario;
     scenario
         .validate()
@@ -195,18 +200,28 @@ pub(crate) async fn create_simulation(
             .map_err(|error| ApiError::internal(format!("simulation build task failed: {error}")))?
             .map_err(|error| ApiError::bad_request(format!("{error:#}")))?;
 
-    let handle = runner.handle();
-    let entry = Arc::new(SimulationEntry {
-        simulation_id: simulation_id.clone(),
+    let entry = SimulationEntry {
+        simulation_id,
         scenario_id,
         created_at: netweevil_persist::manifest::now_rfc3339()
             .unwrap_or_else(|_| "unknown".to_string()),
-        handle: handle.clone(),
+        handle: runner.handle(),
         topology: entry_topology,
         result: Arc::new(OnceLock::new()),
-    });
+        run: Mutex::new(None),
+    };
+    Ok((runner, entry))
+}
+
+pub(crate) async fn create_simulation(
+    State(state): State<ApiState>,
+    Json(payload): Json<SimulationCreateRequest>,
+) -> Result<Json<SimulationCreateResponse>, ApiError> {
+    let (runner, entry) = prepare_simulation(&state, payload).await?;
+    let entry = Arc::new(entry);
     state.simulations.insert(entry.clone());
 
+    let simulation_id = entry.simulation_id.clone();
     let result_slot = entry.result.clone();
     let task_id = simulation_id.clone();
     crate::rt::spawn_blocking(move || {
@@ -227,7 +242,7 @@ pub(crate) async fn create_simulation(
 
     Ok(Json(SimulationCreateResponse {
         simulation_id,
-        status: handle.status(),
+        status: entry.handle.status(),
     }))
 }
 
@@ -242,7 +257,10 @@ pub(crate) async fn list_simulations(State(state): State<ApiState>) -> Json<Vec<
     Json(infos)
 }
 
-fn lookup(state: &ApiState, simulation_id: &str) -> Result<Arc<SimulationEntry>, ApiError> {
+pub(crate) fn lookup(
+    state: &ApiState,
+    simulation_id: &str,
+) -> Result<Arc<SimulationEntry>, ApiError> {
     state
         .simulations
         .get(simulation_id)
@@ -286,6 +304,11 @@ pub(crate) async fn control_simulation(
         zone.validate()
             .map_err(|error| ApiError::bad_request(format!("{error:#}")))?;
     }
+    if let SimulationCommand::Step { seconds } = &command
+        && !(seconds.is_finite() && *seconds > 0.0)
+    {
+        return Err(ApiError::bad_request("seconds of a step must be positive"));
+    }
     let mut command = command;
     if let SimulationCommand::SpawnFleet { fleet } = &mut command {
         let layers_dir = state.workspace.paths.cell_layers_dir.clone();
@@ -311,6 +334,48 @@ pub(crate) struct FrameQuery {
     pub(crate) max_agents: Option<usize>,
     /// "json" (columnar, default) or "geojson" (last frame only).
     pub(crate) format: Option<String>,
+}
+
+/// A frame as columns with coordinates, with at most `max_agents` agents.
+pub(crate) fn frame_columns(
+    frame: &Frame,
+    network: &SimNetwork,
+    fleet_ids: &[String],
+    max_agents: usize,
+) -> Value {
+    let stride = frame.agent_id.len().div_ceil(max_agents.max(1)).max(1);
+    let mut ids = Vec::new();
+    let mut fleets = Vec::new();
+    let mut lons = Vec::new();
+    let mut lats = Vec::new();
+    let mut speeds = Vec::new();
+    let mut edges = Vec::new();
+    for slot in (0..frame.agent_id.len()).step_by(stride) {
+        let (lon, lat) = network.position_on_edge(frame.edge[slot], frame.fraction[slot] as f64);
+        ids.push(frame.agent_id[slot]);
+        fleets.push(
+            fleet_ids
+                .get(frame.fleet[slot] as usize)
+                .cloned()
+                .unwrap_or_else(|| frame.fleet[slot].to_string()),
+        );
+        lons.push((lon * 1e7).round() / 1e7);
+        lats.push((lat * 1e7).round() / 1e7);
+        speeds.push((frame.speed_mps[slot] * 10.0).round() / 10.0);
+        edges.push(frame.edge[slot]);
+    }
+    json!({
+        "t": frame.t,
+        "active_total": frame.active_total,
+        "agents": {
+            "id": ids,
+            "fleet": fleets,
+            "lon": lons,
+            "lat": lats,
+            "speed_mps": speeds,
+            "edge": edges,
+        }
+    })
 }
 
 pub(crate) async fn simulation_frames(
@@ -355,43 +420,10 @@ pub(crate) async fn simulation_frames(
         return geojson_response(geojson);
     }
 
-    let mut frame_payloads = Vec::with_capacity(frames.len());
-    for frame in &frames {
-        let stride = frame.agent_id.len().div_ceil(max_agents).max(1);
-        let mut ids = Vec::new();
-        let mut fleets = Vec::new();
-        let mut lons = Vec::new();
-        let mut lats = Vec::new();
-        let mut speeds = Vec::new();
-        let mut edges = Vec::new();
-        for slot in (0..frame.agent_id.len()).step_by(stride) {
-            let (lon, lat) =
-                network.position_on_edge(frame.edge[slot], frame.fraction[slot] as f64);
-            ids.push(frame.agent_id[slot]);
-            fleets.push(
-                fleet_ids
-                    .get(frame.fleet[slot] as usize)
-                    .cloned()
-                    .unwrap_or_else(|| frame.fleet[slot].to_string()),
-            );
-            lons.push((lon * 1e7).round() / 1e7);
-            lats.push((lat * 1e7).round() / 1e7);
-            speeds.push((frame.speed_mps[slot] * 10.0).round() / 10.0);
-            edges.push(frame.edge[slot]);
-        }
-        frame_payloads.push(json!({
-            "t": frame.t,
-            "active_total": frame.active_total,
-            "agents": {
-                "id": ids,
-                "fleet": fleets,
-                "lon": lons,
-                "lat": lats,
-                "speed_mps": speeds,
-                "edge": edges,
-            }
-        }));
-    }
+    let frame_payloads: Vec<Value> = frames
+        .iter()
+        .map(|frame| frame_columns(frame, &network, &fleet_ids, max_agents))
+        .collect();
 
     let body = json!({
         "simulation_id": simulation_id,

@@ -108,7 +108,10 @@ impl Pace {
         };
         // An assignment starts each iteration at time zero again.
         t != from_s
-            && (self.slice.sim_s.is_some_and(|sim_s| t - from_s >= sim_s - 1e-9)
+            && (self
+                .slice
+                .sim_s
+                .is_some_and(|sim_s| t - from_s >= sim_s - 1e-9)
                 || self.wall_is_over())
     }
 

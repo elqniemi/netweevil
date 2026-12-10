@@ -15,7 +15,8 @@ pnpm build                      # static site in dist/
 ```
 
 - `src/engine`: the worker pool, the WASI layer over browser storage, and
-  the memory budget.
+  the memory budget. `simulation.ts` advances a simulation in slices, so
+  that a worker can take commands while one runs.
 - `src/state`: the store, engine calls, running analyses, shared links.
 - `src/tools`: the analyses and their forms. `registry.ts` is a copy of the
   console's tool registry; `catalog.ts` selects from it and adds the tools

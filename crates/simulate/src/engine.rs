@@ -504,7 +504,10 @@ impl SimulationRunner {
                 }
                 _ => return,
             };
-            if status.state != from {
+            // A resume during a step runs on past its end.
+            let ends_step =
+                matches!(command, SimulationCommand::Resume) && pace.step_until_s.is_some();
+            if status.state != from && !ends_step {
                 return;
             }
             status.state = to;
@@ -665,7 +668,13 @@ impl SimulationRunner {
                     published = true;
                     let unrouted: usize = draft_queues.iter().map(Vec::len).sum();
                     let pending_count = pending.len() + spawn_retry.len() + unrouted;
-                    self.publish_tick_status(t, &agents, &active, pending_count, global_speed_factor);
+                    self.publish_tick_status(
+                        t,
+                        &agents,
+                        &active,
+                        pending_count,
+                        global_speed_factor,
+                    );
                     self.publish_now(self.capture_frame(t, &agents, &active));
                 }
                 let wall_ms = wall_start.elapsed().as_millis() as u64;
@@ -827,6 +836,8 @@ impl SimulationRunner {
             }
         }
 
+        // The last report during the run may be older than its end.
+        self.publish_fleet_status(&agents, &active);
         let result = self.build_result(
             agents,
             &active,

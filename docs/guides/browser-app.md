@@ -152,6 +152,33 @@ downloads it. Stops of the base timetable are not drawn for picking; a
 line names them by stop id. The console's drawing of lines along the map
 and its express variants of existing routes are not in this app.
 
+### Simulation
+
+A traffic simulation is drawn while it computes: the vehicles at their
+current positions, and the streets shaded by the mean number of vehicles on
+them in the last interval. The result panel shows the state, the simulated
+time and the counts of each fleet, and takes these commands:
+
+- **Pause** and **Resume**. While the run is paused, "Recorded moment"
+  goes back through the frames recorded so far.
+- **Step** runs a paused simulation for the given number of simulated
+  seconds and pauses it again.
+- **Cancel run** ends the run and keeps the result of the part that was
+  computed.
+- **Set speed factor** scales the speeds of all roads.
+- **Close zone from map** closes the area of the zone corners to all
+  traffic, and **Open the last closed zone** opens it again.
+
+When the run ends, the report, the tables and the exports are those of a
+run without a pause, and the recorded frames are played back.
+
+A command takes effect between two slices of about 50 ms of computing, or
+after the time step under way if that takes longer. Preparing the network
+at the start is one piece of work and cannot be interrupted by a command.
+The app runs one analysis at a time: starting another one, removing the
+result or loading a dataset ends a simulation that is running or paused.
+A reload of the page ends it too; a simulation under way is not stored.
+
 ### Indoor sites
 
 The Data panel imports an indoor site (the JSON or OSM file of
@@ -238,6 +265,13 @@ laptop often has less to give. The app treats memory as a limit to plan for.
   40,000 cells is written to a CSV file in storage, each part to its own
   file and then joined, so the whole result is never in memory; the panel
   shows the first rows and offers the file.
+- **A simulation keeps its worker.** A run under way, also a paused one,
+  lives in the memory of one worker together with the dataset. That worker
+  counts against the limit, is not ended when idle, and takes no share of
+  large requests until the run finishes, is cancelled or is removed. When
+  the limit allows only one worker, the simulation is held in the one that
+  has the dataset, and an import that needs its memory is refused until
+  the run ends.
 - **After loading** a second worker loads the dataset at once, so the
   first batch does not wait for it.
 - **Running out.** Each import and each heavy analysis runs in its own
@@ -284,6 +318,12 @@ load the same dataset read-only and share batches of requests; their
 number follows the processor cores and the memory limit, and idle ones are
 ended after 45 seconds. Imports and heavy analyses get a worker of their
 own that is discarded afterwards.
+
+A worker cannot read a message while a call into the module runs. A
+simulation is therefore a session in the module that is advanced in slices
+(`crates/api/src/simulation_session.rs`, `web/src/engine/simulation.ts`);
+between two slices the worker answers the requests that arrived. The
+server runs the same simulation loop without slices, on a thread.
 
 `web/` is the interface: React, TypeScript, Vite and MapLibre.
 
@@ -352,9 +392,11 @@ and clean-up. They do what the matching CLI commands do.
   Native builds map the files.
 - **More than 4 GB in one task**: an import, a loaded dataset or a single
   request.
-- **Interactive simulation.** A simulation runs to its end and is then
-  played back. Pausing a running simulation, stepping it and changing it
-  while it runs need the server.
+- **Some changes to a running simulation.** The app sends the speed factor
+  and the closing and opening of an area (see "Simulation" above). An extra
+  fleet (`spawn_fleet`) and zones with another effect than a closure
+  (a speed limit, less capacity) have no control; they can be in the
+  scenario from the start.
 - **Anything that fetches from the network**: tile servers other than the
   base map, remote DEM downloads, feed downloads by URL.
 - **A 3D or terrain view.**
@@ -462,13 +504,35 @@ feed (19.4 MB) for one service day took 3.4 to 4.6 s with a peak of 283 MB; a
 transit route took 28 to 55 ms; vehicle routing for 20 stops ran for its
 5 s time limit. A simulation of 500 vehicles for 1,800 simulated seconds
 took 32 s when the vehicles were placed within the city and about 2 minutes
-(116 s and 123 s) when they were placed across a wider area. With a 256 MB limit the form refused the Groningen import;
+(116 s and 123 s) when they were placed across a wider area (these were
+taken before a simulation ran in slices; see the next section). With a 256 MB limit the form refused the Groningen import;
 forced to start, the import stopped after 10.6 s with the out-of-memory
 message while the page kept working, and the same file imported with a
 drawn area of the city centre (35,441 nodes) in 15 s with a peak of 52 MB.
 
 Running the page cross-origin isolated changed none of these figures
 beyond their run-to-run spread.
+
+### Simulation in slices
+
+500 vehicles for 1,800 simulated seconds, never paused, when the run was
+one call into the module and when it runs in slices and is drawn. Headless
+Chromium without a graphics processor, a module without `wasm-opt`, and
+other work on the same machine, so the figures compare only with each
+other. The result summaries were the same in all runs.
+
+| Data | One call | In slices, drawn |
+| --- | --- | --- |
+| Groningen, three runs each, alternating | 50.3, 51.0, 51.4 s | 50.1, 53.6, 54.9 s |
+| Sample area, nine runs each, median | 3.4 s | 4.5 s |
+| Sample area without the map (no WebGL), eight runs each, median | 3.2 s | 3.3 s |
+
+The second more on the sample area is the drawing of the map by the
+processor. With a graphics processor it was not measured.
+
+On Groningen, a press of Pause showed as paused after 0.2 to 0.5 s in 11
+of 12 presses and after 1.1 s in the first one, early in the run. The
+simulated time began to move 4 s after the start.
 
 ### Sizes
 

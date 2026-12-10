@@ -152,6 +152,12 @@ fn a_run_pauses_steps_and_resumes_where_it_was() {
         let (result, _) = finish(&mut run, unlimited);
         assert_eq!(handle.status().state, SimRunState::Completed);
         assert!(digest(&result) == whole, "{engine:?}: a pause changed it");
+
+        // The final status has the final counts of the fleet.
+        let fleet = &handle.status().fleets[0];
+        assert_eq!(fleet.arrived, result.summary.agents_arrived, "{engine:?}");
+        assert_eq!(fleet.reroutes, result.summary.total_reroutes);
+        assert!(fleet.arrived > 0);
     }
 }
 
@@ -168,6 +174,34 @@ fn a_step_is_only_for_a_paused_run() {
         Advance::Running
     ));
     assert_eq!(handle.status().sim_time_s, 60.0);
+}
+
+#[test]
+fn a_resume_during_a_step_runs_on_and_a_pause_ends_it() {
+    for engine in [EngineKind::Tick, EngineKind::Queue] {
+        let mut run = start(busy_scenario(engine));
+        let handle = run.handle();
+        let minute = Slice {
+            sim_s: Some(60.0),
+            wall_ms: None,
+        };
+        assert!(matches!(run.advance(minute), Advance::Running));
+        handle.send(SimulationCommand::Pause);
+        assert!(matches!(run.advance(minute), Advance::Paused));
+
+        handle.send(SimulationCommand::Step { seconds: 90.0 });
+        assert!(matches!(run.advance(minute), Advance::Running));
+        handle.send(SimulationCommand::Pause);
+        assert!(matches!(run.advance(minute), Advance::Paused));
+        assert_eq!(handle.status().sim_time_s, 120.0, "{engine:?}");
+
+        // Both commands in one slice.
+        handle.send(SimulationCommand::Step { seconds: 30.0 });
+        handle.send(SimulationCommand::Resume);
+        assert!(matches!(run.advance(minute), Advance::Running));
+        assert_eq!(handle.status().sim_time_s, 180.0, "{engine:?}");
+        finish(&mut run, Slice::default());
+    }
 }
 
 #[test]

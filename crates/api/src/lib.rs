@@ -48,6 +48,7 @@ mod mcp;
 mod network;
 mod rt;
 mod simulation;
+mod simulation_session;
 mod state;
 mod station_geometry;
 mod terrain;
