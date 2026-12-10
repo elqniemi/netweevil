@@ -153,9 +153,30 @@ console is not in this app.
 the map), lines with their stops in order, days and frequency windows or
 single departures, and routes of the base timetable to remove. "Build and
 load" builds the timetable and loads it in place of its base; "GTFS zip"
-downloads it. Stops of the base timetable are not drawn for picking; a
-line names them by stop id. The console's drawing of lines along the map
-and its express variants of existing routes are not in this app.
+downloads it.
+
+"Lines on the map" draws a line. "Add line" starts a bus line, and each
+click on the map adds a stop to its end. A click on a stop that is already
+there uses that stop: a new stop, or a stop of the base timetable, which
+the map shows from zoom level 9.5. Drag a new stop to move it; right-click
+a stop to take it out of the line. The list of stops names, reorders and
+removes them, and its plus button puts the next clicks after that stop.
+
+With "Follow the streets" on, the way between two stops is the route of
+the engine in the page, and it is found again when a stop moves. It uses a
+loaded bus profile, else a car profile, else the selected one; with
+several profiles loaded you can choose. Where the streets do not join two
+stops the line is straight and the panel says so. Switch it off for rail
+and other lines that do not run on streets. The return direction runs along the same
+way in reverse, also in one-way streets.
+
+The way is stored in the scenario as `path` of each stop. The built
+timetable and the GTFS zip (`shapes.txt`) have it as the shape of the
+line, and running times that are not given come from its length and the
+speed of the line.
+
+The console's express variants of existing routes are not in this app. A
+line shows the colour of its `color` value, which only the JSON view sets.
 
 ### Indoor sites
 
@@ -363,9 +384,8 @@ and clean-up. They do what the matching CLI commands do.
 - **Anything that fetches from the network**: tile servers other than the
   base map, remote DEM downloads, feed downloads by URL.
 - **A 3D or terrain view.**
-- **Parts of the console's editors**: drawing GTFS lines along the map,
-  express variants of existing routes, base stops on the map, and the
-  surge view of cell layers.
+- **Parts of the console's editors**: express variants of existing routes
+  and the surge view of cell layers.
 - **A form for a whole profile document** given with a request; it is
   JSON.
 - **VRPLIB and Solomon problems on the street network.** They are solved

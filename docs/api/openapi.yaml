@@ -11894,8 +11894,20 @@ components:
                 description: A scenario stop id or a base feed stop id.
               travel_s:
                 type: [integer, 'null']
-                description: Running time from the previous stop. When absent, the service uses the distance and the line speed.
+                description: Running time from the previous stop. When absent, the service uses the line speed and the length of `path`, or the straight-line distance without a `path`.
               dwell_s: {type: [integer, 'null']}
+              path:
+                type: [array, 'null']
+                description: |
+                  The way from the previous stop as `[lon, lat]` points, both
+                  stops included. The built feed and the exported GTFS zip
+                  (`shapes.txt`) follow it. A path that does not start and end
+                  at the two stops is not used, and the way is a straight line.
+                items:
+                  type: array
+                  items: {type: number}
+                  minItems: 2
+                  maxItems: 2
         average_speed_kph: {type: number, default: 30}
         default_dwell_s: {type: integer, default: 0}
         bidirectional:

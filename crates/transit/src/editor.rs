@@ -129,11 +129,34 @@ pub struct ScenarioLine {
 pub struct ScenarioLineStop {
     pub stop_id: String,
     /// Running time from the previous stop in seconds; derived from the
-    /// straight-line distance and the line speed when absent.
+    /// length of `path`, or the straight-line distance without one, and the
+    /// line speed when absent.
     #[serde(default)]
     pub travel_s: Option<u32>,
     #[serde(default)]
     pub dwell_s: Option<u32>,
+    /// The way from the previous stop as `[lon, lat]` points, both stops
+    /// included. A path that does not start and end at the two stops (one of
+    /// them was moved since) is not used: the way is then a straight line.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub path: Option<Vec<[f64; 2]>>,
+}
+
+/// How far in degrees an end of a path may be from its stop: about a metre.
+const PATH_END_TOLERANCE_DEG: f64 = 1e-5;
+
+impl ScenarioLineStop {
+    /// The path from the previous stop, when it joins the two places.
+    fn path_between(&self, from: [f64; 2], to: [f64; 2]) -> Option<&[[f64; 2]]> {
+        let meets = |a: [f64; 2], b: [f64; 2]| {
+            (a[0] - b[0]).abs() <= PATH_END_TOLERANCE_DEG
+                && (a[1] - b[1]).abs() <= PATH_END_TOLERANCE_DEG
+        };
+        match self.path.as_deref()? {
+            path @ [first, .., last] if meets(*first, from) && meets(*last, to) => Some(path),
+            _ => None,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -276,6 +299,18 @@ impl GtfsScenario {
                     );
                 }
             }
+            for stop in &line.stops {
+                let outside = stop.path.iter().flatten().any(|[lon, lat]| {
+                    !(-180.0..=180.0).contains(lon) || !(-90.0..=90.0).contains(lat)
+                });
+                if outside {
+                    bail!(
+                        "line '{}' has a path to stop '{}' with coordinates outside the valid range",
+                        line.line_id,
+                        stop.stop_id
+                    );
+                }
+            }
             for pair in line.stops.windows(2) {
                 if pair[0].stop_id == pair[1].stop_id {
                     bail!(
@@ -402,13 +437,26 @@ impl GtfsScenario {
         let mut calendar = String::from(
             "service_id,monday,tuesday,wednesday,thursday,friday,saturday,sunday,start_date,end_date\n",
         );
-        let mut trips = String::from("route_id,service_id,trip_id,trip_headsign,direction_id\n");
+        // Lines without a path keep the feed without shapes: the files of a
+        // scenario that has none are the same as before paths existed.
+        let line_shapes = self
+            .lines
+            .iter()
+            .map(|line| line_shape(line, &lookup))
+            .collect::<Vec<_>>();
+        let has_shapes = line_shapes.iter().any(Option::is_some);
+        let mut shapes = String::from("shape_id,shape_pt_lat,shape_pt_lon,shape_pt_sequence\n");
+        let mut trips = String::from(if has_shapes {
+            "route_id,service_id,trip_id,trip_headsign,direction_id,shape_id\n"
+        } else {
+            "route_id,service_id,trip_id,trip_headsign,direction_id\n"
+        });
         let mut stop_times =
             String::from("trip_id,arrival_time,departure_time,stop_id,stop_sequence\n");
         let start_yyyymmdd = gtfs_date(start_date);
         let end_yyyymmdd = gtfs_date(end_date);
 
-        for line in &self.lines {
+        for (line, line_shape) in self.lines.iter().zip(line_shapes) {
             push_row(
                 &mut routes,
                 &[
@@ -426,6 +474,26 @@ impl GtfsScenario {
             } else {
                 vec![(0, forward)]
             };
+            let shape_id = |direction: u8| format!("{}_d{direction}", line.line_id);
+            let has_shape = line_shape.is_some();
+            if let Some(mut points) = line_shape {
+                for (direction, _) in &directions {
+                    if *direction == 1 {
+                        points.reverse();
+                    }
+                    for (sequence, [lon, lat]) in points.iter().enumerate() {
+                        push_row(
+                            &mut shapes,
+                            &[
+                                &shape_id(*direction),
+                                &format!("{lat:.7}"),
+                                &format!("{lon:.7}"),
+                                &(sequence + 1).to_string(),
+                            ],
+                        );
+                    }
+                }
+            }
             for (service_index, service) in line.services.iter().enumerate() {
                 let service_id = format!("{}_s{}", line.line_id, service_index + 1);
                 let mut row = vec![service_id.clone()];
@@ -464,16 +532,23 @@ impl GtfsScenario {
                             direction,
                             trip_index + 1
                         );
-                        push_row(
-                            &mut trips,
-                            &[
-                                &line.line_id,
-                                &service_id,
-                                &trip_id,
-                                &headsign,
-                                &direction.to_string(),
-                            ],
-                        );
+                        let direction_id = direction.to_string();
+                        let trip_shape = if has_shape {
+                            shape_id(*direction)
+                        } else {
+                            String::new()
+                        };
+                        let mut row = vec![
+                            line.line_id.as_str(),
+                            &service_id,
+                            &trip_id,
+                            &headsign,
+                            &direction_id,
+                        ];
+                        if has_shapes {
+                            row.push(&trip_shape);
+                        }
+                        push_row(&mut trips, &row);
                         for (sequence, stop) in timed.iter().enumerate() {
                             push_row(
                                 &mut stop_times,
@@ -491,14 +566,18 @@ impl GtfsScenario {
             }
         }
 
-        Ok(vec![
+        let mut files = vec![
             ("agency.txt", agency),
             ("stops.txt", stops),
             ("routes.txt", routes),
             ("calendar.txt", calendar),
             ("trips.txt", trips),
             ("stop_times.txt", stop_times),
-        ])
+        ];
+        if has_shapes {
+            files.push(("shapes.txt", shapes));
+        }
+        Ok(files)
     }
 
     /// Counts of the expanded schedule without building a bundle.
@@ -540,6 +619,30 @@ struct TimedStop {
     name: String,
     arrival_offset_s: u32,
     departure_offset_s: u32,
+}
+
+/// The way of the listed direction from its first to its last stop: the path
+/// of each segment that has one, a straight line for the others. `None` when
+/// every segment is straight.
+fn line_shape(
+    line: &ScenarioLine,
+    lookup: &HashMap<String, (String, f64, f64)>,
+) -> Option<Vec<[f64; 2]>> {
+    let place = |stop: &ScenarioLineStop| {
+        let (_, lon, lat) = &lookup[&stop.stop_id];
+        [*lon, *lat]
+    };
+    let mut points = vec![place(line.stops.first()?)];
+    let mut drawn = false;
+    for pair in line.stops.windows(2) {
+        let (from, to) = (place(&pair[0]), place(&pair[1]));
+        if let Some(path) = pair[1].path_between(from, to) {
+            drawn = true;
+            points.extend_from_slice(&path[1..path.len() - 1]);
+        }
+        points.push(to);
+    }
+    drawn.then_some(points)
 }
 
 /// Running-time profile of the listed direction: cumulative offsets from the
@@ -622,7 +725,13 @@ fn segment_travel_s(
     if let Some(travel) = stop.travel_s {
         return travel;
     }
-    let distance_m = haversine_m(from_lon, from_lat, to_lon, to_lat);
+    let distance_m = match stop.path_between([from_lon, from_lat], [to_lon, to_lat]) {
+        Some(path) => path
+            .windows(2)
+            .map(|pair| haversine_m(pair[0][0], pair[0][1], pair[1][0], pair[1][1]))
+            .sum(),
+        None => haversine_m(from_lon, from_lat, to_lon, to_lat),
+    };
     let seconds = distance_m / (line.average_speed_kph * 1000.0 / 3600.0);
     seconds.round().max(1.0) as u32
 }

@@ -279,6 +279,8 @@ export interface ScenarioLineStop {
   stop_id: string;
   travel_s?: number | null;
   dwell_s?: number | null;
+  /** The way from the previous stop, both stops included; straight without one. */
+  path?: [number, number][] | null;
 }
 
 export interface ScenarioHeadwayWindow {

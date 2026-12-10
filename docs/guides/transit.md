@@ -965,6 +965,14 @@ and extra departures. A scenario builds into a separate feed, either on top
 of an imported feed or from scratch. The imported feed and its zip do not
 change. "Revert" removes the built feed.
 
+A stop of a line can have a `path`: the way from the previous stop as
+`[lon, lat]` points, both stops included. The built feed and the exported
+`shapes.txt` follow it, and the running time comes from its length when
+`travel_s` is not given. A path that does not start and end at its two
+stops is not used. The [browser app](browser-app.md#gtfs-editor) writes
+paths along the streets. The web console draws its lines straight and does
+not write paths.
+
 | Endpoint | Purpose |
 | --- | --- |
 | `GET|POST /v1/gtfs-editor/scenarios` | List or create scenario documents |

@@ -3,6 +3,7 @@ import "maplibre-gl/dist/maplibre-gl.css";
 import { useEffect, useMemo, useRef } from "react";
 import { PALETTE, SLOT_COLORS, featureBounds, routeColor, setMapDark, type Feature, type FeatureCollection } from "../geo/features";
 import { cellBrush } from "../state/cellBrush";
+import { lineView, useLineView } from "../state/lineView";
 import { clickTarget, editLayers, moveEditPoint, useMapEdit } from "../state/mapEdit";
 import { restyleResult } from "../state/run";
 import {
@@ -25,6 +26,7 @@ import { stopLetter } from "../tools/clock";
 import { TOOL_BY_ID } from "../tools/catalog";
 import { attachCellBrush } from "./cellBrush";
 import { setCells } from "./cellSource";
+import { addLineLayers, attachLineHandlers, lineClick, lineCursor, syncLineLayers } from "./lineLayers";
 
 const GLYPHS = "https://tiles.openfreemap.org/fonts/{fontstack}/{range}.pbf";
 
@@ -132,6 +134,7 @@ function addLayers(map: MapLibreMap, dark: boolean) {
     layout: { "text-field": ["get", "label"], "text-size": 10, "text-font": FONT, "text-allow-overlap": true, "text-ignore-placement": true },
     paint: { "text-color": "#ffffff" },
   });
+  addLineLayers(map, dark);
 }
 
 function setSource(map: MapLibreMap, id: string, data: FeatureCollection | null) {
@@ -148,7 +151,9 @@ function inputFeatures(): FeatureCollection {
     features.push({ type: "Feature", id: features.length, geometry: { type: "Point", coordinates: [lon, lat] }, properties: props });
   };
   // Rows of form editors that have a place: depots, jobs, demand points, corners of a zone.
+  const drawn = lineView()?.replaces;
   for (const [layerId, layer] of editLayers()) {
+    if (drawn !== undefined && layerId.startsWith(drawn)) continue;
     const color = editColor(layer.color);
     const small = layer.points.length > 40 ? 1 : 0;
     layer.points.forEach((point, index) => push(point.lon, point.lat, { ref: ["edit", layerId, index].join(EDIT_SEPARATOR), color, label: point.label ?? String(index + 1), small }));
@@ -238,7 +243,8 @@ export function MapView() {
   const hasService = useStore((s) => !!s.service);
   const reference = useStore((s) => s.reference);
   const editVersion = useMapEdit();
-  const inputs = useMemo(() => inputFeatures(), [tool, points, routes, hasService, editVersion]);
+  const lineVersion = useLineView();
+  const inputs = useMemo(() => inputFeatures(), [tool, points, routes, hasService, editVersion, lineVersion]);
   const dark = basemap === "dark";
 
   const sync = () => {
@@ -253,6 +259,7 @@ export function MapView() {
     setSource(map, "area", areaFeature(state.area?.bbox ?? null));
     setSource(map, "inputs", state.service ? inputFeatures() : null);
     setSource(map, "edit-areas", editAreas());
+    syncLineLayers(map);
     applySelection(map, state.selectedRun);
   };
 
@@ -323,6 +330,8 @@ export function MapView() {
     map.on("mouseenter", "inputs-point", () => (map.getCanvas().style.cursor = "grab"));
     map.on("mouseleave", "inputs-point", () => (map.getCanvas().style.cursor = placing() ? "crosshair" : ""));
 
+    attachLineHandlers(map);
+
     // --- Drawing an area ----------------------------------------------------------
     let corner: maplibregl.LngLat | null = null;
     const areaStart = (event: MapMouseEvent | MapTouchEvent) => {
@@ -359,7 +368,7 @@ export function MapView() {
     map.on("click", (event) => {
       if (performance.now() - suppressClick < 250) return;
       const state = getState();
-      if (state.area?.active || cellBrush()) return;
+      if (state.area?.active || cellBrush() || lineClick(map, event)) return;
       const layers = HOVER_LAYERS.filter((id) => map.getLayer(id));
       const hit = layers.length ? map.queryRenderedFeatures(event.point, { layers })[0] : undefined;
       if (!placing()) {
@@ -396,7 +405,7 @@ export function MapView() {
         setState({ hoverInfo: null });
       }
       if (!map.queryRenderedFeatures(event.point, { layers: map.getLayer("inputs-point") ? ["inputs-point"] : [] }).length) {
-        map.getCanvas().style.cursor = getState().area?.active || placing() ? "crosshair" : hit ? "pointer" : "";
+        map.getCanvas().style.cursor = lineCursor(map, event.point) ?? (getState().area?.active || placing() ? "crosshair" : hit ? "pointer" : "");
       }
     });
     map.on("mouseout", () => getState().hoverInfo && setState({ hoverInfo: null }));

@@ -2111,3 +2111,69 @@ select.mini {
   flex-direction: column;
   gap: var(--space-2);
 }
+
+/* Lines of a timetable scenario, drawn on the map. */
+.line-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+}
+
+.line-pick {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  gap: var(--space-2);
+  min-width: 0;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.line-stops {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.line-stops li {
+  display: flex;
+  align-items: center;
+  min-height: 28px;
+}
+
+.line-stops input,
+.line-stop-name {
+  flex: 1;
+  min-width: 0;
+  margin: 0 var(--space-1);
+}
+
+.line-stops input {
+  height: var(--control-height-small);
+}
+
+.line-stop-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.line-stops .icon-btn {
+  flex: none;
+  width: 24px;
+}
+
+.line-index {
+  padding: 0;
+  border: 0;
+  background: none;
+  font: inherit;
+  font-size: var(--text-sm);
+  cursor: pointer;
+}

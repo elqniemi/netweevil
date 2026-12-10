@@ -667,24 +667,22 @@ pub(crate) fn transit_connection_geometry(
 
 /// Memoizes the nearest-shape-point search per (shape, stop) pair. Segment
 /// materialization touches the same trip shapes many times; without the cache
-/// every segment re-scans the full shape polyline twice.
+/// every segment re-scans the full shape polyline twice. A circular line
+/// passes a stop more than once, so a stop can have several nearest points.
 #[derive(Default)]
 pub(crate) struct ShapePointIndexCache {
-    indexes: HashMap<(u32, u32), usize>,
+    indexes: HashMap<(u32, u32), Vec<usize>>,
 }
 
 impl ShapePointIndexCache {
-    fn index(
-        &mut self,
-        shape: &TransitShape,
-        shape_index: u32,
-        stop_index: u32,
-        point: [f64; 2],
-    ) -> usize {
-        *self
-            .indexes
+    fn find(&mut self, shape: &TransitShape, shape_index: u32, stop_index: u32, point: [f64; 2]) {
+        self.indexes
             .entry((shape_index, stop_index))
-            .or_insert_with(|| nearest_shape_point_index(&shape.points, point))
+            .or_insert_with(|| nearest_shape_point_indexes(&shape.points, point));
+    }
+
+    fn get(&self, shape_index: u32, stop_index: u32) -> &[usize] {
+        &self.indexes[&(shape_index, stop_index)]
     }
 }
 
@@ -706,8 +704,12 @@ pub(crate) fn transit_connection_geometry_cached(
     if shape.points.len() < 2 {
         return vec![from_point, to_point];
     }
-    let from_index = cache.index(shape, shape_index, connection.from_stop_index, from_point);
-    let to_index = cache.index(shape, shape_index, connection.to_stop_index, to_point);
+    cache.find(shape, shape_index, connection.from_stop_index, from_point);
+    cache.find(shape, shape_index, connection.to_stop_index, to_point);
+    let (from_index, to_index) = shape_visit(
+        cache.get(shape_index, connection.from_stop_index),
+        cache.get(shape_index, connection.to_stop_index),
+    );
     shape_geometry_between_stops(shape, from_point, to_point, from_index, to_index)
 }
 
@@ -737,15 +739,42 @@ fn shape_geometry_between_stops(
     }
 }
 
-fn nearest_shape_point_index(points: &[[f64; 2]], target: [f64; 2]) -> usize {
-    points
-        .iter()
-        .enumerate()
-        .min_by(|(_, left), (_, right)| {
-            point_distance_key(**left, target).total_cmp(&point_distance_key(**right, target))
-        })
-        .map(|(index, _)| index)
-        .unwrap_or_default()
+/// The part of a shape between two stops that follow each other in a trip:
+/// the shortest stretch that runs forwards, or the first point of each when
+/// the shape never runs from one to the other.
+fn shape_visit(from: &[usize], to: &[usize]) -> (usize, usize) {
+    let mut best = (from[0], to[0]);
+    if from.len() == 1 && to.len() == 1 {
+        return best;
+    }
+    let mut shortest = usize::MAX;
+    for &to_index in to {
+        // Both lists are in shape order: the last visit before this one.
+        let before = from.partition_point(|&index| index < to_index);
+        if before > 0 && to_index - from[before - 1] < shortest {
+            shortest = to_index - from[before - 1];
+            best = (from[before - 1], to_index);
+        }
+    }
+    best
+}
+
+/// The points of a shape nearest to a place, in shape order: several when
+/// the shape passes the same point more than once, never none.
+fn nearest_shape_point_indexes(points: &[[f64; 2]], target: [f64; 2]) -> Vec<usize> {
+    let mut nearest = f64::INFINITY;
+    let mut indexes = vec![0];
+    for (index, point) in points.iter().enumerate() {
+        let distance = point_distance_key(*point, target);
+        if distance < nearest {
+            nearest = distance;
+            indexes.clear();
+            indexes.push(index);
+        } else if distance == nearest && indexes.last() != Some(&index) {
+            indexes.push(index);
+        }
+    }
+    indexes
 }
 
 fn point_distance_key(left: [f64; 2], right: [f64; 2]) -> f64 {
