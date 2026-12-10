@@ -176,6 +176,8 @@ function PairsField({ spec, parent, onParent, base }: { spec: PairsSpec; parent:
   const entries = isObj(value) ? Object.entries(value) : [];
   const message = issueAt(issues, joinPath(base, spec.key));
   const write = (next: [string, unknown][]) => onParent(setPath(parent, spec.key, next.length ? Object.fromEntries(next) : undefined));
+  const text = spec.values === "text";
+  const read = (typed: string): unknown => (text || typed === "" || !Number.isFinite(Number(typed)) ? typed : Number(typed));
   return (
     <div className="field field-wide">
       <span>{spec.label}</span>
@@ -184,11 +186,11 @@ function PairsField({ spec, parent, onParent, base }: { spec: PairsSpec; parent:
           <input type="text" aria-label={spec.nameLabel} placeholder={spec.nameLabel} value={name} onChange={(event) => write(entries.map((entry, i) => (i === index ? [event.target.value, entry[1]] : entry)))} />
           <input
             type="text"
-            inputMode="decimal"
+            inputMode={text ? undefined : "decimal"}
             aria-label={spec.valueLabel}
             placeholder={spec.valueLabel}
             value={amount === undefined || amount === null ? "" : String(amount)}
-            onChange={(event) => write(entries.map((entry, i) => (i === index ? [entry[0], event.target.value === "" || !Number.isFinite(Number(event.target.value)) ? event.target.value : Number(event.target.value)] : entry)))}
+            onChange={(event) => write(entries.map((entry, i) => (i === index ? [entry[0], read(event.target.value)] : entry)))}
           />
           <button type="button" className="icon-btn" aria-label={`Remove ${name || "entry"}`} onClick={() => write(entries.filter((_, i) => i !== index))}>
             <Icon name="close" size={14} />
@@ -196,7 +198,7 @@ function PairsField({ spec, parent, onParent, base }: { spec: PairsSpec; parent:
         </div>
       ))}
       <div className="row-actions">
-        <button type="button" className="btn btn-quiet btn-small" onClick={() => write([...entries, [`${spec.nameLabel.toLowerCase()}${entries.length + 1}`, 1]])}>
+        <button type="button" className="btn btn-quiet btn-small" onClick={() => write([...entries, text ? ["", ""] : [`${spec.nameLabel.toLowerCase()}${entries.length + 1}`, 1]])}>
           <Icon name="plus" size={14} />
           Add
         </button>
@@ -282,9 +284,11 @@ function VariantField({ spec, parent, onParent, base }: { spec: VariantSpec; par
               {entry.label}
             </option>
           ))}
+          {!option && tag !== "" && <option value={tag}>{tag}</option>}
         </select>
         {message ? <small className="hint hint-error">{message}</small> : spec.hint ? <small className="hint">{spec.hint}</small> : null}
       </label>
+      {!option && spec.other?.includes(tag) && <p className="hint">The form has no fields for "{tag}". It is kept as written and can be edited as JSON.</p>}
       {option && option.fields.length > 0 && (
         <SchemaFields specs={option.fields} tag={spec.tag} value={isObj(value) ? value : { [spec.tag]: tag }} onChange={(next) => onParent(setPath(parent, spec.key, { ...next, [spec.tag]: tag }))} base={path} />
       )}
@@ -429,6 +433,8 @@ function TableField({ spec, parent, onParent, base }: { spec: TableSpec; parent:
   const named = new Set([...spec.columns, ...detail].map((column) => column.key.split(".")[0]));
   const extraKeys = spec.extraColumns ? [...new Set(rows.flatMap((row) => Object.keys(row)))].filter((key) => !named.has(key)) : [];
   const columns: ScalarSpec[] = [...spec.columns.filter((column) => !column.when || rows.some((row) => column.when!(row))), ...extraKeys.map((key): ScalarSpec => ({ kind: "number", key, label: key }))];
+  // The detail of a row names only the keys that neither it nor a column edits.
+  const inColumns = new Set([...spec.columns, ...columns].map((column) => column.key.split(".")[0]));
   const canPlace = bindings.length > 0 || (!!spec.pick && !!pickRoad);
   const addColumn = () => {
     const name = columnName.trim().replace(/[^A-Za-z0-9_]+/g, "_");
@@ -578,9 +584,8 @@ function TableField({ spec, parent, onParent, base }: { spec: TableSpec; parent:
                   </tr>,
                   isOpen && (
                     <tr key={`${index}-detail`} className="ed-detail">
-                      <td />
-                      <td colSpan={columns.length + 1}>
-                        <SchemaFields specs={detail} value={row} onChange={(next) => setRow(index, next)} base={joinPath(path, index)} />
+                      <td colSpan={columns.length + 2}>
+                        <SchemaFields specs={detail} value={row} onChange={(next) => setRow(index, next)} base={joinPath(path, index)} elsewhere={inColumns} />
                       </td>
                     </tr>
                   ),
@@ -653,10 +658,10 @@ function duplicate(row: Obj, rows: Obj[]): Obj {
 }
 
 /** The fields of one object. */
-export function SchemaFields({ specs, value, onChange, base, tag }: { specs: Spec[]; value: Obj; onChange: (next: Obj) => void; base: string; tag?: string }) {
+export function SchemaFields({ specs, value, onChange, base, tag, elsewhere }: { specs: Spec[]; value: Obj; onChange: (next: Obj) => void; base: string; tag?: string; /** Keys of the value that another part of the form edits, such as the columns of a table row. */ elsewhere?: ReadonlySet<string> }) {
   const { controls, context, issues, scope } = useContext(Environment);
   // The key that says which variant this is has its own control above the fields.
-  const extra = unknownKeys(specs, value).filter((key) => key !== tag);
+  const extra = unknownKeys(specs, value).filter((key) => key !== tag && !elsewhere?.has(key));
   return (
     <div className="fields ed-fields">
       {specs.map((spec) => {

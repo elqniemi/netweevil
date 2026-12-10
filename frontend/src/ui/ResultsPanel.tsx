@@ -265,6 +265,16 @@ export function ResultsPanel() {
   const tabs = hasSteps ? (["steps", "summary", "table", "json"] as const) : (["summary", "table", "json"] as const);
   const labels = { steps: "Directions", summary: "Summary", table: "Table", json: "JSON" };
   const shown = tab === "steps" && !hasSteps ? "summary" : tab;
+  // A run that was not sent, or whose every request failed, has nothing for the tabs: the header carries the error.
+  if (resultFailed(result)) {
+    return (
+      <section className="results" aria-label="Results">
+        {progress}
+        <ResultHeader result={result} />
+        <FailureDetails result={result} />
+      </section>
+    );
+  }
   return (
     <section className="results" aria-label="Results">
       {progress}
@@ -281,6 +291,39 @@ export function ResultsPanel() {
       {shown === "table" && <TableTab result={result} />}
       {shown === "json" && <JsonTab result={result} />}
     </section>
+  );
+}
+
+/** Whether a result holds only an error: the request was not sent, or every request of the run failed. */
+export function resultFailed(result: Pick<ResultRecord, "error" | "runs">): boolean {
+  return !!result.error || (result.runs.length > 0 && result.runs.every((run) => !!run.error));
+}
+
+/** The distinct errors of a failed run with their counts, and the diagnostics the API sent with them. */
+export function failureLines(result: Pick<ResultRecord, "runs">): string[] {
+  const counts = new Map<string, number>();
+  const diagnostics = new Set<string>();
+  for (const run of result.runs) {
+    if (!run.error) continue;
+    counts.set(run.error, (counts.get(run.error) ?? 0) + 1);
+    const body = run.response;
+    if (isPlainObject(body) && Array.isArray(body.diagnostics)) for (const entry of body.diagnostics) diagnostics.add(typeof entry === "string" ? entry : isPlainObject(entry) && typeof entry.message === "string" ? entry.message : JSON.stringify(entry));
+  }
+  // One failed request has its message in the header already.
+  const errors = result.runs.length > 1 ? [...counts].map(([message, count]) => (count > 1 ? `${message} (${count} requests)` : message)) : [];
+  return [...errors, ...diagnostics];
+}
+
+function FailureDetails({ result }: { result: ResultRecord }) {
+  const lines = failureLines(result);
+  if (!lines.length) return null;
+  return (
+    <ul className="failure-list">
+      {lines.slice(0, 8).map((line) => (
+        <li key={line}>{line}</li>
+      ))}
+      {lines.length > 8 && <li className="muted">and {lines.length - 8} more</li>}
+    </ul>
   );
 }
 

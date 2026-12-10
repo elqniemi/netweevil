@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { ApiError, apiRequest, joinUrl } from "../api/client";
-import type { JobRecord, ProfileFileInfo, ProfileTemplate, UploadInfo, WorkspaceInfo } from "../api/types";
+import type { JobRecord, ProfileFileInfo, ProfileTemplate, UploadInfo, WorkspaceConfig, WorkspaceInfo } from "../api/types";
 import { getState, pushTiming, setState, useStore } from "../state/store";
 import { fmtNumber } from "./format";
 import { Icon } from "./icons";
@@ -776,6 +776,31 @@ function TransitStep({ info }: { info: WorkspaceInfo | null }) {
 
 // --- Step 5: load ---
 
+/** The listed file a selection names: by its path, or by the end of it when the selection wrote a relative path. */
+function profileOfSelection(profiles: ProfileFileInfo[], path: string): ProfileFileInfo | undefined {
+  const wanted = path.replace(/\\/g, "/").replace(/^\.\//, "");
+  return profiles.find((p) => p.path === path) ?? profiles.find((p) => {
+    const listed = p.path.replace(/\\/g, "/");
+    return listed === wanted || listed.endsWith(`/${wanted}`);
+  });
+}
+
+/**
+ * The profiles of a selection as paths of the listed files. A selection from
+ * the command line (`api serve --profile examples/profiles/car.yml`) keeps the
+ * paths as they were typed, so they are not compared as text: for the loaded
+ * selection the API marks the files (`is_default`, `active`).
+ */
+export function selectedProfiles(profiles: ProfileFileInfo[], selection: WorkspaceConfig | null, loaded: boolean): { defaultProfile: string | null; extra: string[] } {
+  if (!selection) return { defaultProfile: null, extra: [] };
+  const byPath = (path: string) => profileOfSelection(profiles, path);
+  const defaultProfile = (loaded ? profiles.find((p) => p.is_default) : undefined) ?? byPath(selection.default_profile);
+  const marked = loaded ? profiles.filter((p) => p.active && !p.is_default) : [];
+  const named = selection.profiles.map(byPath).filter((p): p is ProfileFileInfo => !!p);
+  const extra = [...new Set([...marked, ...named].map((p) => p.path))].filter((path) => path !== defaultProfile?.path);
+  return { defaultProfile: defaultProfile?.path ?? null, extra };
+}
+
 function LoadStep({ info, onDone }: { info: WorkspaceInfo | null; onDone: () => void }) {
   const queryClient = useQueryClient();
   const current = info?.active ?? info?.saved ?? null;
@@ -791,8 +816,9 @@ function LoadStep({ info, onDone }: { info: WorkspaceInfo | null; onDone: () => 
     if (!info || seeded) return;
     setSeeded(true);
     setDatasetId(current?.dataset_id ?? info.datasets[0]?.dataset_id ?? "");
-    setDefaultProfile(current?.default_profile ?? valid.find((p) => p.source === "workspace")?.path ?? valid[0]?.path ?? "");
-    setExtra(current?.profiles ?? []);
+    const selection = selectedProfiles(valid, current, !!info.active);
+    setDefaultProfile(selection.defaultProfile ?? valid.find((p) => p.source === "workspace")?.path ?? valid[0]?.path ?? "");
+    setExtra(selection.extra);
     setFeeds(current?.transit_feeds ?? []);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [info, seeded]);

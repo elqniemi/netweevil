@@ -21,9 +21,10 @@ pnpm build                      # static site in dist/
   only this app has.
 - `src/editors`: the forms of request documents. A form is described by a
   list of field specifications (`schema.ts`, `specs/`) over the JSON
-  document; `defs.ts` names the documents that have one. The console edits
-  the same documents with hand-written panels, so a field added to the API
-  is added here in the specification of its document.
+  document; `defs.ts` names the documents that have one. The console
+  (`frontend/`) uses a copy of this directory and of `src/state/mapEdit.ts`:
+  after a change here, run `scripts/sync_editors.sh`.
+  `tests/editors-drift.test.ts` fails when the copies differ.
 - `src/panels`: panels that are not a request form: traffic sets, indoor
   sites, demand, storage, cell layers and the GTFS editor. The cell layers
   and the GTFS editor do less than the console's panels (no brush, no

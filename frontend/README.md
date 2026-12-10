@@ -71,9 +71,10 @@ dark blocks differ, or when a map ramp is not ordered by lightness.
 
 ## Design system
 
-All styles are in `src/styles.css`. The file has eleven numbered sections:
+All styles are in `src/styles.css`. The file has twelve numbered sections:
 tokens, base, controls, app frame, tool panel, forms, results, over the map,
-setup, tool-specific panels and widths. Add a rule to the section it belongs to.
+setup, tool-specific panels, form editors and widths. Add a rule to the
+section it belongs to.
 
 ### Tokens
 
@@ -159,6 +160,33 @@ that it is not in the first download.
 Every control has hover, focus-visible, pressed and disabled styles from the
 base classes. Do not remove the focus ring. A transient element (menu,
 popover, dialog) must close on Escape; use `useDismiss` from `Menu.tsx`.
+
+### Form editors
+
+A part of a request that is a document of its own (the cost model, a vehicle
+routing problem, a scenario) is edited by a form that a list of field
+specifications describes. A field of a tool gets one with
+`type: "json", editor: "<id>"` in `src/tools/registry.ts`;
+`src/ui/StructuredField.tsx` renders it with its **Form** and **JSON** views.
+
+- `src/editors` and `src/state/mapEdit.ts` are copies. The source is
+  `web/src/editors` and `web/src/state/mapEdit.ts` in the browser app. Change
+  the files there and run `scripts/sync_editors.sh`
+  (`scripts/sync_editors.sh --reverse` copies the other way).
+  `tests/editors-drift.test.mjs` fails when the two differ.
+- To add a field of the API to a form, add it to the specification of its
+  document in `web/src/editors/specs/`. To add a document, add its
+  specification and an entry in `defs.ts`.
+- The copied code takes three things from this app: `Icon` from
+  `src/ui/icons.tsx`, the map edit state in `src/state/mapEdit.ts`, which
+  `MapView.tsx` draws and sends clicks to, and the classes of section 11 of
+  `src/styles.css` (`.structured`, `.ed-*`, `.placing-banner`).
+- `.ed-table` is a table of rows that are added, pasted, loaded or placed on
+  the map. The settings of an open row (`.ed-detail`) are as wide as the
+  box of the table, also when the table scrolls sideways.
+- A form with tables can be widened over the map (`.structured-wide`). It
+  steps aside while a table or an area takes map clicks; `PlacingBanner`
+  says what a click does and ends it.
 
 ### Results and tables
 

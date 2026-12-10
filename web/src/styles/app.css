@@ -1970,6 +1970,11 @@ select.mini {
   border-radius: var(--radius-2);
   max-height: 46vh;
   overflow-y: auto;
+  /* The settings of an open row are as wide as this box, not as the table in it. */
+  container-type: inline-size;
+}
+.ed-grid-wrap:has(.ed-detail) {
+  max-height: none;
 }
 .ed-grid {
   border-collapse: collapse;
@@ -2048,6 +2053,13 @@ select.mini {
 .ed-detail > td {
   padding: var(--space-2) var(--space-2) var(--space-3);
   background: var(--surface-2);
+}
+/* The settings stay in view while a wide table scrolls sideways under them. */
+.ed-detail > td > .ed-fields {
+  position: sticky;
+  left: var(--space-2);
+  width: calc(100cqw - 2 * var(--space-2));
+  max-width: 100%;
 }
 .ed-area {
   display: flex;

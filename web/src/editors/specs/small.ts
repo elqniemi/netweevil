@@ -126,7 +126,7 @@ export const paretoSpecs: Spec[] = [
   { kind: "number", key: "max_labels_per_state", label: "Search width", integer: true, min: 1, default: 64 },
 ];
 
-export const attributeFilterSpecs: Spec[] = [{ kind: "pairs", key: "items", label: "Snap only to roads where", nameLabel: "Attribute", valueLabel: "Value" }];
+export const attributeFilterSpecs: Spec[] = [{ kind: "pairs", key: "items", label: "Snap only to roads where", nameLabel: "Attribute", valueLabel: "Value", values: "text" }];
 
 export const rankingSpecs: Spec[] = [
   {

@@ -36,7 +36,6 @@ export function buildContext(tool: ToolDef, service: ServiceInfo | null = getSta
     service,
     viewportBbox: state.viewport.bbox,
     viewportZoom: state.viewport.zoom,
-    file: (key) => getState().files[key],
   };
 }
 

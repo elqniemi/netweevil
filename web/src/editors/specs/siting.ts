@@ -41,6 +41,7 @@ const demand: VariantSpec = {
   label: "Demand from",
   tag: "type",
   default: "points",
+  other: ["geojson", "csv"],
   options: [
     { value: "points", label: "points in the table below", fields: [demandPoints] },
     {
@@ -63,6 +64,7 @@ const candidates: VariantSpec = {
   label: "Candidate sites from",
   tag: "type",
   default: "demand",
+  other: ["geojson", "csv"],
   options: [
     {
       value: "points",

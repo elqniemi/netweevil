@@ -18,6 +18,19 @@ All notable changes to NetWeevil are in this file.
   impedance of accessibility. Setup has the compaction option of an import
   and shows its effect. Cells has **Import polygons**
   (`POST /v1/demand/distribute`).
+- Web console: form editors for the parts of a request that were JSON text.
+  Vehicle routing has tables for depots, vehicle types, jobs, shipments and
+  jobs from cell layers, with rows from map clicks, pasted spreadsheet rows
+  and files; **Open a problem file** fills them from a VROOM problem.
+  Location-allocation has its demand, candidates, existing sites, travel
+  modes, combination rule and scenarios in one form, and each goal shows only
+  its own parameters. The cost model, closed and slowed roads, timed values
+  per road, places to avoid, limits on cost components, trade-off routes,
+  attribute filters, profile changes and the roads of a scenario batch have
+  forms too. Each form has a JSON view of the same document and names a wrong
+  value next to its field. The forms are the ones of the browser app
+  (`web/src/editors`), copied by `scripts/sync_editors.sh`; a test in each
+  app fails when the copies differ.
 - QGIS plugin: a Vehicle Routing tab and a Location-Allocation tab. They
   read point layers of the project, run the request as a job and load the
   result as memory layers.
@@ -372,6 +385,12 @@ All notable changes to NetWeevil are in this file.
 
 ### Fixed
 
+- Web console: Setup, Load did not tick the profiles that `api serve` was
+  started with under **Also load these profiles** when their paths were
+  written in another way than the console lists them (a relative path on
+  the command line). A run that was not sent, or whose every request failed,
+  showed empty Summary, Table and JSON tabs; it now shows the error and the
+  diagnostics of the API.
 - `POST /v1/demand/distribute` returned the target weight in place of the
   distributed weight when the targets had a property `weight`. The same
   was true for `.json` point files of `demand distribute`.

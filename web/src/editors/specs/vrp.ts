@@ -166,6 +166,33 @@ const shipments: TableSpec = {
   check: (rows) => uniqueIssues(rows, "id", "id"),
 };
 
+const layerOptions = (context: EditorContext) => context.layers.map((layer) => ({ value: layer.layer_id, label: layer.layer_id }));
+
+const jobLayers: TableSpec = {
+  kind: "table",
+  key: "job_layers",
+  label: "Jobs from cell layers",
+  noun: "cell layer",
+  hint: "Each cell of a stored layer becomes a job at the centre of the cell.",
+  init: () => ({}),
+  columns: [
+    { kind: "select", key: "layer_id", label: "Cell layer", required: true, options: layerOptions },
+    { kind: "text", key: "column", label: "Amount column", placeholder: "one job per cell", hint: "The column with the amount to deliver." },
+    { kind: "number", key: "max_amount", label: "Largest job", min: 0, exclusiveMin: true, placeholder: "no limit", hint: "A cell with more becomes several jobs." },
+    seconds("service_s", "Service"),
+  ],
+  detail: [
+    { kind: "text", key: "pickup_column", label: "Pickup column", placeholder: "none" },
+    { kind: "number", key: "dimension", label: "Load dimension", integer: true, min: 0, default: 0 },
+    { kind: "number", key: "service_s_per_unit", label: "Service per unit", unit: "s", min: 0, default: 0 },
+    { kind: "check", key: "required", label: "Must be served", default: true },
+    { kind: "number", key: "prize_per_unit", label: "Value of serving one unit", min: 0, default: 0, when: (row) => row.required === false },
+    { kind: "strings", key: "skills", label: "Skills needed", placeholder: "none" },
+    { kind: "text", key: "id_prefix", label: "Start of the job ids", placeholder: "none" },
+    windows("time_windows"),
+  ],
+};
+
 const RFC3339 = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2}(\.\d+)?)?(Z|[+-]\d{2}:\d{2})$/;
 
 export const vrpSpecs: Spec[] = [
@@ -173,6 +200,7 @@ export const vrpSpecs: Spec[] = [
   vehicleTypes,
   jobs,
   shipments,
+  jobLayers,
   {
     kind: "object",
     key: "objective",

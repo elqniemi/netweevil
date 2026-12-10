@@ -2,12 +2,12 @@ import type { InputPoint, ResponseFormat, RouteInput, ToolId } from "../state/st
 import type { ServiceInfo } from "../api/types";
 import { DEFAULT_TRANSIT_MODES, TRANSIT_MODE_OPTIONS, transitModeSelection } from "../state/transitModes";
 import { parseClock } from "./clock";
+import type { EditorId } from "../editors/defs";
 import { costModelBody, hasCostModel } from "./costModel";
-import { bool, list, num, numberList, parseJson, round, str } from "./formValues";
+import { bool, list, num, numberList, parseJson, round, scenarioDocument, str } from "./formValues";
 import { locationAllocationTool, vrpTool } from "./planning";
-import type { PointFile } from "../state/store";
 
-export type FieldType = "number" | "text" | "select" | "multiselect" | "checkbox" | "datetime" | "json" | "list" | "clock" | "cost_model";
+export type FieldType = "number" | "text" | "select" | "multiselect" | "checkbox" | "datetime" | "json" | "list" | "clock";
 
 export interface FieldOption {
   value: string;
@@ -27,6 +27,8 @@ export interface Field {
   placeholder?: string;
   /** Group heading rendered as a collapsible section. */
   group?: string;
+  /** For `json` fields: the form that edits the document. The JSON stays available beside it. */
+  editor?: EditorId;
   /** Field only rendered when this predicate holds for the current form. */
   when?: (form: Record<string, unknown>) => boolean;
 }
@@ -40,16 +42,8 @@ export interface SlotDef {
   kinds?: string[];
   /** Whether points carry a demand weight (betweenness). */
   weighted?: boolean;
-  /** What the weight is, when it is not a demand weight ("Amount delivered"). */
-  weightLabel?: string;
-  /** Whether points can be read from a CSV or GeoJSON file. */
-  file?: boolean;
   /** Whether points carry a service time and a time window (trip stops). */
   timed?: boolean;
-  /** Start of the ids of new points, when the slot id reads poorly ("job_3", not "jobs_3"). */
-  idPrefix?: string;
-  /** Timed points are numbered, not lettered. */
-  numbered?: boolean;
   /** Whether points are resolved to the nearest OSM way (live traffic). */
   ways?: boolean;
   hint?: string;
@@ -74,8 +68,6 @@ export interface BuildContext {
   service: ServiceInfo | null;
   viewportBbox: [number, number, number, number] | null;
   viewportZoom: number | null;
-  /** A point file chosen in the panel, by input name. */
-  file?: (key: string) => PointFile | undefined;
 }
 
 export interface ToolDef {
@@ -91,12 +83,6 @@ export interface ToolDef {
   input: "routes" | "slots" | "viewport" | "editor" | "cells";
   /** Whether route vias (intermediate stops) are edited and used. */
   usesVias?: boolean;
-  /** The request runs as a job on the server; the console follows its progress. */
-  job?: boolean;
-  /** The inputs that the panel adds to the generic form. */
-  inputs?: "fleet" | "siting";
-  /** Whether a slot is in use with this form; a slot that is not takes no map clicks and shows no markers. */
-  slotEnabled?: (slot: string, form: Record<string, unknown>) => boolean;
   /** Run button text, when "Run <label>" does not fit. */
   runLabel?: string;
   /** Cheap enough to re-run live while points are dragged. */
@@ -122,11 +108,11 @@ const snapFields: Field[] = [
   { key: "snap_z_window_m", label: "Elevation window (m)", type: "number", default: undefined, min: 0, step: 1, group: "Snapping", placeholder: "none" },
   {
     key: "snap_attribute_filters",
-    label: "Attribute filters (JSON)",
+    label: "Attribute filters",
     type: "json",
-    default: "",
+    editor: "attribute_filters",
     group: "Snapping",
-    placeholder: '{"indoor_location": "outdoor"}',
+    hint: "Points snap only to roads whose attribute has the value, for example indoor_location = outdoor.",
   },
 ];
 
@@ -182,20 +168,20 @@ const temporalFields: Field[] = [
   { key: "arrive_by", label: "Arrive by", type: "datetime", group: "Time", placeholder: "2026-05-12T09:00:00+02:00" },
   {
     key: "scenario",
-    label: "Scenario overlay (JSON)",
+    label: "Closed and slowed roads",
     type: "json",
+    editor: "scenario",
     group: "Time",
-    placeholder: '{"id": "closure", "features": [{"source_feature_id": 900002, "force_closed": true}]}',
-    hint: "Per-feature overrides: force_closed, force_open, speed_factor, replace_rules, rules.",
+    hint: "Roads closed, opened or slowed for this request only.",
   },
   { key: "holidays", label: "Holidays (comma-separated dates)", type: "list", group: "Time", placeholder: "2026-01-01, 2026-12-25" },
   {
     key: "overlays",
-    label: "Overlays (JSON)",
+    label: "Timed values per road",
     type: "json",
+    editor: "overlays",
     group: "Time",
-    placeholder: '[{"id": "shade", "rows": [{"feature_id": 900001, "t_start": "2026-07-10T09:30:00+08:00", "t_end": "2026-07-10T10:00:00+08:00", "shade_fraction": 0.75}]}]',
-    hint: "List of overlay documents; each row is feature_id, t_start, t_end (RFC 3339) plus named numeric values. Later overlays take precedence.",
+    hint: "Later overlays take precedence over earlier ones.",
   },
   { key: "max_labels_per_state", label: "Max labels per state", type: "number", min: 1, step: 1, group: "Time", placeholder: "default" },
 ];
@@ -225,12 +211,10 @@ function trafficField(batch: boolean): Field {
 const avoidFields: Field[] = [
   {
     key: "avoid",
-    label: "Avoid (JSON)",
+    label: "Places, areas and roads to avoid",
     type: "json",
+    editor: "avoid",
     group: "Avoid",
-    placeholder:
-      '{"points": [{"lon": 6.56, "lat": 53.21, "radius_m": 25, "penalty_factor": 3.0}], "polygons": [{"rings": [[[6.55, 53.2], [6.57, 53.2], [6.57, 53.22], [6.55, 53.2]]]}], "source_feature_ids": [123456]}',
-    hint: "points (radius_m defaults to 10), polygons (GeoJSON rings, outer first) and source_feature_ids. Omit penalty_factor to exclude matching edges entirely; a number in [1, 1000] multiplies their cost.",
   },
 ];
 
@@ -268,7 +252,7 @@ const COST_MODEL_GROUP = "Cost model";
 
 /** The cost model of a request, in its own group. */
 function costModelField(extra: Partial<Field> = {}): Field {
-  return { key: "cost_model", label: "Cost model", type: "cost_model", group: COST_MODEL_GROUP, ...extra };
+  return { key: "cost_model", label: "Cost model", type: "json", editor: "cost_model", group: COST_MODEL_GROUP, hint: "What travel costs in money: rates, tolls and zones. Results then report money.", ...extra };
 }
 
 // --- Helpers ---
@@ -328,7 +312,7 @@ function temporal(form: Record<string, unknown>) {
   const arr = str(form, "arrive_by");
   if (dep) out.departure_time = dep;
   if (arr) out.arrive_by = arr;
-  const scenario = parseJson(form, "scenario");
+  const scenario = scenarioDocument(form, "scenario");
   if (scenario) out.scenario = scenario;
   const holidays = list(form, "holidays");
   if (holidays.length) out.holidays = holidays;
@@ -438,18 +422,18 @@ const routeFields: Field[] = [
   costModelField(),
   {
     key: "component_constraints",
-    label: "Component constraints (JSON)",
+    label: "Limits on cost components",
     type: "json",
+    editor: "constraints",
     group: "Multi-criteria",
-    placeholder: '[{"component": "shade_fraction", "max_value": 0.4}]',
   },
-  { key: "pareto", label: "Pareto options (JSON)", type: "json", group: "Multi-criteria", placeholder: '{"component": "shade_fraction", "max_routes": 4}' },
+  { key: "pareto", label: "Trade-off routes", type: "json", editor: "pareto", group: "Multi-criteria", hint: "Returns the routes that trade the cost against one component." },
   {
     key: "profile_overrides",
-    label: "Profile overrides (JSON)",
+    label: "Changes to the profile",
     type: "json",
+    editor: "profile_overrides",
     group: "Request-defined profile",
-    placeholder: '{"preferences": {"use_highways": 0.2}, "turns": {"left_penalty_s": 12}}',
     hint: "Merged over the selected profile; the API compiles and caches the result.",
   },
   { key: "profile_inline", label: "Inline profile document (JSON)", type: "json", group: "Request-defined profile", placeholder: '{"profile": {"id": "...", "mode": "car", ...}}' },
@@ -1070,17 +1054,18 @@ const scenarioBatchTool: ToolDef = {
     { key: "departure_time", label: "Departure time", type: "datetime", default: "2026-05-12T08:30:00+02:00" },
     {
       key: "scenario_overlay",
-      label: "Scenario overlay (JSON, blank = baseline only)",
+      label: "Closed and slowed roads",
       type: "json",
-      placeholder: '{"id": "closure", "features": [{"source_feature_id": 900002, "force_closed": true}]}',
+      editor: "scenario",
+      hint: "One scenario case. Without roads the batch runs the baseline only.",
     },
     {
       key: "ranking",
-      label: "Feature ranking (JSON)",
+      label: "Roads to close, by score",
       type: "json",
+      editor: "ranking",
       group: "Top-k closures",
-      placeholder: '[{"source_feature_id": 900002, "score": 9.0}, {"source_feature_id": 900001, "score": 4.5}]',
-      hint: "The highest-scoring features are closed; scores of repeated features are summed.",
+      hint: "Scores of repeated roads are summed.",
     },
     { key: "top_k", label: "Closures to apply", type: "number", default: 3, min: 1, step: 1, group: "Top-k closures" },
     { key: "group_attribute", label: "Attribute", type: "text", group: "Attribute group closure", placeholder: "bridge" },
@@ -1091,7 +1076,7 @@ const scenarioBatchTool: ToolDef = {
   build: (ctx) => {
     const form = ctx.form;
     const scenarios: Record<string, unknown>[] = [];
-    const overlay = parseJson(form, "scenario_overlay");
+    const overlay = scenarioDocument(form, "scenario_overlay");
     if (overlay) scenarios.push({ id: "overlay_case", overlay });
     const ranking = parseJson(form, "ranking");
     const topK = num(form, "top_k") ?? 3;

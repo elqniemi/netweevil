@@ -42,13 +42,7 @@ export type ResponseFormat = "json" | "geojson";
 export interface InputPoint extends LabeledPoint {
   kind?: string;
   weight?: number;
-  /** Vehicle routing jobs: the amount picked up (the weight is the amount delivered). */
-  pickup?: number;
-  /** Location-allocation candidates: role, capacity and fixed cost of the site. */
-  role?: string;
-  capacity?: number;
-  fixed_cost?: number;
-  /** Trip stops and jobs: service time and time window, in seconds on the plan clock. */
+  /** Trip stops: service time and time window, in seconds on the trip clock. */
   service_s?: number;
   earliest_s?: number;
   latest_s?: number;
@@ -163,17 +157,6 @@ export interface JobProgressState {
   message: string;
   /** 0..100 when the job reports a share, else null. */
   percent: number | null;
-}
-
-/** A point file chosen in a panel and sent to the API as it is. Not saved. */
-export interface PointFile {
-  name: string;
-  kind: "csv" | "geojson";
-  text: string;
-  /** Points or data rows in the file. */
-  rows: number;
-  /** Column or property names, for the column pickers. */
-  columns: string[];
 }
 
 export interface ResultRecord {
@@ -299,8 +282,6 @@ export interface AppState {
   running: boolean;
   /** The job of the running request, when it runs as one. */
   jobProgress: JobProgressState | null;
-  /** Point files by input name ("la_demand", "la_candidates"). */
-  files: Record<string, PointFile>;
   timings: Timing[];
   hudOpen: boolean;
   resultsTab: "summary" | "steps" | "table" | "json";
@@ -375,7 +356,6 @@ const initialState: AppState = {
   selectedPart: null,
   running: false,
   jobProgress: null,
-  files: {},
   timings: [],
   hudOpen: false,
   resultsTab: "summary",
@@ -775,16 +755,6 @@ export function pushTiming(timing: Timing) {
 export function requestFit(run: number | null = null, part: number | null = null) {
   setState((prev) => ({ fitRequest: prev.fitRequest + 1, fitRun: run, fitPart: part }));
 }
-
-export function setFile(key: string, file: PointFile | null) {
-  setState((prev) => {
-    const files = { ...prev.files };
-    if (file) files[key] = file;
-    else delete files[key];
-    return { files };
-  });
-}
-
 
 // --- GTFS editor helpers ---
 
