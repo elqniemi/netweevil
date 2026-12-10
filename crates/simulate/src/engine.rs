@@ -35,6 +35,8 @@ use crate::output::{
 };
 use crate::rng::{SimRng, SplitMix64};
 use crate::scenario::{CongestionModel, FleetConfig, SimulationScenario};
+use crate::stepping::{Advance, Batches, SimulationRun, Slice, turn};
+use crate::wall::sleep_ms;
 use crate::zones::{PreparedZone, effects_at, prepare_zones};
 
 mod assignment;
@@ -403,6 +405,7 @@ impl SimulationRunner {
             let mut live = handle.shared.live.write().expect("live store lock");
             live.frames.clear();
             live.edge_bins.clear();
+            live.now = None;
         }
         let _ = handle.shared.network.set(self.network.clone());
         self.shared = handle.shared.clone();
@@ -420,13 +423,13 @@ impl SimulationRunner {
 
     /// Runs the scenario once with the engine it names, without the
     /// assignment loop.
-    pub(crate) fn run_once(&mut self) -> Result<SimulationResult> {
+    pub(crate) async fn run_once(&mut self) -> Result<SimulationResult> {
         let wall_start = Instant::now();
         let result = match self.scenario.time.engine {
-            crate::scenario::EngineKind::Tick => self.run_inner(wall_start),
+            crate::scenario::EngineKind::Tick => self.run_inner(wall_start).await,
             crate::scenario::EngineKind::Queue => {
                 let options = self.queue_options.clone();
-                self.run_queue(&options)
+                self.run_queue(&options).await
             }
         };
         if let Err(error) = &result {
@@ -450,14 +453,87 @@ impl SimulationRunner {
 
     /// Run the simulation to completion (blocking). Status, frames, and edge
     /// statistics stream into the shared handle while running.
-    pub fn run(mut self) -> Result<SimulationResult> {
-        if self.scenario.assignment.is_some() {
-            return assignment::run_assignment(self);
+    pub fn run(self) -> Result<SimulationResult> {
+        let mut run = self.start();
+        loop {
+            match run.advance(Slice::default()) {
+                Advance::Finished(result) => return *result,
+                Advance::Paused => sleep_ms(25),
+                Advance::Running => {}
+            }
         }
-        self.run_once()
     }
 
-    fn run_inner(&mut self, wall_start: Instant) -> Result<SimulationResult> {
+    /// Starts the simulation without running it: the caller advances it
+    /// slice by slice. The result is the one of [`Self::run`].
+    pub fn start(self) -> SimulationRun {
+        SimulationRun::new(self.handle(), self.run_to_end())
+    }
+
+    async fn run_to_end(mut self) -> Result<SimulationResult> {
+        if self.scenario.assignment.is_some() {
+            return assignment::run_assignment(self).await;
+        }
+        self.run_once().await
+    }
+
+    /// Whether the run waits before the step at `t`: it is paused, a step
+    /// command has run its course, or the slice of the caller is used up.
+    fn holds_at(&self, t: f64) -> bool {
+        let mut pace = self.shared.pace.lock().expect("pace lock");
+        if pace.step_until_s.is_some_and(|until| t + 1e-9 >= until) {
+            pace.step_until_s = None;
+            self.update_status(|status| {
+                status.state = SimRunState::Paused;
+                status.message = "paused".to_string();
+            });
+        }
+        let paused = self.shared.status.read().expect("status lock").state == SimRunState::Paused;
+        paused || pace.slice_is_over(t)
+    }
+
+    /// Pause, resume and step, which are the same for both engines.
+    fn steer(&self, command: &SimulationCommand, t: f64, shortest_step_s: f64) {
+        let mut pace = self.shared.pace.lock().expect("pace lock");
+        self.update_status(|status| {
+            let (from, to, message) = match command {
+                SimulationCommand::Pause => (SimRunState::Running, SimRunState::Paused, "paused"),
+                SimulationCommand::Resume => (SimRunState::Paused, SimRunState::Running, "running"),
+                SimulationCommand::Step { .. } => {
+                    (SimRunState::Paused, SimRunState::Running, "stepping")
+                }
+                _ => return,
+            };
+            if status.state != from {
+                return;
+            }
+            status.state = to;
+            status.message = message.to_string();
+            pace.step_until_s = match command {
+                SimulationCommand::Step { seconds } => Some(t + seconds.max(shortest_step_s)),
+                _ => None,
+            };
+        });
+    }
+
+    /// Gives the caller a turn when the time of its slice is used up, for
+    /// work that belongs to one step.
+    async fn breathe(&self) {
+        let due = self.shared.pace.lock().expect("pace lock").wants_turn();
+        if due {
+            turn().await;
+        }
+    }
+
+    fn batches(&self) -> Batches {
+        Batches::new(self.shared.pace.lock().expect("pace lock").is_sliced())
+    }
+
+    fn publish_now(&self, frame: Frame) {
+        self.shared.live.write().expect("live store lock").now = Some(Arc::new(frame));
+    }
+
+    async fn run_inner(&mut self, wall_start: Instant) -> Result<SimulationResult> {
         let seed = self.scenario.scenario.seed;
         let tick_s = self.scenario.time.tick_s;
         let duration_s = self.scenario.time.duration_s;
@@ -528,7 +604,8 @@ impl SimulationRunner {
             &mut agents,
             &mut pending,
             bbox,
-        )?;
+        )
+        .await?;
         let mut next_dispatch_t = DISPATCH_INTERVAL_S;
 
         let mut global_speed_factor = 1.0f64;
@@ -560,12 +637,15 @@ impl SimulationRunner {
         while tick <= total_ticks {
             let t = tick as f64 * tick_s;
 
-            // Drain control commands; block here while paused.
+            // Drain control commands; wait here while paused, and hand back
+            // to the caller when its slice is used up.
+            let mut published = false;
             loop {
                 let commands: Vec<SimulationCommand> = {
                     let mut inbox = self.shared.commands.lock().expect("command lock");
                     std::mem::take(&mut *inbox)
                 };
+                published &= commands.is_empty();
                 for command in commands {
                     self.apply_command(
                         command,
@@ -578,20 +658,19 @@ impl SimulationRunner {
                         seed,
                     );
                 }
-                if self.shared.cancelled.load(Ordering::Relaxed) {
+                if self.shared.cancelled.load(Ordering::Relaxed) || !self.holds_at(t) {
                     break;
                 }
-                let paused = {
-                    let status = self.shared.status.read().expect("status lock");
-                    status.state == SimRunState::Paused
-                };
-                if !paused {
-                    break;
+                if !published {
+                    published = true;
+                    let unrouted: usize = draft_queues.iter().map(Vec::len).sum();
+                    let pending_count = pending.len() + spawn_retry.len() + unrouted;
+                    self.publish_tick_status(t, &agents, &active, pending_count, global_speed_factor);
+                    self.publish_now(self.capture_frame(t, &agents, &active));
                 }
-                std::thread::sleep(std::time::Duration::from_millis(25));
-                self.update_status(|status| {
-                    status.wall_time_ms = wall_start.elapsed().as_millis() as u64;
-                });
+                let wall_ms = wall_start.elapsed().as_millis() as u64;
+                self.update_status(|status| status.wall_time_ms = wall_ms);
+                turn().await;
             }
             if self.shared.cancelled.load(Ordering::Relaxed) {
                 break;
@@ -605,7 +684,8 @@ impl SimulationRunner {
                     &mut agents,
                     &mut pending,
                     bbox,
-                )?;
+                )
+                .await?;
                 next_dispatch_t = t + DISPATCH_INTERVAL_S;
             }
 
@@ -703,20 +783,11 @@ impl SimulationRunner {
 
             // Status heartbeat.
             if last_status_update.elapsed().as_millis() >= 200 {
-                let active_count = active.len() as u32;
                 let unrouted: usize = draft_queues.iter().map(Vec::len).sum();
-                let pending_count = (pending.len() + spawn_retry.len() + unrouted) as u32;
-                let arrived: u32 = self.fleets.iter().map(|fleet| fleet.arrived).sum();
+                let pending_count = pending.len() + spawn_retry.len() + unrouted;
                 let wall = wall_start.elapsed().as_millis() as u64;
-                self.update_status(|status| {
-                    status.sim_time_s = t;
-                    status.agents_active = active_count;
-                    status.agents_pending = pending_count;
-                    status.agents_arrived = arrived;
-                    status.global_speed_factor = global_speed_factor;
-                    status.wall_time_ms = wall;
-                });
-                self.publish_fleet_status(&agents, &active);
+                self.update_status(|status| status.wall_time_ms = wall);
+                self.publish_tick_status(t, &agents, &active, pending_count, global_speed_factor);
                 last_status_update = Instant::now();
             }
 
@@ -808,21 +879,10 @@ impl SimulationRunner {
         seed: u64,
     ) {
         match command {
-            SimulationCommand::Pause => {
-                self.update_status(|status| {
-                    if status.state == SimRunState::Running {
-                        status.state = SimRunState::Paused;
-                        status.message = "paused".to_string();
-                    }
-                });
-            }
-            SimulationCommand::Resume => {
-                self.update_status(|status| {
-                    if status.state == SimRunState::Paused {
-                        status.state = SimRunState::Running;
-                        status.message = "running".to_string();
-                    }
-                });
+            SimulationCommand::Pause
+            | SimulationCommand::Resume
+            | SimulationCommand::Step { .. } => {
+                self.steer(&command, t, self.scenario.time.tick_s);
             }
             SimulationCommand::Cancel => {
                 self.shared.cancelled.store(true, Ordering::Relaxed);
@@ -906,7 +966,7 @@ impl SimulationRunner {
     /// Route every planned draft departing before `horizon_end_s` and queue
     /// the resulting agents for spawning. Draft queues are sorted with the
     /// latest departure first, so each window splits off the queue tail.
-    fn dispatch_window(
+    async fn dispatch_window(
         &mut self,
         horizon_end_s: f64,
         draft_queues: &mut [Vec<AgentDraft>],
@@ -924,21 +984,33 @@ impl SimulationRunner {
                 continue;
             }
             let mut window = queue.split_off(split);
-            let fleet = &self.fleets[fleet_index];
-            let (dispatched, report) = route_drafts(
-                &fleet.config,
-                fleet_index as u16,
-                &fleet.engine,
-                bbox,
-                &self.zones,
-                &mut window,
-            )
-            .with_context(|| format!("dispatching fleet '{}'", fleet.config.fleet_id))?;
-            merge_dispatch_report(&mut self.fleets[fleet_index].report, report);
-            for dispatch in dispatched {
-                pending.push(agents.len() as u32);
-                agents.push(Agent::from_dispatch(dispatch));
-                appended = true;
+            let mut batches = self.batches();
+            let mut start = 0;
+            while start < window.len() {
+                let end = batches.end(start, window.len());
+                let fleet = &self.fleets[fleet_index];
+                let (dispatched, report) = route_drafts(
+                    &fleet.config,
+                    fleet_index as u16,
+                    &fleet.engine,
+                    bbox,
+                    &self.zones,
+                    &mut window[start..end],
+                )
+                .with_context(|| format!("dispatching fleet '{}'", fleet.config.fleet_id))?;
+                merge_dispatch_report(&mut self.fleets[fleet_index].report, report);
+                for dispatch in dispatched {
+                    pending.push(agents.len() as u32);
+                    agents.push(Agent::from_dispatch(dispatch));
+                    appended = true;
+                }
+                batches.done();
+                start = end;
+                self.breathe().await;
+                if self.shared.cancelled.load(Ordering::Relaxed) {
+                    // The rest of the window was never routed.
+                    queue.extend(window.drain(start..));
+                }
             }
         }
         if appended {
@@ -1336,6 +1408,25 @@ impl SimulationRunner {
             frame.speed_mps.push(agent.speed_mps);
         }
         frame
+    }
+
+    fn publish_tick_status(
+        &self,
+        t: f64,
+        agents: &[Agent],
+        active: &[u32],
+        pending: usize,
+        global_speed_factor: f64,
+    ) {
+        let arrived: u32 = self.fleets.iter().map(|fleet| fleet.arrived).sum();
+        self.update_status(|status| {
+            status.sim_time_s = t;
+            status.agents_active = active.len() as u32;
+            status.agents_pending = pending as u32;
+            status.agents_arrived = arrived;
+            status.global_speed_factor = global_speed_factor;
+        });
+        self.publish_fleet_status(agents, active);
     }
 
     fn publish_fleet_status(&self, agents: &[Agent], active: &[u32]) {
