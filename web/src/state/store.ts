@@ -246,7 +246,7 @@ export interface PendingFile {
 /** A rectangle being drawn or already drawn on the map. */
 export interface AreaDraw {
   /** Why the area is drawn; decides what the map does when it is finished. */
-  purpose: "clip";
+  purpose: "clip" | "cells";
   active: boolean;
   bbox: [number, number, number, number] | null;
 }
@@ -299,6 +299,8 @@ export interface AppState {
   engineVersion: string | null;
   /** Memory limit chosen in settings, bytes; null uses the default. */
   memoryLimit: number | null;
+  /** Geometry a panel shows under the results: the level of an indoor site, a cell layer. */
+  reference: FeatureCollection | null;
   /** Counts live traffic changes, so the status shown follows them. */
   trafficRevision: number;
   /** Ids of the stored indoor sites. */
@@ -372,6 +374,7 @@ const initialState: AppState = {
   probeRevision: 0,
   indoorSites: [],
   trafficRevision: 0,
+  reference: null,
   pendingFiles: [],
   pool: null,
   result: null,

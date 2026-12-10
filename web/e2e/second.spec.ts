@@ -254,3 +254,64 @@ test("places are added to a table by clicking the map, and the JSON view shows t
   await page.getByRole("button", { name: "Choose sites" }).click();
   await expect(page.locator(".results")).toContainText("Candidate count", { timeout: 60_000 });
 });
+
+test("an indoor site is imported and routed in, and a route goes from a street to a room", async ({ page }) => {
+  await start(page);
+  await page.getByRole("tab", { name: "Data", exact: true }).click();
+  await page.getByRole("button", { name: "Indoor sites" }).click();
+  await page.locator('input[type="file"][accept*=".osm"]').setInputFiles("e2e/fixtures/demo_site.json");
+  const section = page.locator(".group").filter({ hasText: "Indoor sites" });
+  await section.getByLabel("Name").fill("demo");
+  await section.getByLabel("Longitude of the origin").fill("6.5665");
+  await section.getByLabel("Latitude of the origin").fill("53.2194");
+  await section.getByRole("button", { name: "Import the site" }).click();
+  await expect(section.getByText("Imported demo")).toBeVisible({ timeout: 60_000 });
+
+  await openTool(page, "Indoor route");
+  await expect(page.getByLabel("Site")).toHaveValue("demo");
+  await expect(page.locator("label.field").filter({ hasText: /^Level/ }).locator("select")).toHaveValue("0");
+  const outcome = await page.evaluate(async () => {
+    const handle = (window as unknown as { netweevil: Handle }).netweevil;
+    const run = async (tool: string, form: Record<string, unknown>, points: Record<string, unknown> = {}) => {
+      const state = handle.getState() as unknown as { points: object; form: Record<string, Record<string, unknown>> };
+      handle.setState({ tool, form: { ...state.form, [tool]: { ...state.form[tool], ...form } }, points: { ...state.points, ...points } });
+      await handle.runTool(tool);
+      const result = handle.getState().result;
+      return { error: result?.error ?? result?.runs.find((entry) => entry.error)?.error ?? null, response: result?.runs[0]?.response as Record<string, unknown> | null };
+    };
+    const inside = await run("indoor_route", { origin_poi: "Workshop", destination_poi: "1.14", indoor_profile: "wheelchair", indoor_mode: "mixed" });
+    const door = await run("door_to_door", { origin_indoor: false, destination_indoor: true, destination_poi: "1.14" }, { indoor_origin: [{ id: "street", lon: 6.5655, lat: 53.2186 }] });
+    return { inside, door };
+  });
+  expect(outcome.inside.error).toBeNull();
+  expect((outcome.inside.response as { summary: { length_m: number } }).summary.length_m).toBeGreaterThan(20);
+  expect(outcome.door.error).toBeNull();
+});
+
+test("a cell layer is made, painted from the map and listed", async ({ page }) => {
+  await start(page);
+  await openTool(page, "Cell layers");
+  await page.getByLabel("New layer").fill("zones");
+  await page.getByRole("button", { name: "Create", exact: true }).click();
+  await expect(page.locator("label.field").filter({ hasText: /^Layer/ }).locator("select")).toHaveValue("zones", { timeout: 30_000 });
+  await page.getByRole("combobox", { name: "Column" }).fill("demand");
+  await page.getByLabel("Value", { exact: true }).fill("5");
+  if (await hasMap(page)) {
+    await page.getByRole("button", { name: "Paint cells by clicking" }).click();
+    await clickMap(page, 0.5, 0.5);
+    await expect(page.getByText("1 cell changed.")).toBeVisible({ timeout: 30_000 });
+    await page.getByRole("button", { name: "Done", exact: true }).first().click();
+  } else {
+    await page.evaluate(async (centre) => {
+      const handle = (window as unknown as { netweevil: Handle }).netweevil;
+      await handle.engine().call("POST", "/v1/h3/layers/zones/paint", { column: "demand", op: "set", value: 5, bbox: [centre.lon, centre.lat, centre.lon, centre.lat], resolution: 9 });
+    }, CENTRE);
+  }
+  const layers = await page.evaluate(async () => {
+    const handle = (window as unknown as { netweevil: Handle }).netweevil;
+    return (await handle.engine().call("GET", "/v1/h3/layers")).data as { layers: { layer_id: string; cell_count: number; columns: { name: string; max: number }[] }[] };
+  });
+  const zones = layers.layers.find((layer) => layer.layer_id === "zones");
+  expect(zones?.cell_count).toBe(1);
+  expect(zones?.columns[0]?.name).toBe("demand");
+});

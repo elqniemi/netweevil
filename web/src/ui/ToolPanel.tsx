@@ -34,6 +34,8 @@ import { StructuredField } from "./StructuredField";
 import { VrpImport, type InstanceSource } from "./VrpImport";
 import { Icon } from "./icons";
 import { TrafficStatus } from "../panels/TrafficStatus";
+import { IndoorPicker } from "../panels/IndoorPicker";
+import { CellsPanel } from "../panels/CellsPanel";
 
 function coordinate(point: InputPoint, digits = 5): string {
   return `${point.lat.toFixed(digits)}, ${point.lon.toFixed(digits)}`;
@@ -475,6 +477,7 @@ export function ToolPanel() {
             </label>
           </div>
         )}
+        {service && tool.group === "indoor" && <IndoorPicker tool={tool.id} />}
         {tool.input === "routes" && <RoutesEditor tool={tool} />}
         {tool.input === "slots" && tool.slots.length > 0 && (
           <section className="section" aria-label="Points">
@@ -483,6 +486,7 @@ export function ToolPanel() {
             ))}
           </section>
         )}
+        {tool.input === "cells" && service && <CellsPanel />}
         {tool.input === "viewport" && <p className="hint section">Uses the area the map shows. Move or zoom the map, then run.</p>}
         <Fields tool={tool} fields={commonFields(tool)} form={form} service={service} />
         {tool.id === "traffic" && <TrafficStatus />}
@@ -500,6 +504,7 @@ export function ToolPanel() {
           </div>
         )}
       </div>
+      {tool.input !== "cells" && (
       <div className="run-bar">
         {matrix?.streamed && !blocked && (
           <p className="note">
@@ -537,6 +542,7 @@ export function ToolPanel() {
           </kbd>
         </div>
       </div>
+      )}
     </div>
   );
 }

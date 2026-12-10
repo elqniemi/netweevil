@@ -206,7 +206,8 @@ const h3AggregateTool: ToolDef = {
  * Console tools this app has no form for. Their endpoints still answer in
  * the engine; see docs/guides/browser-app.md for why each is left out.
  */
-const NOT_OFFERED: ToolId[] = ["transit_editor", "indoor_route", "door_to_door", "cells", "traffic", "height"];
+/** Tools of the shared registry that are left out: `traffic` has its own form here, and the GTFS scenario editor has no interface in this app. */
+const NOT_OFFERED: ToolId[] = ["transit_editor", "traffic"];
 
 /** Ids that only label a request go to a group of their own, out of the way of the options that change the result. */
 const LABEL_IDS = new Set(["route_id", "trip_id", "analysis_id", "sequence_id", "batch_id", "scenario_id"]);

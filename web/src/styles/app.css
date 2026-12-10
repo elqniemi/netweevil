@@ -2058,3 +2058,35 @@ select.mini {
   font-size: var(--text-sm);
   color: var(--ink-2);
 }
+
+/* --- Second pass: job steps, folds of the Data panel, cell legend --- */
+
+.job-phase {
+  font-size: var(--text-sm);
+  color: var(--ink);
+}
+
+.group-body {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  padding: var(--space-2) 0 var(--space-3);
+}
+
+.cell-legend {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.cell-legend-ramp {
+  display: flex;
+  flex: 1;
+  height: 8px;
+  border-radius: var(--radius-sm);
+  overflow: hidden;
+}
+
+.cell-legend-ramp i {
+  flex: 1;
+}

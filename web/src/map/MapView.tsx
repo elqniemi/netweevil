@@ -38,7 +38,7 @@ function basemapStyle(basemap: Basemap): string | StyleSpecification {
   return raster(["https://tile.openstreetmap.org/{z}/{x}/{y}.png"], "© OpenStreetMap contributors");
 }
 
-const SOURCES = ["results", "sim-edges", "sim-agents", "area", "edit-areas", "inputs"] as const;
+const SOURCES = ["reference", "results", "sim-edges", "sim-agents", "area", "edit-areas", "inputs"] as const;
 
 /** Separates the parts of a reference to a point of a form editor; layer ids contain colons. */
 const EDIT_SEPARATOR = "|";
@@ -54,6 +54,10 @@ function addLayers(map: MapLibreMap, dark: boolean) {
   const add = (layer: maplibregl.LayerSpecification) => {
     if (!map.getLayer(layer.id)) map.addLayer(layer);
   };
+  // Background geometry a panel shows for orientation: the level of an indoor site, a cell layer.
+  add({ id: "reference-fill", type: "fill", source: "reference", filter: isPolygon, paint: { "fill-color": ["get", "_color"], "fill-opacity": ["coalesce", ["get", "_fill"], 0.12] } });
+  add({ id: "reference-line", type: "line", source: "reference", filter: ["any", isLine, isPolygon], paint: { "line-color": ["get", "_color"], "line-width": ["coalesce", ["get", "_width"], 1], "line-opacity": 0.8 } });
+  add({ id: "reference-point", type: "circle", source: "reference", filter: ["==", ["geometry-type"], "Point"], paint: { "circle-color": ["get", "_color"], "circle-radius": ["coalesce", ["get", "_radius"], 4], "circle-stroke-color": casing, "circle-stroke-width": 1 } });
   add({ id: "results-fill", type: "fill", source: "results", filter: isPolygon, paint: { "fill-color": ["get", "_color"], "fill-opacity": ["coalesce", ["get", "_fill"], 0] } });
   add({ id: "results-outline", type: "line", source: "results", filter: isPolygon, paint: { "line-color": ["get", "_color"], "line-width": ["coalesce", ["get", "_width"], 1], "line-opacity": 0.9 } });
   add({ id: "sim-edges", type: "line", source: "sim-edges", layout: { "line-cap": "round", "line-sort-key": ["coalesce", ["get", "_sort"], 0] }, paint: { "line-color": ["get", "_color"], "line-width": ["coalesce", ["get", "_width"], 1], "line-opacity": 0.85 } });
@@ -229,6 +233,7 @@ export function MapView() {
   const agents = useStore((s) => s.simulation.agents);
   const edges = useStore((s) => s.simulation.edges);
   const hasService = useStore((s) => !!s.service);
+  const reference = useStore((s) => s.reference);
   const editVersion = useMapEdit();
   const inputs = useMemo(() => inputFeatures(), [tool, points, routes, hasService, editVersion]);
   const dark = basemap === "dark";
@@ -238,6 +243,7 @@ export function MapView() {
     if (!map || !ready.current) return;
     const state = getState();
     const isSimulation = state.result?.tool === "simulation";
+    setSource(map, "reference", state.reference);
     setSource(map, "results", isSimulation ? null : (state.result?.features ?? null));
     setSource(map, "sim-edges", isSimulation ? state.simulation.edges : null);
     setSource(map, "sim-agents", isSimulation ? state.simulation.agents : null);
@@ -414,7 +420,7 @@ export function MapView() {
     map.setStyle(basemapStyle(basemap));
   }, [basemap]);
 
-  useEffect(sync, [result, inputs, agents, edges, area, selectedRun, dark, theme]);
+  useEffect(sync, [result, inputs, agents, edges, area, selectedRun, dark, theme, reference]);
 
   useEffect(() => {
     const map = mapRef.current;
