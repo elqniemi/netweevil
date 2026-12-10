@@ -17,7 +17,7 @@ use netweevil_query::{
     CostMatrixRequest, LabeledPoint, PreparedRoutingEngine, RouteRequest, RouteResult,
     ScenarioFeatureOverride, ScenarioOverlay, SparseCostRequest, TrafficMode, TrafficRouter,
     everyday_mask, hierarchy_route_search_count, parse_datetime, with_exhaustive_label_search,
-    with_separate_orientation_searches,
+    with_separate_orientation_searches, with_tail_frame_snap_projection,
 };
 use serde::Serialize;
 
@@ -39,6 +39,11 @@ pub(crate) enum BenchVerifyCommand {
     /// search per pair of snap orientations, result by result, and time
     /// both.
     Static(VerifyStaticArgs),
+    /// Compare static routes that snap in the frame of the point with
+    /// routes that snap in the frame of each edge's tail node (the earlier
+    /// rule), and the accelerated engine with the exact one. Fails when a
+    /// route got costlier or the engines disagree.
+    SnapFrame(VerifySnapFrameArgs),
 }
 
 #[derive(Args, Debug)]
@@ -1347,10 +1352,272 @@ fn verify_static(paths: &WorkspacePaths, args: VerifyStaticArgs) -> Result<()> {
     Ok(())
 }
 
+#[derive(Args, Debug)]
+pub(crate) struct VerifySnapFrameArgs {
+    /// Id of an imported dataset.
+    #[arg(long)]
+    dataset: String,
+    /// Routing profile file (YAML or TOML).
+    #[arg(long)]
+    profile: PathBuf,
+    /// Route corpora (CSV) from `bench corpus`; may be given several times.
+    #[arg(long)]
+    corpus: Vec<PathBuf>,
+    /// Number of random pairs added to the corpus rows.
+    #[arg(long, default_value_t = 2000)]
+    random: usize,
+    /// Largest distance of a random point from its network node, in metres.
+    #[arg(long, default_value_t = 30.0)]
+    jitter_m: f64,
+    /// Seed of the random pairs.
+    #[arg(long, default_value_t = 1)]
+    seed: u64,
+    /// Cost differences up to this count as equal. The two frames place a
+    /// snapped point millimetres apart, which changes the cost of the
+    /// first and last edge by that share.
+    #[arg(long, default_value_t = 0.01)]
+    noise_cost: f64,
+    /// Print at most this many routes per group.
+    #[arg(long, default_value_t = 10)]
+    show: usize,
+    /// Write the report as JSON to this path.
+    #[arg(long)]
+    json: Option<PathBuf>,
+}
+
+#[derive(Debug, Serialize)]
+struct SnapFrameReport {
+    dataset: String,
+    profile_id: String,
+    seed: u64,
+    requests: usize,
+    /// Routed in both frames.
+    routed: usize,
+    /// Without a route in both frames.
+    failed: usize,
+    /// Routed in one frame only.
+    routed_in_one_frame: usize,
+    /// Routes with the same edge path in both frames.
+    same_path: usize,
+    /// Largest cost difference among the routes with the same edge path.
+    same_path_max_cost_difference: f64,
+    /// Routes with another edge path whose cost is equal within the noise.
+    changed_equal: usize,
+    /// Routes with another edge path that got cheaper by more than the noise.
+    changed_cheaper: usize,
+    /// Largest cost saved by one route.
+    largest_saving: f64,
+    /// Sum of the cost saved.
+    total_saving: f64,
+    /// Routes that got costlier by more than the noise.
+    costlier: usize,
+    /// Routes of the accelerated and the exact engine (frame of the point)
+    /// whose costs differ by more than 1e-6 of the cost, or that one engine
+    /// alone finds.
+    engine_differences: usize,
+    examples: Vec<String>,
+}
+
+fn route_cost(result: &Result<RouteResult>) -> Option<f64> {
+    result
+        .as_ref()
+        .ok()
+        .map(|route| route.summary.total_generalized_cost)
+}
+
+fn engines_differ(left: Option<f64>, right: Option<f64>) -> bool {
+    match (left, right) {
+        (Some(left), Some(right)) => (left - right).abs() > 1.0e-6 * left.abs().max(1.0),
+        (None, None) => false,
+        _ => true,
+    }
+}
+
+fn verify_snap_frame(paths: &WorkspacePaths, args: VerifySnapFrameArgs) -> Result<()> {
+    let loaded = load_engine(
+        paths,
+        &args.dataset,
+        &args.profile,
+        EngineChoice::Accelerated,
+    )?;
+    let exact = load_engine(paths, &args.dataset, &args.profile, EngineChoice::Exact)?.engine;
+    let engine = loaded.engine;
+    let mut rows = Vec::new();
+    for path in &args.corpus {
+        let stem = path
+            .file_stem()
+            .and_then(|stem| stem.to_str())
+            .unwrap_or("corpus");
+        for mut row in read_corpus(path)? {
+            row.id = format!("{stem}:{}", row.id);
+            rows.push(row);
+        }
+    }
+    let mut random = SplitMix64::new(args.seed);
+    let sources = sample_points(
+        engine.topology(),
+        &mut random,
+        "o",
+        args.random,
+        args.jitter_m,
+    );
+    let targets = sample_points(
+        engine.topology(),
+        &mut random,
+        "d",
+        args.random,
+        args.jitter_m,
+    );
+    for (index, (source, target)) in sources.iter().zip(&targets).enumerate() {
+        rows.push(CorpusRow {
+            id: format!("random{index}"),
+            source_lon: source.lon,
+            source_lat: source.lat,
+            target_lon: target.lon,
+            target_lat: target.lat,
+            bucket: Bucket::Short,
+        });
+    }
+    eprintln!("[verify] {} requests", rows.len());
+
+    let mut report = SnapFrameReport {
+        dataset: args.dataset.clone(),
+        profile_id: loaded.profile_id,
+        seed: args.seed,
+        requests: rows.len(),
+        routed: 0,
+        failed: 0,
+        routed_in_one_frame: 0,
+        same_path: 0,
+        same_path_max_cost_difference: 0.0,
+        changed_equal: 0,
+        changed_cheaper: 0,
+        largest_saving: 0.0,
+        total_saving: 0.0,
+        costlier: 0,
+        engine_differences: 0,
+        examples: Vec::new(),
+    };
+    for row in &rows {
+        let request = route_request(row, ReturnGeometry::Full);
+        let describe = |what: &str, detail: String| {
+            format!(
+                "{what}: {} ({:.6}, {:.6}) -> ({:.6}, {:.6}) {detail}",
+                request.route_id,
+                request.origin.lon,
+                request.origin.lat,
+                request.destination.lon,
+                request.destination.lat
+            )
+        };
+        let now = engine.execute_route(&request);
+        let now_exact = exact.execute_route(&request);
+        let before = with_tail_frame_snap_projection(|| engine.execute_route(&request));
+        if engines_differ(route_cost(&now), route_cost(&now_exact)) {
+            report.engine_differences += 1;
+            if report.examples.len() < args.show * 3 {
+                report.examples.push(describe(
+                    "engines differ",
+                    format!(
+                        "accelerated {:?} exact {:?}",
+                        route_cost(&now),
+                        route_cost(&now_exact)
+                    ),
+                ));
+            }
+        }
+        match (&now, &before) {
+            (Ok(now), Ok(before)) => {
+                report.routed += 1;
+                let difference =
+                    now.summary.total_generalized_cost - before.summary.total_generalized_cost;
+                if now.edge_path == before.edge_path {
+                    report.same_path += 1;
+                    report.same_path_max_cost_difference =
+                        report.same_path_max_cost_difference.max(difference.abs());
+                }
+                if difference > args.noise_cost {
+                    report.costlier += 1;
+                    if report.examples.len() < args.show * 3 {
+                        report
+                            .examples
+                            .push(describe("costlier", format!("by {difference:.6}")));
+                    }
+                } else if now.edge_path != before.edge_path {
+                    if difference < -args.noise_cost {
+                        report.changed_cheaper += 1;
+                        report.total_saving -= difference;
+                        report.largest_saving = report.largest_saving.max(-difference);
+                        if report.changed_cheaper <= args.show {
+                            report
+                                .examples
+                                .push(describe("cheaper", format!("by {:.3}", -difference)));
+                        }
+                    } else {
+                        report.changed_equal += 1;
+                    }
+                }
+            }
+            (Err(_), Err(_)) => report.failed += 1,
+            _ => {
+                report.routed_in_one_frame += 1;
+                report.examples.push(describe(
+                    "routed in one frame only",
+                    format!("now {} before {}", now.is_ok(), before.is_ok()),
+                ));
+            }
+        }
+    }
+    println!(
+        "snap frame check: {} / {}",
+        report.dataset, report.profile_id
+    );
+    println!(
+        "  requests {}   routed {}   failed alike {}   routed in one frame only {}",
+        report.requests, report.routed, report.failed, report.routed_in_one_frame
+    );
+    println!(
+        "  same path {} (largest cost difference {:.6})   other path, equal cost {}   cheaper {} (largest saving {:.3}, total {:.3})   costlier {}",
+        report.same_path,
+        report.same_path_max_cost_difference,
+        report.changed_equal,
+        report.changed_cheaper,
+        report.largest_saving,
+        report.total_saving,
+        report.costlier
+    );
+    println!(
+        "  accelerated and exact differ on {} routes",
+        report.engine_differences
+    );
+    for example in &report.examples {
+        println!("    {example}");
+    }
+    if let Some(path) = &args.json {
+        write_json(path, &report)?;
+        println!("report written to {}", path.display());
+    }
+    if report.costlier > 0 || report.routed_in_one_frame > 0 {
+        bail!(
+            "{} routes got costlier and {} are routed in one frame only",
+            report.costlier,
+            report.routed_in_one_frame
+        );
+    }
+    if report.engine_differences > 0 {
+        bail!(
+            "the accelerated and the exact engine differ on {} routes",
+            report.engine_differences
+        );
+    }
+    Ok(())
+}
+
 pub(crate) fn bench_verify(paths: &WorkspacePaths, command: BenchVerifyCommand) -> Result<()> {
     match command {
         BenchVerifyCommand::SparseMatrix(args) => verify_sparse_matrix(paths, args),
         BenchVerifyCommand::Timed(args) => verify_timed(paths, args),
         BenchVerifyCommand::Static(args) => verify_static(paths, args),
+        BenchVerifyCommand::SnapFrame(args) => verify_snap_frame(paths, args),
     }
 }

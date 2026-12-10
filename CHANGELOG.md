@@ -319,6 +319,15 @@ All notable changes to NetWeevil are in this file.
 
 ### Fixed
 
+- A route no longer passes a destination on a two-way edge and comes back
+  from the next node. Snapping projected a point onto each direction of the
+  edge in the frame of that direction's tail node, so the two snapped
+  positions were millimetres apart and routing compared only one direction.
+  The projection now uses the frame of the point, which gives both
+  directions one position, and the route takes the cheaper direction at
+  both ends. On Groningen 222 of 1,946 random car routes got cheaper and
+  none got costlier. `netweevil bench verify snap-frame` repeats the
+  comparison. Snapped positions move by millimetres.
 - `POST /v1/demand/distribute` returned the target weight in place of the
   distributed weight when the targets had a property `weight`. The same
   was true for `.json` point files of `demand distribute`.

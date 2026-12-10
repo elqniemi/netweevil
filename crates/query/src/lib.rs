@@ -80,6 +80,7 @@ pub use route::*;
 pub use scenario_batch::*;
 pub use service_area::*;
 pub use service_area_sequence::*;
+pub use snapping::with_tail_frame_snap_projection;
 pub(crate) use snapping::*;
 pub use temporal::{
     HolidayCalendarDocument, ScenarioFeatureOverride, ScenarioOverlay, TemporalContext,

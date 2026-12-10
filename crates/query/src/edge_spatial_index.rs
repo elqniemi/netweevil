@@ -197,10 +197,14 @@ impl EdgeTree {
         let mut stack = [0_u32; 64];
         let mut length = 1;
         let radius_squared = radius_m * radius_m;
+        // The snapper measures in the frame of the point's latitude, so the
+        // lower bound may not use a larger longitude scale than that.
+        let point_scale = lat.to_radians().cos().max(0.0) * METERS_PER_DEGREE;
         while length != 0 {
             length -= 1;
             let node = &self.nodes[stack[length] as usize];
-            let dx = (lon - lon.clamp(node.bounds[0], node.bounds[2])) * node.longitude_scale;
+            let dx = (lon - lon.clamp(node.bounds[0], node.bounds[2]))
+                * node.longitude_scale.min(point_scale);
             let dy = (lat - lat.clamp(node.bounds[1], node.bounds[3])) * METERS_PER_DEGREE;
             if dx * dx + dy * dy > radius_squared {
                 continue;

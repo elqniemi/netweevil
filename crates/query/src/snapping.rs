@@ -628,6 +628,31 @@ struct SegmentProjection {
     distance_m: f64,
 }
 
+thread_local! {
+    static TAIL_FRAME_SNAP_PROJECTION: std::cell::Cell<bool> =
+        const { std::cell::Cell::new(false) };
+}
+
+/// Runs `run` with snap projections in the frame of each edge's tail node
+/// on this thread, as snapping worked before the frame of the point.
+/// `netweevil bench verify snap-frame` uses it as the reference.
+pub fn with_tail_frame_snap_projection<R>(run: impl FnOnce() -> R) -> R {
+    struct Restore(bool);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            TAIL_FRAME_SNAP_PROJECTION.set(self.0);
+        }
+    }
+    let _restore = Restore(TAIL_FRAME_SNAP_PROJECTION.replace(true));
+    run()
+}
+
+/// Projects a point onto the segment `from`-`to` in the local frame of the
+/// point's own latitude. The frame does not depend on the direction of the
+/// segment, so the two directions of a two-way segment get the same snapped
+/// position, with fractions `f` and `1 - f` (up to rounding of the last
+/// bits). A frame at `from` would give the two directions positions that
+/// are millimetres apart, and routing would take them for two places.
 fn project_point_onto_segment(
     lon: f64,
     lat: f64,
@@ -636,9 +661,14 @@ fn project_point_onto_segment(
 ) -> SegmentProjection {
     let origin_x = 0.0;
     let origin_y = 0.0;
-    let point_x = projected_delta_x(from.lon(), from.lat(), lon);
+    let frame_lat = if TAIL_FRAME_SNAP_PROJECTION.get() {
+        from.lat()
+    } else {
+        lat
+    };
+    let point_x = projected_delta_x(from.lon(), frame_lat, lon);
     let point_y = projected_delta_y(from.lat(), lat);
-    let segment_x = projected_delta_x(from.lon(), from.lat(), to.lon());
+    let segment_x = projected_delta_x(from.lon(), frame_lat, to.lon());
     let segment_y = projected_delta_y(from.lat(), to.lat());
     let segment_len_sq = segment_x * segment_x + segment_y * segment_y;
     let fraction = if segment_len_sq <= f64::EPSILON {

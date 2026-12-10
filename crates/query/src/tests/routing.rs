@@ -2460,3 +2460,72 @@ fn coincident_opposite_snap_directions_choose_legal_lower_cost_despite_nanometre
         );
     }
 }
+
+/// A two-way segment of the Groningen extract, with the approach from its
+/// south-east end. The destination is 77 m beside the segment, where the
+/// projections onto its two directions were 1.5 mm apart in the frames of
+/// their own tail nodes. Routing then took the directions for two places,
+/// kept the first one and drove past the destination to turn around at the
+/// far node. Both directions now give one place, and the route stops on
+/// the direction it arrives on.
+#[test]
+fn a_route_stops_at_a_destination_on_the_direction_it_arrives_on() {
+    let build = || {
+        topology(
+            "two-way-destination",
+            &[
+                (6.9320132, 53.2020367),
+                (6.9316446, 53.2023133),
+                (6.9304799, 53.2031615),
+            ],
+            &[
+                edge(0, 0, 1, 1, 40),
+                edge(1, 1, 0, 1, 40),
+                edge(2, 1, 2, 2, 122),
+                edge(3, 2, 1, 2, 122),
+            ],
+        )
+    };
+    let costs = uniform_metrics(4, 10.0);
+    let destination = point("d", 6.932352, 53.202887);
+
+    let graph = build_routing_graph(&build(), &costs).unwrap();
+    let candidates =
+        crate::snapping::snap_candidates(&build(), &graph, &destination, 500.0, false).unwrap();
+    let on_edge = |edge: u32| {
+        candidates
+            .iter()
+            .find(|candidate| candidate.snapped_edge_id == Some(edge))
+            .expect("both directions are candidates")
+    };
+    let (forward, reverse) = (on_edge(2), on_edge(3));
+    assert!(
+        netweevil_core::geo::haversine_meters(
+            forward.snapped_lon,
+            forward.snapped_lat,
+            reverse.snapped_lon,
+            reverse.snapped_lat
+        ) < 1.0e-6,
+        "the two directions snap to one place"
+    );
+    let fractions = forward.snapped_edge_fraction.unwrap() + reverse.snapped_edge_fraction.unwrap();
+    assert!((fractions - 1.0).abs() < 1.0e-12);
+
+    let mut request = route_request("stop", point("o", 6.9320132, 53.2020367), destination);
+    request.returns = full_geometry();
+    let exact = exact_engine(build(), costs.clone())
+        .execute_route(&request)
+        .expect("exact route");
+    let accelerated = cch_engine(build(), &costs)
+        .execute_route(&request)
+        .expect("accelerated route");
+    for result in [&exact, &accelerated] {
+        assert_eq!(result.edge_path, vec![0, 2], "no pass and U-turn");
+        assert_eq!(result.destination.snapped_edge_id, Some(2));
+    }
+    assert_eq!(
+        exact.summary.total_generalized_cost,
+        accelerated.summary.total_generalized_cost
+    );
+    assert!(exact.summary.total_generalized_cost < 12.0);
+}
