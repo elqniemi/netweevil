@@ -611,6 +611,11 @@ function TransitStep({ info }: { info: WorkspaceInfo | null }) {
   const [name, setName] = useState("");
   const [start, setStart] = useState(() => new Date().toISOString().slice(0, 10));
   const [days, setDays] = useState(7);
+  // The loaded dataset, or the only imported one: its area is the region of the import.
+  const clipDataset = info?.active?.dataset_id ?? (info?.datasets.length === 1 ? info.datasets[0].dataset_id : null);
+  const [clipToDataset, setClipToDataset] = useState(true);
+  const [marginM, setMarginM] = useState(2000);
+  const [tripPolicy, setTripPolicy] = useState<"touching" | "inside" | "whole">("touching");
   const [jobId, setJobId] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const job = useJob(jobId, () => void queryClient.invalidateQueries({ queryKey: ["workspace"] }));
@@ -621,7 +626,8 @@ function TransitStep({ info }: { info: WorkspaceInfo | null }) {
   const begin = async () => {
     setError(null);
     try {
-      const started = await call<{ job_id: string }>("/v1/workspace/transit/import", { body: { source, name, service_start: start, service_days: days } });
+      const clip = clipDataset && clipToDataset ? { dataset: clipDataset, buffer_m: marginM, trips: tripPolicy } : undefined;
+      const started = await call<{ job_id: string }>("/v1/workspace/transit/import", { body: { source, name, service_start: start, service_days: days, clip } });
       setJobId(started.job_id);
     } catch (e) {
       setError((e as Error).message);
@@ -660,6 +666,35 @@ function TransitStep({ info }: { info: WorkspaceInfo | null }) {
           <small className="muted">Seven days covers a weekly pattern; more days cost memory.</small>
         </label>
       </div>
+      {clipDataset && (
+        <>
+          <label className="field-check">
+            <input type="checkbox" checked={clipToDataset} onChange={(e) => setClipToDataset(e.target.checked)} />
+            <span>
+              Keep only the area of dataset <strong>{clipDataset}</strong>
+            </span>
+          </label>
+          {clipToDataset && (
+            <details>
+              <summary>Advanced</summary>
+              <div className="form-grid">
+                <label className="field">
+                  <span>Margin around the area (m)</span>
+                  <input type="number" min={0} max={200000} step={500} value={marginM} onChange={(e) => setMarginM(Number(e.target.value))} />
+                </label>
+                <label className="field">
+                  <span>Trips that leave the area</span>
+                  <select value={tripPolicy} onChange={(e) => setTripPolicy(e.target.value as typeof tripPolicy)}>
+                    <option value="touching">Keep the part in the area and one stop outside</option>
+                    <option value="inside">Keep only the stops in the area</option>
+                    <option value="whole">Keep all stops of the trip</option>
+                  </select>
+                </label>
+              </div>
+            </details>
+          )}
+        </>
+      )}
       <div className="run-row">
         <button type="button" className="btn btn-primary" onClick={() => void begin()} disabled={!source || !name || !start || running}>
           {running ? "Importing…" : "Import GTFS feed"}

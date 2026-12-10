@@ -1,0 +1,12 @@
+{
+  "source": "gtfs-nl.zip",
+  "name": "ovapi_groningen",
+  "service_start": "2026-12-14",
+  "service_days": 7,
+  "clip": {
+    "dataset": "groningen",
+    "buffer_m": 2000,
+    "trips": "touching",
+    "outside_stops": 1
+  }
+}

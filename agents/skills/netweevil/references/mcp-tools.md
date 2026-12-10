@@ -38,7 +38,7 @@ files with `uri` and `path`). Set `detail` to `detailed` for more fields.
 | Tool | Effect |
 | --- | --- |
 | `import_dataset` | Imports an OSM, Overture or GeoPackage source as a new dataset. Long job. |
-| `import_transit_feed` | Imports a GTFS zip for a service window. |
+| `import_transit_feed` | Imports a GTFS zip for a service window. `clip` keeps the trips of a region. |
 | `activate_workspace` | Loads a dataset, profiles and feeds for all clients. |
 | `update_live_traffic` | Sets or clears live speeds and closures. In memory. |
 | `edit_h3_layer` | Creates or paints a stored H3 cell layer. |

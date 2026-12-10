@@ -1497,33 +1497,6 @@ the hierarchy and add only their own weights.
     unused part of a snapped edge. The sum of the two queue minima is not a
     valid stop criterion, because the two searches use different arc sets.
 
-### Snap orientations
-
-A point on a two-way street snaps to both directed edges of the street. A
-route compares every orientation of the origin with every orientation of
-the destination: up to four pairs. It returns the pair with the lowest
-cost. The first pair in snap order wins a tie.
-
-One query answers all pairs. Each state has one forward label for each
-origin orientation and one backward label for each destination orientation.
-Each orientation is searched once. A forward label is joined with the
-backward label of every destination orientation. Before, each pair had its
-own forward and backward search.
-
-- Each label follows the rules of the search for one pair. Thus a pair has
-  the same optimal cost as in a search of its own. When only one path has
-  this cost, it is also the same path.
-- When two paths of a pair cost the same, a search for one pair picks by
-  the order in which its two directions meet. The query finds these ties: a
-  label that two parents reach at the same cost, or two meeting states with
-  the same total. It then runs the search for that pair alone. Thus the
-  results are those of one search for each pair.
-- A point with one orientation on each side uses the search for one pair.
-
-`netweevil bench verify static` compares the two on a dataset, field for
-field, and times them. See
-[Benchmarking](../guides/benchmarking.md#verify-engine-paths-in-the-process).
-
 ### Reconstruction
 
 1.  For each arc of the path, reconstruction finds a lower triangle whose
@@ -1557,56 +1530,24 @@ The `service.route_engine` field of an API response names the engine that
 calculated the result, for example
 `cch_with_restriction_sequence_validation`.
 
-### Time-dependent search
+### Bounded-suboptimal time-dependent search
 
-A route with `departure_time` uses a multi-label search on the
-time-dependent graph. There are two forms of it.
+All results are exact by default. The request field `approximation` permits
+one exception: a time-dependent route with `departure_time` can cost up to
+`(1 + epsilon)` times the optimum.
 
-- The exhaustive search has no goal direction. It searches each pair of
-  snap candidates on its own and keeps the cheapest route.
-- The goal-directed search orders its labels by `cost + potential`. The
-  potential is the hierarchy distance to the destination under a
+- The search is the multi-label search of the exact temporal engine. Its
+  labels are in the order of `cost + (1 + epsilon) * potential`.
+- The potential is the hierarchy distance to the destination under a
   lower-bound customization of the time-dependent graph. Each transition
   starts at `floor(1024 * cost)` units, minus the largest amount that a
-  speed above the profile speed can save on the edge. The search takes all
-  snap candidates at once. The static hierarchy route, with its costs at
-  the request times, is the first upper bound.
-
-Both use the same dominance rule: a label is dropped when another label of
-the same state costs no more and arrives no later. The rule is correct when
-an earlier arrival is never worse. It is not correct when a closure window
-without waiting, a time-conditional turn restriction or a change of traffic
-speed lets the later label pass at a lower cost. Then the result depends on
-which labels a search makes first, and the two searches can return
-different routes. Neither is then proven optimal.
-
-The engine uses the goal-directed search by default and returns its route
-only when it must equal that of the exhaustive search:
-
-1.  The search records, for each edge and turn that it evaluates, the first
-    time after the departure at which a schedule, a conditional turn
-    restriction, an overlay value or a traffic speed changes.
-2.  The time window of the route is the departure time plus the travel time
-    that the cost of the route permits, with a margin of 1% and one second.
-3.  When no recorded change lies in the window, the network is static for
-    every label that can matter. Both searches are then exact and return
-    the same cost. The engine returns the goal-directed route.
-4.  When a change lies in the window, the engine stops the goal-directed
-    search and runs the exhaustive search.
-
-The check also needs the lower bound to hold for the request and a cost
-that bounds the travel time. If not, the exhaustive search runs.
-
-The request field `approximation` permits a route that costs up to
-`(1 + epsilon)` times the optimum. The labels are then in the order of
-`cost + (1 + epsilon) * potential`. With `epsilon` 0 the engine acts as
-without the field. With a larger `epsilon` the goal-directed route is
-returned also when a change lies in the window; the result then has no
-`max_cost_ratio` and gives the reason. The `approximation` object of the
-route result gives `applied`, `max_cost_ratio` and `reason`.
-
-`netweevil bench verify timed` compares the default engine with the
-exhaustive search on a dataset.
+  speed above the profile speed can save on the edge.
+- The static hierarchy route, with its costs at the request times, is the
+  first upper bound.
+- The engine uses the search only when the lower bound holds for the
+  request. If not, the route is exact. The `approximation` object of the
+  route result gives `applied`, `max_cost_ratio` and, if not applied, the
+  `reason`.
 
 See [Approximate time-dependent routes](../guides/multilayer-temporal-routing.md#approximate-time-dependent-routes).
 
@@ -3622,11 +3563,13 @@ can be within the cutoff. The second pass computes the cost of these pairs
 on the profile. A smaller cutoff and fewer candidates give smaller layers.
 The mode report has `candidate_pairs`, `pairs` and the time of each pass.
 
-For a national GTFS feed, clip the feed to the study area before the
-import. `scripts/clip_gtfs.py` keeps the trips that call in a bounding box:
+For a national GTFS feed, import only the study area. `--clip-dataset`
+keeps the trips that call in the area of a street dataset. See
+[Import a part of a feed](transit.md#import-a-part-of-a-feed).
 
 ```bash
-python3 scripts/clip_gtfs.py gtfs-nl.zip gtfs-groningen.zip --bbox 6.1,52.8,7.3,53.6
+netweevil transit import gtfs-nl.zip --name ovapi_groningen \
+  --service-start 2026-12-14 --clip-dataset groningen
 ```
 
 ## See also
@@ -5442,6 +5385,127 @@ The console import endpoint is `POST /v1/workspace/transit/import` with
 `{source, name, service_start, service_days}`. `source` is the name of a file
 in `.netweevil/uploads/`. The endpoint starts a job.
 
+### Import a part of a feed
+
+A national feed is much larger than the street dataset of one province. The
+import can keep only the trips that call in a region. The filter reads the
+GTFS files as streams and holds ids in memory, so the cost of the import
+follows the size of the region and not the size of the feed.
+
+```bash
+netweevil transit import datasets/gtfs-nl.zip \
+  --name ovapi_groningen \
+  --service-start 2026-12-14 \
+  --clip-dataset groningen
+```
+
+Give one region:
+
+| Flag | API field | Region |
+| --- | --- | --- |
+| `--clip-dataset <DATASET>` | `clip.dataset` | The area of an imported street dataset: the grid cells that hold nodes of the dataset |
+| `--clip-admin-area <AREA>` | `clip.admin_area` | With the dataset: only its nodes in this country or state (`NL`, `NL-GR` or a name). The dataset must have administrative areas |
+| `--bbox <W,S,E,N>` | `clip.bbox` | A box in degrees |
+| `--polygon <FILE>` | `clip.polygon` | The `Polygon` and `MultiPolygon` geometry of a GeoJSON file. The API takes the GeoJSON object |
+
+These options change what the region keeps:
+
+| Flag | API field | Default | Meaning |
+| --- | --- | --- | --- |
+| `--buffer-m` | `clip.buffer_m` | 2000 | Margin around the region in metres. A stop is in the region when it is in the area or at most this far from it |
+| `--trips` | `clip.trips` | `touching` | Which stop times of a trip stay. See below |
+| `--outside-stops` | `clip.outside_stops` | 1 | With `touching`: calls kept outside the region on each side of a trip |
+| `--agency` | `clip.agencies` | all | `agency_id` to keep. Repeat the flag |
+| `--route-type` | `clip.route_types` | all | GTFS `route_type` to keep. Repeat the flag |
+| `--route` | `clip.routes` | all | `route_id` to keep. Repeat the flag |
+
+The filters work together and also work without a region. The service window
+of the import is always a filter: trips of services that do not run in the
+window are not read. An id that the feed does not have is an error.
+
+The cell of a dataset region is 250 m, or a quarter of the margin when that
+is larger. The edge of the region is exact to one cell.
+
+A trip stays when one or more of its calls are at a stop in the region.
+`--trips` sets which of its stop times stay:
+
+| Policy | Stop times kept |
+| --- | --- |
+| `touching` | From the first call in the region to the last call in the region. Calls outside the region between those two stay, so a trip that leaves the region and comes back is one trip. `--outside-stops` more calls stay on each side |
+| `inside` | Only the calls in the region. A trip that leaves the region and comes back runs directly between the two calls on each side of the gap, with the times of the feed |
+| `whole` | All calls of the trip |
+
+A trip with fewer than two kept calls is dropped. A shortened trip gets new
+`stop_sequence` values from 1. Its arrival and departure times do not change.
+When the feed has blank times that the import interpolates, the filter
+writes the interpolated times to the kept calls, so the times are those of
+the full feed.
+
+Journeys between two points in the region are the journeys of the full feed
+when all their rides and transfers are at kept calls. With `touching` and
+one call outside, a journey that changes vehicles at the first stop outside
+the region stays possible. A journey that rides to a stop farther outside
+the region and comes back on another trip is not possible. Use a larger
+margin, more `--outside-stops`, or `--trips whole` when such journeys
+matter. `whole` keeps all rides of the trips that call in the region, but
+not trips that run only outside the region.
+
+The filter keeps the other tables consistent with the kept stop times:
+
+- Stops: the stops of kept stop times, their parent stations, and the
+  entrances, nodes and boarding areas of kept stations. Pathways stay when
+  both ends stay. Levels stay when a kept stop uses them.
+- Routes, agencies, `calendar.txt` and `calendar_dates.txt`: the rows that
+  kept trips use. Services of `timeframes.txt` stay. With a service window,
+  calendar rows are cut to the window.
+- Shapes: the shapes of kept trips. The shape of shortened trips is cut to
+  the kept calls, with one more point on each side. The filter uses
+  `shape_dist_traveled` when the stop times and the shape have it, and the
+  stop positions otherwise. A shape that an unshortened trip uses stays
+  whole.
+- Transfers: rows whose stops, routes and trips all stay.
+- Frequencies: rows of kept trips. When a trip loses its first calls, the
+  start and end time move by the running time to the first kept call.
+- Fares V1: rules of dropped routes and of zones without a kept stop go. A
+  fare goes when it had rules and lost them all, or when its agency goes.
+- Fares V2: `stop_areas.txt` and `route_networks.txt` rows of kept stops and
+  routes. An area that loses all its stops and a network that loses all its
+  routes go, with the leg rules that name them and the transfer rules of
+  leg groups that lose all their rules. Fare products stay.
+- `translations.txt` and `attributions.txt`: rows of kept records. Rows for
+  stop times get the new `stop_sequence`.
+- `feed_info.txt`: the feed dates are cut to the service window.
+- `block_id` does not change. The vehicle of a block still serves the kept
+  calls in the same order.
+
+The import prints the rows read and kept of each file. The job result of the
+API has the same numbers in `clip`. `examples/api/transit_import_clip.json`
+is a request body. In the console, the transit step of Setup has the box
+"Keep only the area of dataset", on by default when a dataset is loaded. The
+margin and the trip policy are under Advanced.
+
+### Write a filtered GTFS file
+
+`netweevil transit clip` writes the filtered feed as a GTFS zip file for use
+in other software. It takes the same region and filter flags.
+
+```bash
+netweevil transit clip datasets/gtfs-nl.zip \
+  --out datasets/gtfs-groningen.zip \
+  --bbox 6.1,52.8,7.3,53.6 \
+  --service-start 2026-12-14 --service-days 14
+```
+
+Without `--service-start`, all service dates stay. With it, only services
+that run in the window stay, and the calendars and the feed dates are cut to
+the window. Files that the filter does not know are copied unchanged.
+Optional files that keep no row are left out. `--json` prints the report as
+JSON.
+
+`stop_times.txt` is read one time when the rows of each trip are together in
+the file. When they are not, the filter reads the file two times and says so
+in the report.
+
 ## Plan a journey
 
 === "CLI"
@@ -6610,12 +6674,7 @@ applies identical options to both. For `service-area-sequence`, see
 
 - Scenarios and continuous overlays require `departure_time` or `arrive_by`.
 - Temporal searches evaluate each rule and overlay at edge-entry time. They
-  use a label-setting search. Static requests can use the CCH.
-- A route with `departure_time` uses the goal-directed form of the search
-  when the roads that it searches do not change while the route is under
-  way. If they change, it uses the exhaustive form. The costs are those of
-  the exhaustive form in both cases. See
-  [Which search a route uses](#which-search-a-route-uses).
+  use the exact label-setting engine. Static requests can use the CCH.
 - Waiting at a closed edge is allowed only when the compiled profile sets
   `temporal.allow_wait: true`. `max_wait_s` limits the wait.
 - Time-varying `SpeedFactor` rules work with or without a wait policy. The
@@ -6635,69 +6694,12 @@ applies identical options to both. For `service-area-sequence`, see
     exit and lowest exposure can be nondominated choices. Model those
     alternatives explicitly.
 
-### Which search a route uses
-
-The label search has two forms.
-
-- The exhaustive search has no goal direction. It is slow on large
-  networks: seconds to minutes for each route on a province network.
-- The goal-directed search uses a lower bound on the remaining cost to the
-  destination (CH-potentials) and the static route of the hierarchy as the
-  first upper bound. It takes milliseconds.
-
-A route with `departure_time` runs the goal-directed search first. The
-search records when the schedules, conditional turn restrictions, overlay
-values and traffic speeds of the roads that it evaluates next change. The
-time window of the route is the time from the departure until the latest
-arrival that the cost of the route permits.
-
-| Case | Search | Warning of the result |
-| --- | --- | --- |
-| Nothing that the search evaluated changes in the time window | Goal-directed | `exact goal-directed multi-label edge search` |
-| Something changes in the time window | Exhaustive | `exact multi-label edge search` |
-| A request of the table in the next section | Exhaustive | `exact multi-label edge search` |
-
-Examples of the first case: a street that is closed for the whole trip, a
-`speed_factor` for the whole day, a night closure that starts hours after
-the arrival, traffic speeds that stay in one time bin. Examples of the
-second case: a closure window that starts or ends during the trip, a
-conditional turn restriction that begins during the trip, traffic speeds
-that change in a bin that the trip reaches.
-
-The reason for the rule: both searches drop a label when another label of
-the same state costs no more and arrives no later. This is correct when an
-earlier arrival is never worse. When a closure opens, a turn restriction
-ends or a traffic speed changes during the trip, a later label can be the
-better one. The two searches then make their labels in a different order
-and can return different routes. Both kinds were measured on the Groningen
-extract before the rule existed:
-
-- The goal-directed route costs more. Pedestrian routes with a closure
-  window and no waiting cost 0.9% and 2.9% more and used another snap
-  candidate. The goal-directed search takes all snap candidates at once. A
-  label of one candidate, which reached the closed street during the
-  closure, replaced the label of the other candidate, which reached it
-  after the closure. The exhaustive search runs each pair of candidates on
-  its own and kept the second label.
-- The goal-directed route costs less. A car route with traffic and a
-  closure window cost 133.8 against 138.9. The exhaustive search had
-  dropped a label that the change made the cheaper one. Its first upper
-  bound is the earliest-arrival route, that of the goal-directed search is
-  the static route, so the two keep different labels. Here the exhaustive
-  result was not the optimum.
-
-In both cases the engine now returns the route of the exhaustive search, as
-before the goal-directed search became the default. A route under changing
-conditions is thus not proven optimal. This is not new.
-
-`max_labels_per_state` stops a search that keeps too many labels for a
-state. The goal-directed search makes fewer labels. A request that the
-exhaustive search stops with this error can thus return a route now.
-
 ### Approximate time-dependent routes
 
-The `approximation` field permits a route that costs more than the optimum
-by a bounded share, for routes with `departure_time`:
+The exact temporal search has no goal direction. It is slow on large
+networks: seconds to minutes for each route on a province network. The
+`approximation` field permits a much faster search for routes with
+`departure_time`:
 
 ```json
 {
@@ -6708,25 +6710,33 @@ by a bounded share, for routes with `departure_time`:
 
 - The generalized cost of the route is at most `(1 + epsilon)` times the
   cost of the exact route. `epsilon` is a number from 0 to 1.
-- `epsilon: 0` gives the same route cost as a request without the field.
-  The result then has the `approximation` object.
-- A larger `epsilon` makes the goal-directed search smaller. The search
-  orders its labels by `cost + (1 + epsilon) * lower bound`. When the
-  static route is within the bound, the search stops immediately.
-- With `epsilon` above 0 the engine keeps the goal-directed route also when
-  the roads change during the trip. The bound is then not proven: the
-  result has `applied: true`, no `max_cost_ratio`, and a `reason`.
+- `epsilon: 0` gives the cost of the exact route. It uses the goal-directed
+  search and is already much faster than the exact engine. A larger
+  `epsilon` makes the search smaller.
+- The field is optional. Without it, all results are exact and do not
+  change.
 - On the CLI, use `--approximation-epsilon 0.05`.
 
-The first route with `departure_time` calculates the lower-bound weights
+The search makes the same labels as the exact search, with the same
+dominance rule. It adds two things:
+
+1.  A lower bound on the remaining cost to the destination (CH-potentials).
+    The bound comes from a lower-bound customization of the hierarchy of the
+    dataset. The search orders its labels by
+    `cost + (1 + epsilon) * lower bound`.
+2.  The static route of the hierarchy, with its costs at the request times,
+    as the first upper bound. When this route is within the bound, the
+    search stops immediately.
+
+The first request with `approximation` calculates the lower-bound weights
 for the profile. This takes about one second on a province network. The
 weights and the time-dependent graph stay in memory.
 
 The bound holds only when no edge can cost less than the lower bound. The
 lower bound allows for speed factors above 1 in dataset schedules
 (`maxspeed:conditional`) and for historical traffic speeds. The engine
-checks each request. In these cases the exhaustive search runs, with or
-without the field:
+checks each request. In these cases the route is exact, as without the
+field:
 
 | Request | Reason |
 | --- | --- |
@@ -6750,18 +6760,7 @@ The route result shows what was done:
 ```
 
 When `applied` is `false`, `max_cost_ratio` is 1 and `reason` gives the
-cause. With `epsilon: 0` this includes roads that change during the trip:
-
-```json
-"approximation": {
-  "applied": false,
-  "epsilon": 0.0,
-  "max_cost_ratio": 1.0,
-  "reason": "a schedule, turn restriction, overlay or traffic speed on the searched roads changes while the route is under way"
-}
-```
-
-Another case has no `max_cost_ratio`: with imported traffic, the default
+cause. One case has no `max_cost_ratio`: with imported traffic, the default
 traffic mode `auto` answers with the traffic speeds at the departure time.
 That answer has no bound against the time-dependent optimum, and the field
 does not change it. Set `traffic` to `time_dependent` to get the bounded
@@ -6777,33 +6776,23 @@ the field.
     `epsilon` above 0 can use a different snap candidate than the exact
     route, when its cost is within the bound.
 
-Measured on the Groningen province extract (1.04 million directed edges)
-with `netweevil bench verify timed`, on a loaded machine: 4,202 requests
-with car, bicycle and pedestrian profiles, one of them with `allow_wait`,
-over straight-line distances up to 1.5 km. The default engine and the
-exhaustive search returned the same cost for all of them.
-
-| Variant | Routed | From the goal-directed search |
-| --- | --- | --- |
-| Only `departure_time` | 744 | 671 |
-| Departure date as a holiday | 733 | 659 |
-| Scenario with slow streets | 739 | 668 |
-| Scenario with streets closed for good | 621 | 520 |
-| Scenario with a closure window around the departure | 656 | 267 |
-| Traffic, `time_dependent` | 229 | 81 |
-| Traffic with a closure window | 129 | 14 |
-
-In the runs without traffic the median time of a route was 0.8 to 3 ms with
-the default engine and 0.3 to 2.5 s with the exhaustive search. In the runs
-with traffic the medians were 0.5 to 0.9 s against 0.9 to 1.1 s, because
-most of those routes go to the exhaustive search. Routes that go to the
-exhaustive search take as long as before. Longer routes were not measured.
+Measured on the Groningen province extract (1.04 million directed edges,
+car profile, random pairs, one thread): the exact engine needs 3 to 550
+seconds for each route, with a median of 25 seconds. With `epsilon: 0` the
+median is 6 ms and the costs are equal to those of the exact engine. With
+`epsilon: 0.05` the median is 2 ms and the cost is 1.6% above the optimum
+on average. With a closed street on the static route, the median is 105 ms
+for `epsilon: 0` and 19 ms for `epsilon: 0.05`.
 
 With historical traffic in `time_dependent` mode, the lower bound is the
 fastest speed of each edge in the hours that the route can touch. In a
 sharp peak, the bound is far below the real cost and the search is larger.
-Use the default `auto` mode when the traffic speeds at the departure time
-are enough.
+A route can then need seconds with a small `epsilon`. Use a larger
+`epsilon` for peak-hour traffic, or the default `auto` mode.
+
+The search keeps the `max_labels_per_state` guard of the exact search. It
+makes fewer labels, so a request that exceeds the guard in the exact search
+can succeed with `approximation`.
 
 ## OSM conditional tags
 
@@ -7431,39 +7420,6 @@ flowchart TD
 The engine plans all agents at the start, but it routes them in windows of
 departures ahead of the clock. Thus the simulation starts at once.
 
-## Engines
-
-`time.engine` selects one of two engines. Both use the same scenario, the
-same capacities and the same signals.
-
-| Engine | How it moves agents | Use it for |
-| --- | --- | --- |
-| `tick` (default) | Moves each active agent on each tick of `tick_s` | Small runs, and results equal to earlier versions |
-| `queue` | Processes events on links. A link is the chain of edges between two junctions | Large runs, link results, emissions, assignment |
-
-The queue engine gives a vehicle its running time when it enters a link.
-The time comes from the density on the link (Greenshields or BPR). At the
-link end the vehicle waits in a first-in-first-out queue for three
-conditions: the signal is green, the outflow headway of the link has
-passed, and the next link has space. A vehicle that waits longer than
-`traffic.stuck_time_s` for space moves on, so that a ring of full links
-cannot stop for good.
-
-The two engines do not give the same travel times. The tick engine counts
-each vehicle in the density of its own edge and lets at most one vehicle
-per tick leave a short edge. On networks with many short edges this slows
-vehicles that drive alone. The queue engine measures density per link and
-applies the outflow headway only between vehicles. On a grid of 100 m
-edges the two engines agree within 15% (a test checks it). On the Groningen
-import, 30 cars that drive alone have a mean delay of 879 s with the tick
-engine and 131 s with the queue engine, on trips of 34 km.
-
-These options need the queue engine: `time.warmup_s`, `assignment`, fixed
-routes of `demand.trips`, `output.link_intervals`, `output.emissions`,
-`output.store_frames: false`, and the `traffic` fields
-`reroute_interval_s`, `stuck_time_s`, `congestion_aware_departures` and
-`route_perturbation`.
-
 ## Prerequisites
 
 - An imported dataset.
@@ -7511,17 +7467,6 @@ routes of `demand.trips`, `output.link_intervals`, `output.emissions`,
 | `--out-dir` | `.netweevil/runs` | Output directory |
 | `--temporal-geojson` | off | Also writes a temporal GeoJSON of agent frames for the QGIS temporal controller |
 | `--min-traversals` | 1 | Smallest number of traversals for an edge in the busy-segments output |
-| `--engine` | from the scenario | `tick` or `queue`. Replaces `time.engine` |
-| `--trips` | none | Trips that replace the demand of a fleet: CSV, MATSim plans, or a SUMO route or trip file |
-| `--keep-routes` | off | Keeps the routes of the trip file (queue engine). Without the flag the engine routes each trip |
-| `--od-matrix` | none | OD matrix CSV that replaces the demand of a fleet |
-| `--demand-fleet` | first fleet | Fleet that takes `--trips` or `--od-matrix` |
-| `--counts` | none | Observed link counts to compare the run with |
-| `--export` | none | An export file. Repeat for each format. See [Exports](#exports) |
-| `--crs` | `utm` | Coordinates of MATSim files: `utm`, `wgs84` or the EPSG code of a UTM zone |
-| `--export-interval-s` | 900 | Interval of the counts, SUMO edge data and traffic exports |
-| `--timezone` | `UTC` | Time zone of the traffic export |
-| `--summary-only` | off | Writes the result without trajectories and frames |
 
 ### Output files
 
@@ -7557,10 +7502,8 @@ standing background traffic in an area of the ring road.
 | Field | Default | Meaning |
 | --- | --- | --- |
 | `duration_s` | 3600 | Simulated horizon in seconds |
-| `tick_s` | 1.0 | Engine tick. A smaller tick gives finer movement and a slower run. The queue engine does not use it |
+| `tick_s` | 1.0 | Engine tick. A smaller tick gives finer movement and a slower run |
 | `stop_when_all_arrived` | `true` | Ends the run when all agents arrive |
-| `engine` | `tick` | `tick` or `queue`. See [Engines](#engines) |
-| `warmup_s` | 0 | Queue engine. Agents that depart before this time load the network but do not count in the summaries, the link results and the emissions |
 
 ### `fleets[]`
 
@@ -7568,8 +7511,8 @@ standing background traffic in an area of the ring road.
 | --- | --- |
 | `fleet_id` | Fleet id |
 | `profile_id` | Compiled profile. The travel mode comes from the profile |
-| `agent_count` | Number of agents with sampled endpoints. Default 0. Trips and OD matrix trips come on top |
-| `demand` | Origins, destinations, explicit OD pairs, trips or an OD matrix |
+| `agent_count` | Number of agents |
+| `demand` | Origins, destinations or explicit OD pairs |
 | `departures` | Departure time distribution |
 | `behavior` | Agent behavior |
 | `speed` | Speed and acceleration |
@@ -7605,7 +7548,6 @@ them when there are fewer pairs than agents.
 | `peak` | `mean_s`, `std_s` | Normal distribution around a peak, clamped at zero |
 | `instant` | `at_s` | All agents at one instant |
 | `poisson` | `start_s`, `rate_per_s` | Poisson arrivals |
-| `profile` | `start_s` (default 0), `interval_s`, `weights` | Relative demand per interval, for example per hour of a day. Departures are uniform inside an interval |
 
 `behavior` values are fleet means. Each agent varies them deterministically
 by `heterogeneity`.
@@ -7764,20 +7706,6 @@ polygon zones in QGIS or write zones in the scenario file.
 | `signal_cycle_s` | 60 | Signal cycle length |
 | `signal_green_share` | 0.55 | Green share of the cycle |
 | `reroute_budget_per_s` | 80 | Largest number of reroutes per simulated second |
-| `reroute_interval_s` | 300 | Queue engine. Time between rerouting rounds |
-| `stuck_time_s` | 120 | Queue engine. A vehicle that waits this long for space ahead moves on. 0 turns the release off |
-| `congestion_aware_departures` | `false` | Queue engine. Routes of new departures use the link times of the last rerouting round |
-| `route_perturbation` | 0.3 | Queue engine. Relative spread of the edge costs for agents on an alternative route |
-
-In the queue engine, rerouting runs in rounds. An agent becomes a candidate
-when it enters a link in a jam or stands at the head of a blocked queue.
-In each round, a candidate whose remaining route takes at least 1.2 times
-its free-flow time asks for a new route under the live link times. It takes
-the new route when that route is at least 5% faster. One customized routing
-engine serves all candidates of a round. A round with fewer than 8 such
-candidates builds no engine, unless a closure forces a reroute; the agents
-can become candidates again on their next link. The engine of the last
-round serves again while all link times stay within 10% of that round.
 
 ### `output`
 
@@ -7788,247 +7716,6 @@ round serves again while all link times stay within 10% of that round.
 | `edge_stats_interval_s` | 60 | Width of the congestion bins |
 | `store_trajectories` | `true` | Keeps full agent trajectories in the result |
 | `position_model` | `linear` | `linear` or `trapezoidal` (smooth acceleration for playback) |
-| `store_frames` | `true` | Queue engine. `false` keeps no agent positions |
-| `link_intervals` | `false` | Queue engine. Keeps the link results per `edge_stats_interval_s` |
-| `emissions` | `false` | Queue engine. Estimates CO2 and fuel |
-
-For runs with many agents, set `store_trajectories: false` and
-`store_frames: false`, or pass `--summary-only`. The trajectories of a
-million trips need several gigabytes.
-
-## Demand from trips and OD matrices
-
-`demand.trips` lists explicit trips. Each trip has `depart_s`, `origin` and
-`destination` as `[lon, lat]`, and optionally an `id` and a `route` of
-directed edge ids. The queue engine drives a given route as it is. The CLI
-flag `--trips` reads trips from a file.
-
-`demand.od_matrix` gives trips between scenario zones. The endpoints are
-uniform inside the zone polygons or cells. A fraction of a trip becomes a
-trip with that probability.
-
-```yaml
-demand:
-  od_matrix:
-    scale: 1.0
-    entries:
-      - { origin: north, destination: centre, trips: 2500 }
-      - { origin: centre, destination: south, trips: 600, start_s: 3600, end_s: 10800 }
-```
-
-| Field | Meaning |
-| --- | --- |
-| `entries[].origin`, `destination` | `zone_id` of a scenario zone. Any zone effect works |
-| `entries[].trips` | Number of trips |
-| `entries[].start_s`, `end_s` | Departure period of the entry. Without a period, `departures` of the fleet applies |
-| `scale` | Multiplier on every `trips` value, for example from a calibration |
-
-A fleet takes `trips` or `od_matrix`, not both. The CSV form of a matrix
-has the columns `origin,destination,trips` and optionally `start_s,end_s`.
-See `examples/requests/simulation_od_matrix.csv` and
-`examples/requests/simulation_trips.csv`.
-
-## Link results and emissions
-
-With `output.link_intervals: true`, the queue engine keeps these values for
-each link with traffic in each interval of `edge_stats_interval_s`:
-
-| Value | Meaning |
-| --- | --- |
-| `entered`, `exited` | Vehicles that entered and left the link |
-| `flow_veh_h` | `exited` per hour |
-| `density_pcu_km` | Mean PCU on the link per kilometre |
-| `mean_travel_time_s`, `speed_kph` | Mean time and speed of the vehicles that left the link |
-| `max_queue` | Longest queue at the link end, in vehicles |
-| `co2_g` | CO2 of the vehicles that left the link, with `output.emissions` |
-
-The result has them as `link_intervals`. The exports `links-csv` and
-`links-geojson` and the endpoint `GET /v1/simulation/{id}/links` give them
-as tables and lines. The result of a queue run also has `network`: vehicle
-kilometres, vehicle hours, delay hours, mean speed, the number of events
-and the number of stuck releases.
-
-With `output.emissions: true`, the engine estimates fuel and CO2 from the
-mean speed of each link traversal. The curve is
-`fuel per km = a / v + b + c * v^2`, with the lowest value near 65 km/h for
-cars. Cars and taxis use a petrol car curve, HGV and bus use a scaled
-diesel curve, and bicycles and pedestrians emit nothing. This is an
-average-speed model. It does not see acceleration, gradients or the engine
-of a vehicle. Use it to compare scenarios, not as an inventory.
-
-## Iterative assignment
-
-`assignment` repeats the run to move the route choice toward a dynamic
-user equilibrium. Each iteration simulates all agents with fixed routes.
-Then a share of the agents asks for the fastest route under the link times
-of that run, in the interval in the middle of its trip. An agent changes
-route when the new route is faster by more than `switch_threshold`.
-
-| Field | Default | Meaning |
-| --- | --- | --- |
-| `max_iterations` | 10 | Largest number of runs |
-| `target_gap` | 0.02 | The iterations stop at or below this relative gap |
-| `interval_s` | 900 | Width of the link time intervals |
-| `replan_share` | 0 | Share of the agents that reconsider their route in each iteration. 0 uses `1 / (iteration + 1)`, the method of successive averages |
-| `switch_threshold` | 0.02 | Smallest relative gain for a change of route |
-
-The relative gap of an iteration is the travel time that the replanned
-agents could save, over the travel time that they had. The result has
-`assignment.iterations[]` with the gap, the mean travel time and the number
-of agents that changed route, and `assignment.converged`. The other parts
-of the result are those of the last iteration.
-
-The price of a route uses the link times of one interval and no turn
-costs. Thus the gap is an estimate, and a small gap does not prove an
-equilibrium. Rerouting inside a run is off during an assignment. Set
-`alternative_route_share: 0` so that the assignment alone chooses routes.
-`examples/requests/simulation_queue_assignment.yml` is a full scenario.
-
-## Exports
-
-`simulate run --export <format>` writes files next to the result.
-`simulate export <result.json> --dataset ... --profile ... --export <format>`
-writes them from the result of an earlier run. Link ids and edge ids in all
-files are the directed edge ids of the dataset. Thus a file that NetWeevil
-wrote can be read back against the same dataset import.
-
-| `--export` | File | Contents |
-| --- | --- | --- |
-| `links-csv` | `-links.csv` | Link results per interval (queue engine) |
-| `links-geojson` | `-links.geojson` | One line per link with totals and the slowest interval (queue engine) |
-| `trajectories-csv` | `-trajectories.csv` | `agent_id,fleet_id,seq,edge_id,enter_s,exit_s` |
-| `trips-csv` | `-trips.csv` | The trips with the driven routes |
-| `counts-csv` | `-counts.csv` | `edge_id,start_s,end_s,count`: vehicles that entered each edge per interval |
-| `matsim-network` | `-matsim-network.xml` | MATSim `network.xml` of the first fleet's profile |
-| `matsim-plans` | `-matsim-plans.xml` | MATSim plans (`population_v6`), one person per agent with the driven route |
-| `matsim-events` | `-matsim-events.xml.gz` | MATSim events in time order |
-| `sumo-network` | `-sumo.nod.xml`, `-sumo.edg.xml` | SUMO plain node and edge files |
-| `sumo-routes` | `-sumo.rou.xml` | SUMO vehicles with their edges |
-| `sumo-trips` | `-sumo.trips.xml` | SUMO trips with `fromLonLat` and `toLonLat` |
-| `sumo-edge-data` | `-sumo-edgedata.xml` | SUMO `meandata` per interval |
-| `sumo-fcd` | `-sumo-fcd.xml` | SUMO floating car data from the frames, with longitude and latitude |
-| `traffic` | `-traffic.json`, `-traffic-assignments.csv` | Simulated speeds as a traffic source |
-
-All exports but the network files, the link files and `sumo-fcd` need
-`output.store_trajectories: true`.
-
-### MATSim
-
-The network has one link per directed edge and one node per dataset node.
-`freespeed` is the profile speed, `capacity` is the outflow capacity in
-vehicles per hour, and `permlanes` comes from the storage capacity.
-Coordinates are in the UTM zone of the dataset by default. The file names
-its coordinate system in the `coordinateReferenceSystem` attribute.
-
-```bash
-netweevil simulate run scenario.yml --dataset groningen_2026_05 \
-  --profile examples/profiles/car_research_v1.yml --engine queue \
-  --export matsim-network --export matsim-plans --export matsim-events
-```
-
-`--trips plans.xml` reads MATSim plans. Each leg between two activities of
-the selected plan of a person becomes a trip. The departure is the
-`end_time` of the activity before the leg, or the `dep_time` of the leg.
-Activities need `x` and `y`. Coordinates use the coordinate system that the
-file names, or `--crs`. With `--keep-routes`, a route of numeric link ids
-becomes the fixed route of the trip. `--counts events.xml.gz` reads MATSim
-events and counts the `entered link` events per edge and interval.
-
-Limits: the import reads `EPSG:4326` and UTM zones on WGS84 only. Link ids
-of files from another network do not match the dataset. Import such plans
-without `--keep-routes`, so that the engine routes between the activity
-coordinates. The events export has the event types `actend`, `departure`,
-`PersonEntersVehicle`, `vehicle enters traffic`, `left link`,
-`entered link`, `vehicle leaves traffic`, `PersonLeavesVehicle`, `arrival`
-and `actstart`. NetWeevil does not run MATSim, and these files were not
-loaded into MATSim in the tests.
-
-### SUMO
-
-`sumo-network` writes plain node and edge files with longitude and latitude
-as coordinates. Build a SUMO network from them with:
-
-```bash
-netconvert --node-files simulation-<id>-sumo.nod.xml \
-  --edge-files simulation-<id>-sumo.edg.xml --proj.utm -o net.net.xml
-```
-
-`--trips` reads a SUMO route or trip file: `vehicle` with a `route`
-(inline or by id), `trip` with `from` and `to` edges or with `fromLonLat`
-and `toLonLat`, and `flow` with `number`, `vehsPerHour`, `period` or
-`probability`. Edge ids must be directed edge ids of the dataset. A trip
-between two edges runs between the midpoints of the edges.
-`--counts edgedata.xml` reads SUMO edge data and uses `entered` plus
-`departed` of each edge and interval.
-
-Limits: NetWeevil does not write a `net.xml`; `netconvert` makes it. The
-export has no lanes, connections or signal programs. Departures such as
-`triggered` are not read. These files were not loaded into SUMO in the
-tests.
-
-### Simulated speeds as a traffic source
-
-The `traffic` export writes a [traffic source](traffic.md) with the mean
-simulated speed of each source feature and direction per time-of-day
-bucket. Time 0 of the run is midnight in `--timezone`. A bucket without a
-vehicle stays 0, so the profile speed applies there. The first and the last
-edge of each trip do not count.
-
-```bash
-netweevil simulate run scenario.yml --dataset groningen_2026_05 \
-  --profile examples/profiles/car_research_v1.yml --engine queue --export traffic
-netweevil traffic import .netweevil/runs/simulation-<id>-traffic.json \
-  --dataset groningen_2026_05
-```
-
-Routing requests with a `departure_time` then use the simulated speeds.
-
-## Compare two runs
-
-```bash
-netweevil simulate compare base-result.json other-result.json --out comparison.json
-```
-
-The command prints each measure of the base run and the other run with the
-delta and the delta in percent: agents, arrivals, mean travel time, mean
-delay, mean distance and reroutes, and for queue runs vehicle kilometres,
-vehicle hours, delay hours, mean speed, CO2 and fuel. It also compares the
-fleets with the same `fleet_id`. The JSON has the `--edges` (default 200)
-edges with the largest change in traversals.
-`GET /v1/simulation/{id}/compare/{other_id}` gives the same comparison for
-two runs of the API, as JSON or as GeoJSON lines of the edges.
-
-## Compare with counts and calibrate demand
-
-Observed counts are a CSV with the columns `edge_id,count` and optionally
-`start_s,end_s`. A row without a period covers the whole run. The edge id
-is the directed edge id. `GET /v1/locate` and the debug edge layers show
-it. Counts also come from SUMO edge data or MATSim events.
-
-```bash
-netweevil simulate run scenario.yml --dataset groningen_2026_05 \
-  --profile examples/profiles/car_research_v1.yml --counts counts.csv
-```
-
-The run prints the totals, the RMSE, the mean GEH statistic and the share
-of counts with GEH below 5, and writes
-`simulation-<id>-counts-comparison.csv`. The simulated count of an edge is
-the number of vehicles that entered it in the period. The comparison needs
-`output.store_trajectories: true`.
-
-```bash
-netweevil simulate calibrate scenario.yml --dataset groningen_2026_05 \
-  --profile examples/profiles/car_research_v1.yml \
-  --counts counts.csv --iterations 5 --out calibrated.json
-```
-
-`calibrate` runs the scenario, multiplies the demand by the ratio of the
-observed total to the simulated total, and repeats. It stops when the
-ratio is within `--tolerance` (default 0.02) of 1 or after `--iterations`
-runs. The multiplier applies to `agent_count` and to `od_matrix.scale` of
-every fleet. Explicit trips stay. The command writes the scenario with the
-calibrated demand as JSON. This is one multiplier for all demand. It does
-not change the pattern of the OD matrix.
 
 ## Simulation API
 
@@ -8043,10 +7730,6 @@ not change the pattern of the OD matrix.
 | `GET /v1/simulation/{simulation_id}/edges` | Edge statistics |
 | `GET /v1/simulation/{simulation_id}/temporal` | Temporal GeoJSON |
 | `GET /v1/simulation/{simulation_id}/agents/{agent_id}` | One agent |
-| `GET /v1/simulation/{simulation_id}/links` | Link results of a queue run, `format=geojson` or `csv` |
-| `GET /v1/simulation/{simulation_id}/export` | A finished run for MATSim, SUMO or as a table |
-| `GET /v1/simulation/{simulation_id}/compare/{other_id}` | Deltas of another run against this run |
-| `POST /v1/simulation/{simulation_id}/counts` | Comparison with observed link counts |
 
 ### Control commands
 
@@ -8070,19 +7753,6 @@ simulation runs or is paused.
 | `frames` | `start_s`, `end_s`, `max_agents`, `format` (`json` columnar by default, or `geojson` for the last frame only) |
 | `edges` | `start_s`, `end_s`, `min_occupancy` (mean PCU), `mode` (`bins` by default, or `summary` for busy segments of the full run), `min_traversals` |
 | `temporal` | `start_s`, `end_s`, `max_agents`, `base_datetime` (reference instant of frame timestamps, default `2026-01-01T00:00:00`) |
-| `links` | `format` (`geojson` by default, or `csv`) |
-| `export` | `format` (`matsim-network`, `matsim-plans`, `matsim-events`, `sumo-nodes`, `sumo-edges`, `sumo-routes`, `sumo-trips`, `sumo-edge-data`, `sumo-fcd`, `trajectories-csv`, `trips-csv`, `counts-csv` or `traffic`), `crs`, `interval_s`, `timezone` |
-| `compare/{other_id}` | `edges` (default 200), `format` (`json` by default, or `geojson`) |
-
-`counts` takes `{"counts": [{"edge", "start_s", "end_s", "count"}]}`. See
-`examples/api/simulation_counts.json`. The export `traffic` sends a JSON
-object with the traffic source `document` and its `assignments_csv`.
-
-After a queue run completes, the status response has `summary.network`,
-and `summary.emissions` and `summary.assignment` when the scenario asks for
-them. During an assignment, `status.message` names the iteration and the
-last gap, and `cancel` stops the iterations. `examples/api/simulation_queue.json`
-starts a queue run.
 
 The run state is `pending`, `dispatching`, `running`, `paused`, `completed`,
 `cancelled` or `failed`.
@@ -10484,66 +10154,6 @@ For request-defined profiles, see
 `bench cost-model` measures routing under a cost model. See
 [Cost models](cost-models.md#speed).
 
-## Verify engine paths in the process
-
-`bench verify` runs two engine paths that must agree on an imported dataset
-and compares each result. Each check prints its counts and exits with an
-error when a result differs.
-
-| Command | Compares | With |
-| --- | --- | --- |
-| `bench verify sparse-matrix` | Sparse cutoff matrix | Dense cost matrix with the same cutoffs, pair by pair |
-| `bench verify timed` | Default engine for routes with `departure_time` | Exhaustive label search, route by route |
-| `bench verify static` | Static routes with one query for all snap orientations | One hierarchy search for each pair of orientations |
-
-```bash
-netweevil bench verify sparse-matrix --dataset groningen \
-  --profile examples/profiles/car_research_v3.yml \
-  --rows 20000 --columns 500 --max-time-s 900
-
-netweevil bench verify timed --dataset groningen \
-  --profile examples/profiles/car_research_v3.yml --traffic groningen_synthetic \
-  --corpus examples/perf/groningen_routes.csv --random 200 --max-distance-m 1500 \
-  --json .netweevil/reports/verify/timed.json
-
-netweevil bench verify static --dataset groningen \
-  --profile examples/profiles/car_research_v3.yml \
-  --corpus examples/perf/groningen_routes.csv --random 3000
-```
-
-`verify sparse-matrix` samples points near network nodes. It reports the
-pairs that only one matrix has and the pairs with other values.
-
-`verify timed` takes corpus rows and random pairs. A share of the random
-pairs starts next to an edge with a schedule or at a time-conditional turn
-restriction. Each pair gets one departure and one variant:
-
-| Variant | Request |
-| --- | --- |
-| `plain` | Only `departure_time` |
-| `closure` | A scenario that closes features of the static route for a window around the departure |
-| `blocked` | A scenario that closes features of the static route for good |
-| `slow` | A scenario that slows features of the static route down |
-| `holiday` | The departure date as a public holiday |
-| `traffic` | Traffic speeds integrated along each edge (needs `--traffic`) |
-| `traffic-closure` | `traffic` together with `closure` |
-
-The table of the output gives, for each variant, the requests, the routes
-from the goal-directed search, the routes of equal cost with another path,
-and the differences. The column `label guard` counts requests that the
-exhaustive search stopped at `max_labels_per_state` while the default
-engine returned a route. These have no cost to compare and are not
-differences.
-
-!!! note
-    The exhaustive search takes seconds to minutes for a route of some
-    kilometres. Keep `--max-distance-m` small. Corpus rows beyond it are
-    skipped.
-
-`verify static` compares the complete route result, with geometry and edge
-path, as JSON. It then times both paths in alternating passes on one thread
-and reports the hierarchy searches for each route.
-
 ## Related pages
 
 - [Routing](routing.md#response-speed).
@@ -11476,20 +11086,19 @@ that an agent needs one call for a usual question.
 | `locate` | Snaps points to the network and names the road. |
 | `route` | Calculates a route. Options: via points, directions, alternatives, avoid, money costs, vehicle dimensions, departure time. |
 | `travel_matrix` | Calculates times and distances between many points. Options: pairs only, nearest destinations. |
-| `service_area` | Calculates the area that origins reach within time, distance, money or generalized cost limits. |
-| `accessibility` | Counts the destinations that each origin reaches within time, money or generalized cost limits. |
+| `service_area` | Calculates the area that origins reach within time or distance limits. |
+| `accessibility` | Counts the destinations that each origin reaches within time limits. |
 | `transit_trip` | Plans a public transport journey. |
 | `transit_reach` | Lists the stops, and optionally the area, that public transport reaches. |
-| `optimize_trip` | Finds the best order of stops for one vehicle, by time or by a cost model. |
-| `solve_vrp` | Plans the routes of a fleet. Returns the routes, the totals and the unassigned jobs with the reason. |
+| `optimize_trip` | Finds the best order of stops for one vehicle. |
+| `solve_vrp` | Solves a vehicle routing problem. The server offers it when the build has `POST /v1/vrp`. |
 | `location_allocation` | Chooses facility sites for weighted demand. |
-| `distribute_demand` | Spreads the values of polygons or points over target points or H3 cells. |
 | `match_trace` | Matches a GPS log to roads. |
 | `elevation` | Samples heights at points or along a line. |
 | `indoor_route` | Routes inside an indoor site and door to door. |
 | `h3_cells` | Reads H3 cell layers, summarizes the network per cell and aggregates points. |
 | `start_simulation`, `simulation_status` | Start a traffic simulation, follow it and read its result. |
-| `job_status` | Follows an import, an activation or a vehicle routing job. |
+| `job_status` | Follows an import job or an activation job. |
 | `api_reference` | Looks up an operation of the HTTP API with its request schema. |
 | `call_api` | Calls an operation of the HTTP API that has no tool. |
 
@@ -11497,49 +11106,12 @@ These tools change state. The server offers them only with `--allow-write`:
 
 | Tool | Effect |
 | --- | --- |
-| `import_dataset` | Imports a street dataset, with optional [compaction](datasets.md). A long job with progress notifications. |
-| `import_transit_feed` | Imports a GTFS feed. |
+| `import_dataset` | Imports a street dataset. A long job with progress notifications. |
+| `import_transit_feed` | Imports a GTFS feed. `clip` keeps the trips of a region. |
 | `activate_workspace` | Loads a dataset, profiles and feeds for all clients. |
 | `update_live_traffic` | Sets or clears live speeds and closures. |
 | `edit_h3_layer` | Creates or paints a stored H3 cell layer. |
 | `delete_workspace_item` | Deletes a dataset, a feed, a layer, a simulation or the result files. |
-
-`distribute_demand` is in the first table, but its option `store_layer`
-writes a [cell layer](h3-cells.md#cell-layers). The server refuses that
-option without `--allow-write`.
-
-### Vehicle routing, demand and costs
-
-`solve_vrp` takes the problem as `problem` or as a JSON file in
-`problem_file`. The problem is the `request` of `POST /v1/vrp` or a VROOM
-problem. See [Vehicle routing](vehicle-routing.md).
-
-```json
-{"name": "solve_vrp", "arguments": {"problem_file": "examples/requests/vrp_groningen.json", "time_limit_s": 10}}
-```
-
-The full plan with the timetable of each route is in the result file.
-`include_geometry` adds a GeoJSON file with the routes and the stops. For a
-large problem, set `wait_seconds`: the search then runs as a job, and
-`job_status` gives the plan when the tool returns before the end.
-
-`distribute_demand` writes its points to a GeoJSON file. Pass the path of
-that file as `demand_file` to `location_allocation`. See
-[Demand data](demand-data.md).
-
-`route`, `optimize_trip`, `service_area` and `accessibility` take `cost`,
-which is a [cost model](cost-models.md):
-
-```json
-{"name": "service_area", "arguments": {
-  "origins": [[6.5675, 53.2189]], "within_money": [5, 10],
-  "cost": {"per_km": 1.4, "per_minute": 0.3, "currency": "EUR"}}}
-```
-
-`service_area` and `accessibility` use `cost` only with `within_money` or
-`within_generalized_cost`. `within_generalized_cost` is not available for a
-profile with `destination_only_penalty_s`, and the example car profile has
-the default of that penalty.
 
 ### Inputs
 
@@ -11554,7 +11126,7 @@ the default of that penalty.
 - Every other argument is optional and has a default. The description of
   the argument gives the default and the unit.
 - Long point lists come from a file: `origins_file`, `destinations_file`,
-  `stops_file`, `demand_file`, `candidates_file`, `targets_file`. The file is GeoJSON, a
+  `stops_file`, `demand_file`, `candidates_file`. The file is GeoJSON, a
   JSON array or CSV with `lon`, `lat` and optional `id` and `weight`
   columns.
 - NetWeevil has no geocoder. A tool does not accept an address. The error
@@ -11621,9 +11193,7 @@ task description with arguments that a user selects in the client.
 - **Read-only by default.** Without `--allow-write` (`--mcp-allow-write`
   for the API), the server does not list the tools that change state. A
   call to one of them returns an error that names the option. `call_api`
-  then accepts `GET` requests and the `POST` requests that only compute. A
-  compute request with `store_layer` stores a cell layer, so it needs the
-  option too.
+  then accepts `GET` requests and the `POST` requests that only compute.
 - **Simulations are allowed by default.** A simulation uses memory and
   processor time in the server, but it stores nothing.
 - **Files stay in the workspace.** A tool reads a file only when the real
@@ -11646,9 +11216,8 @@ task description with arguments that a user selects in the client.
   the OAuth flow of the MCP specification. Use a reverse proxy with TLS
   when the endpoint is reachable from a network.
 - **Tool annotations.** Each tool states whether it only reads
-  (`readOnlyHint`). A tool that does more states whether it can delete or
-  overwrite (`destructiveHint`) and whether a repeated call changes nothing
-  more (`idempotentHint`). No tool reaches
+  (`readOnlyHint`), whether it can delete (`destructiveHint`) and whether a
+  repeated call changes nothing more (`idempotentHint`). No tool reaches
   the internet (`openWorldHint` is false). Clients use the annotations to
   ask for confirmation.
 
@@ -11693,8 +11262,7 @@ serves them at `/llms.txt` and `/llms-full.txt`.
 
 `scripts/gen_llms_txt.py` generates the two files from `mkdocs.yml` and the
 pages. Run it after you change the documentation. `--check` reports a stale
-file with exit code 1. The script tests and the documentation workflow run
-this check.
+file with exit code 1.
 
 ## Agent skill
 
@@ -11739,19 +11307,17 @@ and the size of what a model reads.
 
 The numbers below are from one run of each variant on the Groningen extract
 (504,584 nodes) with a transit feed of three service days. The machine has
-16 cores and was under heavy load from other work (load average about 45).
-The three rows with a median of 9 runs are from an earlier run and were not
-repeated.
+16 cores and was under heavy load from other work (load average about 65).
 Token counts are estimates: characters divided by 4. No language model took
 part: the script shows what a model reads and how many calls a correct plan
 needs.
 
 | Measure | Value |
 | --- | --- |
-| Read-only tasks that pass | 28 of 28 on stdio, on stdio with revision `2025-11-25`, and on Streamable HTTP |
+| Read-only tasks that pass | 25 of 25 on stdio, on stdio with revision `2025-11-25`, and on Streamable HTTP |
 | Tasks that change state (`--allow-write`) | 3 of 3 |
-| Round trips for the 28 read-only tasks | 42 in total, median 1 for each task |
-| Text of the tool results that a model reads | about 11,900 tokens for the 28 tasks, median 298 for each task |
+| Round trips for the 25 read-only tasks | 38 in total, median 1 for each task |
+| Text of the tool results that a model reads | about 10,500 tokens for the 25 tasks, median 268 for each task |
 | Largest single tool result | 8,704 characters (a matrix of 60 by 60 points: the summary rows, with the full matrix in a file) |
 | `tools/list`, 19 read-only tools | 52,526 characters, about 13,100 tokens |
 | `tools/list`, 25 tools with `--allow-write` | 66,119 characters, about 16,500 tokens |
@@ -11775,12 +11341,11 @@ fixed tool names and do not apply.
 - `avoid.road_types` excludes motorways, tracks and ferries completely.
   `tolls` is a preference only: the route can still use a toll road.
 - The server has no geocoder and no place search.
-- The tool list takes about 10,800 tokens, of which about 7,300 tokens are
-  names, descriptions and input schemas. Many clients show a model only
-  that part.
-- `tools/list` does not show every bound of an argument. The server checks
-  the arguments against the full schema, and the error names the bound.
+- The tool list takes about 13,000 tokens of a model context.
 - `/mcp` is not in `openapi.yaml`, because it is not a REST operation.
+- `docs/llms.txt` and `docs/llms-full.txt` are generated files. They are
+  stale until you run `scripts/gen_llms_txt.py` after a documentation
+  change.
 
 Run it in a workspace that has the dataset `groningen` and the transit feed
 `groningen_ov`:
@@ -12621,19 +12186,10 @@ worker add the headers on a host that cannot.
 3. Pick an analysis from the list or with the search (Ctrl+K), click the map
    to place points, and run it. Routes update as you drag their points.
 4. Read the result on the map and in the panel below it. Export gives the
-   map layers as GeoJSON, the rows as CSV and the reply as JSON. For a
-   route, OD pairs, a matrix, a service area, an area sequence and
-   betweenness it also writes the result table as GeoPackage, Parquet or
-   CSV, the same files as `netweevil analyze --out`. A matrix can be
-   downloaded as Parquet or as an Arrow stream from `/v1/arrow/matrix`.
-   "Run report" renders the report of `netweevil report` for the shown
-   result as HTML or Markdown and stores the run in the workspace.
+   map layers as GeoJSON, the rows as CSV and the reply as JSON.
 
 A GTFS feed (`.zip`) is added the same way and enables the transit
-analyses. A GeoPackage network (`.gpkg`) is imported together with its
-mapping file (`.yml`, see [Datasets](datasets.md)); the form asks for it.
-The Detail option of the import form compacts the network
-(`compaction.tolerance_m` of the import request, 1 m or 5 m). Points for a matrix, a service area or vehicle routing can be
+analyses. Points for a matrix, a service area or vehicle routing can be
 loaded from a CSV or GeoJSON file.
 
 The link button copies an address that holds the chosen analysis, its
@@ -12647,12 +12203,7 @@ Route, directions, waypoints, trip, locate, OD pairs, matrix,
 accessibility, service area, area sequence, betweenness, scenario batch,
 the network explorer, H3 network summary and point aggregation, transit
 route, transit directions and transit service area, vehicle routing,
-location-allocation and simulation. Vehicle routing sends the request of
-`POST /v1/vrp`: one depot and vehicle type from the form, with a cost
-model, an objective (time, distance, money, generalized, cost) and a
-departure time; the "Full problem" field takes a whole request or a VROOM
-problem, which covers shipments, breaks, reloads, skills and several
-depots. The options are those of the API; each
+location-allocation and simulation. The options are those of the API; each
 form shows the common ones and keeps the rest in groups that open on
 request. Every form can also show and edit the request as JSON.
 
@@ -12670,23 +12221,15 @@ A WebAssembly module can address at most 4 GB, and a browser tab on a
 laptop often has less to give. The app treats memory as a limit to plan for.
 
 - **The limit.** By default the app allows itself half of the memory the
-  browser reports for the device, at least 1 GB, and one task at most
-  4 GB. Browsers report at most 8 GB whatever the computer has, so the
-  automatic limit is at most 4 GB. Settings changes the limit, up to
-  128 GB. A limit above 4 GB does not make one task larger; it lets more
-  workers hold the loaded dataset side by side (see "How it is built").
+  browser reports for the device, at least 1 GB and at most 6 GB in all,
+  and one task at most 4 GB. Settings changes the limit.
 - **A check before starting.** An import shows the memory it is expected to
   need while running and once loaded. If that is more than the limit, the
   Import button is disabled and the form says so.
 - **Ways down.** "Only a drawn area" cuts a rectangle out of the extract
   before importing it, and the import then needs memory for that rectangle
-  only. Compact detail removes the nodes that only shape a line: with
-  `api serve` on the Groningen extract a loaded dataset held 76 percent
-  (1 m) and 64 percent (5 m) of the uncompacted one
-  ([Datasets](datasets.md)); the form scales its loaded estimate by these
-  shares. The peak of the import itself is not reduced, and the shares
-  were not measured in the browser. Fewer travel profiles reduce what a
-  loaded dataset holds. A GTFS import reads only the chosen service days.
+  only. Fewer travel profiles reduce what a loaded dataset holds. A GTFS
+  import reads only the chosen service days.
 - **Large matrices** are computed in parts. A matrix above 40,000 cells is
   written to a CSV file in storage part by part, so the whole result is
   never in memory; the panel shows the first rows and offers the file.
@@ -12725,91 +12268,38 @@ pnpm --dir web e2e          # browser tests with the sample extract
 ```
 
 The browser tests need the engine module (`scripts/build_web.sh --engine`)
-and a browser (`pnpm --dir web exec playwright install chromium`; the
-configuration also has Firefox and WebKit projects, chosen with
-`--project`). `.github/workflows/web.yml` builds the module, runs the type
-check, the unit tests and the browser tests in the three browsers.
-
-Building the module needs the WASI SDK, because SQLite (GeoPackage) is C
-code: set `WASI_SDK_PATH`, or unpack the SDK to `/opt/wasi-sdk` or
-`~/.local/opt/wasi-sdk*`. The script stops with a message when it is
-missing.
-
-Operations that the HTTP API does not have go through the module's `nw_op`
-entry (`crates/wasm/src/ops.rs`): run reports, result files, traffic sets
-(import, synthesis, list, delete), indoor sites (import, list, delete) and
-demand extraction from OSM or Overture with custom point and polygon
-files. They do what the matching CLI commands do.
+and Chromium (`pnpm --dir web exec playwright install chromium`).
 
 ## Not available in the browser
 
-- **Forms for part of what the module can do.** The module answers these,
-  and the app has no interface for them yet: live traffic
-  (`/v1/traffic/live`), traffic sets and departure-time routing, demand
-  extraction and `POST /v1/demand/distribute`, indoor sites and
-  door-to-door routing, the GTFS scenario editor, cell layers and the cell
-  painter, the height tool, DEM upload and terrain. They can be called from
-  the browser's console through `netweevil.engine()`.
+- **GeoPackage sources.** Reading them needs SQLite, which is C code that
+  is not built for this target.
 - **Overture sources.** The Parquet reader is compiled in, but an Overture
-  import has not been run in the browser.
+  import has not been run in the browser, and the interface does not offer
+  it as tested.
 - **Threads inside one task.** The module is single-threaded. A single
-  import, or a single large request, uses one core; batches of route
-  requests use several workers. A matrix, an accessibility run or the
-  matrices of vehicle routing and location-allocation are not split across
-  workers. Native builds use all cores inside one request too.
+  import, or a single large request, uses one core; batches of requests use
+  several workers. Native builds use all cores inside one request too.
 - **Memory-mapped files.** Bundles are read into memory, so a loaded
   dataset counts fully against the limit. Native builds map the files.
 - **Datasets that need more than 4 GB** in one task.
 - **Interactive simulation.** A simulation runs to its end and is then
   played back. Pausing a running simulation, stepping it and changing it
   while it runs need the server.
-- **Anything that fetches from the network**: tile servers, remote DEM
-  downloads, feed downloads by URL.
-- **Clipping a GTFS feed to the area of the dataset.** A national feed is
-  imported whole, for the chosen service days.
-- **VRPLIB problems** as input of vehicle routing. VROOM problems are
-  taken; the plan can be requested as VROOM, CSV, GeoJSON or `.sol` from
-  `POST /v1/vrp?format=` in the console of the browser.
+- **Live traffic, and anything that fetches from the network**: tile
+  servers, remote DEM downloads, feed downloads by URL.
+- **Run reports and the report exports** of the CLI (`netweevil report`).
+- **The interfaces that were not ported from the web console**: the GTFS
+  scenario editor, indoor sites and door-to-door routing, the cell painter,
+  historical traffic and the height tool. The engine code for most of these
+  is in the module, but the app has no forms for them.
+- **Compact import.** The import form has a place for an accuracy and size
+  option; it is hidden until the engine offers one.
 
-### Browsers
-
-The app needs WebAssembly, workers, the origin private file system with
-synchronous access in workers, and WebGL for the map.
-
-| Browser | State |
-| --- | --- |
-| Chromium 159 | All browser tests pass (11 of 11), against the built site. |
-| Firefox 159 | Engine start, import, vehicle routing, location-allocation, GeoPackage import and the memory refusal pass (6 tests). The tests that click the map were not run: the headless Firefox of the test machine has no WebGL. Where WebGL is missing the app shows a notice in place of the map and keeps working. |
-| WebKit | Not run. Playwright's WebKit did not start on the test machine (no EGL display without system packages). The workflow in `.github/workflows/web.yml` installs the system packages and runs it. |
-
-### Threads and 64-bit memory: what was evaluated
-
-**Threads** (`wasm32-wasip1-threads` with a shared memory, for pages that
-are cross-origin isolated). The parallel sections of the import and of
-bundle reading compute in memory and do their file access on the calling
-thread, so a thread pool that has no file access would do. Two things are
-missing. The C build of SQLite (`libsqlite3-sys`) failed for this target
-with the WASI SDK 34 in the one attempt made, and the cause was not
-looked into. The host side, which starts a worker per thread on
-`wasi.thread-spawn`, is not written. The module therefore stays
-single-threaded, and the worker pool is the only parallel path.
-
-**64-bit memory.** Chromium 159 and Firefox 159 accept a 64-bit memory,
-with a maximum of 16 GiB (262,144 pages; Chromium refuses a larger
-maximum), and Chromium grew one to 15 GiB in 1 GiB steps on a 62 GB
-machine. WebKit was not probed. The engine was not built for it: the
-stable Rust toolchain and the WASI SDK 34 have no 64-bit WASI target, and
-`wasm64-unknown-unknown` is a tier 3 target that needs a nightly compiler
-with a rebuilt standard library and has no file system layer. The cost in
-speed was not measured. Until a toolchain exists, more than 4 GB is used
-through structure: each worker has its own memory of up to 4 GB, and the
-limit in Settings decides how many of them hold the dataset.
+The app has been tested in Chromium only. It needs a browser with the
+origin private file system and its synchronous access in workers.
 
 ## Measurements
-
-These figures are from the first version of the app, before SQLite and the
-operations of `crates/wasm/src/ops.rs` were added to the module; they were
-not repeated. The module as the compiler makes it is now 38.0 MB.
 
 Measured on 2026-12-09 with the Groningen extract from Geofabrik (56.8 MB;
 504,584 nodes and 1,040,431 directed edges after import) and one car
@@ -12888,7 +12378,7 @@ This page contains the `--help` output of each `netweevil` command.
 ```text
 Analyze OSM road networks, GTFS transit and traffic on your computer
 
-Usage: netweevil <COMMAND>
+Usage: netweevil [OPTIONS] <COMMAND>
 
 Commands:
   dataset     Import, update, audit and list road network datasets
@@ -12905,12 +12395,16 @@ Commands:
   cache       List and prune compiled profiles and bundle files
   bench       Measure routing speed and quality
   api         Run the HTTP API server
+  mcp         Run the Model Context Protocol (MCP) server for AI agents
   bootstrap   Start the API and web console in setup mode for a new workspace
   help        Print this message or the help of the given subcommand(s)
 
 Options:
-  -h, --help     Print help
-  -V, --version  Print version
+      --output <OUTPUT>  Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
+  -h, --help             Print help
+  -V, --version          Print version
+
+With `--output json`, a command prints one JSON document on stdout when it ends: `ok`, `command`, `messages`, the `files` that it wrote, the `result` when that is a JSON file of at most 1 MB, and `error` with `causes` on failure. Log lines go to stderr. Exit codes: 0 success, 1 failure, 2 wrong arguments.
 ```
 
 ### `netweevil dataset`
@@ -12918,7 +12412,7 @@ Options:
 ```text
 Import, update, audit and list road network datasets
 
-Usage: netweevil dataset <COMMAND>
+Usage: netweevil dataset [OPTIONS] <COMMAND>
 
 Commands:
   import   Import a road network from OSM, Overture or GeoPackage sources
@@ -12930,7 +12424,8 @@ Commands:
   help     Print this message or the help of the given subcommand(s)
 
 Options:
-  -h, --help  Print help
+      --output <OUTPUT>  Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
+  -h, --help             Print help
 ```
 
 #### `netweevil dataset import`
@@ -12946,6 +12441,8 @@ Arguments:
 Options:
       --name <NAME>
           Id of the new dataset
+      --output <OUTPUT>
+          Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
       --format <FORMAT>
           Source format; detected from the path when omitted [possible values: osm-pbf, overture, gpkg]
       --mapping <MAPPING>
@@ -12977,6 +12474,7 @@ Arguments:
   [REGION]  Geofabrik region: a path such as `europe/netherlands` or `europe/germany/berlin`, or a region id or name such as `netherlands` looked up in the Geofabrik index
 
 Options:
+      --output <OUTPUT>  Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
       --url <URL>        Direct `.osm.pbf` URL to download instead of a Geofabrik region
       --list [<FILTER>]  Print the Geofabrik region ids (id, name, parent), optionally filtered by a substring of the id or name
       --out <OUT>        Directory for the downloaded file [default: datasets]
@@ -12998,6 +12496,12 @@ Usage: netweevil dataset update [OPTIONS] --dataset <DATASET> <--diff <DIFF>...|
 Options:
       --dataset <DATASET>
           Id of an imported OSM dataset
+
+      --output <OUTPUT>
+          Output on stdout: `text`, or `json` for one JSON document when the command ends
+
+          [default: text]
+          [possible values: text, json]
 
       --diff <DIFF>...
           osmChange file (`.osc` or `.osc.gz`); repeat to apply several in order
@@ -13033,6 +12537,12 @@ Options:
       --dataset <DATASET>
           Id of an imported OSM dataset
 
+      --output <OUTPUT>
+          Output on stdout: `text`, or `json` for one JSON document when the command ends
+
+          [default: text]
+          [possible values: text, json]
+
       --tolerance-m <TOLERANCE_M>
           Largest distance in metres that the geometry between two kept nodes may move
 
@@ -13054,6 +12564,7 @@ Usage: netweevil dataset audit [OPTIONS] --dataset <DATASET> --against <AGAINST>
 
 Options:
       --dataset <DATASET>     Id of an imported GeoPackage dataset
+      --output <OUTPUT>       Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
       --against <AGAINST>...  Original GeoPackage source(s) to compare against the retained bundle
       --mapping <MAPPING>     GeoPackage field/semantic mapping (YAML or JSON) used at import
       --json                  Emit the full machine-readable audit report
@@ -13065,10 +12576,11 @@ Options:
 ```text
 List the imported datasets
 
-Usage: netweevil dataset list
+Usage: netweevil dataset list [OPTIONS]
 
 Options:
-  -h, --help  Print help
+      --output <OUTPUT>  Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
+  -h, --help             Print help
 ```
 
 ### `netweevil transit`
@@ -13076,35 +12588,165 @@ Options:
 ```text
 Import GTFS feeds and prepare them for transit routing
 
-Usage: netweevil transit <COMMAND>
+Usage: netweevil transit [OPTIONS] <COMMAND>
 
 Commands:
   import     Import a GTFS feed for a window of service days
+  clip       Write a part of a GTFS feed to a new GTFS zip file
   bindings   Bind transit stops to exact network nodes or edges
   transfers  Build stop-to-stop transfer tables over the street network
   list       List the imported transit feeds
   help       Print this message or the help of the given subcommand(s)
 
 Options:
-  -h, --help  Print help
+      --output <OUTPUT>  Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
+  -h, --help             Print help
 ```
 
 #### `netweevil transit import`
 
 ```text
-Import a GTFS feed for a window of service days
+Import a GTFS feed for a window of service days.
+
+The region and filter options keep a part of the feed: a national feed for a street dataset of one province, for example.
 
 Usage: netweevil transit import [OPTIONS] --name <NAME> --service-start <SERVICE_START> <SOURCE>
 
 Arguments:
-  <SOURCE>  GTFS zip archive or directory of GTFS text files
+  <SOURCE>
+          GTFS zip archive or directory of GTFS text files
 
 Options:
-      --name <NAME>                    Id of the new transit feed
-      --service-start <SERVICE_START>  First service date to import (YYYY-MM-DD)
-      --service-days <SERVICE_DAYS>    Number of service days to import from the first date [default: 7]
-      --stop-bindings <STOP_BINDINGS>  Optional JSON/CSV stop binding table applied before the bundle is written. The same operation is available later through `transit bindings apply`
-  -h, --help                           Print help
+      --name <NAME>
+          Id of the new transit feed
+
+      --output <OUTPUT>
+          Output on stdout: `text`, or `json` for one JSON document when the command ends
+
+          [default: text]
+          [possible values: text, json]
+
+      --service-start <SERVICE_START>
+          First service date to import (YYYY-MM-DD)
+
+      --service-days <SERVICE_DAYS>
+          Number of service days to import from the first date
+
+          [default: 7]
+
+      --stop-bindings <STOP_BINDINGS>
+          Optional JSON/CSV stop binding table applied before the bundle is written. The same operation is available later through `transit bindings apply`
+
+  -h, --help
+          Print help (see a summary with '-h')
+
+Region and filters:
+      --clip-dataset <DATASET>
+          Keep the trips that call in the area of this imported street dataset
+
+      --clip-admin-area <AREA>
+          With `--clip-dataset`: use only the part of the dataset in this country or state. An ISO code (`NL`, `NL-GR`) or a name
+
+      --bbox <W,S,E,N>
+          Keep the trips that call in this box: `west,south,east,north`
+
+      --polygon <FILE>
+          Keep the trips that call in the polygons of this GeoJSON file
+
+      --buffer-m <METRES>
+          Margin around the region in metres [default: 2000]
+
+      --trips <POLICY>
+          Which stop times of a trip in the region stay [default: touching]
+
+          Possible values:
+          - touching: From the first call in the region to the last, with the calls outside the region between them and `--outside-stops` calls on each side
+          - inside:   Only the calls in the region
+          - whole:    All calls of a trip that calls in the region
+
+      --outside-stops <COUNT>
+          With `--trips touching`: calls kept outside the region on each side of a trip [default: 1]
+
+      --agency <AGENCY_ID>
+          Keep only this `agency_id`. Repeat the flag for more agencies
+
+      --route-type <TYPE>
+          Keep only this GTFS `route_type` (0 tram, 1 metro, 2 rail, 3 bus, 4 ferry). Repeat the flag for more types
+
+      --route <ROUTE_ID>
+          Keep only this `route_id`. Repeat the flag for more routes
+```
+
+#### `netweevil transit clip`
+
+```text
+Write a part of a GTFS feed to a new GTFS zip file.
+
+The region, the service window and the agency, route type and route filters work together. The output is a GTFS feed whose tables refer only to rows that it has.
+
+Usage: netweevil transit clip [OPTIONS] --out <FILE> <SOURCE>
+
+Arguments:
+  <SOURCE>
+          GTFS zip archive or directory of GTFS text files
+
+Options:
+      --out <FILE>
+          GTFS zip file to write
+
+      --output <OUTPUT>
+          Output on stdout: `text`, or `json` for one JSON document when the command ends
+
+          [default: text]
+          [possible values: text, json]
+
+      --service-start <SERVICE_START>
+          First service date to keep (YYYY-MM-DD). Without it, all dates stay
+
+      --service-days <SERVICE_DAYS>
+          Number of service days to keep from the first date [default: 7]
+
+      --json
+          Print the report as JSON
+
+  -h, --help
+          Print help (see a summary with '-h')
+
+Region and filters:
+      --clip-dataset <DATASET>
+          Keep the trips that call in the area of this imported street dataset
+
+      --clip-admin-area <AREA>
+          With `--clip-dataset`: use only the part of the dataset in this country or state. An ISO code (`NL`, `NL-GR`) or a name
+
+      --bbox <W,S,E,N>
+          Keep the trips that call in this box: `west,south,east,north`
+
+      --polygon <FILE>
+          Keep the trips that call in the polygons of this GeoJSON file
+
+      --buffer-m <METRES>
+          Margin around the region in metres [default: 2000]
+
+      --trips <POLICY>
+          Which stop times of a trip in the region stay [default: touching]
+
+          Possible values:
+          - touching: From the first call in the region to the last, with the calls outside the region between them and `--outside-stops` calls on each side
+          - inside:   Only the calls in the region
+          - whole:    All calls of a trip that calls in the region
+
+      --outside-stops <COUNT>
+          With `--trips touching`: calls kept outside the region on each side of a trip [default: 1]
+
+      --agency <AGENCY_ID>
+          Keep only this `agency_id`. Repeat the flag for more agencies
+
+      --route-type <TYPE>
+          Keep only this GTFS `route_type` (0 tram, 1 metro, 2 rail, 3 bus, 4 ferry). Repeat the flag for more types
+
+      --route <ROUTE_ID>
+          Keep only this `route_id`. Repeat the flag for more routes
 ```
 
 #### `netweevil transit bindings`
@@ -13112,14 +12754,15 @@ Options:
 ```text
 Bind transit stops to exact network nodes or edges
 
-Usage: netweevil transit bindings <COMMAND>
+Usage: netweevil transit bindings [OPTIONS] <COMMAND>
 
 Commands:
   apply  Apply a stop binding table to an imported feed
   help   Print this message or the help of the given subcommand(s)
 
 Options:
-  -h, --help  Print help
+      --output <OUTPUT>  Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
+  -h, --help             Print help
 ```
 
 ##### `netweevil transit bindings apply`
@@ -13129,7 +12772,7 @@ Apply a stop binding table to an imported feed.
 
 The table replaces all current bindings of the feed.
 
-Usage: netweevil transit bindings apply --feed <FEED> <BINDINGS>
+Usage: netweevil transit bindings apply [OPTIONS] --feed <FEED> <BINDINGS>
 
 Arguments:
   <BINDINGS>
@@ -13138,6 +12781,12 @@ Arguments:
 Options:
       --feed <FEED>
           Imported transit feed identifier
+
+      --output <OUTPUT>
+          Output on stdout: `text`, or `json` for one JSON document when the command ends
+
+          [default: text]
+          [possible values: text, json]
 
   -h, --help
           Print help (see a summary with '-h')
@@ -13148,14 +12797,15 @@ Options:
 ```text
 Build stop-to-stop transfer tables over the street network
 
-Usage: netweevil transit transfers <COMMAND>
+Usage: netweevil transit transfers [OPTIONS] <COMMAND>
 
 Commands:
   build  Route transfers between nearby stops with a foot profile
   help   Print this message or the help of the given subcommand(s)
 
 Options:
-  -h, --help  Print help
+      --output <OUTPUT>  Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
+  -h, --help             Print help
 ```
 
 ##### `netweevil transit transfers build`
@@ -13170,6 +12820,12 @@ Usage: netweevil transit transfers build [OPTIONS] --feed <FEED> --dataset <DATA
 Options:
       --feed <FEED>
           Imported transit feed identifier
+
+      --output <OUTPUT>
+          Output on stdout: `text`, or `json` for one JSON document when the command ends
+
+          [default: text]
+          [possible values: text, json]
 
       --dataset <DATASET>
           Street/indoor dataset containing the bound stops
@@ -13199,10 +12855,11 @@ Options:
 ```text
 List the imported transit feeds
 
-Usage: netweevil transit list
+Usage: netweevil transit list [OPTIONS]
 
 Options:
-  -h, --help  Print help
+      --output <OUTPUT>  Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
+  -h, --help             Print help
 ```
 
 ### `netweevil traffic`
@@ -13210,7 +12867,7 @@ Options:
 ```text
 Import historical speeds and route with traffic
 
-Usage: netweevil traffic <COMMAND>
+Usage: netweevil traffic [OPTIONS] <COMMAND>
 
 Commands:
   import      Import a historical speed source for a dataset
@@ -13220,7 +12877,8 @@ Commands:
   help        Print this message or the help of the given subcommand(s)
 
 Options:
-  -h, --help  Print help
+      --output <OUTPUT>  Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
+  -h, --help             Print help
 ```
 
 #### `netweevil traffic import`
@@ -13240,6 +12898,12 @@ Options:
       --dataset <DATASET>
           Id of an imported dataset
 
+      --output <OUTPUT>
+          Output on stdout: `text`, or `json` for one JSON document when the command ends
+
+          [default: text]
+          [possible values: text, json]
+
       --name <NAME>
           Traffic set id; defaults to the source's `traffic_id`
 
@@ -13252,10 +12916,11 @@ Options:
 ```text
 List the imported traffic sets
 
-Usage: netweevil traffic list
+Usage: netweevil traffic list [OPTIONS]
 
 Options:
-  -h, --help  Print help
+      --output <OUTPUT>  Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
+  -h, --help             Print help
 ```
 
 #### `netweevil traffic synthesize`
@@ -13268,6 +12933,8 @@ Usage: netweevil traffic synthesize [OPTIONS] --dataset <DATASET> --name <NAME> 
 Options:
       --dataset <DATASET>
           Id of an imported dataset
+      --output <OUTPUT>
+          Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
       --name <NAME>
           Traffic set id written into the source
       --out <OUT>
@@ -13294,6 +12961,8 @@ Usage: netweevil traffic route [OPTIONS] --dataset <DATASET> --profile <PROFILE>
 Options:
       --dataset <DATASET>
           Id of an imported dataset
+      --output <OUTPUT>
+          Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
       --profile <PROFILE>
           Routing profile file (YAML or TOML) of a motorized mode
       --traffic <TRAFFIC>
@@ -13319,7 +12988,7 @@ Options:
 ```text
 Import, list, show and remove indoor sites
 
-Usage: netweevil indoor <COMMAND>
+Usage: netweevil indoor [OPTIONS] <COMMAND>
 
 Commands:
   import  Import an indoor site from an engine input document or OSM data
@@ -13329,7 +12998,8 @@ Commands:
   help    Print this message or the help of the given subcommand(s)
 
 Options:
-  -h, --help  Print help
+      --output <OUTPUT>  Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
+  -h, --help             Print help
 ```
 
 #### `netweevil indoor import`
@@ -13348,6 +13018,12 @@ Arguments:
 Options:
       --name <NAME>
           Site id (letters, digits, `-`, `_`, `.`)
+
+      --output <OUTPUT>
+          Output on stdout: `text`, or `json` for one JSON document when the command ends
+
+          [default: text]
+          [possible values: text, json]
 
       --label <LABEL>
           Display name; defaults to the id
@@ -13380,10 +13056,11 @@ Options:
 ```text
 List the imported indoor sites
 
-Usage: netweevil indoor list
+Usage: netweevil indoor list [OPTIONS]
 
 Options:
-  -h, --help  Print help
+      --output <OUTPUT>  Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
+  -h, --help             Print help
 ```
 
 #### `netweevil indoor show`
@@ -13391,13 +13068,14 @@ Options:
 ```text
 Print a site's manifest: anchor, levels, entrances and counts
 
-Usage: netweevil indoor show <SITE_ID>
+Usage: netweevil indoor show [OPTIONS] <SITE_ID>
 
 Arguments:
   <SITE_ID>  Site id
 
 Options:
-  -h, --help  Print help
+      --output <OUTPUT>  Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
+  -h, --help             Print help
 ```
 
 #### `netweevil indoor remove`
@@ -13405,13 +13083,14 @@ Options:
 ```text
 Remove a site and its bundle
 
-Usage: netweevil indoor remove <SITE_ID>
+Usage: netweevil indoor remove [OPTIONS] <SITE_ID>
 
 Arguments:
   <SITE_ID>  Site id
 
 Options:
-  -h, --help  Print help
+      --output <OUTPUT>  Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
+  -h, --help             Print help
 ```
 
 ### `netweevil h3`
@@ -13419,7 +13098,7 @@ Options:
 ```text
 Build and convert H3 cell layers: population, POIs, network density
 
-Usage: netweevil h3 <COMMAND>
+Usage: netweevil h3 [OPTIONS] <COMMAND>
 
 Commands:
   aggregate  Count points per H3 cell on one or more resolutions
@@ -13434,7 +13113,8 @@ Commands:
   help       Print this message or the help of the given subcommand(s)
 
 Options:
-  -h, --help  Print help
+      --output <OUTPUT>  Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
+  -h, --help             Print help
 ```
 
 #### `netweevil h3 aggregate`
@@ -13451,6 +13131,12 @@ Arguments:
           Point CSV with a header row
 
 Options:
+      --output <OUTPUT>
+          Output on stdout: `text`, or `json` for one JSON document when the command ends
+
+          [default: text]
+          [possible values: text, json]
+
       --resolutions <RESOLUTIONS>
           H3 resolutions (0 to 15), separated by commas
 
@@ -13493,6 +13179,12 @@ Options:
 
           [default: amenity]
 
+      --output <OUTPUT>
+          Output on stdout: `text`, or `json` for one JSON document when the command ends
+
+          [default: text]
+          [possible values: text, json]
+
       --values <VALUES>
           Tag values to keep, separated by commas; every value without it
 
@@ -13514,10 +13206,11 @@ Options:
 ```text
 Summarize the nodes and edges of a dataset per H3 cell
 
-Usage: netweevil h3 network --dataset <DATASET> --resolution <RESOLUTION> --out <OUT>
+Usage: netweevil h3 network [OPTIONS] --dataset <DATASET> --resolution <RESOLUTION> --out <OUT>
 
 Options:
       --dataset <DATASET>        Id of an imported dataset
+      --output <OUTPUT>          Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
       --resolution <RESOLUTION>  H3 resolution (0 to 15)
       --out <OUT>                Output file: `.csv`, `.geojson` or `.json`
   -h, --help                     Print help
@@ -13532,6 +13225,7 @@ Usage: netweevil h3 cover [OPTIONS] --resolution <RESOLUTION> --out <OUT>
 
 Options:
       --bbox <BBOX>              Bounding box: `min_lon,min_lat,max_lon,max_lat`
+      --output <OUTPUT>          Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
       --polygon <POLYGON>        GeoJSON file with a polygon; its outer ring is covered
       --resolution <RESOLUTION>  H3 resolution (0 to 15)
       --compact                  Replace complete groups of sibling cells by their parent
@@ -13553,6 +13247,12 @@ Arguments:
           Cell table: CSV with a `cell` column, or JSON list of `{cell, weight}`
 
 Options:
+      --output <OUTPUT>
+          Output on stdout: `text`, or `json` for one JSON document when the command ends
+
+          [default: text]
+          [possible values: text, json]
+
       --weight-column <WEIGHT_COLUMN>
           Weight column of a CSV table; `weight` when present without it
 
@@ -13577,6 +13277,12 @@ Arguments:
           Cell table: CSV with a `cell` column, or JSON list of `{cell, weight}`
 
 Options:
+      --output <OUTPUT>
+          Output on stdout: `text`, or `json` for one JSON document when the command ends
+
+          [default: text]
+          [possible values: text, json]
+
       --resolution <RESOLUTION>
           Target H3 resolution (0 to 15)
 
@@ -13595,7 +13301,7 @@ Options:
 ```text
 Store, edit and export cell layers with named values per cell
 
-Usage: netweevil h3 layer <COMMAND>
+Usage: netweevil h3 layer [OPTIONS] <COMMAND>
 
 Commands:
   import  Import a cell table or a point table into a layer
@@ -13607,7 +13313,8 @@ Commands:
   help    Print this message or the help of the given subcommand(s)
 
 Options:
-  -h, --help  Print help
+      --output <OUTPUT>  Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
+  -h, --help             Print help
 ```
 
 ##### `netweevil h3 layer import`
@@ -13626,6 +13333,12 @@ Arguments:
 Options:
       --name <NAME>
           Layer id. An existing layer keeps its other cells and columns
+
+      --output <OUTPUT>
+          Output on stdout: `text`, or `json` for one JSON document when the command ends
+
+          [default: text]
+          [possible values: text, json]
 
       --resolution <RESOLUTION>
           Aggregate the rows as points into cells of this resolution
@@ -13658,10 +13371,11 @@ Options:
 ```text
 List the stored cell layers
 
-Usage: netweevil h3 layer list
+Usage: netweevil h3 layer list [OPTIONS]
 
 Options:
-  -h, --help  Print help
+      --output <OUTPUT>  Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
+  -h, --help             Print help
 ```
 
 ##### `netweevil h3 layer show`
@@ -13669,13 +13383,14 @@ Options:
 ```text
 Print the columns and statistics of a layer
 
-Usage: netweevil h3 layer show <LAYER>
+Usage: netweevil h3 layer show [OPTIONS] <LAYER>
 
 Arguments:
   <LAYER>  Layer id
 
 Options:
-  -h, --help  Print help
+      --output <OUTPUT>  Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
+  -h, --help             Print help
 ```
 
 ##### `netweevil h3 layer export`
@@ -13683,14 +13398,15 @@ Options:
 ```text
 Write a layer as CSV, GeoJSON or JSON
 
-Usage: netweevil h3 layer export --out <OUT> <LAYER>
+Usage: netweevil h3 layer export [OPTIONS] --out <OUT> <LAYER>
 
 Arguments:
   <LAYER>  Layer id
 
 Options:
-      --out <OUT>  Output file: `.csv`, `.geojson` or `.json`
-  -h, --help       Print help
+      --out <OUT>        Output file: `.csv`, `.geojson` or `.json`
+      --output <OUTPUT>  Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
+  -h, --help             Print help
 ```
 
 ##### `netweevil h3 layer paint`
@@ -13705,6 +13421,7 @@ Arguments:
 
 Options:
       --column <COLUMN>          Column to change
+      --output <OUTPUT>          Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
       --op <OP>                  How the value changes the cells [default: set] [possible values: set, add, multiply, clear]
       --value <VALUE>            Value to paint [default: 0]
       --cells <CELLS>            Cell ids, separated by commas
@@ -13719,13 +13436,14 @@ Options:
 ```text
 Delete a stored layer
 
-Usage: netweevil h3 layer remove <LAYER>
+Usage: netweevil h3 layer remove [OPTIONS] <LAYER>
 
 Arguments:
   <LAYER>  Layer id
 
 Options:
-  -h, --help  Print help
+      --output <OUTPUT>  Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
+  -h, --help             Print help
 ```
 
 #### `netweevil h3 surge`
@@ -13740,6 +13458,12 @@ Usage: netweevil h3 surge [OPTIONS] --demand <DEMAND> --supply <SUPPLY> --out <O
 Options:
       --demand <DEMAND>
           Demand: `layer:column`, or a cell table (`.csv` or `.json`)
+
+      --output <OUTPUT>
+          Output on stdout: `text`, or `json` for one JSON document when the command ends
+
+          [default: text]
+          [possible values: text, json]
 
       --supply <SUPPLY>
           Supply: `layer:column`, or a cell table (`.csv` or `.json`)
@@ -13773,6 +13497,12 @@ Options:
       --dataset <DATASET>
           Id of an imported dataset
 
+      --output <OUTPUT>
+          Output on stdout: `text`, or `json` for one JSON document when the command ends
+
+          [default: text]
+          [possible values: text, json]
+
       --profile <PROFILE>
           Routing profile file (YAML or TOML)
 
@@ -13803,7 +13533,7 @@ Options:
 ```text
 Build demand, candidate-site and environment layers from OSM, Overture and custom data
 
-Usage: netweevil demand <COMMAND>
+Usage: netweevil demand [OPTIONS] <COMMAND>
 
 Commands:
   presets     List the presets of `demand extract`
@@ -13813,7 +13543,8 @@ Commands:
   help        Print this message or the help of the given subcommand(s)
 
 Options:
-  -h, --help  Print help
+      --output <OUTPUT>  Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
+  -h, --help             Print help
 ```
 
 #### `netweevil demand presets`
@@ -13821,10 +13552,11 @@ Options:
 ```text
 List the presets of `demand extract`
 
-Usage: netweevil demand presets
+Usage: netweevil demand presets [OPTIONS]
 
 Options:
-  -h, --help  Print help
+      --output <OUTPUT>  Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
+  -h, --help             Print help
 ```
 
 #### `netweevil demand extract`
@@ -13838,6 +13570,8 @@ Arguments:
   <SOURCE>  OSM `.osm.pbf` extract, or an Overture GeoParquet file or directory (buildings, places, base land use or water)
 
 Options:
+      --output <OUTPUT>
+          Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
       --preset <PRESET>
           A preset layer; repeat it for several layers. See `demand presets`
       --filter <TAG>
@@ -13890,6 +13624,7 @@ Arguments:
 
 Options:
       --crs <CRS>                      CRS of the data, `EPSG:<code>` or a `+proj=` definition. GeoPackage layers default to their own CRS, other files to WGS84
+      --output <OUTPUT>                Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
       --table <TABLE>                  GeoPackage table, when the file has more than one
       --id-column <ID_COLUMN>          Column used as the feature id
       --lon-column <LON_COLUMN>        CSV longitude column (detected: lon, lng, longitude, x)
@@ -13921,6 +13656,12 @@ Arguments:
 Options:
       --crs <CRS>
           CRS of the data, `EPSG:<code>` or a `+proj=` definition. GeoPackage layers default to their own CRS, other files to WGS84
+
+      --output <OUTPUT>
+          Output on stdout: `text`, or `json` for one JSON document when the command ends
+
+          [default: text]
+          [possible values: text, json]
 
       --table <TABLE>
           GeoPackage table, when the file has more than one
@@ -13977,7 +13718,7 @@ Options:
 ```text
 Validate routing profiles and compile them for a dataset
 
-Usage: netweevil profile <COMMAND>
+Usage: netweevil profile [OPTIONS] <COMMAND>
 
 Commands:
   validate  Check a routing profile file for errors
@@ -13985,7 +13726,8 @@ Commands:
   help      Print this message or the help of the given subcommand(s)
 
 Options:
-  -h, --help  Print help
+      --output <OUTPUT>  Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
+  -h, --help             Print help
 ```
 
 #### `netweevil profile validate`
@@ -13993,13 +13735,14 @@ Options:
 ```text
 Check a routing profile file for errors
 
-Usage: netweevil profile validate <PROFILE>
+Usage: netweevil profile validate [OPTIONS] <PROFILE>
 
 Arguments:
   <PROFILE>  Routing profile file (YAML or TOML)
 
 Options:
-  -h, --help  Print help
+      --output <OUTPUT>  Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
+  -h, --help             Print help
 ```
 
 #### `netweevil profile compile`
@@ -14007,10 +13750,11 @@ Options:
 ```text
 Compile a routing profile into edge costs for a dataset
 
-Usage: netweevil profile compile --dataset <DATASET> --profile <PROFILE>
+Usage: netweevil profile compile [OPTIONS] --dataset <DATASET> --profile <PROFILE>
 
 Options:
       --dataset <DATASET>  Id of an imported dataset
+      --output <OUTPUT>    Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
       --profile <PROFILE>  Routing profile file (YAML or TOML)
   -h, --help               Print help
 ```
@@ -14020,7 +13764,7 @@ Options:
 ```text
 Run routing analyses and save each result as a run
 
-Usage: netweevil analyze <COMMAND>
+Usage: netweevil analyze [OPTIONS] <COMMAND>
 
 Commands:
   route                  Route between an origin and a destination, with optional vias
@@ -14043,7 +13787,8 @@ Commands:
   help                   Print this message or the help of the given subcommand(s)
 
 Options:
-  -h, --help  Print help
+      --output <OUTPUT>  Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
+  -h, --help             Print help
 ```
 
 #### `netweevil analyze route`
@@ -14056,6 +13801,8 @@ Usage: netweevil analyze route [OPTIONS] --dataset <DATASET> --profile <PROFILE>
 Options:
       --dataset <DATASET>
           Id of an imported dataset
+      --output <OUTPUT>
+          Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
       --profile <PROFILE>
           Routing profile file (YAML or TOML)
       --request <REQUEST>
@@ -14090,6 +13837,8 @@ Usage: netweevil analyze directions [OPTIONS] --dataset <DATASET> --profile <PRO
 Options:
       --dataset <DATASET>
           Id of an imported dataset
+      --output <OUTPUT>
+          Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
       --profile <PROFILE>
           Routing profile file (YAML or TOML)
       --request <REQUEST>
@@ -14130,6 +13879,8 @@ Usage: netweevil analyze route-batch [OPTIONS] --dataset <DATASET> --profile <PR
 Options:
       --dataset <DATASET>
           Id of an imported dataset
+      --output <OUTPUT>
+          Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
       --profile <PROFILE>
           Routing profile file (YAML or TOML)
       --requests <REQUESTS>
@@ -14162,6 +13913,8 @@ Usage: netweevil analyze od [OPTIONS] --dataset <DATASET> --profile <PROFILE> --
 Options:
       --dataset <DATASET>
           Id of an imported dataset
+      --output <OUTPUT>
+          Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
       --profile <PROFILE>
           Routing profile file (YAML or TOML)
       --pairs <PAIRS>
@@ -14194,6 +13947,8 @@ Usage: netweevil analyze matrix [OPTIONS] --dataset <DATASET> --profile <PROFILE
 Options:
       --dataset <DATASET>
           Id of an imported dataset
+      --output <OUTPUT>
+          Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
       --profile <PROFILE>
           Routing profile file (YAML or TOML)
       --origins <ORIGINS>
@@ -14228,6 +13983,8 @@ Usage: netweevil analyze accessibility [OPTIONS] --dataset <DATASET> --profile <
 Options:
       --dataset <DATASET>
           Id of an imported dataset
+      --output <OUTPUT>
+          Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
       --profile <PROFILE>
           Routing profile file (YAML or TOML)
       --origins <ORIGINS>
@@ -14268,6 +14025,8 @@ Usage: netweevil analyze service-area [OPTIONS] --dataset <DATASET> --profile <P
 Options:
       --dataset <DATASET>
           Id of an imported dataset
+      --output <OUTPUT>
+          Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
       --profile <PROFILE>
           Routing profile file (YAML or TOML)
       --request <REQUEST>
@@ -14300,6 +14059,8 @@ Usage: netweevil analyze service-area-sequence [OPTIONS] --dataset <DATASET> --p
 Options:
       --dataset <DATASET>
           Id of an imported dataset
+      --output <OUTPUT>
+          Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
       --profile <PROFILE>
           Routing profile file (YAML or TOML)
       --request <REQUEST>
@@ -14330,6 +14091,8 @@ Usage: netweevil analyze betweenness [OPTIONS] --dataset <DATASET> --profile <PR
 Options:
       --dataset <DATASET>
           Id of an imported dataset
+      --output <OUTPUT>
+          Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
       --profile <PROFILE>
           Routing profile file (YAML or TOML)
       --request <REQUEST>
@@ -14361,6 +14124,7 @@ Usage: netweevil analyze scenario-batch [OPTIONS] --dataset <DATASET> --profile 
 
 Options:
       --dataset <DATASET>  Id of an imported dataset
+      --output <OUTPUT>    Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
       --profile <PROFILE>  Routing profile file (YAML or TOML)
       --request <REQUEST>  Scenario batch request (JSON or YAML)
       --out <OUT>          Result file (JSON). Omit it to write to the runs directory
@@ -14377,6 +14141,12 @@ Usage: netweevil analyze transit-route [OPTIONS] --feed <FEED> --request <REQUES
 Options:
       --feed <FEED>
           Id of an imported transit feed
+
+      --output <OUTPUT>
+          Output on stdout: `text`, or `json` for one JSON document when the command ends
+
+          [default: text]
+          [possible values: text, json]
 
       --request <REQUEST>
           Transit route request (JSON)
@@ -14437,6 +14207,12 @@ Options:
       --feed <FEED>
           Id of an imported transit feed
 
+      --output <OUTPUT>
+          Output on stdout: `text`, or `json` for one JSON document when the command ends
+
+          [default: text]
+          [possible values: text, json]
+
       --requests <REQUESTS>
           Transit batch file (JSON) with a `requests` list
 
@@ -14489,6 +14265,7 @@ Usage: netweevil analyze trip [OPTIONS] --dataset <DATASET> --profile <PROFILE> 
 
 Options:
       --dataset <DATASET>        Id of an imported dataset
+      --output <OUTPUT>          Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
       --profile <PROFILE>        Routing profile file (YAML or TOML)
       --request <REQUEST>        Trip request (.json, .yml or .yaml)
       --cost-model <COST_MODEL>  Route under a cost model file (JSON/YAML): rates, tolls, cost zones and the objective. Replaces the `cost_model` of the request
@@ -14506,6 +14283,12 @@ Usage: netweevil analyze location-allocation [OPTIONS] --dataset <DATASET> --pro
 Options:
       --dataset <DATASET>
           Id of an imported dataset
+
+      --output <OUTPUT>
+          Output on stdout: `text`, or `json` for one JSON document when the command ends
+
+          [default: text]
+          [possible values: text, json]
 
       --profile <PROFILE>
           Routing profile file (YAML or TOML). Repeat it for every street mode; a mode names a profile by its id and the first is the default
@@ -14604,6 +14387,12 @@ Options:
       --dataset <DATASET>
           Id of an imported dataset. Not needed for a benchmark instance, nor for a VROOM problem that has its own matrices
 
+      --output <OUTPUT>
+          Output on stdout: `text`, or `json` for one JSON document when the command ends
+
+          [default: text]
+          [possible values: text, json]
+
       --profile <PROFILE>
           Routing profile file (YAML or TOML). Repeat it for every profile a vehicle type uses; a type names a profile by its id and the first is the default
 
@@ -14701,6 +14490,7 @@ Route inside an imported indoor site
 Usage: netweevil analyze indoor-route [OPTIONS] --request <REQUEST>
 
 Options:
+      --output <OUTPUT>    Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
       --request <REQUEST>  Indoor route request (JSON or YAML)
       --out <OUT>          Result file: `.json` writes the result, `.geojson` one feature per segment. Omit it to write JSON to the runs directory
   -h, --help               Print help
@@ -14715,6 +14505,7 @@ Usage: netweevil analyze door-to-door [OPTIONS] --dataset <DATASET> --profile <P
 
 Options:
       --dataset <DATASET>  Id of an imported street dataset
+      --output <OUTPUT>    Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
       --profile <PROFILE>  Street routing profile file (YAML or TOML), compiled for the dataset
       --request <REQUEST>  Door-to-door request (JSON or YAML)
       --out <OUT>          Result file: `.json` writes the result, `.geojson` one feature per leg. Omit it to write JSON to the runs directory
@@ -14726,14 +14517,15 @@ Options:
 ```text
 Run reproducible study files
 
-Usage: netweevil experiment <COMMAND>
+Usage: netweevil experiment [OPTIONS] <COMMAND>
 
 Commands:
   run   Run every scenario in a study file and write a summary
   help  Print this message or the help of the given subcommand(s)
 
 Options:
-  -h, --help  Print help
+      --output <OUTPUT>  Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
+  -h, --help             Print help
 ```
 
 #### `netweevil experiment run`
@@ -14741,13 +14533,14 @@ Options:
 ```text
 Run every scenario in a study file and write a summary
 
-Usage: netweevil experiment run <STUDY>
+Usage: netweevil experiment run [OPTIONS] <STUDY>
 
 Arguments:
   <STUDY>  Study file (YAML or TOML). Paths in the file are relative to it
 
 Options:
-  -h, --help  Print help
+      --output <OUTPUT>  Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
+  -h, --help             Print help
 ```
 
 ### `netweevil simulate`
@@ -14755,18 +14548,16 @@ Options:
 ```text
 Validate and run agent-based traffic simulations
 
-Usage: netweevil simulate <COMMAND>
+Usage: netweevil simulate [OPTIONS] <COMMAND>
 
 Commands:
-  validate   Validate a simulation scenario file without running it
-  run        Run an agent-based traffic simulation scenario
-  export     Write exports from the result file of an earlier run
-  compare    Compare the result files of two runs and print the deltas
-  calibrate  Scale the demand of a scenario until the run matches link counts
-  help       Print this message or the help of the given subcommand(s)
+  validate  Validate a simulation scenario file without running it
+  run       Run an agent-based traffic simulation scenario
+  help      Print this message or the help of the given subcommand(s)
 
 Options:
-  -h, --help  Print help
+      --output <OUTPUT>  Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
+  -h, --help             Print help
 ```
 
 #### `netweevil simulate validate`
@@ -14774,13 +14565,14 @@ Options:
 ```text
 Validate a simulation scenario file without running it
 
-Usage: netweevil simulate validate <SCENARIO>
+Usage: netweevil simulate validate [OPTIONS] <SCENARIO>
 
 Arguments:
   <SCENARIO>  Scenario file (YAML, TOML or JSON)
 
 Options:
-  -h, --help  Print help
+      --output <OUTPUT>  Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
+  -h, --help             Print help
 ```
 
 #### `netweevil simulate run`
@@ -14791,214 +14583,23 @@ Run an agent-based traffic simulation scenario
 Usage: netweevil simulate run [OPTIONS] --dataset <DATASET> <SCENARIO>
 
 Arguments:
-  <SCENARIO>
-          Scenario file (YAML/TOML/JSON)
+  <SCENARIO>  Scenario file (YAML/TOML/JSON)
 
 Options:
       --dataset <DATASET>
           Id of an imported dataset
-
+      --output <OUTPUT>
+          Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
       --profile <PROFILES>
           Profile files; every fleet's profile_id must resolve to one of these (compile them first with `netweevil profile compile`)
-
-      --engine <ENGINE>
-          Engine of the run; the scenario decides when the flag is absent
-
-          Possible values:
-          - tick:  Fixed time steps over all active agents
-          - queue: Events on link queues; faster, and needed for link results and assignment
-
-      --trips <TRIPS>
-          Trips that replace the demand of a fleet: CSV, MATSim plans or a SUMO route or trip file (.gz is read too)
-
-      --keep-routes
-          Keep the routes of the trip file. Without the flag the engine routes each trip
-
-      --od-matrix <OD_MATRIX>
-          OD matrix CSV (`origin,destination,trips[,start_s,end_s]` over zone ids) that replaces the demand of a fleet
-
-      --demand-fleet <DEMAND_FLEET>
-          Fleet that takes `--trips` or `--od-matrix` (defaults to the first)
-
-      --counts <COUNTS>
-          Observed link counts to compare the run with: CSV, SUMO edge data or MATSim events
-
-      --export <EXPORTS>
-          Files to write next to the result. Repeat the flag for more than one
-
-          Possible values:
-          - links-csv:        Flow, density, speed, queue and travel time per link and interval (queue engine)
-          - links-geojson:    One line per link with totals and the slowest interval (queue engine)
-          - trajectories-csv: One row per agent and edge with entry and exit time
-          - trips-csv:        The trips of the run with the routes that the agents drove
-          - counts-csv:       Vehicles that entered each edge per interval
-          - matsim-network:   MATSim network.xml of the first fleet
-          - matsim-plans:     MATSim plans with the driven routes
-          - matsim-events:    MATSim events.xml.gz
-          - sumo-network:     SUMO plain node and edge files for netconvert
-          - sumo-routes:      SUMO routes with the driven edges
-          - sumo-trips:       SUMO trips between the endpoints
-          - sumo-edge-data:   SUMO edge data (meandata) per interval
-          - sumo-fcd:         SUMO floating car data from the frames
-          - traffic:          Simulated speeds as a traffic source for `traffic import`
-
-      --crs <CRS>
-          Coordinates of MATSim files: `utm` (the zone of the dataset), `wgs84`, or the EPSG code of a UTM zone
-
-          [default: utm]
-
-      --export-interval-s <EXPORT_INTERVAL_S>
-          Interval in seconds of the counts, SUMO edge data and traffic exports
-
-          [default: 900]
-
-      --timezone <TIMEZONE>
-          IANA time zone of the traffic export. Time 0 of the run is midnight
-
-          [default: UTC]
-
-      --summary-only
-          Write the result without trajectories and frames
-
       --out-dir <OUT_DIR>
           Output directory (defaults to .netweevil/runs)
-
       --temporal-geojson
           Also write a temporal GeoJSON of agent frames for the QGIS temporal controller
-
       --min-traversals <MIN_TRAVERSALS>
-          Minimum traversals for an edge to appear in the busy-segments output
-
-          [default: 1]
-
+          Minimum traversals for an edge to appear in the busy-segments output [default: 1]
   -h, --help
-          Print help (see a summary with '-h')
-```
-
-#### `netweevil simulate export`
-
-```text
-Write exports from the result file of an earlier run
-
-Usage: netweevil simulate export [OPTIONS] --dataset <DATASET> <RESULT>
-
-Arguments:
-  <RESULT>
-          Result file of `simulate run` (`simulation-<id>-result.json`)
-
-Options:
-      --dataset <DATASET>
-          Id of an imported dataset
-
-      --profile <PROFILES>
-          Profile files; every fleet's profile_id must resolve to one of these (compile them first with `netweevil profile compile`)
-
-      --export <EXPORTS>
-          Files to write next to the result. Repeat the flag for more than one
-
-          Possible values:
-          - links-csv:        Flow, density, speed, queue and travel time per link and interval (queue engine)
-          - links-geojson:    One line per link with totals and the slowest interval (queue engine)
-          - trajectories-csv: One row per agent and edge with entry and exit time
-          - trips-csv:        The trips of the run with the routes that the agents drove
-          - counts-csv:       Vehicles that entered each edge per interval
-          - matsim-network:   MATSim network.xml of the first fleet
-          - matsim-plans:     MATSim plans with the driven routes
-          - matsim-events:    MATSim events.xml.gz
-          - sumo-network:     SUMO plain node and edge files for netconvert
-          - sumo-routes:      SUMO routes with the driven edges
-          - sumo-trips:       SUMO trips between the endpoints
-          - sumo-edge-data:   SUMO edge data (meandata) per interval
-          - sumo-fcd:         SUMO floating car data from the frames
-          - traffic:          Simulated speeds as a traffic source for `traffic import`
-
-      --crs <CRS>
-          Coordinates of MATSim files: `utm` (the zone of the dataset), `wgs84`, or the EPSG code of a UTM zone
-
-          [default: utm]
-
-      --export-interval-s <EXPORT_INTERVAL_S>
-          Interval in seconds of the counts, SUMO edge data and traffic exports
-
-          [default: 900]
-
-      --timezone <TIMEZONE>
-          IANA time zone of the traffic export. Time 0 of the run is midnight
-
-          [default: UTC]
-
-      --out-dir <OUT_DIR>
-          Output directory (defaults to the directory of the result)
-
-  -h, --help
-          Print help (see a summary with '-h')
-```
-
-#### `netweevil simulate compare`
-
-```text
-Compare the result files of two runs and print the deltas
-
-Usage: netweevil simulate compare [OPTIONS] <BASE> <OTHER>
-
-Arguments:
-  <BASE>   Result file of the base run
-  <OTHER>  Result file of the run to compare with the base
-
-Options:
-      --out <OUT>      Write the comparison as JSON
-      --edges <EDGES>  Edges with the largest change in traversals to list in the JSON [default: 200]
-  -h, --help           Print help
-```
-
-#### `netweevil simulate calibrate`
-
-```text
-Scale the demand of a scenario until the run matches link counts
-
-Usage: netweevil simulate calibrate [OPTIONS] --dataset <DATASET> --counts <COUNTS> --out <OUT> <SCENARIO>
-
-Arguments:
-  <SCENARIO>
-          Scenario file (YAML/TOML/JSON)
-
-Options:
-      --dataset <DATASET>
-          Id of an imported dataset
-
-      --profile <PROFILES>
-          Profile files; every fleet's profile_id must resolve to one of these (compile them first with `netweevil profile compile`)
-
-      --counts <COUNTS>
-          Observed link counts: CSV (`edge_id,start_s,end_s,count`), SUMO edge data, or MATSim events (.xml or .xml.gz)
-
-      --counts-interval-s <COUNTS_INTERVAL_S>
-          Interval in seconds for counts that come from MATSim events
-
-          [default: 900]
-
-      --iterations <ITERATIONS>
-          Largest number of runs
-
-          [default: 5]
-
-      --tolerance <TOLERANCE>
-          Stop when the demand multiplier of an iteration is this close to 1
-
-          [default: 0.02]
-
-      --engine <ENGINE>
-          Engine of the runs; the scenario decides when the flag is absent
-
-          Possible values:
-          - tick:  Fixed time steps over all active agents
-          - queue: Events on link queues; faster, and needed for link results and assignment
-
-      --out <OUT>
-          Where to write the scenario with the calibrated demand (JSON)
-
-  -h, --help
-          Print help (see a summary with '-h')
+          Print help
 ```
 
 ### `netweevil report`
@@ -15006,14 +14607,15 @@ Options:
 ```text
 Render reports from run manifests
 
-Usage: netweevil report <COMMAND>
+Usage: netweevil report [OPTIONS] <COMMAND>
 
 Commands:
   render  Render a run manifest as a Markdown or HTML report
   help    Print this message or the help of the given subcommand(s)
 
 Options:
-  -h, --help  Print help
+      --output <OUTPUT>  Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
+  -h, --help             Print help
 ```
 
 #### `netweevil report render`
@@ -15027,8 +14629,9 @@ Arguments:
   <MANIFEST>  Run manifest (JSON) of an analysis or simulation run
 
 Options:
-      --out <OUT>  Output path. Use `.md` for Markdown or `.html` for HTML. Any other path becomes a directory with both reports and the run files. Omit it to print Markdown
-  -h, --help       Print help
+      --out <OUT>        Output path. Use `.md` for Markdown or `.html` for HTML. Any other path becomes a directory with both reports and the run files. Omit it to print Markdown
+      --output <OUTPUT>  Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
+  -h, --help             Print help
 ```
 
 ### `netweevil cache`
@@ -15036,7 +14639,7 @@ Options:
 ```text
 List and prune compiled profiles and bundle files
 
-Usage: netweevil cache <COMMAND>
+Usage: netweevil cache [OPTIONS] <COMMAND>
 
 Commands:
   list   List datasets, compiled profiles and transit feeds in the workspace
@@ -15044,7 +14647,8 @@ Commands:
   help   Print this message or the help of the given subcommand(s)
 
 Options:
-  -h, --help  Print help
+      --output <OUTPUT>  Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
+  -h, --help             Print help
 ```
 
 #### `netweevil cache list`
@@ -15052,10 +14656,11 @@ Options:
 ```text
 List datasets, compiled profiles and transit feeds in the workspace
 
-Usage: netweevil cache list
+Usage: netweevil cache list [OPTIONS]
 
 Options:
-  -h, --help  Print help
+      --output <OUTPUT>  Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
+  -h, --help             Print help
 ```
 
 #### `netweevil cache prune`
@@ -15071,6 +14676,12 @@ Options:
       --dry-run
           List what would be removed without deleting anything
 
+      --output <OUTPUT>
+          Output on stdout: `text`, or `json` for one JSON document when the command ends
+
+          [default: text]
+          [possible values: text, json]
+
   -h, --help
           Print help (see a summary with '-h')
 ```
@@ -15080,7 +14691,7 @@ Options:
 ```text
 Measure routing speed and quality
 
-Usage: netweevil bench <COMMAND>
+Usage: netweevil bench [OPTIONS] <COMMAND>
 
 Commands:
   corpus      Write a route corpus with pairs sampled over distance bands
@@ -15094,7 +14705,8 @@ Commands:
   help        Print this message or the help of the given subcommand(s)
 
 Options:
-  -h, --help  Print help
+      --output <OUTPUT>  Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
+  -h, --help             Print help
 ```
 
 #### `netweevil bench corpus`
@@ -15109,6 +14721,12 @@ Usage: netweevil bench corpus [OPTIONS] --dataset <DATASET> --profile <PROFILE> 
 Options:
       --dataset <DATASET>
           Id of an imported dataset
+
+      --output <OUTPUT>
+          Output on stdout: `text`, or `json` for one JSON document when the command ends
+
+          [default: text]
+          [possible values: text, json]
 
       --profile <PROFILE>
           Routing profile file (YAML or TOML)
@@ -15143,6 +14761,12 @@ Usage: netweevil bench run [OPTIONS] --dataset <DATASET> --profile <PROFILE> --c
 Options:
       --dataset <DATASET>
           Id of an imported dataset
+
+      --output <OUTPUT>
+          Output on stdout: `text`, or `json` for one JSON document when the command ends
+
+          [default: text]
+          [possible values: text, json]
 
       --profile <PROFILE>
           Routing profile file (YAML or TOML)
@@ -15225,6 +14849,12 @@ Measure a corpus against a running HTTP routing server
 Usage: netweevil bench http [OPTIONS] --corpus <CORPUS>
 
 Options:
+      --output <OUTPUT>
+          Output on stdout: `text`, or `json` for one JSON document when the command ends
+
+          [default: text]
+          [possible values: text, json]
+
       --url <URL>
           Base URL of the routing server
 
@@ -15300,10 +14930,11 @@ Options:
 ```text
 Compare two benchmark JSON reports of the same corpus
 
-Usage: netweevil bench compare --baseline <BASELINE> --candidate <CANDIDATE>
+Usage: netweevil bench compare [OPTIONS] --baseline <BASELINE> --candidate <CANDIDATE>
 
 Options:
       --baseline <BASELINE>    Reference report
+      --output <OUTPUT>        Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
       --candidate <CANDIDATE>  Report being judged against the baseline
   -h, --help                   Print help
 ```
@@ -15318,6 +14949,8 @@ Usage: netweevil bench trip [OPTIONS] --dataset <DATASET> --profile <PROFILE> --
 Options:
       --dataset <DATASET>
           Id of an imported dataset
+      --output <OUTPUT>
+          Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
       --profile <PROFILE>
           Routing profile file (YAML or TOML)
       --corpus <CORPUS>
@@ -15346,6 +14979,8 @@ Usage: netweevil bench traffic [OPTIONS] --dataset <DATASET> --profile <PROFILE>
 Options:
       --dataset <DATASET>
           Id of an imported dataset
+      --output <OUTPUT>
+          Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
       --profile <PROFILE>
           Routing profile file (YAML or TOML) of a motorized mode
       --traffic <TRAFFIC>
@@ -15377,6 +15012,7 @@ Usage: netweevil bench cost-model [OPTIONS] --dataset <DATASET> --profile <PROFI
 
 Options:
       --dataset <DATASET>            Id of an imported dataset
+      --output <OUTPUT>              Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
       --profile <PROFILE>            Routing profile file (YAML or TOML)
       --corpus <CORPUS>              Route corpus (CSV) from `bench corpus`
       --cost-model <COST_MODEL>      Cost model (JSON or YAML) with inline zones
@@ -15395,6 +15031,12 @@ Measure a bulk workload against a running API through the JSON endpoint and the 
 Usage: netweevil bench bulk [OPTIONS] --corpus <CORPUS> --workload <WORKLOAD>
 
 Options:
+      --output <OUTPUT>
+          Output on stdout: `text`, or `json` for one JSON document when the command ends
+
+          [default: text]
+          [possible values: text, json]
+
       --url <URL>
           Base URL of a running `netweevil api serve`
 
@@ -15451,14 +15093,15 @@ Options:
 ```text
 Run the HTTP API server
 
-Usage: netweevil api <COMMAND>
+Usage: netweevil api [OPTIONS] <COMMAND>
 
 Commands:
   serve  Start the HTTP API and the web console
   help   Print this message or the help of the given subcommand(s)
 
 Options:
-  -h, --help  Print help
+      --output <OUTPUT>  Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
+  -h, --help             Print help
 ```
 
 #### `netweevil api serve`
@@ -15473,6 +15116,12 @@ Usage: netweevil api serve [OPTIONS]
 Options:
       --dataset <DATASET>
           Dataset to load. Without it the selection saved in `.netweevil/workspace.json` is used, or the API starts in setup mode
+
+      --output <OUTPUT>
+          Output on stdout: `text`, or `json` for one JSON document when the command ends
+
+          [default: text]
+          [possible values: text, json]
 
       --default-profile <DEFAULT_PROFILE>
           Routing profile file that requests use when they name no profile
@@ -15494,6 +15143,86 @@ Options:
       --console-dir <CONSOLE_DIR>
           Built web console (`frontend/dist`) to serve at `/`; auto-detected
 
+      --no-mcp
+          Do not serve the MCP endpoint for AI agents at `/mcp`
+
+      --mcp-allow-write
+          Offer the MCP tools that change state (imports, activation, traffic updates, layer edits, deletes). Without it MCP is read-only
+
+      --mcp-token <TOKEN>
+          Bearer token that MCP requests must send. The default is the environment variable `NETWEEVIL_MCP_TOKEN`. On an address that is not localhost, `/mcp` is served only with a token
+
+      --mcp-allow-origin <ORIGIN>
+          Browser origin that may call `/mcp` besides localhost; repeatable
+
+      --mcp-import-dir <DIR>
+          Directory outside the workspace from which the MCP import tools may read source files; repeatable
+
+  -h, --help
+          Print help (see a summary with '-h')
+```
+
+### `netweevil mcp`
+
+```text
+Run the Model Context Protocol (MCP) server for AI agents
+
+Usage: netweevil mcp [OPTIONS] <COMMAND>
+
+Commands:
+  serve  Serve the Model Context Protocol on stdin and stdout
+  help   Print this message or the help of the given subcommand(s)
+
+Options:
+      --output <OUTPUT>  Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
+  -h, --help             Print help
+```
+
+#### `netweevil mcp serve`
+
+```text
+Serve the Model Context Protocol on stdin and stdout.
+
+AI agent clients start this command and talk to it over the standard streams. The command answers at once and loads the dataset in the background. Logs go to stderr. Without `--dataset` it uses the selection saved in `.netweevil/workspace.json`. The HTTP form of the same server is the `/mcp` endpoint of `netweevil api serve`.
+
+Usage: netweevil mcp serve [OPTIONS]
+
+Options:
+      --dataset <DATASET>
+          Dataset to load. Without it the selection saved in `.netweevil/workspace.json` is used
+
+      --output <OUTPUT>
+          Output on stdout: `text`, or `json` for one JSON document when the command ends
+
+          [default: text]
+          [possible values: text, json]
+
+      --default-profile <DEFAULT_PROFILE>
+          Routing profile file that tools use when a call names no profile
+
+      --profile <PROFILES>
+          Additional routing profile file to load; repeatable
+
+      --transit-feed <TRANSIT_FEEDS>
+          Id of an imported transit feed to load; repeatable
+
+      --traffic <TRAFFIC>
+          Historical traffic set for departure times
+
+      --workspace <DIR>
+          Workspace directory (the one that holds `.netweevil/`). The default is the current directory. Use it when the client cannot set the working directory of the command
+
+      --allow-write
+          Offer the tools that change state (imports, activation, traffic updates, layer edits, deletes). Without it the server is read-only
+
+      --import-dir <DIR>
+          Directory outside the workspace from which the import tools may read source files; repeatable
+
+      --response-chars <CHARS>
+          Target size of one tool response in characters (about 4 characters per token). Tools shorten lists to stay near it
+
+          [default: 16000]
+
   -h, --help
           Print help (see a summary with '-h')
 ```
@@ -15507,6 +15236,7 @@ Usage: netweevil bootstrap [OPTIONS]
 
 Options:
       --bind <BIND>                Address and port to listen on [default: 127.0.0.1:8080]
+      --output <OUTPUT>            Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
       --console-dir <CONSOLE_DIR>  Built web console (`frontend/dist`) to serve at `/`; the copy embedded in this binary is used when present
       --no-open                    Do not open the console in the default browser
   -h, --help                       Print help

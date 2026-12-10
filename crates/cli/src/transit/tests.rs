@@ -96,3 +96,91 @@ fn fare_flags_add_to_the_fares_of_a_request() {
     assert_eq!(fares.source, TransitFareSource::GtfsV2);
     assert!(fares.optimize.is_none());
 }
+
+#[test]
+fn parses_region_and_filter_flags_of_import_and_clip() {
+    let TransitCommand::Import(args) = parse_transit(&[
+        "import",
+        "gtfs-nl.zip",
+        "--name",
+        "nl",
+        "--service-start",
+        "2026-12-14",
+        "--bbox",
+        "-1.5,52.8,7.3,53.6",
+        "--buffer-m",
+        "500",
+        "--trips",
+        "inside",
+        "--agency",
+        "ARR",
+        "--agency",
+        "QBUZZ",
+        "--route-type",
+        "3",
+    ]) else {
+        panic!("expected transit import command");
+    };
+    let request = args.clip.request().unwrap();
+    assert_eq!(request.bbox, Some([-1.5, 52.8, 7.3, 53.6]));
+    assert_eq!(request.buffer_m, Some(500.0));
+    assert_eq!(request.trips, Some(GtfsTripPolicy::Inside));
+    assert_eq!(request.agencies, ["ARR", "QBUZZ"]);
+    assert_eq!(request.route_types, [3]);
+    assert!(!request.is_empty());
+
+    // Without a region or filter flag the import is the plain one.
+    let TransitCommand::Import(args) = parse_transit(&[
+        "import",
+        "gtfs-nl.zip",
+        "--name",
+        "nl",
+        "--service-start",
+        "2026-12-14",
+    ]) else {
+        panic!("expected transit import command");
+    };
+    assert!(args.clip.request().unwrap().is_empty());
+
+    let TransitCommand::Clip(args) = parse_transit(&[
+        "clip",
+        "gtfs-nl.zip",
+        "--out",
+        "gtfs-groningen.zip",
+        "--clip-dataset",
+        "groningen",
+        "--clip-admin-area",
+        "NL-GR",
+        "--outside-stops",
+        "2",
+    ]) else {
+        panic!("expected transit clip command");
+    };
+    let request = args.clip.request().unwrap();
+    assert_eq!(request.dataset.as_deref(), Some("groningen"));
+    assert_eq!(request.admin_area.as_deref(), Some("NL-GR"));
+    assert_eq!(request.outside_stops, Some(2));
+    request.validate().unwrap();
+
+    // A margin without a region is an error, and so are two regions.
+    let margin_only = TransitClipRequest {
+        buffer_m: Some(100.0),
+        ..TransitClipRequest::default()
+    };
+    assert!(margin_only.validate().is_err());
+    assert!(
+        crate::Cli::try_parse_from([
+            "netweevil",
+            "transit",
+            "clip",
+            "a.zip",
+            "--out",
+            "b.zip",
+            "--bbox",
+            "1,2,3,4",
+            "--polygon",
+            "area.geojson",
+        ])
+        .is_err()
+    );
+}

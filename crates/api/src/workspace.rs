@@ -27,8 +27,8 @@ use netweevil_persist::{
 };
 use netweevil_profile::{ProfileDocument, load_profile};
 use netweevil_transit::{
-    TransitBundle, TransitFeedManifest, TransitImportOptions, import_gtfs, transit_import_summary,
-    write_transit_bundle,
+    TransitBundle, TransitFeedManifest, TransitImportOptions, import_gtfs, import_gtfs_clipped,
+    transit_import_summary, write_transit_bundle,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -980,6 +980,9 @@ pub(crate) struct TransitImportRequest {
     pub(crate) service_start: String,
     #[serde(default = "default_service_days")]
     pub(crate) service_days: u32,
+    /// Region and filters: keep a part of the feed.
+    #[serde(default)]
+    pub(crate) clip: Option<crate::transit_clip::TransitClipRequest>,
 }
 
 fn default_service_days() -> u32 {
@@ -1004,6 +1007,34 @@ pub(crate) async fn import_transit_handler(
     }
     let source = resolve_upload(&paths, &payload.source)
         .map_err(|error| ApiError::bad_request(error.to_string()))?;
+    let clip = payload.clip.clone().filter(|clip| !clip.is_empty());
+    if let Some(clip) = &clip {
+        clip.validate()
+            .map_err(|error| ApiError::bad_request(error.to_string()))?;
+        if let Some(dataset_id) = &clip.dataset {
+            validate_identifier(dataset_id)?;
+            if !paths
+                .datasets_dir
+                .join(format!("{dataset_id}.json"))
+                .exists()
+            {
+                return Err(ApiError::bad_request(format!(
+                    "dataset '{dataset_id}' of `clip.dataset` does not exist; import it first"
+                )));
+            }
+        }
+    }
+    // The loaded dataset has its nodes in memory already.
+    let loaded_topology = clip
+        .as_ref()
+        .and_then(|clip| clip.dataset.as_deref())
+        .and_then(|dataset_id| {
+            state
+                .workspace
+                .runtime()
+                .filter(|runtime| runtime.active.dataset_id == dataset_id)
+                .map(|runtime| Arc::clone(&runtime.topology))
+        });
     if state.workspace.jobs.is_running("transit-import") {
         return Err(ApiError::conflict(
             "another transit import is still running",
@@ -1016,16 +1047,26 @@ pub(crate) async fn import_transit_handler(
         &label,
         move |job| {
             job.progress("Import", &format!("Reading {}", source.display()), None);
-            let bundle = import_gtfs(
-                &source,
-                TransitImportOptions {
-                    name: payload.name.clone(),
-                    source_label: source.display().to_string(),
-                    service_start_date: payload.service_start.clone(),
-                    service_days: payload.service_days,
-                },
-            )
-            .with_context(|| format!("importing GTFS feed {}", source.display()))?;
+            let options = TransitImportOptions {
+                name: payload.name.clone(),
+                source_label: source.display().to_string(),
+                service_start_date: payload.service_start.clone(),
+                service_days: payload.service_days,
+            };
+            let (bundle, report) = match &clip {
+                Some(clip) => {
+                    let clip = clip.resolve(&paths, loaded_topology.as_deref())?;
+                    drop(loaded_topology);
+                    let (bundle, report) = import_gtfs_clipped(&source, options, &clip)
+                        .with_context(|| format!("importing GTFS feed {}", source.display()))?;
+                    (bundle, Some(report))
+                }
+                None => (
+                    import_gtfs(&source, options)
+                        .with_context(|| format!("importing GTFS feed {}", source.display()))?,
+                    None,
+                ),
+            };
             job.progress("Write", "Writing transit bundle", None);
             let manifest = write_transit_feed(
                 &paths,
@@ -1033,14 +1074,18 @@ pub(crate) async fn import_transit_handler(
                 &format!("GTFS transit feed {}", payload.name),
                 &source.display().to_string(),
             )?;
-            Ok(json!({
+            let mut result = json!({
                 "feed_id": manifest.feed_id,
                 "stop_count": manifest.stop_count,
                 "route_count": manifest.route_count,
                 "trip_count": manifest.trip_count,
                 "connection_count": manifest.connection_count,
                 "bundle_path": manifest.bundle_path,
-            }))
+            });
+            if let Some(report) = report {
+                result["clip"] = serde_json::to_value(report)?;
+            }
+            Ok(result)
         },
     );
     Ok(Json(JobStarted { job_id }))
