@@ -1,4 +1,5 @@
-import { expect, test, type Page } from "@playwright/test";
+import type { Page } from "@playwright/test";
+import { clickMap, expect, importSample as importShared, needMap, ready, test } from "./helpers";
 
 // Features that go beyond routing on the sample extract: compact import,
 // vehicle routing on POST /v1/vrp, location-allocation, the engine's file
@@ -21,13 +22,8 @@ const around = (count: number, prefix: string) =>
   }));
 
 async function importSample(page: Page, detail?: string) {
-  await page.goto("./");
-  await expect(page.getByRole("heading", { name: "Open a street network" })).toBeVisible();
-  await page.getByRole("button", { name: "Use the sample area" }).first().click();
-  await expect(page.getByLabel("Name")).toHaveValue("groningen-centre");
-  if (detail) await page.getByLabel("Detail").selectOption(detail);
-  await page.getByRole("button", { name: "Import", exact: true }).click();
-  await expect(page.locator(".dataset-chip")).toContainText("groningen-centre", { timeout: 120_000 });
+  await ready(page);
+  await importShared(page, detail);
 }
 
 /** Runs a tool on points set directly in the state and returns its result. */
@@ -57,10 +53,71 @@ test("imports with compaction and still routes", async ({ page }) => {
   });
   // The uncompacted sample has more nodes than this; see the first test of app.spec.ts.
   expect(nodes).toBeGreaterThan(100);
-  const box = (await page.locator(".map").boundingBox())!;
-  await page.mouse.click(box.x + box.width * 0.4, box.y + box.height * 0.45);
-  await page.mouse.click(box.x + box.width * 0.6, box.y + box.height * 0.55);
+  await needMap(page);
+  await clickMap(page, 0.4, 0.45);
+  await clickMap(page, 0.6, 0.55);
   await expect(page.locator(".results")).toContainText("Travel time");
+});
+
+test("imports with junction compaction, with fewer nodes, and routes along the street shapes", async ({ page }) => {
+  const nodeCount = () =>
+    page.evaluate(async () => {
+      const handle = (window as unknown as { netweevil: Handle }).netweevil;
+      const service = (await handle.engine().call("GET", "/v1/service")).data as { dataset: { dataset_id: string; node_count: number } };
+      return { id: service.dataset.dataset_id, nodes: service.dataset.node_count };
+    });
+  const route = () =>
+    page.evaluate(async () => {
+      const handle = (window as unknown as { netweevil: Handle }).netweevil;
+      const request = { route_id: "r", origin: { id: "a", lon: 6.5625, lat: 53.2175 }, destination: { id: "b", lon: 6.5705, lat: 53.2213 }, returns: { geometry: "full" } };
+      const reply = (await handle.engine().call("POST", "/v1/route", { request })).data;
+      // The route's line is a list of positions under `geometry`; the longest one is the whole route.
+      let points = 0;
+      const walk = (value: unknown) => {
+        if (!value || typeof value !== "object") return;
+        const line = (value as { geometry?: unknown }).geometry;
+        if (Array.isArray(line) && Array.isArray(line[0])) points = Math.max(points, line.length);
+        for (const child of Object.values(value)) walk(child);
+      };
+      walk(reply);
+      const distance = /"network_distance_m":([0-9.]+)/.exec(JSON.stringify(reply));
+      return { points, distance: distance ? Number(distance[1]) : null, text: JSON.stringify(reply).slice(0, 400) };
+    });
+  await importSample(page, "tolerance:1");
+  const tolerance = await nodeCount();
+  const toleranceRoute = await route();
+  expect(toleranceRoute.distance, toleranceRoute.text).toBeGreaterThan(300);
+
+  // The same file again under another name, at the junction level.
+  await page.getByRole("tab", { name: "Data", exact: true }).click();
+  await page.getByRole("button", { name: "Use the sample area" }).first().click();
+  await page.getByLabel("Name").fill("groningen-junction");
+  await page.getByLabel("Detail").selectOption("junction:1");
+  await page.getByRole("button", { name: "Import", exact: true }).click();
+  await expect(page.locator(".dataset-chip")).toContainText("groningen-junction", { timeout: 120_000 });
+  const junction = await nodeCount();
+  expect(junction.id).toBe("groningen-junction");
+  expect(junction.nodes).toBeGreaterThan(100);
+  expect(junction.nodes).toBeLessThan(tolerance.nodes);
+
+  const junctionRoute = await route();
+  // A junction dataset keeps the shape of each edge apart from its nodes: the
+  // route's line follows the streets and is more than its two ends.
+  expect(junctionRoute.points, junctionRoute.text).toBeGreaterThan(2);
+  // Both levels keep line shapes within 1 m, so the route is about as long.
+  expect(Math.abs(junctionRoute.distance! - toleranceRoute.distance!)).toBeLessThan(toleranceRoute.distance! * 0.02 + 5);
+
+  // The route drawn from two clicks on the map has the same kind of line.
+  await needMap(page);
+  await clickMap(page, 0.4, 0.45);
+  await clickMap(page, 0.6, 0.55);
+  await expect(page.locator(".results")).toContainText("Travel time");
+  const drawn = await page.evaluate(() => {
+    const handle = (window as unknown as { netweevil: Handle }).netweevil;
+    const lines = handle.getState().result?.features.features.filter((feature) => feature.geometry.type === "LineString") ?? [];
+    return Math.max(0, ...lines.map((feature) => (feature.geometry as unknown as { coordinates: unknown[] }).coordinates.length));
+  });
+  expect(drawn).toBeGreaterThan(2);
 });
 
 test("plans vehicle routes on the vehicle routing endpoint", async ({ page }) => {
@@ -105,9 +162,9 @@ test("chooses sites with location-allocation", async ({ page }) => {
 
 test("downloads a run report and the result as GeoPackage and Parquet", async ({ page }) => {
   await importSample(page);
-  const box = (await page.locator(".map").boundingBox())!;
-  await page.mouse.click(box.x + box.width * 0.4, box.y + box.height * 0.45);
-  await page.mouse.click(box.x + box.width * 0.6, box.y + box.height * 0.55);
+  await needMap(page);
+  await clickMap(page, 0.4, 0.45);
+  await clickMap(page, 0.6, 0.55);
   await expect(page.locator(".results")).toContainText("Travel time");
   const save = async (label: string) => {
     await page.getByRole("button", { name: "Export the result" }).click();

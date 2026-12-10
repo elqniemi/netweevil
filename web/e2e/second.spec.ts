@@ -1,11 +1,10 @@
 import { existsSync } from "node:fs";
-import { expect, test, type Page } from "@playwright/test";
-import { clickMap, hasMap, importSample, openTool, ready } from "./helpers";
+import type { Page } from "@playwright/test";
+import { clickMap, expect, hasMap, importSample, needMap, openTool, ready, test } from "./helpers";
 
 // The second pass: forms for request documents, large jobs shared among
 // workers, live and historical traffic, storage, exports and benchmark
-// problem files. The tests that click the map are skipped where the
-// browser has no WebGL.
+// problem files. The tests that click the map need WebGL; see `needMap`.
 
 interface Reply {
   data: unknown;
@@ -234,7 +233,7 @@ test("exports plans and tables in the other formats", async ({ page }) => {
 
 test("places are added to a table by clicking the map, and the JSON view shows the same document", async ({ page }) => {
   await start(page);
-  test.skip(!(await hasMap(page)), "this browser draws no map");
+  await needMap(page);
   await openTool(page, "Location-allocation");
   const demand = page.locator(".ed-table").filter({ hasText: "Demand points" }).first();
   await demand.getByRole("button", { name: "Map", exact: true }).click();

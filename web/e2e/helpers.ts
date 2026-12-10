@@ -1,13 +1,91 @@
-import { expect, type Page } from "@playwright/test";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { expect, test as base, type Page } from "@playwright/test";
+
+/**
+ * The test function of every spec. It keeps what the browser wrote to its
+ * console, the errors of the page and its workers, and the requests to the
+ * app's own files that failed. When a test fails, these lines and the
+ * engine's state are printed and attached to the report, so a failure in
+ * CI says what the browser said.
+ */
+export const test = base.extend<{ browserLog: string[]; privateWindow: boolean }>({
+  /**
+   * Playwright's contexts are what a private window is. WebKit gives a
+   * private window no private file storage (`navigator.storage.getDirectory`
+   * is refused), so the app cannot run in one and says so. A normal Safari
+   * window has the storage. The WebKit tests therefore run in a context
+   * with a profile folder, which is what a normal window is; the folder is
+   * new for every test. `test.use({ privateWindow: true })` keeps the
+   * private window, for the test of the notice.
+   */
+  privateWindow: [false, { option: true }],
+  context: async ({ context, browserName, playwright, privateWindow, baseURL, viewport, userAgent, launchOptions }, use) => {
+    if (browserName !== "webkit" || privateWindow) {
+      await use(context);
+      return;
+    }
+    const profile = await mkdtemp(join(tmpdir(), "netweevil-webkit-"));
+    const persistent = await playwright.webkit.launchPersistentContext(profile, { ...launchOptions, baseURL, viewport, userAgent, acceptDownloads: true });
+    try {
+      await use(persistent);
+    } finally {
+      await persistent.close();
+      await rm(profile, { recursive: true, force: true });
+    }
+  },
+  browserLog: [
+    async ({ page, baseURL }, use, testInfo) => {
+      const lines: string[] = [];
+      const origin = baseURL ? new URL(baseURL).origin : "";
+      page.on("console", (message) => {
+        if (message.type() === "error" || message.type() === "warning") lines.push(`console ${message.type()}: ${message.text()}`);
+      });
+      page.on("pageerror", (error) => lines.push(`page error: ${error.stack || error.message}`));
+      page.on("crash", () => lines.push("the page crashed"));
+      page.on("requestfailed", (request) => {
+        // Basemap tiles come from other hosts and may be out of reach; the app's own files may not.
+        if (origin && request.url().startsWith(origin)) lines.push(`request failed: ${request.method()} ${request.url()} ${request.failure()?.errorText ?? ""}`);
+      });
+      await use(lines);
+      if (testInfo.status === testInfo.expectedStatus) return;
+      const state = await page
+        .evaluate(() => {
+          const handle = (window as unknown as { netweevil?: { getState(): Record<string, unknown> } }).netweevil;
+          if (!handle) return "the app did not start (window.netweevil is not set)";
+          const state = handle.getState();
+          const jobs = (state.jobs as { label?: string; state?: string; message?: string; problem?: unknown }[] | undefined) ?? [];
+          return JSON.stringify({
+            enginePhase: state.enginePhase,
+            engineError: state.engineError,
+            tool: state.tool,
+            running: state.running,
+            jobs: jobs.map((job) => ({ label: job.label, state: job.state, message: job.message, problem: job.problem })),
+            map: document.querySelector(".map-unavailable") ? "unavailable" : document.querySelector(".map canvas") ? "drawn" : "absent",
+          });
+        })
+        .catch((error: unknown) => `the page could not be asked: ${String(error)}`);
+      const text = [`app state: ${state}`, ...(lines.length ? lines : ["the browser wrote no errors or warnings"])].join("\n");
+      console.log(`\n--- browser log of "${testInfo.title}" [${testInfo.project.name}] ---\n${text}\n---`);
+      await testInfo.attach("browser-log", { body: text, contentType: "text/plain" });
+    },
+    { auto: true },
+  ],
+});
+
+export { expect };
 
 export async function ready(page: Page) {
   await page.goto("./");
   await expect(page.getByRole("heading", { name: "Open a street network" })).toBeVisible();
 }
 
-export async function importSample(page: Page) {
+/** Imports the sample extract. `detail` is a value of the Detail list, such as `tolerance:1` or `junction:1`. */
+export async function importSample(page: Page, detail?: string) {
   await page.getByRole("button", { name: "Use the sample area" }).first().click();
   await expect(page.getByLabel("Name")).toHaveValue("groningen-centre");
+  if (detail) await page.getByLabel("Detail").selectOption(detail);
   await page.getByRole("button", { name: "Import", exact: true }).click();
   // The dataset's name appears in the top bar once it is loaded.
   await expect(page.locator(".dataset-chip")).toContainText("groningen-centre", { timeout: 120_000 });
@@ -26,7 +104,27 @@ export async function openTool(page: Page, name: string) {
   await page.keyboard.press("Enter");
 }
 
-/** Whether the browser of this run draws the map; headless Firefox on some machines has no WebGL. */
+/**
+ * For tests that click the map. The map needs WebGL. Headless Firefox has
+ * it only when an X display exists (`xvfb-run` on a machine without one),
+ * and without WebGL the app shows a notice where the map would be. The
+ * workflow runs with a display, so there (CI is set) a missing map fails
+ * the test. On a developer's machine the test is skipped with the reason.
+ */
+export async function needMap(page: Page) {
+  const unavailable = (await page.locator(".map-unavailable").count()) > 0;
+  if (unavailable && !process.env.CI) test.skip(true, "this browser has no WebGL here, so it draws no map; headless Firefox needs an X display (xvfb-run)");
+  await expect(page.locator(".map-unavailable"), "the map needs WebGL; run headless Firefox under xvfb-run").toHaveCount(0);
+  await expect(page.locator(".map canvas")).toBeVisible();
+}
+
+/**
+ * Whether the browser of this run draws the map, for tests that have
+ * another way to do the same thing without it. In the workflow a missing
+ * map is a failure, as in `needMap`.
+ */
 export async function hasMap(page: Page): Promise<boolean> {
-  return (await page.locator(".map-unavailable").count()) === 0;
+  const unavailable = (await page.locator(".map-unavailable").count()) > 0;
+  if (unavailable && process.env.CI) throw new Error("the map needs WebGL; run headless Firefox under xvfb-run");
+  return !unavailable;
 }
