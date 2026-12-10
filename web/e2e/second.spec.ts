@@ -315,3 +315,43 @@ test("a cell layer is made, painted from the map and listed", async ({ page }) =
   expect(zones?.cell_count).toBe(1);
   expect(zones?.columns[0]?.name).toBe("demand");
 });
+
+test("demand is counted from the sample file and spread from districts of a GeoPackage", async ({ page }) => {
+  await start(page);
+  await page.getByRole("tab", { name: "Data", exact: true }).click();
+  await page.getByRole("button", { name: "Demand from map data" }).click();
+  const section = page.locator(".group").filter({ hasText: "Demand from map data" });
+  await section.locator('input[type="file"][accept=".pbf,.parquet"]').setInputFiles("public/sample/groningen-centre.osm.pbf");
+  // The sample holds streets only, so the layer of the test counts those.
+  await section.getByLabel("Own layer: name").fill("streets");
+  await section.getByLabel("Own layer: tags").fill("highway");
+  await section.getByRole("button", { name: "Extract", exact: true }).click();
+  await expect(section.getByText(/stored as layer demand/)).toBeVisible({ timeout: 120_000 });
+  await expect(section.locator("dl.pairs").first()).toContainText(/streets\s*[1-9]/);
+
+  await section.locator('input[type="file"][accept*=".gpkg"]').setInputFiles("e2e/fixtures/places.gpkg");
+  await section.getByLabel("Table of the GeoPackage").fill("districts");
+  await section.getByLabel("Column with the number").fill("population");
+  await section.getByRole("button", { name: "Spread over cells" }).click();
+  await expect(section.getByText(/stored as layer own_demand/)).toBeVisible({ timeout: 60_000 });
+  const layers = await page.evaluate(async () => {
+    const handle = (window as unknown as { netweevil: Handle }).netweevil;
+    return (await handle.engine().call("GET", "/v1/h3/layers")).data as { layers: { layer_id: string; cell_count: number; columns: { name: string; sum?: number }[] }[] };
+  });
+  const own = layers.layers.find((layer) => layer.layer_id === "own_demand");
+  expect(own?.cell_count).toBeGreaterThan(1);
+  expect(layers.layers.some((layer) => layer.layer_id === "demand")).toBe(true);
+});
+
+test("a table of points is read from a GeoPackage file", async ({ page }) => {
+  await start(page);
+  await openTool(page, "Location-allocation");
+  const demand = page.locator(".ed-table").filter({ hasText: "Demand points" }).first();
+  await demand.locator('input[type="file"]').setInputFiles("e2e/fixtures/places.gpkg");
+  await expect(demand.locator("tbody tr")).toHaveCount(4, { timeout: 60_000 });
+  await page.getByRole("tab", { name: "JSON", exact: true }).first().click();
+  const text = await page.locator(".structured textarea").first().inputValue();
+  const points = (JSON.parse(text) as { demand: { points: { lon: number; lat: number; weight?: number }[] } }).demand.points;
+  expect(points[0].lon).toBeCloseTo(6.564, 4);
+  expect(points[3].lat).toBeCloseTo(53.22, 4);
+});

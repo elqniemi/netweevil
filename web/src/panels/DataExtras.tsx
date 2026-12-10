@@ -9,6 +9,9 @@ import {
   deleteIndoorSite,
   deleteTraffic,
   demandPresets,
+  distributeDemand,
+  readFeatureFile,
+  tablesOfError,
   extractDemand,
   importIndoorSite,
   importTraffic,
@@ -432,7 +435,87 @@ export function DemandLayers() {
           <p className="hint">The points file loads into the Demand table of location-allocation and the Jobs table of vehicle routing with their File button.</p>
         </div>
       )}
+      <OwnDemand />
     </Fold>
+  );
+}
+
+/** Totals of areas or points from a file of the user, spread over cells and stored as a cell layer. */
+function OwnDemand() {
+  const [file, setFile] = useState<File | null>(null);
+  const [value, setValue] = useState("");
+  const [resolution, setResolution] = useState("9");
+  const [layerId, setLayerId] = useState("own_demand");
+  const [table, setTable] = useState("");
+  const [report, setReport] = useState<{ features: number; skipped: number; source_total: number; cells: number } | null>(null);
+  const action = useAction();
+  const layerValid = /^[a-z0-9][a-z0-9_-]*$/.test(layerId);
+  return (
+    <>
+      <h3 className="section-title">From your own areas or points</h3>
+      <p className="hint">Reads polygons or points with a number, such as the population of districts, and spreads each number over the cells the feature covers. The total stays the same.</p>
+      <div className="fields">
+        <label className="field field-wide">
+          <span>Areas or points</span>
+          <input type="file" accept=".geojson,.json,.csv,.gpkg,.parquet" onChange={(event) => setFile(event.target.files?.[0] ?? null)} />
+          <small className="hint">GeoJSON, CSV with lon and lat, GeoPackage or GeoParquet.</small>
+        </label>
+        {file && /\.gpkg$/i.test(file.name) && (
+          <label className="field">
+            <span>Table of the GeoPackage</span>
+            <input type="text" value={table} placeholder="the only one" onChange={(event) => setTable(event.target.value)} />
+          </label>
+        )}
+        <label className="field">
+          <span>Column with the number</span>
+          <input type="text" value={value} placeholder="1 per feature" onChange={(event) => setValue(event.target.value)} />
+        </label>
+        <label className="field">
+          <span>Size of the cells</span>
+          <select value={resolution} onChange={(event) => setResolution(event.target.value)}>
+            <option value="7">7 (5.2 km², district)</option>
+            <option value="8">8 (0.74 km², neighbourhood)</option>
+            <option value="9">9 (0.11 km², block)</option>
+            <option value="10">10 (0.015 km², street segment)</option>
+          </select>
+        </label>
+        <label className="field">
+          <span>Store as cell layer</span>
+          <input type="text" value={layerId} aria-invalid={!layerValid} onChange={(event) => setLayerId(event.target.value.toLowerCase())} />
+        </label>
+      </div>
+      <div className="row-actions">
+        <button
+          type="button"
+          className="btn btn-small"
+          disabled={!file || !layerValid || action.busy}
+          onClick={() =>
+            action.run(async () => {
+              const features = await readFeatureFile(file!, table.trim() ? { table: table.trim() } : {}).catch((error: unknown) => {
+                const tables = tablesOfError(messageOf(error));
+                throw tables ? new Error(`The file has several tables (${tables.join(", ")}). Write the name of one in the field above.`) : error;
+              });
+              const body: Record<string, unknown> = { features: { type: "FeatureCollection", features: features.features }, resolution: Number(resolution), store_layer: { layer_id: layerId, column: value.trim() || "weight" } };
+              if (value.trim()) body.value = value.trim();
+              const reply = (await distributeDemand(body)) as { report: { features: number; skipped: number; source_total: number }; cells?: unknown[] };
+              await engine().rescan();
+              setReport({ ...reply.report, cells: reply.cells?.length ?? 0 });
+              return features.lines_skipped ? `${fmtNumber(features.lines_skipped)} lines in the file were left out.` : null;
+            })
+          }
+        >
+          {action.busy ? "Reading the file" : "Spread over cells"}
+        </button>
+      </div>
+      <Status text={action.message} failed={action.failed} />
+      {report && (
+        <dl className="pairs">
+          <FragmentRow label="Features" value={`${fmtNumber(report.features)}${report.skipped ? `, ${fmtNumber(report.skipped)} without a number` : ""}`} />
+          <FragmentRow label="Total" value={fmtNumber(Math.round(report.source_total * 100) / 100)} />
+          <FragmentRow label="Cells" value={`${fmtNumber(report.cells)}, stored as layer ${layerId}`} />
+        </dl>
+      )}
+    </>
   );
 }
 

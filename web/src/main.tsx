@@ -3,7 +3,7 @@ import { createRoot } from "react-dom/client";
 import { App } from "./App";
 import { setFeatureFileReader } from "./editors/SchemaForm";
 import { chooseFiles, engine, importDataset, importFeed, loadDataset, measureMemory, readExport, setMemoryLimit, startEngine } from "./state/engine";
-import { readFeatureFile, storageReport } from "./state/extras";
+import { readFeatureFile, readPointFile, storageReport } from "./state/extras";
 import { arrowTable, planExport, runTool, startLiveRunner } from "./state/run";
 import { applySharedLink } from "./state/share";
 import { getState, setState } from "./state/store";
@@ -17,7 +17,7 @@ createRoot(document.getElementById("root")!).render(
   </StrictMode>,
 );
 // Tables read GeoPackage and GeoParquet files through the engine.
-setFeatureFileReader(async (file) => JSON.stringify(await readFeatureFile(file)));
+setFeatureFileReader(async (file) => JSON.stringify(await readPointFile(file)));
 startLiveRunner();
 void startEngine();
 

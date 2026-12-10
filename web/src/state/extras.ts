@@ -179,7 +179,7 @@ export async function extractDemand(file: File, request: DemandExtractRequest, s
 
 /** Spreads the totals of areas (or points) over cells or target points: `POST /v1/demand/distribute`. */
 export async function distributeDemand(body: Record<string, unknown>): Promise<Record<string, unknown>> {
-  const reply = await engine().call<Record<string, unknown>>("POST", "/v1/demand/distribute", body, { heavy: true });
+  const reply = await engine().call<Record<string, unknown>>("POST", "/v1/demand/distribute", body);
   await refreshCellLayers();
   return reply.data;
 }
@@ -214,4 +214,27 @@ export async function cleanStorage(options: { uploads?: boolean; runs?: boolean;
   await engine().rescan();
   await refreshWorkspace().catch(() => undefined);
   return reply.data;
+}
+
+/** The tables named by the engine when a GeoPackage has several and none was chosen. */
+export function tablesOfError(message: string): string[] | null {
+  const found = /several feature tables \(([^)]*)\)/.exec(message);
+  return found ? found[1].split(",").map((name) => name.trim()).filter(Boolean) : null;
+}
+
+/** The point features of a file; a GeoPackage with several tables gives the points of all of them. */
+export async function readPointFile(file: File): Promise<{ type: "FeatureCollection"; features: unknown[] }> {
+  try {
+    return await readFeatureFile(file);
+  } catch (error) {
+    const tables = tablesOfError(messageOf(error));
+    if (!tables) throw error;
+    const features: unknown[] = [];
+    for (const table of tables) {
+      const part = await readFeatureFile(file, { table });
+      features.push(...part.features.filter((feature) => feature.geometry?.type === "Point"));
+    }
+    if (features.length === 0) throw new Error(`None of the tables of ${file.name} (${tables.join(", ")}) holds points.`);
+    return { type: "FeatureCollection", features };
+  }
 }

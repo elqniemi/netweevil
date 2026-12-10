@@ -78,7 +78,7 @@ pub(crate) async fn distribute_handler(
     Json(payload): Json<DistributeRequest>,
 ) -> Result<Response, ApiError> {
     let dir = state.workspace.paths.cell_layers_dir.clone();
-    let result = tokio::task::spawn_blocking(move || -> anyhow::Result<_> {
+    let result = crate::rt::spawn_blocking(move || -> anyhow::Result<_> {
         let mut features = geojson_features(&payload.features, &ReadOptions::default())?;
         if let Some(crs) = &payload.crs {
             reproject(&mut features, crs)?;
