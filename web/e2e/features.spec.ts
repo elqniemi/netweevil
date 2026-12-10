@@ -50,7 +50,7 @@ async function run(page: Page, tool: string, points: Record<string, unknown>, fo
 }
 
 test("imports with compaction and still routes", async ({ page }) => {
-  await importSample(page, "1");
+  await importSample(page, "tolerance:1");
   const nodes = await page.evaluate(async () => {
     const handle = (window as unknown as { netweevil: Handle }).netweevil;
     return ((await handle.engine().call("GET", "/v1/service")).data as { dataset: { node_count: number } }).dataset.node_count;
