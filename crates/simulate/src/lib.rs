@@ -9,8 +9,11 @@
 //!
 //! Runs stream status, agent-position frames, and per-edge congestion
 //! statistics through a [`SimulationHandle`] while running, accept mid-run
-//! [`SimulationCommand`]s (pause/resume, global speed factor, zone changes,
-//! extra fleets), and finish with a reproducible [`SimulationResult`].
+//! [`SimulationCommand`]s (pause/resume/step, global speed factor, zone
+//! changes, extra fleets), and finish with a reproducible
+//! [`SimulationResult`]. [`SimulationRunner::run`] blocks until the end;
+//! [`SimulationRunner::start`] gives a [`SimulationRun`] that the caller
+//! advances in slices.
 
 mod analysis;
 mod control;
@@ -25,6 +28,7 @@ mod network;
 mod output;
 mod rng;
 mod scenario;
+mod stepping;
 mod wall;
 mod zones;
 
@@ -57,4 +61,5 @@ pub use scenario::{
     ScenarioHeader, SimOutputConfig, SimulationScenario, TimeConfig, TrafficModelConfig, TripSpec,
     VehicleTypeConfig, WeightedPoint, ZoneConfig, ZoneEffect, load_scenario,
 };
+pub use stepping::{Advance, SimulationRun, Slice};
 pub use zones::{PreparedCells, PreparedPolygon, PreparedZone, ZoneShape, prepare_zones};

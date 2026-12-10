@@ -27,7 +27,7 @@ use crate::emissions::{EmissionModel, EmissionSummary, FleetEmissions};
 use crate::fast_dispatch::{DispatchContext, RouteOverrides, RoutedDraft, route_drafts_fast};
 use crate::link_stats::{LinkInterval, LinkIntervals, NetworkTotals};
 use crate::links::{Leg, LinkGraph, build_link_graph};
-use crate::wall::{Stopwatch, par_map, sleep_ms};
+use crate::wall::{Stopwatch, par_map};
 
 const NONE: u32 = u32::MAX;
 const RING_BUCKETS: usize = 4096;
@@ -878,7 +878,10 @@ fn perturbed_engines(
 }
 
 impl SimulationRunner {
-    pub(super) fn run_queue(&mut self, options: &QueueRunOptions) -> Result<SimulationResult> {
+    pub(super) async fn run_queue(
+        &mut self,
+        options: &QueueRunOptions,
+    ) -> Result<SimulationResult> {
         let wall = Stopwatch::start();
         let seed = self.scenario.scenario.seed;
         let duration_s = self.scenario.time.duration_s;
@@ -1050,12 +1053,15 @@ impl SimulationRunner {
         while second <= total_seconds {
             let t = second as f64;
 
-            // Control commands; wait here while paused.
+            // Control commands; wait here while paused, and hand back to the
+            // caller when its slice is used up.
+            let mut published = false;
             loop {
                 let commands: Vec<SimulationCommand> = {
                     let mut inbox = self.shared.commands.lock().expect("command lock");
                     std::mem::take(&mut *inbox)
                 };
+                published &= commands.is_empty();
                 for command in commands {
                     let effect = self.apply_queue_command(
                         command,
@@ -1082,17 +1088,17 @@ impl SimulationRunner {
                         next_dispatch_t = next_dispatch_t.min(t);
                     }
                 }
-                if self.shared.cancelled.load(Ordering::Relaxed) {
+                if self.shared.cancelled.load(Ordering::Relaxed) || !self.holds_at(t) {
                     break;
                 }
-                let paused =
-                    self.shared.status.read().expect("status lock").state == SimRunState::Paused;
-                if !paused {
-                    break;
+                if !published {
+                    published = true;
+                    self.publish_queue_status(&sim, t, draft_queues.iter().map(Vec::len).sum());
+                    self.publish_now(self.capture_queue_frame(&sim, t));
                 }
-                sleep_ms(25);
                 let wall_ms = wall.elapsed_ms();
                 self.update_status(|status| status.wall_time_ms = wall_ms);
+                turn().await;
             }
             if self.shared.cancelled.load(Ordering::Relaxed) {
                 cancelled = true;
@@ -1236,10 +1242,25 @@ impl SimulationRunner {
                         overrides: options.overrides.as_deref(),
                         keep_edges: options.collect_plans,
                     };
-                    let (routed, report) =
-                        route_drafts_fast(&context, &mut window).with_context(|| {
-                            format!("dispatching fleet '{}'", fleet.config.fleet_id)
-                        })?;
+                    let mut routed = Vec::with_capacity(window.len());
+                    let mut report = DispatchReport::default();
+                    let mut batches = self.batches();
+                    while routed.len() < window.len() {
+                        let start = routed.len();
+                        let end = batches.end(start, window.len());
+                        let (batch, batch_report) =
+                            route_drafts_fast(&context, &mut window[start..end]).with_context(
+                                || format!("dispatching fleet '{}'", fleet.config.fleet_id),
+                            )?;
+                        routed.extend(batch);
+                        merge_dispatch_report(&mut report, batch_report);
+                        batches.done();
+                        self.breathe().await;
+                        if self.shared.cancelled.load(Ordering::Relaxed) {
+                            // The rest of the window was never routed.
+                            queue.extend(window.drain(routed.len()..));
+                        }
+                    }
                     merge_dispatch_report(&mut self.fleets[fleet_index].report, report);
                     let fleet = &self.fleets[fleet_index];
                     // Earliest departure first, so that agent ids rise with
@@ -1369,21 +1390,8 @@ impl SimulationRunner {
             let wall_ms = wall.elapsed_ms();
             if wall_ms >= last_status_ms + 200 || second % 3600 == 0 {
                 last_status_ms = wall_ms;
-                let unrouted: usize = draft_queues.iter().map(Vec::len).sum();
-                let arrived: u32 = self.fleets.iter().map(|fleet| fleet.arrived).sum();
-                let active = sim.active.len() as u32;
-                let pending =
-                    sim.agents.len() as u32 - arrived - active - sim.stranded + unrouted as u32;
-                let global_speed = sim.global_speed;
-                self.update_status(|status| {
-                    status.sim_time_s = t_end;
-                    status.agents_active = active;
-                    status.agents_pending = pending;
-                    status.agents_arrived = arrived;
-                    status.global_speed_factor = global_speed;
-                    status.wall_time_ms = wall_ms;
-                });
-                self.publish_queue_fleet_status(&sim);
+                self.update_status(|status| status.wall_time_ms = wall_ms);
+                self.publish_queue_status(&sim, t_end, draft_queues.iter().map(Vec::len).sum());
             }
 
             let arrived: u32 = self.fleets.iter().map(|fleet| fleet.arrived).sum();
@@ -1436,6 +1444,8 @@ impl SimulationRunner {
         }
         self.last_plans = plans;
 
+        // The last report during the run may be older than its end.
+        self.publish_queue_fleet_status(&sim);
         let wall_ms = wall.elapsed_ms();
         let result =
             self.build_queue_result(&sim, unrouted, link_intervals, final_t, wall_ms, cancelled);
@@ -1496,22 +1506,9 @@ impl SimulationRunner {
         seed: u64,
     ) -> CommandEffect {
         match command {
-            SimulationCommand::Pause => {
-                self.update_status(|status| {
-                    if status.state == SimRunState::Running {
-                        status.state = SimRunState::Paused;
-                        status.message = "paused".to_string();
-                    }
-                });
-            }
-            SimulationCommand::Resume => {
-                self.update_status(|status| {
-                    if status.state == SimRunState::Paused {
-                        status.state = SimRunState::Running;
-                        status.message = "running".to_string();
-                    }
-                });
-            }
+            SimulationCommand::Pause
+            | SimulationCommand::Resume
+            | SimulationCommand::Step { .. } => self.steer(&command, t, 1.0),
             SimulationCommand::Cancel => {
                 self.shared.cancelled.store(true, Ordering::Relaxed);
             }
@@ -1823,6 +1820,20 @@ impl SimulationRunner {
             frame.speed_mps.push(speed);
         }
         frame
+    }
+
+    fn publish_queue_status(&self, sim: &Sim<'_>, t: f64, unrouted: usize) {
+        let arrived: u32 = self.fleets.iter().map(|fleet| fleet.arrived).sum();
+        let active = sim.active.len() as u32;
+        let pending = sim.agents.len() as u32 - arrived - active - sim.stranded + unrouted as u32;
+        self.update_status(|status| {
+            status.sim_time_s = t;
+            status.agents_active = active;
+            status.agents_pending = pending;
+            status.agents_arrived = arrived;
+            status.global_speed_factor = sim.global_speed;
+        });
+        self.publish_queue_fleet_status(sim);
     }
 
     fn publish_queue_fleet_status(&self, sim: &Sim<'_>) {

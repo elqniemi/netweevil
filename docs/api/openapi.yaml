@@ -2737,8 +2737,9 @@ paths:
       operationId: controlSimulation
       summary: Send a command to a running simulation
       description: |
-        Pauses, resumes or cancels a run. Other commands change the global
-        speed, add or remove a zone, or add a fleet. A completed run accepts
+        Pauses, resumes, steps or cancels a run. A step runs a paused
+        simulation for a stated simulated time and pauses it again. Other
+        commands change the global speed, add or remove a zone, or add a fleet. A completed run accepts
         only `cancel`.
       parameters:
         - $ref: '#/components/parameters/SimulationIdPath'
@@ -2751,6 +2752,8 @@ paths:
             examples:
               pause:
                 value: {command: pause}
+              step:
+                value: {command: step, seconds: 60}
               speed:
                 value: {command: set_global_speed_factor, factor: 0.8}
               zone:
@@ -11157,6 +11160,14 @@ components:
             command:
               type: string
               enum: [pause, resume, cancel]
+        - type: object
+          required: [command, seconds]
+          properties:
+            command: {const: step}
+            seconds:
+              type: number
+              exclusiveMinimum: 0
+              description: Simulated time to run before the simulation pauses again. A step is at least one time step long, and has an effect only while the run is paused.
         - type: object
           required: [command, factor]
           properties:

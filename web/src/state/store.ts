@@ -1,5 +1,5 @@
 import { useSyncExternalStore } from "react";
-import type { LabeledPoint, ServiceInfo } from "../api/types";
+import type { LabeledPoint, ServiceInfo, SimulationStatus } from "../api/types";
 import type { PoolStatus } from "../engine/client";
 import type { FatalKind } from "../engine/protocol";
 import type { FeatureCollection } from "../geo/features";
@@ -152,6 +152,8 @@ export interface ResultRecord {
   /** A file in storage holding the full result (large matrices). */
   file?: { name: string; bytes: number; rows: number };
   live: boolean;
+  /** A simulation that still runs or is paused; it has no runs yet. */
+  underWay?: boolean;
 }
 
 /** What went wrong with a job, in words for the person who started it. */
@@ -269,6 +271,8 @@ export interface SimulationView {
   timeS: number;
   agents: FeatureCollection | null;
   edges: FeatureCollection | null;
+  /** Where the simulation under way stands; null when none is. */
+  status: SimulationStatus | null;
 }
 
 export interface AppState {
@@ -401,7 +405,7 @@ const initialState: AppState = {
   fitRun: null,
   fitBounds: null,
   area: null,
-  simulation: { id: null, frameIndex: 0, frameCount: 0, playing: false, timeS: 0, agents: null, edges: null },
+  simulation: { id: null, frameIndex: 0, frameCount: 0, playing: false, timeS: 0, agents: null, edges: null, status: null },
   updateReady: false,
   cellLayers: [],
 };

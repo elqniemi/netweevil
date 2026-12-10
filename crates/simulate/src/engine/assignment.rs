@@ -45,7 +45,7 @@ pub struct AssignmentIteration {
 /// A link is priced above free flow from this ratio on.
 const SLOW_RATIO: f32 = 1.02;
 
-pub(crate) fn run_assignment(runner: SimulationRunner) -> Result<SimulationResult> {
+pub(crate) async fn run_assignment(runner: SimulationRunner) -> Result<SimulationResult> {
     let config = runner
         .scenario
         .assignment
@@ -118,7 +118,7 @@ pub(crate) fn run_assignment(runner: SimulationRunner) -> Result<SimulationResul
                 // Routes stay fixed inside an iteration.
                 no_reroute_draws: true,
             });
-        let mut result = runner.run_once()?;
+        let mut result = runner.run_once().await?;
         let plans = runner.take_plans();
         let fleets: Vec<(usize, bool)> = runner
             .fleets

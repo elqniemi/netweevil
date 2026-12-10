@@ -13,10 +13,12 @@ import type {
   MatrixStreamMessage,
   JoinFilesMessage,
   OpMessage,
+  SimulationRunMessage,
   WorkerRequest,
   WorkerResponse,
 } from "./protocol";
 import { EXPORTS_PATH, UPLOADS_PATH } from "./protocol";
+import { runSlices } from "./simulation";
 import { STATE_DIR, STATE_PATH, Storage } from "./storage";
 import { BlobBacking, Vfs, type SyncHandle } from "./vfs";
 import { PREOPEN_PATH, WasiExit, createWasi } from "./wasi";
@@ -382,7 +384,37 @@ async function handleJoinFiles(message: JoinFilesMessage): Promise<void> {
   jsonReply(message.id, 200, { file_name: message.fileName, bytes: offset });
 }
 
-async function handle(message: WorkerRequest): Promise<void> {
+/** One slice of a simulation. It waits in the queue like a request, so requests run between slices. */
+interface SliceWork {
+  type: "slice";
+  id: number;
+  work(): Promise<void>;
+}
+
+const gap = new MessageChannel();
+
+function handleSimulationRun(message: SimulationRunMessage): void {
+  runSlices(message, {
+    call(method, path, body) {
+      const result = callEngine(method, path, encoder.encode(JSON.stringify(body)), "application/json");
+      return { status: result.status, body: JSON.parse(decoder.decode(result.body)) as unknown };
+    },
+    post: (slice) => post({ type: "progress", id: message.id, stage: "Simulation", message: slice.status.message, percent: null, memoryBytes: memoryBytes(), slice }),
+    reply: (status, body, engineMs) => jsonReply(message.id, status, body, engineMs),
+    enqueue(work) {
+      queue = queue.then(() => handle({ type: "slice", id: message.id, work }));
+    },
+    // A message event, not a timer: timers that follow one another are held back for 4 ms.
+    receive: () =>
+      new Promise((resolve) => {
+        gap.port1.onmessage = () => resolve();
+        gap.port2.postMessage(null);
+      }),
+    clock: () => performance.now(),
+  });
+}
+
+async function handle(message: WorkerRequest | SliceWork): Promise<void> {
   if (message.type === "init") {
     await start(message);
     return;
@@ -410,6 +442,12 @@ async function handle(message: WorkerRequest): Promise<void> {
         jsonReply(message.id, 200, {});
         break;
       }
+      case "simulation-run":
+        handleSimulationRun(message);
+        break;
+      case "slice":
+        await message.work();
+        break;
       case "rescan":
         stale = true;
         jsonReply(message.id, 200, {});

@@ -658,6 +658,7 @@ simulation runs or is paused.
 | --- | --- | --- |
 | `pause` | none | Pauses the run |
 | `resume` | none | Resumes the run |
+| `step` | `seconds` | Runs a paused simulation for that much simulated time and pauses it again. A step is at least one time step long. `resume` during a step lets the run go on |
 | `cancel` | none | Cancels the run |
 | `set_global_speed_factor` | `factor` | Scales all edge speeds, for example for weather. `1.0` restores normal speeds |
 | `add_zone` | `zone` | Adds a zone. It takes effect on the next tick |
