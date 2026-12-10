@@ -5,6 +5,7 @@ module. It is separate from `frontend/`, the console of a running server.
 
 ```bash
 scripts/build_web.sh --engine   # builds public/engine/netweevil.wasm (from the repository root)
+scripts/build_web.sh --engine --wasm64   # also the optional 64-bit engine, public/engine/netweevil64.wasm
 pnpm install
 pnpm dev                        # http://localhost:5183/
 pnpm typecheck
@@ -38,6 +39,12 @@ pnpm build                      # static site in dist/
   mapping, and points with districts), the script that writes them, and an
   indoor site. The Overture test reads the file named in
   `NETWEEVIL_OVERTURE_FILE` and is skipped without it.
+
+- `e2e/memory64.spec.ts`: the 64-bit engine. Its tests are skipped without
+  the module, and `NETWEEVIL_E2E_LARGE=1` adds the one that goes past 4 GB
+  (about 10 GB of free memory). `NETWEEVIL_E2E_MEMORY_GB=8` runs the whole
+  suite with that limit, and so on the 64-bit engine.
+- `bench/memory64.mjs`: compares the speed of the two engine modules.
 
 The engine build needs the WASI SDK (`WASI_SDK_PATH`), because SQLite is
 compiled from C for the module.

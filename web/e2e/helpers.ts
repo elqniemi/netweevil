@@ -35,6 +35,24 @@ export const test = base.extend<{ browserLog: string[]; privateWindow: boolean }
       await rm(profile, { recursive: true, force: true });
     }
   },
+  /**
+   * NETWEEVIL_E2E_MEMORY_GB sets the memory limit of every test. With 8 and
+   * the 64-bit module built, the whole suite runs on the 64-bit engine.
+   */
+  page: async ({ page }, use) => {
+    const limit = Number(process.env.NETWEEVIL_E2E_MEMORY_GB ?? 0);
+    if (limit > 0) {
+      await page.addInitScript((memoryLimit) => {
+        const key = "netweevil-web-v1";
+        try {
+          if (!localStorage.getItem(key)) localStorage.setItem(key, JSON.stringify({ memoryLimit }));
+        } catch {
+          // No storage: the default limit.
+        }
+      }, limit * 1024 ** 3);
+    }
+    await use(page);
+  },
   browserLog: [
     async ({ page, baseURL }, use, testInfo) => {
       const lines: string[] = [];

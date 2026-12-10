@@ -2,8 +2,13 @@
  * The WASI (preview 1) calls the engine module imports, over a `Vfs`.
  * Only what the module uses is here: files and directories under one
  * preopened directory, clocks, random bytes and a sleep.
+ *
+ * WASI is defined for 32-bit memories. The 64-bit engine module uses the
+ * same calls with 64-bit pointers and sizes (`scripts/wasm64`), so every
+ * pointer or size that lies in memory is read and written through the `Abi`.
  */
 
+import { ABI32, hostFunctions, type Abi } from "./abi";
 import { BlobBacking, Vfs, VfsError, type ErrorCode, type FileNode, type Node } from "./vfs";
 
 const ERRNO = {
@@ -65,11 +70,14 @@ export interface WasiHost {
   memory: WebAssembly.Memory;
   /** One line the engine wrote to stdout or stderr. */
   onOutput(line: string): void;
+  /** Pointer width of the module; 32-bit when absent. */
+  abi?: Abi;
 }
 
 export function createWasi(vfs: Vfs, host: WasiHost): Record<string, (...args: never[]) => number> {
   const encoder = new TextEncoder();
   const decoder = new TextDecoder();
+  const abi = host.abi ?? ABI32;
   const files = new Map<number, OpenFile>();
   let nextFd = PREOPEN_FD + 1;
   let outputBuffer = "";
@@ -126,14 +134,14 @@ export function createWasi(vfs: Vfs, host: WasiHost): Record<string, (...args: n
   const api = {
     args_get: () => ERRNO.SUCCESS,
     args_sizes_get: (countPointer: number, sizePointer: number) => {
-      view().setUint32(countPointer, 0, true);
-      view().setUint32(sizePointer, 0, true);
+      abi.writeSize(view(), countPointer, 0);
+      abi.writeSize(view(), sizePointer, 0);
       return ERRNO.SUCCESS;
     },
     environ_get: () => ERRNO.SUCCESS,
     environ_sizes_get: (countPointer: number, sizePointer: number) => {
-      view().setUint32(countPointer, 0, true);
-      view().setUint32(sizePointer, 0, true);
+      abi.writeSize(view(), countPointer, 0);
+      abi.writeSize(view(), sizePointer, 0);
       return ERRNO.SUCCESS;
     },
     clock_res_get: (_id: number, pointer: number) => {
@@ -183,14 +191,14 @@ export function createWasi(vfs: Vfs, host: WasiHost): Record<string, (...args: n
       out.setBigUint64(output, userdata, true);
       out.setUint16(output + 8, 0, true);
       out.setUint8(output + 10, 0);
-      out.setUint32(eventsPointer, 1, true);
+      abi.writeSize(out, eventsPointer, 1);
       return ERRNO.SUCCESS;
     },
 
     fd_prestat_get: (fd: number, pointer: number) => {
       if (fd !== PREOPEN_FD) return ERRNO.BADF;
       view().setUint8(pointer, 0);
-      view().setUint32(pointer + 4, encoder.encode(PREOPEN_PATH).length, true);
+      abi.writeSize(view(), pointer + abi.pointerBytes, encoder.encode(PREOPEN_PATH).length);
       return ERRNO.SUCCESS;
     },
     fd_prestat_dir_name: (fd: number, pointer: number, length: number) => {
@@ -262,19 +270,19 @@ export function createWasi(vfs: Vfs, host: WasiHost): Record<string, (...args: n
     fd_read: (fd: number, iovs: number, iovsLength: number, readPointer: number) =>
       guard(() => {
         const file = files.get(fd);
-        if (!file) return fd === 0 ? (view().setUint32(readPointer, 0, true), ERRNO.SUCCESS) : ERRNO.BADF;
+        if (!file) return fd === 0 ? (abi.writeSize(view(), readPointer, 0), ERRNO.SUCCESS) : ERRNO.BADF;
         if (file.node.kind !== "file") return ERRNO.ISDIR;
         let total = 0;
         for (let index = 0; index < iovsLength; index++) {
-          const pointer = view().getUint32(iovs + index * 8, true);
-          const length = view().getUint32(iovs + index * 8 + 4, true);
+          const pointer = abi.readSize(view(), iovs + index * 2 * abi.pointerBytes);
+          const length = abi.readSize(view(), iovs + (index * 2 + 1) * abi.pointerBytes);
           if (length === 0) continue;
           const count = file.node.backing.read(file.position, bytes().subarray(pointer, pointer + length));
           file.position += count;
           total += count;
           if (count < length) break;
         }
-        view().setUint32(readPointer, total, true);
+        abi.writeSize(view(), readPointer, total);
         return ERRNO.SUCCESS;
       }),
     fd_write: (fd: number, iovs: number, iovsLength: number, writtenPointer: number) =>
@@ -289,8 +297,8 @@ export function createWasi(vfs: Vfs, host: WasiHost): Record<string, (...args: n
         }
         let total = 0;
         for (let index = 0; index < iovsLength; index++) {
-          const pointer = view().getUint32(iovs + index * 8, true);
-          const length = view().getUint32(iovs + index * 8 + 4, true);
+          const pointer = abi.readSize(view(), iovs + index * 2 * abi.pointerBytes);
+          const length = abi.readSize(view(), iovs + (index * 2 + 1) * abi.pointerBytes);
           if (length === 0) continue;
           const data = bytes().subarray(pointer, pointer + length);
           if (node && file) {
@@ -301,7 +309,7 @@ export function createWasi(vfs: Vfs, host: WasiHost): Record<string, (...args: n
           }
           total += length;
         }
-        view().setUint32(writtenPointer, total, true);
+        abi.writeSize(view(), writtenPointer, total);
         return ERRNO.SUCCESS;
       }),
     fd_readdir: (fd: number, buffer: number, bufferLength: number, cookie: bigint, usedPointer: number) =>
@@ -326,7 +334,7 @@ export function createWasi(vfs: Vfs, host: WasiHost): Record<string, (...args: n
           target.set(entry.subarray(0, count), buffer + used);
           used += count;
         }
-        data.setUint32(usedPointer, used, true);
+        abi.writeSize(data, usedPointer, used);
         return ERRNO.SUCCESS;
       }),
 
@@ -398,5 +406,5 @@ export function createWasi(vfs: Vfs, host: WasiHost): Record<string, (...args: n
     path_symlink: () => ERRNO.NOSYS,
     path_link: () => ERRNO.NOSYS,
   };
-  return api as unknown as Record<string, (...args: never[]) => number>;
+  return hostFunctions(api as unknown as Record<string, (...args: never[]) => number>, abi);
 }

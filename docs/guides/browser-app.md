@@ -20,6 +20,12 @@ the site in `web/dist`. The site is static files. Any web server can host
 it, at the root of a domain or under a path. It needs HTTPS or `localhost`,
 because browsers offer private storage and service workers only there.
 
+One task of the app has at most 4 GB of memory. `scripts/build_web.sh
+--wasm64` also builds the engine with 64-bit memory
+(`web/public/engine/netweevil64.wasm`), which lifts that to 16 GB; see
+[64-bit memory](#64-bit-memory). It is optional. A site without the file
+works the same up to 4 GB per task.
+
 To try it locally:
 
 ```bash
@@ -298,21 +304,27 @@ from Storage, which shows their size.
 
 ## Memory
 
-A WebAssembly module can address at most 4 GB, and a browser tab on a
+The default engine module can address at most 4 GB, and a browser tab on a
 laptop often has less to give. The app treats memory as a limit to plan for.
 
-- **The limit.** One task has at most 4 GB, because that is what a 32-bit
-  WebAssembly memory can address. The automatic limit for the whole app is
+- **The limit.** One task (one worker: an import, a loaded dataset or a
+  request) has at most 4 GB, because that is what a 32-bit WebAssembly
+  memory can address. It has up to 16 GB when the site has the 64-bit
+  engine, the browser accepts a 64-bit memory and the limit is set above
+  4 GB. The automatic limit for the whole app is
   half of the memory the browser reports for the device, at least 1 GB.
   Browsers report at most 8 GB whatever the computer has, so the automatic
-  limit is at most 4 GB. On its first start the app also tests what the
+  limit is at most 4 GB and the automatic choice is always the default
+  engine. On its first start the app also tests what the
   browser really gives: a worker asks for memory in steps and writes to
   it, and the automatic limit is never more than that. The result is kept
   for a week; "Test memory again" in Settings repeats it.
 - **Setting it yourself.** "Memory limit (GB)" in Settings takes any
-  number, with no upper bound. A limit above 4 GB does not make one task
-  larger. It lets more workers hold the loaded dataset side by side, each
-  with its own memory of up to 4 GB.
+  number, with no upper bound, and says how much one task can hold. A
+  limit above 4 GB lets more workers hold the loaded dataset side by side.
+  With the 64-bit engine it also makes each task larger: a worker that may
+  have more than 4 GB runs that engine, and the others run the default one.
+  "Test memory again" then tries to get as much as the limit, up to 16 GB.
 - **A check before starting.** An import shows the memory it is expected to
   need while running and once loaded. If that is more than the limit, the
   Import button is disabled and the form says so.
@@ -355,17 +367,17 @@ What the app can do there, with the limit set by hand (for example 48):
   share large matrices, OD batches and accessibility runs among them.
 - Write results larger than 4 GB in total to storage, part by part.
 
+- With the 64-bit engine: import, load or analyse in one task of up to
+  16 GB. An import runs in one worker, and each worker that answers
+  requests holds the whole dataset.
+
 What it cannot do, whatever the limit:
 
-- Import or load a dataset that needs more than 4 GB in one task. An
-  import runs in one worker, and each worker that answers requests holds
-  the whole dataset.
-- Run one request that needs more than 4 GB by itself, such as a vehicle
-  routing problem whose matrix does not fit.
+- Run one task that needs more than 16 GB, or more than 4 GB on a site
+  without the 64-bit engine.
 
 The share of the 64 GB that a browser gives to one tab was not measured.
-Lifting the 4 GB per task needs a 64-bit build of the engine (see "Threads
-and 64-bit memory" below).
+The largest single task seen on a machine of that size held 11.7 GB.
 
 The estimate for an OpenStreetMap import is linear in the size of the
 file and was calibrated on one extract (see the measurements below), with a
@@ -458,8 +470,8 @@ and clean-up. They do what the matching CLI commands do.
 - **Memory-mapped files.** Bundles are read into memory, so a loaded
   dataset counts fully against the limit, once per worker that holds it.
   Native builds map the files.
-- **More than 4 GB in one task**: an import, a loaded dataset or a single
-  request.
+- **More than 16 GB in one task** (an import, a loaded dataset or a single
+  request), and more than 4 GB on a site built without the 64-bit engine.
 - **Some changes to a running simulation.** The app sends the speed factor
   and the closing and opening of an area (see "Simulation" above). An extra
   fleet (`spawn_fleet`) and zones with another effect than a closure
@@ -482,7 +494,7 @@ and clean-up. They do what the matching CLI commands do.
 - **Streaming of an unclipped GTFS import.** With "Keep only the area of
   this dataset" off, each table of the zip is read whole.
 - **Overture files in the browser read whole.** A Parquet file is read
-  into memory before it is scanned, so it counts against the 4 GB of the
+  into memory before it is scanned, so it counts against the memory of the
   import. An import of 3,976 segments of central Groningen (1 MB, from the
   `overturemaps` tool, Snappy) was run and routed on; larger files and
   the Zstandard release files were not tried in the browser.
@@ -513,9 +525,9 @@ the development server, with the module as the compiler makes it.
 
 Safari itself was not run; Playwright's WebKit on Linux stands in for it.
 
-### Threads and 64-bit memory: what was evaluated
+### Threads: what was evaluated
 
-**Threads** (`wasm32-wasip1-threads` with a shared memory, for pages that
+Threads (`wasm32-wasip1-threads` with a shared memory, for pages that
 are cross-origin isolated). The parallel sections of the import and of
 bundle reading compute in memory and do their file access on the calling
 thread, so a thread pool that has no file access would do. Two things are
@@ -526,16 +538,69 @@ worker per thread on `wasi.thread-spawn`, is not written. The module
 therefore stays single-threaded, and the worker pool is the only parallel
 path.
 
-**64-bit memory.** Chromium 159 and Firefox 159 accept a 64-bit memory,
-with a maximum of 16 GiB (262,144 pages; Chromium refuses a larger
-maximum), and Chromium grew one to 15 GiB in 1 GiB steps on a 62 GB
-machine. WebKit was not probed. The engine was not built for it: the
-stable Rust toolchain and the WASI SDK 34 have no 64-bit WASI target, and
-`wasm64-unknown-unknown` is a tier 3 target that needs a nightly compiler
-with a rebuilt standard library and has no file system layer. The cost in
-speed was not measured. Until a toolchain exists, more than 4 GB is used
-through structure: each worker has its own memory of up to 4 GB, and the
-limit in Settings decides how many of them hold the dataset.
+### 64-bit memory
+
+`scripts/build_web.sh --wasm64` builds the engine a second time, for a
+64-bit address space, and writes `web/public/engine/netweevil64.wasm`. The
+default module is the same with or without it. The page asks the site
+whether the file exists, and compiles it when the first worker with more
+than 4 GB starts.
+
+```bash
+scripts/build_web.sh --engine --wasm64
+```
+
+No published toolchain has a 64-bit WASI target: the WASI SDK 34 and
+stable Rust have only the 32-bit ones. The scripts in `scripts/wasm64`
+make one:
+
+- `build_toolchain.sh` builds the C library (wasi-libc, the commit of the
+  WASI SDK 34) and prepares the Rust standard library for `wasm64-wasip1`,
+  a target described in `wasm64-wasip1.json`. The result goes to
+  `~/.local/opt/netweevil-wasm64` (`NETWEEVIL_WASM64_TOOLS`) and is kept.
+  It needs `rustup`, the WASI SDK and `uvx`, and installs a nightly
+  compiler (`nightly-2026-12-10`) when it is missing. The default
+  Rust toolchain is not changed.
+- `build_engine.sh` builds the engine with it. A few dependencies assume
+  that WebAssembly is 32-bit; they are patched in a copy under
+  `target/wasm64`, and `Cargo.lock` stays as it is.
+- The calls between the engine and the page are those of WASI preview 1
+  with 64-bit pointers and sizes (`web/src/engine/abi.ts`). That is a
+  convention of this app, so other WASI hosts do not run the module.
+
+The versions are pinned in `scripts/wasm64/versions.sh`. A newer compiler
+or C library can need changes to the patches, which stop with an error when
+the text they replace is gone.
+
+What was seen:
+
+- **Past 4 GB.** In Chromium, a worker on the 64-bit engine read a GeoJSON
+  file of 4.5 GB in one request, held 4.5 GiB and then gave the same route
+  as before (`web/e2e/memory64.spec.ts`, with `NETWEEVIL_E2E_LARGE=1`).
+- **An import past 4 GB.** The area 6.5 to 7.7 E, 50.9 to 51.7 N of the
+  Nordrhein-Westfalen extract (919 MB; 10.3 million directed edges) was
+  imported in one worker with a peak of 4.6 GB in 20 minutes, 13 of them in
+  the ordering of the edges, which runs on one thread. The worker that then
+  held the dataset had 6.8 GB after the requests of the benchmark; routes
+  took 3 ms and a 200 x 200 matrix 3.1 s.
+- **The whole extract** (27.1 million directed edges) reached 11.7 GB and
+  went through all stages of the computation in about an hour. That run was
+  in a private window and failed when the result was stored (next point).
+  It was not repeated in a normal window.
+- **Private windows.** Chromium refuses to write one stored file beyond 2 GB
+  in a private window, so a large import fails there at the end. A normal
+  window wrote and read back a file of 5 GB.
+- **Other browsers.** Chromium 159 and Firefox 159 accept a 64-bit memory
+  of up to 16 GiB. The 64-bit engine was run only in
+  Chromium; Firefox and WebKit are untested with it. A browser that refuses
+  the memory gets the default engine.
+- **One reply.** A browser refuses to hand a block of 4.5 GB from a worker
+  to the page, so a single result of that size cannot be shown or saved.
+- The 64-bit module searches text without the vector instructions that the
+  default one uses, because the library for it supports only 32-bit
+  WebAssembly.
+
+The cost in speed is in [Measurements](#64-bit-engine).
 
 ## Measurements
 
@@ -606,12 +671,39 @@ On Groningen, a press of Pause showed as paused after 0.2 to 0.5 s in 11
 of 12 presses and after 1.1 s in the first one, early in the run. The
 simulated time began to move 4 s after the start.
 
+### 64-bit engine
+
+The same import and the same 65 requests on one worker of each module, in
+headless Chromium on 2026-12-10, both after `wasm-opt`, with the Groningen
+extract and one car profile. The modules took turns for three rounds, each
+in a new browser profile, on a machine with little other work. The figures
+are medians; a round has 40 routes and five requests of each other kind.
+
+| | 32-bit | 64-bit | ratio |
+| --- | --- | --- | --- |
+| import, s | 42.9 | 46.7 | 1.09 |
+| load, s | 4.9 | 5.5 | 1.13 |
+| import peak, MB | 429 | 477 | 1.11 |
+| held after loading, MB | 449 | 451 | 1.01 |
+| route, ms | 1.60 | 1.50 | 0.94 |
+| matrix 30 x 30, ms | 72.50 | 77.10 | 1.06 |
+| matrix 200 x 200, ms | 694.90 | 785.40 | 1.13 |
+| service area, ms | 187.00 | 187.40 | 1.00 |
+| accessibility 10 x 200, ms | 1108.30 | 1199.70 | 1.08 |
+| waypoints, ms | 329.60 | 427.30 | 1.30 |
+
+Most work is up to 13% slower with 64-bit memory, and waypoints 30%. All
+replies were equal. One of the 65 is an error in both, for a place with
+no road within 5 km. The comparison is `web/bench/memory64.mjs`. The figures
+are not comparable with the table above, which is from an older version.
+
 ### Sizes
 
 | Part | Size | Compressed (gzip) |
 | --- | --- | --- |
 | Engine module, after `wasm-opt -O3` | 21.8 MB | 7.9 MB |
 | Engine module, as the compiler made it | 28.8 MB | not measured |
+| 64-bit engine module, after `wasm-opt -O3` (optional) | 32.2 MB; the default module of the same source is 30.5 MB | not measured |
 | Map library | 1,054 kB | 285 kB |
 | App script | 435 kB | 135 kB |
 | Styles | 96 kB | 15 kB |

@@ -13,6 +13,8 @@ export interface InitMessage {
   workerId: string;
   role: WorkerRole;
   module: WebAssembly.Module;
+  /** Whether `module` is the one with a 64-bit memory. */
+  memory64: boolean;
   /** Ceiling of this worker's memory, in 64 KiB pages. */
   maxPages: number;
   /** Remove files an interrupted session left in storage. */

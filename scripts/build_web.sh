@@ -4,6 +4,14 @@
 #
 #   scripts/build_web.sh            engine + site
 #   scripts/build_web.sh --engine   engine only (web/public/engine/netweevil.wasm)
+#   scripts/build_web.sh --wasm64   also the engine with 64-bit memory
+#                                   (web/public/engine/netweevil64.wasm);
+#                                   combines with --engine
+#
+# The 64-bit engine is optional. The app uses it for tasks that may have
+# more than 4 GB, and works without it. Its build needs a nightly Rust
+# toolchain (installed by rustup when missing) and a C library that is
+# compiled first; scripts/wasm64/build_toolchain.sh describes it.
 #
 # Needs the Rust target (`rustup target add wasm32-wasip1`), pnpm and the
 # WASI SDK (https://github.com/WebAssembly/wasi-sdk/releases), which compiles
@@ -17,9 +25,17 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT"
 
 ENGINE_ONLY=0
-if [[ "${1:-}" == "--engine" ]]; then
-  ENGINE_ONLY=1
-fi
+WASM64=0
+for argument in "$@"; do
+  case "$argument" in
+    --engine) ENGINE_ONLY=1 ;;
+    --wasm64) WASM64=1 ;;
+    *)
+      echo "error: unknown option '$argument'; see the top of this script" >&2
+      exit 2
+      ;;
+  esac
+done
 
 if [[ -z "${WASI_SDK_PATH:-}" ]]; then
   for candidate in /opt/wasi-sdk "$HOME"/.local/opt/wasi-sdk*; do
@@ -41,7 +57,8 @@ export CFLAGS_wasm32_wasip1="--sysroot=$WASI_SDK_PATH/share/wasi-sysroot ${CFLAG
 # storage API the app needs. The memory is imported so the page can give
 # each worker its own ceiling; the stack is larger than the 1 MB default
 # because route unpacking and parallel sorts recurse.
-export RUSTFLAGS="${RUSTFLAGS:-} -C target-feature=+simd128,+bulk-memory,+nontrapping-fptoint,+sign-ext,+mutable-globals -C link-arg=--import-memory -C link-arg=--max-memory=4294967296 -C link-arg=-zstack-size=8388608"
+OWN_RUSTFLAGS="${RUSTFLAGS:-}"
+export RUSTFLAGS="$OWN_RUSTFLAGS -C target-feature=+simd128,+bulk-memory,+nontrapping-fptoint,+sign-ext,+mutable-globals -C link-arg=--import-memory -C link-arg=--max-memory=4294967296 -C link-arg=-zstack-size=8388608"
 
 cargo build -p netweevil-wasm --lib --target wasm32-wasip1 --profile wasm-release
 
@@ -56,6 +73,11 @@ else
   cp "$BUILT" "$OUT/netweevil.wasm"
 fi
 echo "engine: $(du -h "$OUT/netweevil.wasm" | cut -f1) $OUT/netweevil.wasm"
+
+if [[ "$WASM64" == "1" ]]; then
+  # The 64-bit build has flags of its own.
+  RUSTFLAGS="$OWN_RUSTFLAGS" scripts/wasm64/build_engine.sh "$OUT/netweevil64.wasm"
+fi
 
 if [[ "$ENGINE_ONLY" == "1" ]]; then
   exit 0
