@@ -34,7 +34,8 @@ pub use attributes::{
 pub use column::Column;
 pub use dataset::{BuildStage, CacheBundleId, DatasetId, SourceFormat, TravelMode};
 pub use edge_shape::{
-    EXACT_SHAPE_REACH_M, EdgePoint, EdgePoints, EdgeShapes, EdgeShapesBuilder, ShapePoint,
+    EXACT_SHAPE_REACH_M, EdgePoint, EdgePoints, EdgeShapes, EdgeShapesBuilder,
+    GUIDANCE_HEADING_LOOKAHEAD_M, GUIDANCE_REVERSE_TURN_DEG, ShapePoint,
 };
 pub use elevation::{
     DemFormat, DemImportSummary, DemSourceInfo, ELEVATION_RASTER_SCHEMA_VERSION,

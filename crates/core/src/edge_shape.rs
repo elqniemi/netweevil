@@ -25,9 +25,19 @@ use crate::TopologyBundle;
 /// geometry, node for node, in metres along the edge. Junction compaction
 /// keeps every source node within this reach of a junction and the first
 /// one beyond it; only the stretch between the two ends is simplified.
-/// Turn angles and the headings guidance measures at a junction (over
-/// this distance) are therefore those of the uncompacted network.
-pub const EXACT_SHAPE_REACH_M: u32 = 20;
+/// Turn angles are therefore those of the uncompacted network. So are the
+/// headings guidance measures at a junction: it looks 20 m along the route
+/// from the junction and from any node up to 10 m past it.
+pub const EXACT_SHAPE_REACH_M: u32 = 30;
+
+/// Distance along the route over which guidance measures a heading at a
+/// node, in metres.
+pub const GUIDANCE_HEADING_LOOKAHEAD_M: u32 = 20;
+
+/// Heading change at a node, in degrees, from which guidance says the route
+/// turns back. Junction compaction keeps the nodes of such bends as graph
+/// nodes, so a hairpin on a path gets its instruction.
+pub const GUIDANCE_REVERSE_TURN_DEG: f64 = 160.0;
 
 const NO_SHAPE: u32 = u32::MAX;
 /// Interior points are stored in whole units of 1e-7 degrees (about 11 mm),

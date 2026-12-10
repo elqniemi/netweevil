@@ -358,6 +358,7 @@ pub(crate) fn plan(input: PlanInput<'_>) -> ShapeNodeRemoval {
         })
         .collect::<Vec<_>>();
     if junction {
+        keep_hairpins(&mut plans, coord);
         keep_merged_edges_distinct(&mut plans);
     }
     let candidate_node_count = plans
@@ -423,6 +424,85 @@ pub(crate) fn plan(input: PlanInput<'_>) -> ShapeNodeRemoval {
             .map(|plan| plan.max_deviation_m)
             .fold(0.0, f64::max),
     }
+}
+
+/// Makes the candidates where a way turns back on itself stay graph nodes.
+///
+/// Guidance measures the heading into and out of every node over
+/// [`GUIDANCE_HEADING_LOOKAHEAD_M`] of the route and says the route turns
+/// back when the two differ by [`GUIDANCE_REVERSE_TURN_DEG`] or more, also
+/// at a node that only gives a path its shape (a hairpin). The same measure
+/// is taken here along the way. Where the way ends within the lookahead the
+/// route continues on an edge this cannot see, so the limit is 45 degrees
+/// lower there.
+///
+/// [`GUIDANCE_HEADING_LOOKAHEAD_M`]: netweevil_core::GUIDANCE_HEADING_LOOKAHEAD_M
+/// [`GUIDANCE_REVERSE_TURN_DEG`]: netweevil_core::GUIDANCE_REVERSE_TURN_DEG
+fn keep_hairpins(plans: &mut [WayPlan], coord: Coord<'_>) {
+    let lookahead_m = f64::from(netweevil_core::GUIDANCE_HEADING_LOOKAHEAD_M);
+    let bearing = |from: [f64; 2], to: [f64; 2]| {
+        let delta = (to[0] - from[0]).to_radians();
+        let (from_lat, to_lat) = (from[1].to_radians(), to[1].to_radians());
+        (delta.sin() * to_lat.cos())
+            .atan2(from_lat.cos() * to_lat.sin() - from_lat.sin() * to_lat.cos() * delta.cos())
+            .to_degrees()
+    };
+    plans.par_iter_mut().for_each(|plan| {
+        let count = plan.positions.len() as isize;
+        let place = |index: isize| {
+            let (lon, lat, _) = coord(plan.positions[index as usize] as usize);
+            [lon, lat]
+        };
+        // The point `lookahead_m` along the way from `index` in direction
+        // `step`, and whether the way ended first.
+        let look = |index: isize, step: isize| {
+            let mut travelled = 0.0;
+            let mut at = index;
+            let mut point = place(index);
+            loop {
+                let next = at + step;
+                if next < 0 || next >= count || plan.positions[next as usize] == NO_POSITION {
+                    return (point, true);
+                }
+                let (from, to) = (
+                    coord(plan.positions[at as usize] as usize),
+                    coord(plan.positions[next as usize] as usize),
+                );
+                let length_m = distance_3d_meters(from.0, from.1, from.2, to.0, to.1, to.2).round();
+                let remaining_m = lookahead_m - travelled;
+                point = if length_m == 0.0 || remaining_m >= length_m {
+                    [to.0, to.1]
+                } else {
+                    let share = remaining_m / length_m;
+                    [
+                        from.0 + (to.0 - from.0) * share,
+                        from.1 + (to.1 - from.1) * share,
+                    ]
+                };
+                travelled += length_m;
+                if travelled >= lookahead_m {
+                    return (point, false);
+                }
+                at = next;
+            }
+        };
+        let hairpins = (0..count)
+            .filter(|&index| plan.candidate[index as usize])
+            .filter(|&index| {
+                let here = place(index);
+                let (back, back_cut) = look(index, -1);
+                let (ahead, ahead_cut) = look(index, 1);
+                let turn =
+                    (bearing(here, ahead) - bearing(back, here) + 180.0).rem_euclid(360.0) - 180.0;
+                let margin = if back_cut || ahead_cut { 45.0 } else { 1.0 };
+                turn.abs() >= netweevil_core::GUIDANCE_REVERSE_TURN_DEG - margin
+            })
+            .collect::<Vec<_>>();
+        for index in hairpins {
+            plan.free[index as usize] = false;
+            plan.candidate[index as usize] = false;
+        }
+    });
 }
 
 /// Makes the candidates near the two ends of every run stay as points of

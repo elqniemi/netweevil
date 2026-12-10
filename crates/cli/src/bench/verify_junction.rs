@@ -61,8 +61,10 @@ pub(crate) struct VerifyJunctionArgs {
     /// Travel time limit of the service areas, in seconds.
     #[arg(long, default_value_t = 300.0)]
     service_area_s: f64,
-    /// Cost differences between junctions up to this count as equal. Edge
-    /// costs are stored as 32-bit sums.
+    /// Cost differences between junctions up to this count as equal, on
+    /// top of the rounding of the search. The engine searches on weights in
+    /// units of 1/1024, so a route of `n` edges is within `n / 2048` of the
+    /// cheapest; the two datasets give routes of different edge counts.
     #[arg(long, default_value_t = 0.01)]
     noise_cost: f64,
     /// Print at most this many examples per group.
@@ -115,6 +117,10 @@ struct RouteGroupReport {
     /// on a part of it that the other end cannot be reached from.
     routed_on_dataset_only: usize,
     routed_on_reference_only: usize,
+    /// Of the routes between junctions: those with an end the profile
+    /// cannot snap to at the junction itself. They are held to the bound
+    /// of routes between coordinates, not to equal cost.
+    not_at_a_junction: usize,
     /// Routes whose cost differs by more than the noise level.
     cost_differences: usize,
     max_cost_difference: f64,
@@ -122,6 +128,10 @@ struct RouteGroupReport {
     max_time_difference_s: f64,
     median_distance_difference_m: f64,
     p99_distance_difference_m: f64,
+    /// Routes with an end that snaps more than half the bound away from
+    /// where it snaps on the reference: between two roads at nearly one
+    /// distance the nearer one can change. They are not held to the bound.
+    snapped_elsewhere: usize,
     /// Routes whose distance differs by more than the snapping bound.
     beyond_bound: usize,
     bound_m: f64,
@@ -513,7 +523,9 @@ fn compare_routes(
     reference: &PreparedRoutingEngine,
     rows: &[CorpusRow],
     noise_cost: f64,
+    search_rounding: bool,
     bound_m: f64,
+    off_junction_bound_m: f64,
     label: &str,
     show: usize,
     examples: &mut Vec<String>,
@@ -525,7 +537,16 @@ fn compare_routes(
     };
     let mut distance_differences = Vec::new();
     for row in rows {
-        let request = route_request(row, ReturnGeometry::None);
+        // The edge path, which the rounding bound needs, comes with the
+        // geometry.
+        let request = route_request(
+            row,
+            if search_rounding {
+                ReturnGeometry::Full
+            } else {
+                ReturnGeometry::None
+            },
+        );
         match (
             engine.execute_route(&request),
             reference.execute_route(&request),
@@ -546,11 +567,46 @@ fn compare_routes(
                 report.max_time_difference_s = report.max_time_difference_s.max(time);
                 distance_differences.push(distance);
                 let mut noted = false;
-                if cost > noise_cost {
+                let rounding = if search_rounding {
+                    (here.edge_path.len() + there.edge_path.len()) as f64 / 2048.0
+                } else {
+                    0.0
+                };
+                // A junction the profile cannot start or end at snaps to
+                // the nearest edge it can use. Such a route is one between
+                // coordinates and is held to the distance bound.
+                let off_junction = search_rounding
+                    && [
+                        &here.origin,
+                        &here.destination,
+                        &there.origin,
+                        &there.destination,
+                    ]
+                    .iter()
+                    .any(|point| point.snap_distance_m > 0.01);
+                let bound_m = if off_junction {
+                    report.not_at_a_junction += 1;
+                    off_junction_bound_m
+                } else {
+                    bound_m
+                };
+                if !off_junction && cost > noise_cost + rounding {
                     report.cost_differences += 1;
                     noted = report.cost_differences <= show;
                 }
-                if distance > bound_m {
+                let moved = |here: &netweevil_query::SnappedPoint,
+                             there: &netweevil_query::SnappedPoint| {
+                    let (x, y) = local(
+                        (there.snapped_lon, there.snapped_lat),
+                        (here.snapped_lon, here.snapped_lat),
+                    );
+                    x.hypot(y)
+                };
+                if moved(&here.origin, &there.origin) > bound_m / 2.0
+                    || moved(&here.destination, &there.destination) > bound_m / 2.0
+                {
+                    report.snapped_elsewhere += 1;
+                } else if distance > bound_m {
                     report.beyond_bound += 1;
                     noted |= report.beyond_bound <= show;
                 }
@@ -748,7 +804,9 @@ pub(crate) fn verify_junction(paths: &WorkspacePaths, args: VerifyJunctionArgs) 
         &reference,
         &junction_rows,
         args.noise_cost,
+        true,
         f64::INFINITY,
+        bound_m,
         "junctions",
         args.show,
         &mut examples,
@@ -762,6 +820,8 @@ pub(crate) fn verify_junction(paths: &WorkspacePaths, args: VerifyJunctionArgs) 
         &reference,
         &coordinate_rows,
         f64::INFINITY,
+        false,
+        bound_m,
         bound_m,
         "coordinates",
         args.show,
@@ -943,13 +1003,17 @@ pub(crate) fn verify_junction(paths: &WorkspacePaths, args: VerifyJunctionArgs) 
         );
         if group.bound_m.is_finite() {
             println!(
-                "    beyond the bound of {:.2} m: {}",
-                group.bound_m, group.beyond_bound
+                "    an end snaps to another place: {}   others beyond the bound of {:.2} m: {}",
+                group.snapped_elsewhere, group.bound_m, group.beyond_bound
             );
         } else {
             println!(
-                "    cost differs by more than {}: {}",
-                args.noise_cost, group.cost_differences
+                "    cost differs by more than {} and the rounding of the search: {}   not at a junction for the profile: {}, of them snapping to another place: {}, others beyond the bound: {}",
+                args.noise_cost,
+                group.cost_differences,
+                group.not_at_a_junction,
+                group.snapped_elsewhere,
+                group.beyond_bound
             );
         }
     }
@@ -1006,10 +1070,10 @@ pub(crate) fn verify_junction(paths: &WorkspacePaths, args: VerifyJunctionArgs) 
             report.junction_routes.routed_on_reference_only
         ));
     }
-    if report.coordinate_routes.beyond_bound > 0 {
+    if report.coordinate_routes.beyond_bound + report.junction_routes.beyond_bound > 0 {
         failures.push(format!(
             "{} routes between coordinates differ by more than the bound",
-            report.coordinate_routes.beyond_bound
+            report.coordinate_routes.beyond_bound + report.junction_routes.beyond_bound
         ));
     }
     if !failures.is_empty() {

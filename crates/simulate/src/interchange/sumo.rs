@@ -54,9 +54,21 @@ pub fn sumo_edges_xml(network: &SimNetwork, speed_table: usize) -> String {
         let lanes = (network.edge_storage_pcu[edge] as f64 * 7.5 / length)
             .round()
             .max(1.0);
+        // An edge with a polyline carries it as its shape, in the
+        // coordinates of the node file.
+        let line = network.edge_polyline(edge);
+        let shape = if line.len() > 2 {
+            let points = line
+                .iter()
+                .map(|point| format!("{},{}", number(point[0], 7), number(point[1], 7)))
+                .collect::<Vec<_>>();
+            format!(" shape=\"{}\"", points.join(" "))
+        } else {
+            String::new()
+        };
         let _ = writeln!(
             xml,
-            "\t<edge id=\"{edge}\" from=\"{}\" to=\"{}\" numLanes=\"{}\" speed=\"{}\" length=\"{}\"/>",
+            "\t<edge id=\"{edge}\" from=\"{}\" to=\"{}\" numLanes=\"{}\" speed=\"{}\" length=\"{}\"{shape}/>",
             network.edge_from[edge],
             network.edge_to[edge],
             lanes as u32,

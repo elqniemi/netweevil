@@ -1062,3 +1062,31 @@ fn junction_mode_keeps_loops_and_parallel_streets_apart() {
     // parallel streets keeps its middle node.
     assert_eq!(compacted.nodes.len(), 4 + 2 + 1);
 }
+
+#[test]
+fn junction_mode_keeps_the_node_of_a_hairpin() {
+    // A path runs 200 m north, turns back at node 3 and returns 2 m to the
+    // east. Node 6 is a right-angle bend on the way out.
+    let scan = scan(
+        &[
+            (1, 0.0, 0.0, 0.0),
+            (2, 0.0, 100.0, 0.0),
+            (3, 1.0, 200.0, 0.0),
+            (4, 2.0, 100.0, 0.0),
+            (5, 2.0, 0.0, 0.0),
+            (6, 100.0, 0.0, 0.0),
+            (7, 100.0, 100.0, 0.0),
+        ],
+        &[(10, &[1, 2, 3, 4, 5, 6, 7])],
+    );
+    let (compacted, _, _) =
+        build_compacted_topology_from_scan(Path::new("hairpin"), scan, junction_options(1.0))
+            .expect("junction topology builds");
+    // The two ends and the hairpin are nodes. The bend is a polyline point.
+    assert_eq!(compacted.nodes.len(), 3);
+    let hairpin = lon_lat(1.0, 200.0);
+    assert!(compacted.nodes.iter().any(|node| {
+        (node.lon() - hairpin.0).abs() < 1e-6 && (node.lat() - hairpin.1).abs() < 1e-6
+    }));
+    assert!((0..compacted.edge_count()).any(|edge| compacted.edge_has_interior(edge)));
+}

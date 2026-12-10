@@ -19,17 +19,19 @@ use crate::{DrivingSide, RouteResult, RoutingGraph};
 
 /// Distance along the route used to measure headings at a junction, so a
 /// short kink right at the node does not decide the turn.
-///
-/// A junction-compacted dataset keeps the source geometry of every edge
-/// over this distance from each end, so its headings are those of the
-/// uncompacted network.
-const HEADING_LOOKAHEAD_M: u32 = netweevil_core::EXACT_SHAPE_REACH_M;
+const HEADING_LOOKAHEAD_M: u32 = netweevil_core::GUIDANCE_HEADING_LOOKAHEAD_M;
 /// Turns closer together than this across a junction pair are one turn
 /// (crossing a dual carriageway).
 const INTERNAL_EDGE_MAX_M: u64 = 30;
 /// Turns joined by a connector this short are one turn (cycle path jogs,
 /// a name change right after a turn).
 const SHORT_CONNECTOR_M: u64 = 10;
+// A junction-compacted dataset keeps the source geometry of every edge
+// within `EXACT_SHAPE_REACH_M` of each end. Headings are measured over the
+// lookahead from a junction and from the nodes of a short connector after
+// it, so they are those of the uncompacted network while both fit.
+const _: () =
+    assert!(HEADING_LOOKAHEAD_M + SHORT_CONNECTOR_M as u32 <= netweevil_core::EXACT_SHAPE_REACH_M);
 /// How far back from a junction to look for `turn:lanes`.
 const LANE_LOOKBACK_M: u32 = 250;
 /// The next maneuver narrows the active lanes when it follows within this.
@@ -193,7 +195,7 @@ fn turn_of(delta: f64) -> Turn {
         a if a < 15.0 => Turn::Straight,
         a if a < 45.0 => Turn::Slight,
         a if a < 135.0 => Turn::Normal,
-        a if a < 160.0 => Turn::Sharp,
+        a if a < netweevil_core::GUIDANCE_REVERSE_TURN_DEG => Turn::Sharp,
         _ => Turn::Reverse,
     }
 }
@@ -489,20 +491,71 @@ impl ManeuverBuilder<'_> {
         bearing(point, junction)
     }
 
+    /// The straight pieces of an edge in travel direction, each with its
+    /// ends and its whole-metre length. A straight edge is one piece. On an
+    /// edge with a polyline each piece was an edge before the nodes between
+    /// them left the graph, so code that walks pieces sees what the
+    /// uncompacted network shows.
+    fn pieces(&self, edge_index: usize) -> Vec<([f64; 2], [f64; 2], u32)> {
+        let edge = self.topology.routing_edge(edge_index);
+        if !self.topology.edge_has_interior(edge_index) {
+            return vec![(self.node(edge.from), self.node(edge.to), edge.length_m)];
+        }
+        let length_m = f64::from(edge.length_m);
+        let points = self.topology.edge_points(edge_index).collect::<Vec<_>>();
+        points
+            .windows(2)
+            .map(|pair| {
+                (
+                    [pair[0].lon, pair[0].lat],
+                    [pair[1].lon, pair[1].lat],
+                    ((pair[1].share - pair[0].share) * length_m).round() as u32,
+                )
+            })
+            .collect()
+    }
+
     /// Heading from the junction at the start of `position` along the route.
     fn heading_out_of(&self, position: usize) -> f64 {
-        let junction = self.node(self.topology.routing_edge(self.edge(position)).from);
+        self.heading_from(position, 0)
+    }
+
+    /// Heading along the route from the start of piece `piece` of the edge
+    /// at `position`, measured over up to [`HEADING_LOOKAHEAD_M`].
+    fn heading_from(&self, position: usize, piece: usize) -> f64 {
+        let mut start = None;
         let mut travelled = 0;
-        let mut point = junction;
-        for ahead in position..self.route.edge_path.len() {
-            let edge = self.topology.routing_edge(self.edge(ahead));
-            point = self.along_edge(self.edge(ahead), HEADING_LOOKAHEAD_M - travelled, false);
-            travelled += edge.length_m;
-            if travelled >= HEADING_LOOKAHEAD_M {
-                break;
+        let mut point = self.node(self.topology.routing_edge(self.edge(position)).from);
+        'walk: for ahead in position..self.route.edge_path.len() {
+            let pieces = self.pieces(self.edge(ahead));
+            let skip = if ahead == position { piece } else { 0 };
+            for &(from, to, piece_m) in pieces.iter().skip(skip) {
+                start.get_or_insert(from);
+                point = along(from, to, HEADING_LOOKAHEAD_M - travelled, piece_m);
+                travelled += piece_m;
+                if travelled >= HEADING_LOOKAHEAD_M {
+                    break 'walk;
+                }
             }
         }
-        bearing(junction, point)
+        bearing(start.unwrap_or(point), point)
+    }
+
+    /// The piece of the first edge the route starts on.
+    fn origin_piece(&self) -> usize {
+        let edge_index = self.edge(0);
+        let origin = &self.route.origin;
+        let Some(fraction) = origin
+            .snapped_edge_fraction
+            .filter(|_| origin.snapped_edge_id == Some(edge_index as u32))
+        else {
+            return 0;
+        };
+        self.topology
+            .edge_points(edge_index)
+            .skip(1)
+            .take_while(|point| point.share <= fraction && point.share < 1.0)
+            .count()
     }
 
     /// Heading of a branch, following it while it has a single onward edge.
@@ -514,29 +567,8 @@ impl ManeuverBuilder<'_> {
     fn heading_of_branch(&self, first: usize) -> f64 {
         let topology = &self.topology.edge_based_topology;
         let junction = self.node(self.topology.routing_edge(first).from);
-        // The straight pieces of an edge with their whole-metre lengths.
-        let pieces_of = |edge_index: usize| {
-            let length_m = f64::from(self.topology.routing_edge(edge_index).length_m);
-            let points = self.topology.edge_points(edge_index).collect::<Vec<_>>();
-            let whole_edge = points.len() == 2;
-            points
-                .windows(2)
-                .map(|pair| {
-                    let piece_m = if whole_edge {
-                        length_m
-                    } else {
-                        ((pair[1].share - pair[0].share) * length_m).round()
-                    };
-                    (
-                        [pair[0].lon, pair[0].lat],
-                        [pair[1].lon, pair[1].lat],
-                        piece_m as u32,
-                    )
-                })
-                .collect::<Vec<_>>()
-        };
         let mut edge_index = first;
-        let mut pieces = pieces_of(first);
+        let mut pieces = self.pieces(first);
         let mut at = 0;
         let mut travelled = pieces[0].2;
         for _ in 0..8 {
@@ -566,7 +598,7 @@ impl ManeuverBuilder<'_> {
                     break;
                 };
                 edge_index = next;
-                pieces = pieces_of(next);
+                pieces = self.pieces(next);
                 at = 0;
             }
             travelled += pieces[at].2;
@@ -738,7 +770,7 @@ impl ManeuverBuilder<'_> {
                     0,
                     [self.route.origin.snapped_lon, self.route.origin.snapped_lat],
                 );
-                depart.bearing_after = Some(self.heading_out_of(0));
+                depart.bearing_after = Some(self.heading_from(0, self.origin_piece()));
                 depart.street = street.clone();
                 drafts.push(depart);
                 // A route that starts on a facility departs with an empty
@@ -932,23 +964,38 @@ impl ManeuverBuilder<'_> {
         let Some(before) = draft.bearing_before else {
             return false;
         };
+        // The last node within the connector length after the junction:
+        // the start of piece `exit.1` of the edge at `exit.0`. The points of
+        // a polyline count like the nodes between edges. The node that
+        // ends the step is not one.
         let mut connector_m = 0;
         let mut exit = None;
-        for position in draft.begin..draft.end.saturating_sub(1) {
-            connector_m += self.topology.routing_edge(self.edge(position)).length_m;
-            if u64::from(connector_m) > SHORT_CONNECTOR_M {
-                break;
+        'span: for position in draft.begin..draft.end {
+            let pieces = self.pieces(self.edge(position));
+            for (index, piece) in pieces.iter().enumerate() {
+                let ends_edge = index + 1 == pieces.len();
+                if ends_edge && position + 1 >= draft.end {
+                    break 'span;
+                }
+                connector_m += piece.2;
+                if u64::from(connector_m) > SHORT_CONNECTOR_M {
+                    break 'span;
+                }
+                exit = Some(if ends_edge {
+                    (position + 1, 0)
+                } else {
+                    (position, index + 1)
+                });
             }
-            exit = Some(position + 1);
         }
         let Some(exit) = exit else {
             return false;
         };
-        let overall = normalize(self.heading_out_of(exit) - before);
+        let overall = normalize(self.heading_from(exit.0, exit.1) - before);
         if turn_of(overall) != Turn::Straight {
             return false;
         }
-        let street = self.street(exit);
+        let street = self.street(exit.0);
         if announces_street(&drafts[index - 1], &street) {
             let draft = &mut drafts[index];
             draft.kind = ManeuverType::Continue;
