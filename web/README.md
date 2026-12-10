@@ -29,7 +29,7 @@ pnpm build                      # static site in dist/
 - `src/panels`: panels that are not a request form: traffic sets, indoor
   sites, demand, storage, cell layers and the GTFS editor. The cell layers
   and the GTFS editor do less than the console's panels (no brush, no
-  surge view, no drawing of lines along the map).
+  surge view, no express variants of existing routes).
 - `src/ui`, `src/map`: the interface and the map.
 - `src/styles/tokens.css`: every colour, size, radius and duration.
 - `public/sample`: the sample extract and its attribution.
