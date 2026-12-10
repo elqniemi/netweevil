@@ -137,10 +137,15 @@ GeoParquet) over cells and stores a cell layer.
 ### Cell layers
 
 "Cell layers" lists the stored H3 layers, draws the chosen one, and
-paints values: choose a column, a change (set, add, multiply, clear) and a
-value, then click cells or drag a rectangle. A CSV file of cells or points
-is read into a layer. Painting by dragging a brush and the surge view of
-the console are not in this app.
+paints values: choose a column, a cell size, a change (set, add, multiply,
+clear) and a value, and turn on **Paint**. With **Brush**, a click paints
+one cell and a drag paints each cell along the drag once; the brush is one
+cell wide. With **Area**, a drag paints the cells with their centre in the
+rectangle. The change "clear" erases. The stroke is painted when you
+release the button, and there is no undo. The map does not pan while Paint
+is on; the wheel and a pinch still zoom. A finger and a pen paint too. A
+CSV file of cells or points is read into a layer. The surge view of the
+console is not in this app.
 
 ### GTFS editor
 
@@ -359,8 +364,8 @@ and clean-up. They do what the matching CLI commands do.
   base map, remote DEM downloads, feed downloads by URL.
 - **A 3D or terrain view.**
 - **Parts of the console's editors**: drawing GTFS lines along the map,
-  express variants of existing routes, base stops on the map, the cell
-  brush and the surge view.
+  express variants of existing routes, base stops on the map, and the
+  surge view of cell layers.
 - **A form for a whole profile document** given with a request; it is
   JSON.
 - **VRPLIB and Solomon problems on the street network.** They are solved

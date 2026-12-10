@@ -246,7 +246,7 @@ export interface PendingFile {
 /** A rectangle being drawn or already drawn on the map. */
 export interface AreaDraw {
   /** Why the area is drawn; decides what the map does when it is finished. */
-  purpose: "clip" | "cells";
+  purpose: "clip";
   active: boolean;
   bbox: [number, number, number, number] | null;
 }

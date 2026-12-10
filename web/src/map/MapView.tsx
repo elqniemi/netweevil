@@ -2,6 +2,7 @@ import maplibregl, { type ExpressionSpecification, type GeoJSONSource, type Map 
 import "maplibre-gl/dist/maplibre-gl.css";
 import { useEffect, useMemo, useRef } from "react";
 import { PALETTE, SLOT_COLORS, featureBounds, routeColor, setMapDark, type Feature, type FeatureCollection } from "../geo/features";
+import { cellBrush } from "../state/cellBrush";
 import { clickTarget, editLayers, moveEditPoint, useMapEdit } from "../state/mapEdit";
 import { restyleResult } from "../state/run";
 import {
@@ -22,6 +23,8 @@ import {
 } from "../state/store";
 import { stopLetter } from "../tools/clock";
 import { TOOL_BY_ID } from "../tools/catalog";
+import { attachCellBrush } from "./cellBrush";
+import { setCells } from "./cellSource";
 
 const GLYPHS = "https://tiles.openfreemap.org/fonts/{fontstack}/{range}.pbf";
 
@@ -203,7 +206,7 @@ function areaFeature(bbox: [number, number, number, number] | null): FeatureColl
 function placing(): boolean {
   const state = getState();
   if (!state.service || state.area?.active) return false;
-  if (clickTarget()) return true;
+  if (clickTarget() || cellBrush()) return true;
   const tool = TOOL_BY_ID[state.tool];
   if (!tool || tool.input === "viewport") return false;
   if (tool.input === "routes") {
@@ -243,7 +246,7 @@ export function MapView() {
     if (!map || !ready.current) return;
     const state = getState();
     const isSimulation = state.result?.tool === "simulation";
-    setSource(map, "reference", state.reference);
+    setCells(map.getSource("reference"), state.reference);
     setSource(map, "results", isSimulation ? null : (state.result?.features ?? null));
     setSource(map, "sim-edges", isSimulation ? state.simulation.edges : null);
     setSource(map, "sim-agents", isSimulation ? state.simulation.agents : null);
@@ -282,12 +285,13 @@ export function MapView() {
       sync();
       syncViewport();
     });
+    const detachCellBrush = attachCellBrush(map, () => resolvedBasemap(getState()) === "dark");
 
     // --- Dragging placed points -------------------------------------------------
     let dragging: string | null = null;
     let dragged = false;
     const startDrag = (event: MapLayerMouseEvent | (MapTouchEvent & { features?: maplibregl.MapGeoJSONFeature[] })) => {
-      if (getState().area?.active) return;
+      if (getState().area?.active || cellBrush()) return;
       const ref = event.features?.[0]?.properties?.ref as string | undefined;
       if (!ref) return;
       event.preventDefault();
@@ -355,7 +359,7 @@ export function MapView() {
     map.on("click", (event) => {
       if (performance.now() - suppressClick < 250) return;
       const state = getState();
-      if (state.area?.active) return;
+      if (state.area?.active || cellBrush()) return;
       const layers = HOVER_LAYERS.filter((id) => map.getLayer(id));
       const hit = layers.length ? map.queryRenderedFeatures(event.point, { layers })[0] : undefined;
       if (!placing()) {
@@ -383,7 +387,7 @@ export function MapView() {
       }
     });
     map.on("mousemove", (event) => {
-      if (dragging || corner) return;
+      if (dragging || corner || cellBrush()) return;
       const layers = HOVER_LAYERS.filter((id) => map.getLayer(id));
       const hit = layers.length ? map.queryRenderedFeatures(event.point, { layers })[0] : undefined;
       if (hit) {
@@ -401,6 +405,7 @@ export function MapView() {
     observer.observe(containerRef.current);
     return () => {
       observer.disconnect();
+      detachCellBrush();
       map.remove();
       mapRef.current = null;
       ready.current = false;
