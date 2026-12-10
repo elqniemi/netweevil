@@ -95,11 +95,13 @@ export interface ListSpec extends Base {
   options?: (context: EditorContext) => Option[];
 }
 
-/** A map from names to numbers (`{"car": 0.6, "transit": 0.4}`). */
+/** A map from names to numbers (`{"car": 0.6, "transit": 0.4}`), or to text (`{"surface": "paved"}`). */
 export interface PairsSpec extends Base {
   kind: "pairs";
   nameLabel: string;
   valueLabel: string;
+  /** What a value is. Default "number". */
+  values?: "number" | "text";
 }
 
 export interface ObjectSpec extends Base {
@@ -121,6 +123,8 @@ export interface VariantSpec extends Base {
   options: { value: string; label: string; fields: Spec[]; init?: () => Obj }[];
   optional?: boolean;
   default?: string;
+  /** Further values of the tag that are valid but have no fields here; such an object is edited as JSON. */
+  other?: string[];
 }
 
 /** Where the rows of a table are on the map. */
@@ -365,6 +369,11 @@ function scalarIssue(spec: ScalarSpec, value: unknown, context: EditorContext): 
 }
 
 /** Every problem of `value` under `specs`, with the path of the value it concerns. */
+function article(label: string): string {
+  const word = label.toLowerCase();
+  return `${/^[aeiou]/.test(word) ? "an" : "a"} ${word}`;
+}
+
 export function validate(specs: Spec[], value: unknown, context: EditorContext = EMPTY_CONTEXT, base = ""): Issue[] {
   const issues: Issue[] = [];
   const parent: Obj = isObj(value) ? value : {};
@@ -390,8 +399,9 @@ export function validate(specs: Spec[], value: unknown, context: EditorContext =
         }
         const tag = isObj(current) ? current[spec.tag] : undefined;
         const option = spec.options.find((entry) => entry.value === tag);
-        if (!option) issues.push({ path, message: `"${String(tag)}" is not one of the choices` });
-        else issues.push(...validate(option.fields, current, context, path));
+        if (!option) {
+          if (!spec.other?.includes(String(tag))) issues.push({ path, message: `"${String(tag)}" is not one of the choices` });
+        } else issues.push(...validate(option.fields, current, context, path));
         break;
       }
       case "table": {
@@ -416,7 +426,10 @@ export function validate(specs: Spec[], value: unknown, context: EditorContext =
       }
       case "pairs": {
         if (current === undefined) break;
-        if (!isObj(current) || Object.values(current).some((entry) => typeof entry !== "number")) issues.push({ path, message: "Every name needs a number" });
+        if (spec.values === "text") {
+          if (!isObj(current) || Object.values(current).some((entry) => typeof entry !== "string")) issues.push({ path, message: `Every ${spec.valueLabel.toLowerCase()} is text; in JSON a number is written in quotes` });
+          else if (Object.entries(current).some(([name, entry]) => !name.trim() || entry === "")) issues.push({ path, message: `Every row needs ${article(spec.nameLabel)} and ${article(spec.valueLabel)}` });
+        } else if (!isObj(current) || Object.values(current).some((entry) => typeof entry !== "number")) issues.push({ path, message: "Every name needs a number" });
         break;
       }
       case "custom": {

@@ -305,3 +305,27 @@ describe("timetable scenario form", () => {
     expect(validateDocument(EDITORS.gtfs_scenario, broken).map((issue) => issue.path)).toContain("lines.0.stops.1.stop_id");
   });
 });
+
+describe("sources and tables added for the console", () => {
+  it("keeps a demand source the form has no fields for", () => {
+    const csv = { ...siting, demand: { type: "csv", csv: "lon,lat\n6.5,53.2\n" }, candidates: { type: "geojson", geojson: { type: "FeatureCollection", features: [] } } };
+    expect(roundTrip(EDITORS.siting, csv)).toEqual(csv);
+    expect(validateDocument(EDITORS.siting, csv)).toEqual([]);
+    expect(validateDocument(EDITORS.siting, { ...siting, demand: { type: "shapefile" } }).map((issue) => issue.path)).toContain("demand");
+  });
+
+  it("takes text values for attribute filters and names what a row lacks", () => {
+    expect(validateDocument(EDITORS.attribute_filters, { indoor_location: "outdoor", level: "2" })).toEqual([]);
+    expect(validateDocument(EDITORS.attribute_filters, { level: 2 })[0].message).toBe("Every value is text; in JSON a number is written in quotes");
+    expect(validateDocument(EDITORS.attribute_filters, { surface: "" })[0].message).toBe("Every row needs an attribute and a value");
+    // The shares of travel modes stay numbers.
+    expect(validate([{ kind: "pairs", key: "shares", label: "Shares", nameLabel: "Mode", valueLabel: "Share" }], { shares: { car: "0.6" } })[0].message).toBe("Every name needs a number");
+  });
+
+  it("edits jobs from cell layers as a table", () => {
+    const layered = { fleet: vrp.fleet, job_layers: [{ layer_id: "parcels", column: "count", max_amount: 5, service_s: 60, skills: ["fridge"], time_windows: [{ earliest_s: 28800, latest_s: 36000 }] }] };
+    expect(roundTrip(EDITORS.vrp, layered)).toEqual(layered);
+    expect(unknownKeys(EDITORS.vrp.specs, layered)).toEqual([]);
+    expect(describePath(vrpSpecs, "job_layers.0.column")).toBe("Jobs from cell layers, row 1, Amount column");
+  });
+});
