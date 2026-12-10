@@ -1,3 +1,4 @@
+import { existsSync } from "node:fs";
 import { expect, test, type Page } from "@playwright/test";
 import { clickMap, hasMap, importSample, openTool, ready } from "./helpers";
 
@@ -432,4 +433,26 @@ test("a timetable scenario is written, built and loaded", async ({ page }) => {
   });
   expect(feeds.loaded).toContain("loop");
   expect(feeds.days).toEqual([true, true, true, true, true, false, true]);
+});
+
+// An Overture transportation extract is not in the repository. Fetch one with
+//   uvx overturemaps download --bbox=6.545,53.208,6.59,53.228 -f geoparquet --type=segment -o segments.parquet
+// and name it in NETWEEVIL_OVERTURE_FILE.
+const OVERTURE = process.env.NETWEEVIL_OVERTURE_FILE ?? "";
+
+test("an Overture segments file is imported and routed on", async ({ page }) => {
+  test.skip(!OVERTURE || !existsSync(OVERTURE), "no Overture file is named in NETWEEVIL_OVERTURE_FILE");
+  await ready(page);
+  await page.locator('input[type="file"]').first().setInputFiles(OVERTURE);
+  await page.getByLabel("Name").fill("overture-test");
+  await page.getByRole("button", { name: "Import", exact: true }).click();
+  await expect(page.locator(".dataset-chip")).toContainText("overture-test", { timeout: 240_000 });
+  const outcome = await page.evaluate(async () => {
+    const handle = (window as unknown as { netweevil: Handle }).netweevil;
+    const reply = await handle.engine().call("POST", "/v1/route", { request: { route_id: "r", origin: { id: "a", lon: 6.56, lat: 53.2165 }, destination: { id: "b", lon: 6.575, lat: 53.221 } } });
+    return JSON.stringify(reply.data);
+  });
+  const found = /"network_distance_m":([0-9.]+)/.exec(outcome);
+  expect(found, outcome.slice(0, 400)).not.toBeNull();
+  expect(Number(found![1])).toBeGreaterThan(500);
 });

@@ -29,6 +29,11 @@ toml.workspace = true
 tracing.workspace = true
 time.workspace = true
 
+# WASI files cannot be cloned, which the Parquet reader does with a `File`;
+# the wasm build reads the file into memory instead.
+[target.'cfg(target_family = "wasm")'.dependencies]
+bytes = "1"
+
 [features]
 # Street network fixtures for tests in other crates.
 test-fixtures = []

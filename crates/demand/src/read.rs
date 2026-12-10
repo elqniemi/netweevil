@@ -854,7 +854,13 @@ pub(crate) fn geoparquet_rows(
     path: &Path,
     mut each: impl FnMut(Option<Geometry>, Map<String, Value>) -> Result<()>,
 ) -> Result<()> {
+    // A WASI file cannot be cloned, which the reader does: read it whole there.
+    #[cfg(not(target_family = "wasm"))]
     let file = std::fs::File::open(path).with_context(|| format!("opening {}", path.display()))?;
+    #[cfg(target_family = "wasm")]
+    let file = bytes::Bytes::from(
+        std::fs::read(path).with_context(|| format!("opening {}", path.display()))?,
+    );
     let builder = ParquetRecordBatchReaderBuilder::try_new(file)
         .with_context(|| format!("{} is not a parquet file", path.display()))?;
     let primary = builder

@@ -331,7 +331,11 @@ impl OvertureState {
 }
 
 fn scan_segment_file(path: &Path, state: &mut OvertureState) -> Result<()> {
+    // A WASI file cannot be cloned, which the reader does: read it whole there.
+    #[cfg(not(target_family = "wasm"))]
     let file = std::fs::File::open(path)?;
+    #[cfg(target_family = "wasm")]
+    let file = bytes::Bytes::from(std::fs::read(path)?);
     let builder = ParquetRecordBatchReaderBuilder::try_new(file)?;
     let root_schema = builder.schema().clone();
 
