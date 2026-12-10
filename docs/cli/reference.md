@@ -2189,9 +2189,12 @@ Validate and run agent-based traffic simulations
 Usage: netweevil simulate [OPTIONS] <COMMAND>
 
 Commands:
-  validate  Validate a simulation scenario file without running it
-  run       Run an agent-based traffic simulation scenario
-  help      Print this message or the help of the given subcommand(s)
+  validate   Validate a simulation scenario file without running it
+  run        Run an agent-based traffic simulation scenario
+  export     Write exports from the result file of an earlier run
+  compare    Compare the result files of two runs and print the deltas
+  calibrate  Scale the demand of a scenario until the run matches link counts
+  help       Print this message or the help of the given subcommand(s)
 
 Options:
       --output <OUTPUT>  Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
@@ -2221,23 +2224,233 @@ Run an agent-based traffic simulation scenario
 Usage: netweevil simulate run [OPTIONS] --dataset <DATASET> <SCENARIO>
 
 Arguments:
-  <SCENARIO>  Scenario file (YAML/TOML/JSON)
+  <SCENARIO>
+          Scenario file (YAML/TOML/JSON)
 
 Options:
       --dataset <DATASET>
           Id of an imported dataset
+
       --output <OUTPUT>
-          Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
+          Output on stdout: `text`, or `json` for one JSON document when the command ends
+          
+          [default: text]
+          [possible values: text, json]
+
       --profile <PROFILES>
           Profile files; every fleet's profile_id must resolve to one of these (compile them first with `netweevil profile compile`)
+
+      --engine <ENGINE>
+          Engine of the run; the scenario decides when the flag is absent
+
+          Possible values:
+          - tick:  Fixed time steps over all active agents
+          - queue: Events on link queues; faster, and needed for link results and assignment
+
+      --trips <TRIPS>
+          Trips that replace the demand of a fleet: CSV, MATSim plans or a SUMO route or trip file (.gz is read too)
+
+      --keep-routes
+          Keep the routes of the trip file. Without the flag the engine routes each trip
+
+      --od-matrix <OD_MATRIX>
+          OD matrix CSV (`origin,destination,trips[,start_s,end_s]` over zone ids) that replaces the demand of a fleet
+
+      --demand-fleet <DEMAND_FLEET>
+          Fleet that takes `--trips` or `--od-matrix` (defaults to the first)
+
+      --counts <COUNTS>
+          Observed link counts to compare the run with: CSV, SUMO edge data or MATSim events
+
+      --export <EXPORTS>
+          Files to write next to the result. Repeat the flag for more than one
+
+          Possible values:
+          - links-csv:        Flow, density, speed, queue and travel time per link and interval (queue engine)
+          - links-geojson:    One line per link with totals and the slowest interval (queue engine)
+          - trajectories-csv: One row per agent and edge with entry and exit time
+          - trips-csv:        The trips of the run with the routes that the agents drove
+          - counts-csv:       Vehicles that entered each edge per interval
+          - matsim-network:   MATSim network.xml of the first fleet
+          - matsim-plans:     MATSim plans with the driven routes
+          - matsim-events:    MATSim events.xml.gz
+          - sumo-network:     SUMO plain node and edge files for netconvert
+          - sumo-routes:      SUMO routes with the driven edges
+          - sumo-trips:       SUMO trips between the endpoints
+          - sumo-edge-data:   SUMO edge data (meandata) per interval
+          - sumo-fcd:         SUMO floating car data from the frames
+          - traffic:          Simulated speeds as a traffic source for `traffic import`
+
+      --crs <CRS>
+          Coordinates of MATSim files: `utm` (the zone of the dataset), `wgs84`, or the EPSG code of a UTM zone
+          
+          [default: utm]
+
+      --export-interval-s <EXPORT_INTERVAL_S>
+          Interval in seconds of the counts, SUMO edge data and traffic exports
+          
+          [default: 900]
+
+      --timezone <TIMEZONE>
+          IANA time zone of the traffic export. Time 0 of the run is midnight
+          
+          [default: UTC]
+
+      --summary-only
+          Write the result without trajectories and frames
+
       --out-dir <OUT_DIR>
           Output directory (defaults to .netweevil/runs)
+
       --temporal-geojson
           Also write a temporal GeoJSON of agent frames for the QGIS temporal controller
+
       --min-traversals <MIN_TRAVERSALS>
-          Minimum traversals for an edge to appear in the busy-segments output [default: 1]
+          Minimum traversals for an edge to appear in the busy-segments output
+          
+          [default: 1]
+
   -h, --help
-          Print help
+          Print help (see a summary with '-h')
+```
+
+#### `netweevil simulate export` { #netweevil-simulate-export }
+
+```text
+Write exports from the result file of an earlier run
+
+Usage: netweevil simulate export [OPTIONS] --dataset <DATASET> <RESULT>
+
+Arguments:
+  <RESULT>
+          Result file of `simulate run` (`simulation-<id>-result.json`)
+
+Options:
+      --dataset <DATASET>
+          Id of an imported dataset
+
+      --output <OUTPUT>
+          Output on stdout: `text`, or `json` for one JSON document when the command ends
+          
+          [default: text]
+          [possible values: text, json]
+
+      --profile <PROFILES>
+          Profile files; every fleet's profile_id must resolve to one of these (compile them first with `netweevil profile compile`)
+
+      --export <EXPORTS>
+          Files to write next to the result. Repeat the flag for more than one
+
+          Possible values:
+          - links-csv:        Flow, density, speed, queue and travel time per link and interval (queue engine)
+          - links-geojson:    One line per link with totals and the slowest interval (queue engine)
+          - trajectories-csv: One row per agent and edge with entry and exit time
+          - trips-csv:        The trips of the run with the routes that the agents drove
+          - counts-csv:       Vehicles that entered each edge per interval
+          - matsim-network:   MATSim network.xml of the first fleet
+          - matsim-plans:     MATSim plans with the driven routes
+          - matsim-events:    MATSim events.xml.gz
+          - sumo-network:     SUMO plain node and edge files for netconvert
+          - sumo-routes:      SUMO routes with the driven edges
+          - sumo-trips:       SUMO trips between the endpoints
+          - sumo-edge-data:   SUMO edge data (meandata) per interval
+          - sumo-fcd:         SUMO floating car data from the frames
+          - traffic:          Simulated speeds as a traffic source for `traffic import`
+
+      --crs <CRS>
+          Coordinates of MATSim files: `utm` (the zone of the dataset), `wgs84`, or the EPSG code of a UTM zone
+          
+          [default: utm]
+
+      --export-interval-s <EXPORT_INTERVAL_S>
+          Interval in seconds of the counts, SUMO edge data and traffic exports
+          
+          [default: 900]
+
+      --timezone <TIMEZONE>
+          IANA time zone of the traffic export. Time 0 of the run is midnight
+          
+          [default: UTC]
+
+      --out-dir <OUT_DIR>
+          Output directory (defaults to the directory of the result)
+
+  -h, --help
+          Print help (see a summary with '-h')
+```
+
+#### `netweevil simulate compare` { #netweevil-simulate-compare }
+
+```text
+Compare the result files of two runs and print the deltas
+
+Usage: netweevil simulate compare [OPTIONS] <BASE> <OTHER>
+
+Arguments:
+  <BASE>   Result file of the base run
+  <OTHER>  Result file of the run to compare with the base
+
+Options:
+      --out <OUT>        Write the comparison as JSON
+      --output <OUTPUT>  Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
+      --edges <EDGES>    Edges with the largest change in traversals to list in the JSON [default: 200]
+  -h, --help             Print help
+```
+
+#### `netweevil simulate calibrate` { #netweevil-simulate-calibrate }
+
+```text
+Scale the demand of a scenario until the run matches link counts
+
+Usage: netweevil simulate calibrate [OPTIONS] --dataset <DATASET> --counts <COUNTS> --out <OUT> <SCENARIO>
+
+Arguments:
+  <SCENARIO>
+          Scenario file (YAML/TOML/JSON)
+
+Options:
+      --dataset <DATASET>
+          Id of an imported dataset
+
+      --output <OUTPUT>
+          Output on stdout: `text`, or `json` for one JSON document when the command ends
+          
+          [default: text]
+          [possible values: text, json]
+
+      --profile <PROFILES>
+          Profile files; every fleet's profile_id must resolve to one of these (compile them first with `netweevil profile compile`)
+
+      --counts <COUNTS>
+          Observed link counts: CSV (`edge_id,start_s,end_s,count`), SUMO edge data, or MATSim events (.xml or .xml.gz)
+
+      --counts-interval-s <COUNTS_INTERVAL_S>
+          Interval in seconds for counts that come from MATSim events
+          
+          [default: 900]
+
+      --iterations <ITERATIONS>
+          Largest number of runs
+          
+          [default: 5]
+
+      --tolerance <TOLERANCE>
+          Stop when the demand multiplier of an iteration is this close to 1
+          
+          [default: 0.02]
+
+      --engine <ENGINE>
+          Engine of the runs; the scenario decides when the flag is absent
+
+          Possible values:
+          - tick:  Fixed time steps over all active agents
+          - queue: Events on link queues; faster, and needed for link results and assignment
+
+      --out <OUT>
+          Where to write the scenario with the calibrated demand (JSON)
+
+  -h, --help
+          Print help (see a summary with '-h')
 ```
 
 ### `netweevil report` { #netweevil-report }
@@ -2340,6 +2553,7 @@ Commands:
   traffic     Measure bucket customization, live swaps and route latency with traffic
   cost-model  Measure cost model preparation and route and matrix latency under a cost model
   bulk        Measure a bulk workload against a running API through the JSON endpoint and the Arrow endpoint, and compare the values they return
+  verify      Check that two engine paths give the same results on a dataset
   help        Print this message or the help of the given subcommand(s)
 
 Options:
@@ -2724,6 +2938,176 @@ Options:
 
   -h, --help
           Print help (see a summary with '-h')
+```
+
+#### `netweevil bench verify` { #netweevil-bench-verify }
+
+```text
+Check that two engine paths give the same results on a dataset
+
+Usage: netweevil bench verify [OPTIONS] <COMMAND>
+
+Commands:
+  sparse-matrix  Compare the sparse cutoff matrix with the dense cost matrix, cell by cell
+  timed          Compare time-dependent routes of the default engine with the exhaustive label search, route by route
+  static         Compare static routes of the orientation query with one hierarchy search per pair of snap orientations, result by result, and time both
+  help           Print this message or the help of the given subcommand(s)
+
+Options:
+      --output <OUTPUT>  Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
+  -h, --help             Print help
+```
+
+##### `netweevil bench verify sparse-matrix` { #netweevil-bench-verify-sparse-matrix }
+
+```text
+Compare the sparse cutoff matrix with the dense cost matrix, cell by cell
+
+Usage: netweevil bench verify sparse-matrix [OPTIONS] --dataset <DATASET> --profile <PROFILE>
+
+Options:
+      --dataset <DATASET>
+          Id of an imported dataset
+      --output <OUTPUT>
+          Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
+      --profile <PROFILE>
+          Routing profile file (YAML or TOML)
+      --rows <ROWS>
+          Number of row points (the streamed side) [default: 20000]
+      --columns <COLUMNS>
+          Number of column points (the indexed side) [default: 500]
+      --max-time-s <MAX_TIME_S>
+          Keep pairs whose best path takes at most this long, in seconds
+      --max-cost <MAX_COST>
+          Keep pairs whose optimized cost is at most this
+      --max-distance-m <MAX_DISTANCE_M>
+          Keep pairs whose best path is at most this long, in metres
+      --columns-are-origins
+          Route from the columns to the rows instead of from the rows to the columns
+      --jitter-m <JITTER_M>
+          Largest distance of a sampled point from its network node, in metres [default: 150]
+      --seed <SEED>
+          Seed of the point sample [default: 1]
+      --show <SHOW>
+          Print at most this many differing pairs [default: 20]
+      --json <JSON>
+          Write the machine-readable report here
+  -h, --help
+          Print help
+```
+
+##### `netweevil bench verify timed` { #netweevil-bench-verify-timed }
+
+```text
+Compare time-dependent routes of the default engine with the exhaustive label search, route by route
+
+Usage: netweevil bench verify timed [OPTIONS] --dataset <DATASET> --profile <PROFILE>
+
+Options:
+      --dataset <DATASET>
+          Id of an imported dataset
+
+      --output <OUTPUT>
+          Output on stdout: `text`, or `json` for one JSON document when the command ends
+          
+          [default: text]
+          [possible values: text, json]
+
+      --profile <PROFILE>
+          Routing profile file (YAML or TOML)
+
+      --traffic <TRAFFIC>
+          Id of an imported historical traffic set, for the traffic variants
+
+      --corpus <CORPUS>
+          Route corpora (CSV) from `bench corpus`; may be given several times
+
+      --random <RANDOM>
+          Number of random pairs added to the corpus rows
+          
+          [default: 1000]
+
+      --conditional-share <CONDITIONAL_SHARE>
+          Share of the random pairs that start next to an edge with a schedule or at a time-conditional turn restriction of the dataset
+          
+          [default: 0.3]
+
+      --min-distance-m <MIN_DISTANCE_M>
+          Shortest straight-line distance of a random pair, in metres
+          
+          [default: 100]
+
+      --max-distance-m <MAX_DISTANCE_M>
+          Longest straight-line distance of a pair, in metres. Corpus rows beyond it are skipped: the exhaustive search of a long route takes minutes
+          
+          [default: 3000]
+
+      --departures <DEPARTURES>
+          Departures; each pair takes one in turn
+          
+          [default: 2026-10-05T08:15:00+02:00 2026-10-05T12:30:00+02:00 2026-10-05T17:30:00+02:00 2026-10-04T03:00:00+02:00 2026-10-03T22:45:00+02:00]
+
+      --variants <VARIANTS>
+          Request kinds; each pair takes one in turn. The default is every kind the inputs allow
+
+          Possible values:
+          - plain:           Only `departure_time`: the schedules and conditional restrictions of the dataset apply
+          - closure:         A scenario that closes features of the static route for a window around the departure
+          - blocked:         A scenario that closes features of the static route for good
+          - slow:            A scenario that slows features of the static route down
+          - holiday:         The departure date as a public holiday
+          - traffic:         Traffic speeds integrated along every edge (needs `--traffic`)
+          - traffic-closure: `traffic` together with `closure`
+
+      --seed <SEED>
+          Seed of the random pairs and of the scenarios
+          
+          [default: 1]
+
+      --concurrency <CONCURRENCY>
+          Number of threads
+          
+          [default: 4]
+
+      --tolerance <TOLERANCE>
+          Largest accepted relative difference of the generalized cost
+          
+          [default: 0.000000001]
+
+      --only <ONLY>
+          Run only the requests with these ids, as a report names them
+
+      --show <SHOW>
+          Print at most this many differing routes
+          
+          [default: 20]
+
+      --json <JSON>
+          Write the machine-readable report here
+
+  -h, --help
+          Print help (see a summary with '-h')
+```
+
+##### `netweevil bench verify static` { #netweevil-bench-verify-static }
+
+```text
+Compare static routes of the orientation query with one hierarchy search per pair of snap orientations, result by result, and time both
+
+Usage: netweevil bench verify static [OPTIONS] --dataset <DATASET> --profile <PROFILE>
+
+Options:
+      --dataset <DATASET>          Id of an imported dataset
+      --output <OUTPUT>            Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
+      --profile <PROFILE>          Routing profile file (YAML or TOML)
+      --corpus <CORPUS>            Route corpora (CSV) from `bench corpus`; may be given several times
+      --random <RANDOM>            Number of random pairs added to the corpus rows. Both ends are points near uniformly sampled network nodes [default: 3000]
+      --jitter-m <JITTER_M>        Largest distance of a random point from its network node, in metres [default: 30]
+      --seed <SEED>                Seed of the random pairs [default: 1]
+      --repetitions <REPETITIONS>  Timed passes over all pairs per engine path, after the pass that compares the results. The passes of the two paths alternate [default: 5]
+      --show <SHOW>                Print at most this many differing routes [default: 10]
+      --json <JSON>                Write the report as JSON to this path
+  -h, --help                       Print help
 ```
 
 ### `netweevil api` { #netweevil-api }
