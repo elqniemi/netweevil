@@ -338,7 +338,7 @@ function MemoryLimit() {
             ? `A test at start got the ${formatBytes(probe.committedBytes)} it asked for.`
             : `A test at start got ${formatBytes(probe.committedBytes)} of the ${formatBytes(probe.targetBytes)} it asked for${probe.stoppedBy === "slow" ? " before the system slowed down" : ""}, and the automatic limit follows that.`
           : "The memory test has not run yet."}{" "}
-        On a computer with more memory type a higher number; there is no upper bound. One task holds at most {formatBytes(largestWorkerBytes())}, so a higher limit is used by more workers side by side: up to {Math.max(1, cores - 1)} on this computer's {cores} cores, each holding the loaded dataset.
+        On a computer with more memory type a higher number; there is no upper bound. One task holds at most {formatBytes(largestWorkerBytes())}, so a higher limit is used by more workers side by side: up to {Math.max(1, cores - 1)} on this computer's {cores} cores, each holding the loaded dataset.{largestWorkerBytes() > 4 * GIB ? " A limit above 4 GB runs the engine with 64-bit memory, which is a little slower." : ""}
       </small>
       <div className="row-actions">
         <button

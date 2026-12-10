@@ -6,10 +6,10 @@
  *   pnpm --dir web build
  *   pnpm --dir web preview --port 5199          # in another terminal
  *   node web/bench/memory64.mjs <extract.osm.pbf> [--rounds 3] [--only 64] [--progress]
- *     [--bbox west,south,east,north] [--url http://localhost:5199/]
+ *     [--bbox west,south,east,north] [--clip west,south,east,north] [--url http://localhost:5199/]
  *
  * `--bbox` is where the places of the requests lie; the default is in the
- * province of Groningen. `--only 64` runs an extract that 4 GB cannot hold.
+ * province of Groningen. `--clip` imports only that area. `--only 64` runs an extract that 4 GB cannot hold.
  * A development server also works, but a saved source file reloads its pages
  * and ends the run. Both modules must be in web/public/engine (`scripts/build_web.sh --engine
  * --wasm64`). A round runs one module after the other, each in a new
@@ -17,18 +17,20 @@
  */
 
 import { createHash } from "node:crypto";
-import { basename } from "node:path";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { basename, join } from "node:path";
 import { parseArgs } from "node:util";
 import { chromium } from "@playwright/test";
 
 const { values: options, positionals } = parseArgs({
   allowPositionals: true,
-  options: { rounds: { type: "string", default: "3" }, only: { type: "string" }, progress: { type: "boolean" }, bbox: { type: "string", default: "6.35,53.12,6.75,53.32" }, url: { type: "string", default: "http://localhost:5199/" } },
+  options: { rounds: { type: "string", default: "3" }, only: { type: "string" }, progress: { type: "boolean" }, clip: { type: "string" }, bbox: { type: "string", default: "6.35,53.12,6.75,53.32" }, url: { type: "string", default: "http://localhost:5199/" } },
 });
 const [extract] = positionals;
 const url = options.url;
 if (!extract) {
-  console.error("usage: node web/bench/memory64.mjs <extract.osm.pbf> [--rounds 3] [--only 64] [--bbox w,s,e,n] [--url ...]");
+  console.error("usage: node web/bench/memory64.mjs <extract.osm.pbf> [--rounds 3] [--only 64] [--bbox w,s,e,n] [--clip w,s,e,n] [--url ...]");
   process.exit(2);
 }
 const GIB = 1024 ** 3;
@@ -64,7 +66,7 @@ function requests(bbox) {
 }
 
 /** Work done in the page: the import, the load, then each request on the same worker. */
-async function inPage({ fileName, name, work }) {
+async function inPage({ fileName, name, work, clip }) {
   const handle = window.netweevil;
   const engine = handle.engine();
   const peak = { import: 0, load: 0 };
@@ -80,7 +82,7 @@ async function inPage({ fileName, name, work }) {
     }
   }, 20);
   const started = performance.now();
-  const ok = await handle.importDataset({ fileName, name, templates: ["car"], force: true });
+  const ok = await handle.importDataset({ fileName, name, templates: ["car"], force: true, ...(clip ? { clip } : {}) });
   const loaded = performance.now();
   clearInterval(timer);
   if (!ok) return { error: JSON.stringify(handle.getState().jobs.map((job) => [job.label, job.state, job.problem])) };
@@ -101,7 +103,10 @@ async function inPage({ fileName, name, work }) {
 }
 
 async function run(memory64, bbox) {
-  const browser = await chromium.launch();
+  // A profile folder, because a private window keeps its files in memory and
+  // refuses one above 2 GB. TMPDIR decides where it is.
+  const profile = await mkdtemp(join(tmpdir(), "netweevil-bench-"));
+  const browser = await chromium.launchPersistentContext(profile);
   try {
     const page = await browser.newPage();
     page.setDefaultTimeout(60_000);
@@ -128,12 +133,13 @@ async function run(memory64, bbox) {
         else if (line !== last) console.log(new Date().toISOString().slice(11, 19), (last = line));
       }, 5000);
     }
-    const outcome = await page.evaluate(inPage, { fileName: basename(extract), name, work: requests(bbox) });
+    const outcome = await page.evaluate(inPage, { fileName: basename(extract), name, work: requests(bbox), clip: options.clip?.split(",").map(Number) });
     if (outcome.error) throw new Error(outcome.error);
     if (outcome.memory64 !== memory64) throw new Error(`the ${memory64 ? "64" : "32"}-bit module was asked for and the other one ran`);
     return outcome;
   } finally {
     await browser.close();
+    await rm(profile, { recursive: true, force: true });
   }
 }
 
