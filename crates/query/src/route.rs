@@ -333,6 +333,9 @@ fn build_failure_mode_bundle(
             })
             .collect::<std::collections::BTreeSet<_>>();
         let original_edge_count = degraded_topology.edge_count();
+        // Without explicit edge components an edge has the component of its
+        // tail node, which a reverse edge shares with its original.
+        let explicit_components = degraded_topology.edge_component_ids.len() == original_edge_count;
         for edge_index in 0..original_edge_count {
             let edge = degraded_topology.edge(edge_index);
             let metric = &degraded_metrics.edge_metrics[edge_index];
@@ -365,11 +368,13 @@ fn build_failure_mode_bundle(
                 flags: 0,
             });
             degraded_metrics.edge_metrics.push(*metric);
-            degraded_topology.edge_component_ids.push(
-                topology
-                    .edge_component_id(edge_index as u32)
-                    .unwrap_or_default(),
-            );
+            if explicit_components {
+                degraded_topology.edge_component_ids.push(
+                    topology
+                        .edge_component_id(edge_index as u32)
+                        .unwrap_or_default(),
+                );
+            }
             virtual_reverse_of.push(Some(edge_index));
         }
     }

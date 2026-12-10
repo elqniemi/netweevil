@@ -422,6 +422,7 @@ pub fn write_elevation_raster(
 }
 
 pub use sectioned::ElevationRasterReader;
+pub use sectioned::{BundleSectionSize, bundle_section_sizes};
 
 pub fn write_edge_name_bundle(path: impl AsRef<Path>, bundle: &EdgeNameBundle) -> Result<()> {
     sectioned::write_edge_names_sectioned(path.as_ref(), bundle)

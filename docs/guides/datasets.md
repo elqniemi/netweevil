@@ -137,7 +137,9 @@ OSM imports also keep vehicle restrictions (see
 Imports write `.bin` bundles in the sectioned format (`NWSECB08`: lossless
 column encodings plus deflate, and raw arrays that the engine maps without
 copying). The reader rejects a bundle in another format with a message to
-re-import.
+re-import. Topology and acceleration bundles of earlier builds with this
+format still load; a new import writes the smaller layout that
+[Bundle format](../concepts/state-layout.md#bundle-format) describes.
 
 Each profile change compiles a new metric bundle. To remove old files:
 
@@ -354,11 +356,15 @@ These values also stay:
 - Where two ways cross without a shared node (a bridge over a road), the
   simplified edges cross in the same way as the source. A removal that
   makes two edges cross that did not, or the reverse, is not done.
-- Snapping. A point snaps to the simplified geometry. The geometry is
-  within the tolerance of the source, but the snapped position can move
-  further than that: a point far from a road projects onto an edge with a
-  slightly different direction, and between two roads at nearly the same
-  distance the nearer one can change. See the measured values below.
+- Snapping. A point snaps to the simplified geometry. Two bounds hold for
+  every point: the snap distance differs from that of the uncompacted
+  network by at most the tolerance, and the snapped position is within the
+  tolerance of the source geometry. The snapped position itself can move
+  further than the tolerance. Seen from a point far from a road, the
+  nearest place on an edge slides along the edge when the edge turns
+  slightly, and between two roads at nearly the same distance the nearer
+  one can change. Points within 25 m of the network moved by less than the
+  tolerance in the measurement below.
 - A route that starts or ends part-way along an edge. The share of the edge
   it uses comes from the simplified geometry, so its cost changes by a
   small amount.
@@ -400,49 +406,80 @@ to change their compaction.
 ### Measured on Groningen
 
 The values are for the Geofabrik Groningen extract (504,584 nodes and
-1,040,431 directed edges without compaction) and
-`examples/profiles/car_north_nl_2026_05.yml`. Times are medians of 3
-imports and 5 benchmark runs, taken in turn on a machine that ran other
-work at the same time, so differences of 10 to 20 percent between the
-timing columns are noise.
+1,040,431 directed edges without compaction).
+
+Sizes and memory, with `examples/profiles/car_research_v3.yml`. The column
+"Before" is the uncompacted dataset in the bundle layout of earlier builds:
+64-bit CCH offsets and stored adjacency tables (see
+[Bundle format](../concepts/state-layout.md#bundle-format)). The other
+columns use the current layout, which also makes a dataset without
+compaction smaller.
+
+| | Before | No compaction | 0 m | 1 m | 5 m |
+| --- | --- | --- | --- | --- | --- |
+| Nodes | 504,584 | 504,584 | 504,553 | 355,264 | 273,319 |
+| Directed edges | 1,040,431 | 1,040,431 | 1,040,372 | 755,695 | 598,470 |
+| CCH shortcuts | 5,225,305 | 5,225,305 | 5,224,529 | 4,459,709 | 4,023,886 |
+| Topology bundle (MB) | 26.30 | 6.30 | 6.30 | 4.80 | 3.95 |
+| Acceleration bundle (MB) | 79.23 | 66.75 | 66.74 | 53.08 | 45.44 |
+| Metric bundle of the profile (MB) | 31.12 | 31.12 | 31.12 | 25.74 | 22.69 |
+| Source bundle (MB) | 2.24 | 2.24 | 2.24 | 3.07 | 3.45 |
+| All bundles (MB) | 138.97 | 106.49 | 106.48 | 86.76 | 75.60 |
+| Resident memory of `api serve` after load (MB) | 271.5 | 260.4 | 261.2 | 202.1 | 169.7 |
+| Resident memory after 2,000 locates and 400 routes (MB) | 395.2 | 371.4 | 372.1 | 293.3 | 250.2 |
+
+Each memory value is one run on a machine that ran other work. In the
+current layout the adjacency tables are rebuilt at load and held as process
+memory, not as pages of the bundle file. Of the resident memory of the
+uncompacted dataset after load, 209 MB is process memory; it was 195 MB.
+
+Speed, with `examples/profiles/car_north_nl_2026_05.yml`. These values are
+from before the bundle layout changed and were not measured again. Times
+are medians of 3 imports and 5 benchmark runs, taken in turn on a machine
+that ran other work at the same time, so differences of 10 to 20 percent
+are noise.
 
 | | No compaction | 0 m | 1 m | 5 m |
 | --- | --- | --- | --- | --- |
-| Nodes | 504,584 | 504,553 | 355,264 | 273,319 |
-| Directed edges | 1,040,431 | 1,040,372 | 755,695 | 598,470 |
-| CCH shortcuts | 5,225,305 | 5,224,529 | 4,459,709 | 4,023,886 |
-| Topology bundle (MB) | 26.30 | 26.30 | 19.68 | 16.00 |
-| Acceleration bundle (MB) | 79.23 | 79.23 | 62.14 | 52.62 |
-| Metric bundle of the profile (MB) | 31.10 | 31.10 | 25.72 | 22.68 |
-| Source bundle (MB) | 2.24 | 2.24 | 3.07 | 3.45 |
-| All bundles (MB) | 138.96 | 138.94 | 110.70 | 94.82 |
-| Resident memory of `api serve` after load (MB) | 265.7 | 266.9 | 202.0 | 169.9 |
-| Resident memory after 1,000 locates and 300 routes (MB) | 382.8 | 387.4 | 300.3 | 255.1 |
 | Import time (s) | 31.9 | 26.6 | 22.3 | 23.0 |
 | Peak memory of the import (MB) | 706 | 659 | 595 | 516 |
 | Route, mean (ms) | 0.451 | 0.406 | 0.431 | 0.340 |
 | Route with geometry, mean (ms) | 0.398 | 0.422 | 0.349 | 0.326 |
 | 200 x 200 matrix (ms) | 591 | 621 | 578 | 487 |
-| 1,000 points through `/v1/locate` (s) | 0.173 | 0.200 | 0.168 | 0.170 |
 
-Route costs, with the exact engine:
+Snapping, for 2,000 random points in the bounding box of the province, of
+which 1,277 snap within 500 m (car profile, `/v1/locate`):
+
+| | 0 m | 1 m | 5 m |
+| --- | --- | --- | --- |
+| Points that snap in one dataset only | 0 | 0 | 0 |
+| Largest change of the snap distance (m) | 0.00 | 0.97 | 4.81 |
+| Snapped position within the tolerance | 1,277 | 1,190 | 1,185 |
+| The same, of the 225 points within 25 m of the network | 225 | 225 | 224 |
+| Movement of the snapped position, 95th percentile (m) | 0.00 | 1.53 | 6.68 |
+| Movement of the snapped position, largest (m) | 0.00 | 887 | 887 |
+
+The point that moves 887 m is 459 m from two roads on opposite sides.
+
+Route costs:
 
 - Between nodes that the 1 m and the 5 m build both keep, 869 routable
   pairs of 2,000 random pairs have the same distance, travel time and
-  generalized cost as without compaction, at 1 m and at 5 m. The ignored
-  test `real_extract_routes_between_kept_nodes_do_not_change` in
-  `crates/ingest` repeats this for any extract.
-- `examples/perf/groningen_routes.csv` (25 routes): the largest cost
-  difference is 0.18 at 1 m and at 5 m, and the largest distance difference
-  is 2 m.
-- 1,000 random coordinate pairs, many of them 100 m or more from a road:
-  458 routes at 1 m and 248 at 5 m have the same cost. The mean relative
-  cost difference is 2.1 percent at 1 m and 3.4 percent at 5 m. The
-  differences come from snapping: of the 1,000 origins, 928 snap within
-  1 m of the uncompacted position at 1 m, and 919 within 5 m at 5 m. The
-  others move further, by 417 m at most. One origin, 323 m from the
-  nearest road, finds no snap candidate within 500 m at 1 m.
-- At a tolerance of 0 every one of these routes has the same cost.
+  generalized cost as without compaction, at 1 m and at 5 m (exact engine,
+  measured before the layout change). The ignored test
+  `real_extract_routes_between_kept_nodes_do_not_change` in `crates/ingest`
+  repeats this for any extract.
+- 400 random coordinate pairs between the points above, 386 of them
+  routable without compaction. At 0 m all 386 have the same distance,
+  travel time and cost. At 1 m the median relative cost difference is
+  0.0003 percent, the 95th percentile 2.6 percent and the largest 8.7
+  percent. At 5 m these are 0.006, 4.6 and 43.7 percent. Three more pairs
+  are routable at 1 m and at 5 m.
+- The larger differences are not from the edge costs. In the cases that
+  were inspected, the route without compaction passes its destination,
+  makes a U-turn at the next shape node and comes back. With compaction the
+  next node is further away. Of 331 routes whose two ends snap to the same
+  place at 1 m, 43 differ by more than 1 cost unit.
 
 ## Update an OSM dataset
 

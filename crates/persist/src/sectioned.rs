@@ -36,12 +36,12 @@ use netweevil_core::{
     ACCELERATION_BUNDLE_SCHEMA_VERSION, COMPILED_PROFILE_BUNDLE_SCHEMA_VERSION, CacheBundleId,
     Column, CompiledAcceleration, CompiledCostComponent, CompiledEdgeMetric, CompiledProfileBundle,
     CompiledTemporalProfile, CompiledTemporalRules, CompiledTurnCostConfig,
-    CompiledVehicleExclusions, DatasetAccelerationBundle, EDGE_NAME_BUNDLE_SCHEMA_VERSION,
-    ELEVATION_RASTER_SCHEMA_VERSION, EdgeBasedTopology, EdgeGuidance, EdgeNameBundle,
-    EdgeProfileAttributes, ElevationRasterHeader, FeatureAttributeColumn,
-    FeatureAttributeColumnData, FeatureAttributeDefinition, FeatureAttributeTable, NodeId,
-    NodeSpatialIndex, RoutingEdge, TOPOLOGY_BUNDLE_SCHEMA_VERSION, TopologyBundle,
-    TopologyEdgeLayers, TopologyNode, TravelMode, VehicleRestrictionTable,
+    CompiledVehicleExclusions, CsrOffsets, DatasetAccelerationBundle,
+    EDGE_NAME_BUNDLE_SCHEMA_VERSION, ELEVATION_RASTER_SCHEMA_VERSION, EdgeBasedTopology,
+    EdgeGuidance, EdgeNameBundle, EdgeProfileAttributes, ElevationRasterHeader,
+    FeatureAttributeColumn, FeatureAttributeColumnData, FeatureAttributeDefinition,
+    FeatureAttributeTable, NodeId, NodeSpatialIndex, RoutingEdge, TOPOLOGY_BUNDLE_SCHEMA_VERSION,
+    TopologyBundle, TopologyEdgeLayers, TopologyNode, TravelMode, VehicleRestrictionTable,
 };
 use rayon::prelude::*;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
@@ -494,6 +494,46 @@ impl<'a> SectionReader<'a> {
     }
 }
 
+/// Size of one section of a bundle file.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BundleSectionSize {
+    /// Bytes the section takes in the file, without its length prefix and
+    /// alignment padding.
+    pub stored_bytes: u64,
+    /// Bytes of the section once inflated; equal to `stored_bytes` for a
+    /// section that is not deflated.
+    pub inflated_bytes: u64,
+    /// Whether the section is a raw array that readers use from the
+    /// memory-mapped file without decoding.
+    pub raw: bool,
+}
+
+/// The sections of the bundle at `path`, in file order. The section order
+/// is fixed per bundle type (see the writers in this module), so the sizes
+/// show which column a bundle spends its bytes on.
+pub fn bundle_section_sizes(path: &Path) -> Result<Vec<BundleSectionSize>> {
+    let bytes = map_file(path)?;
+    frame_sections(&bytes, path)?
+        .into_iter()
+        .map(|(kind, payload)| {
+            let inflated_bytes = match kind {
+                SectionKind::Deflated => {
+                    let length = payload
+                        .get(..8)
+                        .context("truncated compressed bundle section")?;
+                    u64::from_le_bytes(length.try_into().unwrap())
+                }
+                SectionKind::Plain | SectionKind::Raw => payload.len() as u64,
+            };
+            Ok(BundleSectionSize {
+                stored_bytes: payload.len() as u64,
+                inflated_bytes,
+                raw: kind == SectionKind::Raw,
+            })
+        })
+        .collect()
+}
+
 pub(crate) fn has_current_magic(path: &Path) -> bool {
     let mut magic = [0_u8; MAGIC_LEN];
     File::open(path)
@@ -597,11 +637,54 @@ pub(crate) fn write_acceleration_sectioned(
     writer.finish()
 }
 
+/// Tag of an acceleration bundle whose three offset arrays are 64-bit.
+const ACCELERATION_TAG_WIDE: &str = "acceleration";
+/// Tag of an acceleration bundle with a width flag before its arrays:
+/// offsets are 32-bit when the flag is set.
+const ACCELERATION_TAG: &str = "acceleration_v2";
+
+fn write_offsets(writer: &mut SectionWriter, offsets: &CsrOffsets, narrow: bool) -> Result<()> {
+    match (offsets, narrow) {
+        (CsrOffsets::Narrow(values), true) => writer.write_raw::<u32>(values),
+        (CsrOffsets::Wide(values), false) => writer.write_raw::<u64>(values),
+        (_, true) => bail!("acceleration offsets do not fit in 32 bits"),
+        (_, false) => writer.write_raw::<u64>(&offsets.to_vec()),
+    }
+}
+
+fn read_offsets(reader: &mut SectionReader<'_>, narrow: bool) -> Result<CsrOffsets> {
+    Ok(if narrow {
+        CsrOffsets::Narrow(reader.read_raw()?)
+    } else {
+        CsrOffsets::Wide(reader.read_raw()?)
+    })
+}
+
 fn encode_acceleration(
     writer: &mut SectionWriter,
     bundle: &DatasetAccelerationBundle,
 ) -> Result<()> {
-    writer.write_bincode(&"acceleration")?;
+    encode_acceleration_as(writer, bundle, false)
+}
+
+/// Writes `bundle`; `legacy` selects the layout of [`ACCELERATION_TAG_WIDE`],
+/// which only tests of old-bundle loading write.
+fn encode_acceleration_as(
+    writer: &mut SectionWriter,
+    bundle: &DatasetAccelerationBundle,
+    legacy: bool,
+) -> Result<()> {
+    let offsets = [
+        &bundle.upward_first_out,
+        &bundle.downward_first_in,
+        &bundle.downward_first_out,
+    ];
+    let narrow = !legacy && offsets.iter().all(|offsets| offsets.is_narrow());
+    writer.write_bincode(&if legacy {
+        ACCELERATION_TAG_WIDE
+    } else {
+        ACCELERATION_TAG
+    })?;
     writer.write_bincode(&AccelerationHeader {
         schema_version: bundle.schema_version,
         source_topology_bundle_id: bundle.source_topology_bundle_id.clone(),
@@ -609,13 +692,16 @@ fn encode_acceleration(
         stats: bundle.stats.clone(),
         hierarchy_key: bundle.hierarchy_key,
     })?;
+    if !legacy {
+        writer.write_bincode(&narrow)?;
+    }
     writer.write_raw::<u32>(&bundle.edge_order)?;
     writer.write_raw::<u32>(&bundle.edge_rank)?;
-    writer.write_raw::<u64>(&bundle.upward_first_out)?;
+    write_offsets(writer, &bundle.upward_first_out, narrow)?;
     writer.write_raw::<u32>(&bundle.upward_head)?;
-    writer.write_raw::<u64>(&bundle.downward_first_in)?;
+    write_offsets(writer, &bundle.downward_first_in, narrow)?;
     writer.write_raw::<u32>(&bundle.downward_tail)?;
-    writer.write_raw::<u64>(&bundle.downward_first_out)?;
+    write_offsets(writer, &bundle.downward_first_out, narrow)?;
     writer.write_raw::<u32>(&bundle.downward_head)
 }
 
@@ -637,13 +723,14 @@ pub(crate) fn read_acceleration_sectioned(
 ) -> Result<DatasetAccelerationBundle> {
     let mut reader = SectionReader::shared(bytes, path)?;
     let tag: String = reader.read_bincode()?;
-    if tag != "acceleration" {
+    if tag != ACCELERATION_TAG && tag != ACCELERATION_TAG_WIDE {
         bail!("expected an acceleration bundle, found '{tag}'");
     }
     let header: AccelerationHeader = reader.read_bincode()?;
     if header.schema_version != ACCELERATION_BUNDLE_SCHEMA_VERSION {
         return Err(unsupported_format_error(path));
     }
+    let narrow = tag == ACCELERATION_TAG && reader.read_bincode::<bool>()?;
     let bundle = DatasetAccelerationBundle {
         schema_version: header.schema_version,
         source_topology_bundle_id: header.source_topology_bundle_id,
@@ -652,11 +739,11 @@ pub(crate) fn read_acceleration_sectioned(
         hierarchy_key: header.hierarchy_key,
         edge_order: reader.read_raw()?,
         edge_rank: reader.read_raw()?,
-        upward_first_out: reader.read_raw()?,
+        upward_first_out: read_offsets(&mut reader, narrow)?,
         upward_head: reader.read_raw()?,
-        downward_first_in: reader.read_raw()?,
+        downward_first_in: read_offsets(&mut reader, narrow)?,
         downward_tail: reader.read_raw()?,
-        downward_first_out: reader.read_raw()?,
+        downward_first_out: read_offsets(&mut reader, narrow)?,
         downward_head: reader.read_raw()?,
     };
     bundle.validate().map_err(anyhow::Error::msg)?;
@@ -1379,11 +1466,40 @@ pub(crate) fn write_topology_sectioned(path: &Path, bundle: &TopologyBundle) -> 
     writer.finish()
 }
 
+/// Tag of a topology bundle that always stores its adjacency arrays.
+const TOPOLOGY_TAG_STORED_TRANSITIONS: &str = "topology";
+/// Tag of a topology bundle with a flag before its adjacency arrays: the
+/// node adjacency and the edge-transition table are left out when the
+/// reader can rebuild them from the edge endpoints.
+const TOPOLOGY_TAG: &str = "topology_v2";
+
+/// The adjacency that [`EdgeBasedTopology::build`] gives for `routing`.
+fn derived_edge_based_topology(node_count: usize, routing: &[RoutingEdge]) -> EdgeBasedTopology {
+    EdgeBasedTopology::build(node_count, routing.len(), |edge| {
+        (routing[edge].from.0, routing[edge].to.0)
+    })
+}
+
 fn encode_topology(writer: &mut SectionWriter, bundle: &TopologyBundle) -> Result<()> {
+    encode_topology_as(writer, bundle, false)
+}
+
+/// Writes `bundle`; `legacy` selects the layout of
+/// [`TOPOLOGY_TAG_STORED_TRANSITIONS`], which only tests of old-bundle
+/// loading write.
+fn encode_topology_as(
+    writer: &mut SectionWriter,
+    bundle: &TopologyBundle,
+    legacy: bool,
+) -> Result<()> {
     let layers = &bundle.edge_layers;
     let edge_count = layers.routing.len();
     layers.validate().map_err(anyhow::Error::msg)?;
-    writer.write_bincode(&"topology")?;
+    writer.write_bincode(&if legacy {
+        TOPOLOGY_TAG_STORED_TRANSITIONS
+    } else {
+        TOPOLOGY_TAG
+    })?;
     writer.write_bincode(&TopologyHeader {
         schema_version: bundle.schema_version,
         source_path: bundle.source_path.clone(),
@@ -1422,8 +1538,14 @@ fn encode_topology(writer: &mut SectionWriter, bundle: &TopologyBundle) -> Resul
     writer.write_u32s(&u32s(RoutingEdge::temporal_rule_raw))?;
     writer.write_u32s(&u32s(|edge| edge.flags))?;
     writer.write_i64s(&layers.source_way_ids)?;
-    writer.write_f32s(&layers.ascent_m)?;
-    writer.write_f32s(&layers.descent_m)?;
+    // Elevation columns that are empty in memory are zero everywhere.
+    for values in [&layers.ascent_m, &layers.descent_m] {
+        if values.is_empty() {
+            writer.write_f32s(&vec![0.0; edge_count])?;
+        } else {
+            writer.write_f32s(values)?;
+        }
+    }
     writer.write_u32s(&layers.feature_rows)?;
     writer.write_i64s(
         &layers
@@ -1449,17 +1571,33 @@ fn encode_topology(writer: &mut SectionWriter, bundle: &TopologyBundle) -> Resul
 
     let ebt = &bundle.edge_based_topology;
     ensure_edge_based_topology(ebt, bundle.nodes.len(), edge_count)?;
-    for column in [
-        &ebt.node_first_out,
-        &ebt.node_edge_order,
-        &ebt.edge_transition_first_out,
-        &ebt.edge_transition_edges,
-    ] {
-        writer.write_raw::<u32>(column)?;
+    // The node adjacency lists each node's edges in index order, and every
+    // edge continues into every edge that leaves its head node, so both
+    // tables follow from the edge endpoints. They are left out when the
+    // rebuild gives exactly the arrays in memory.
+    let derived_transitions =
+        !legacy && derived_edge_based_topology(bundle.nodes.len(), routing) == *ebt;
+    if !legacy {
+        if derived_transitions {
+            writer.write_bincode(&Stored::<()>::Derived)?;
+        } else {
+            writer.write_bincode(&Stored::Explicit(()))?;
+        }
+    }
+    if !derived_transitions {
+        for column in [
+            &ebt.node_first_out,
+            &ebt.node_edge_order,
+            &ebt.edge_transition_first_out,
+            &ebt.edge_transition_edges,
+        ] {
+            writer.write_raw::<u32>(column)?;
+        }
     }
     writer.write_u32s(&bundle.node_component_ids)?;
-    if derived_edge_component_ids(&bundle.node_component_ids, routing).as_ref()
-        == Some(&bundle.edge_component_ids)
+    if (bundle.edge_component_ids.is_empty() && edge_count != 0)
+        || derived_edge_component_ids(&bundle.node_component_ids, routing).as_ref()
+            == Some(&bundle.edge_component_ids)
     {
         writer.write_bincode(&Stored::<()>::Derived)?;
     } else {
@@ -1514,9 +1652,10 @@ fn encode_topology(writer: &mut SectionWriter, bundle: &TopologyBundle) -> Resul
 pub(crate) fn read_topology_sectioned(bytes: &BundleBytes, path: &Path) -> Result<TopologyBundle> {
     let mut reader = SectionReader::shared(bytes, path)?;
     let tag: String = reader.read_bincode()?;
-    if tag != "topology" {
+    if tag != TOPOLOGY_TAG && tag != TOPOLOGY_TAG_STORED_TRANSITIONS {
         bail!("expected a topology bundle, found '{tag}'");
     }
+    let flagged_transitions = tag == TOPOLOGY_TAG;
     let header: TopologyHeader = reader.read_bincode()?;
     if header.schema_version != TOPOLOGY_BUNDLE_SCHEMA_VERSION {
         return Err(unsupported_format_error(path));
@@ -1643,20 +1782,41 @@ pub(crate) fn read_topology_sectioned(bytes: &BundleBytes, path: &Path) -> Resul
     edge_layers.name_indexes = name_indexes;
     edge_layers.vehicle_restrictions = vehicle_restrictions;
     edge_layers.validate().map_err(anyhow::Error::msg)?;
+    edge_layers.elide_zero_elevation_columns();
     let routing = &edge_layers.routing;
 
-    let edge_based_topology = EdgeBasedTopology {
-        node_first_out: reader.read_raw()?,
-        node_edge_order: reader.read_raw()?,
-        edge_transition_first_out: reader.read_raw()?,
-        edge_transition_edges: reader.read_raw()?,
+    let stored_transitions = !flagged_transitions
+        || matches!(reader.read_bincode::<Stored<()>>()?, Stored::Explicit(()));
+    let edge_based_topology = if stored_transitions {
+        EdgeBasedTopology {
+            node_first_out: reader.read_raw()?,
+            node_edge_order: reader.read_raw()?,
+            edge_transition_first_out: reader.read_raw()?,
+            edge_transition_edges: reader.read_raw()?,
+        }
+    } else {
+        if routing
+            .iter()
+            .any(|edge| edge.from.0 as usize >= node_count || edge.to.0 as usize >= node_count)
+        {
+            bail!("topology edge references a missing node");
+        }
+        derived_edge_based_topology(node_count, routing)
     };
     ensure_edge_based_topology(&edge_based_topology, node_count, edge_count)?;
     let rest = (|| -> Result<_> {
         let node_component_ids = reader.read_u32s()?;
         let edge_component_ids = match reader.read_bincode::<Stored<()>>()? {
-            Stored::Derived => derived_edge_component_ids(&node_component_ids, routing)
-                .context("edge components reference missing nodes")?,
+            // Left empty: an edge then has the component of its tail node.
+            Stored::Derived => {
+                if routing
+                    .iter()
+                    .any(|edge| edge.from.0 as usize >= node_component_ids.len())
+                {
+                    bail!("edge components reference missing nodes");
+                }
+                Vec::new()
+            }
             Stored::Explicit(()) => reader.read_u32s()?,
         };
         let feature_attributes = read_feature_attributes(&mut reader)?;

@@ -29,8 +29,9 @@ pub struct AccelerationBundleStats {
 /// [`Self::downward_tail`], and customized weights are aligned with those
 /// positions.
 ///
-/// Offsets are 64-bit, so the arc count is not limited by 32-bit
-/// positions; state ids (ranks and edge indexes) are 32-bit.
+/// Offsets are [`CsrOffsets`]: 32-bit while the arc count fits, 64-bit
+/// beyond, so the arc count is not limited by 32-bit positions; state ids
+/// (ranks and edge indexes) are 32-bit.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DatasetAccelerationBundle {
     pub schema_version: u32,
@@ -46,17 +47,17 @@ pub struct DatasetAccelerationBundle {
     /// Rank of each edge state.
     pub edge_rank: Column<u32>,
     /// Upward arcs by tail rank (CSR offsets over [`Self::upward_head`]).
-    pub upward_first_out: Column<u64>,
+    pub upward_first_out: CsrOffsets,
     /// Head rank of each upward arc, ascending within a row.
     pub upward_head: Column<u32>,
     /// Downward arcs by head rank (CSR offsets over [`Self::downward_tail`]).
-    pub downward_first_in: Column<u64>,
+    pub downward_first_in: CsrOffsets,
     /// Tail rank of each downward arc, ascending within a row.
     pub downward_tail: Column<u32>,
     /// The downward arcs again, by tail rank (CSR offsets over
     /// [`Self::downward_head`]): the lower neighbours unpacking tries as
     /// triangle middles.
-    pub downward_first_out: Column<u64>,
+    pub downward_first_out: CsrOffsets,
     /// Head rank of each downward arc in [`Self::downward_first_out`] rows,
     /// ordered by the head's edge index.
     pub downward_head: Column<u32>,
@@ -147,11 +148,11 @@ impl DatasetAccelerationBundle {
             hierarchy_key: 0,
             edge_order: edge_order.into(),
             edge_rank: edge_rank.into(),
-            upward_first_out: upward_first_out.into(),
+            upward_first_out: CsrOffsets::from_wide(upward_first_out),
             upward_head: upward_head.into(),
-            downward_first_in: downward_first_in.into(),
+            downward_first_in: CsrOffsets::from_wide(downward_first_in),
             downward_tail: downward_tail.into(),
-            downward_first_out: downward_first_out.into(),
+            downward_first_out: CsrOffsets::from_wide(downward_first_out),
             downward_head: downward_head.into(),
         };
         bundle.hierarchy_key = bundle.compute_hierarchy_key();
@@ -166,20 +167,20 @@ impl DatasetAccelerationBundle {
     /// Positions of the upward arcs leaving `rank`.
     #[inline]
     pub fn upward_range(&self, rank: usize) -> std::ops::Range<usize> {
-        self.upward_first_out[rank] as usize..self.upward_first_out[rank + 1] as usize
+        self.upward_first_out.range(rank)
     }
 
     /// Positions of the downward arcs entering `rank`.
     #[inline]
     pub fn downward_range(&self, rank: usize) -> std::ops::Range<usize> {
-        self.downward_first_in[rank] as usize..self.downward_first_in[rank + 1] as usize
+        self.downward_first_in.range(rank)
     }
 
     /// Indexes into [`Self::downward_head`] of the downward arcs leaving
     /// `rank`.
     #[inline]
     pub fn downward_out_range(&self, rank: usize) -> std::ops::Range<usize> {
-        self.downward_first_out[rank] as usize..self.downward_first_out[rank + 1] as usize
+        self.downward_first_out.range(rank)
     }
 
     /// Position of the upward arc `tail -> head` (ranks), if any.
@@ -224,8 +225,8 @@ impl DatasetAccelerationBundle {
             ),
         ] {
             if first.len() != states + 1
-                || first.first().is_some_and(|start| *start != 0)
-                || first.last().map(|end| *end as usize) != Some(entries)
+                || first.get(0) != Some(0)
+                || first.get(states) != Some(entries)
             {
                 return Err(format!("CCH {name} offsets do not address their arcs"));
             }
@@ -256,14 +257,98 @@ impl DatasetAccelerationBundle {
             &self.downward_first_in,
             &self.downward_first_out,
         ] {
+            // Hashed as 64-bit values whatever their width, so the key of a
+            // hierarchy does not depend on how its offsets are stored.
             hash.write_u64(column.len() as u64);
-            for &value in column.iter() {
-                hash.write_u64(value);
+            for index in 0..column.len() {
+                hash.write_u64(column.at(index) as u64);
             }
         }
         hash.finish()
     }
 }
+
+/// Row offsets of a CSR array: 32-bit values while the last offset fits in
+/// `u32`, which halves the array, and 64-bit values beyond.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub enum CsrOffsets {
+    Narrow(Column<u32>),
+    Wide(Column<u64>),
+}
+
+impl CsrOffsets {
+    /// The narrowest offsets holding `offsets`, which must be ascending.
+    pub fn from_wide(offsets: Vec<u64>) -> Self {
+        if offsets
+            .last()
+            .is_none_or(|last| *last <= u64::from(u32::MAX))
+        {
+            Self::Narrow(
+                offsets
+                    .iter()
+                    .map(|offset| *offset as u32)
+                    .collect::<Vec<_>>()
+                    .into(),
+            )
+        } else {
+            Self::Wide(offsets.into())
+        }
+    }
+
+    /// Number of offsets: one more than the number of rows.
+    pub fn len(&self) -> usize {
+        match self {
+            Self::Narrow(offsets) => offsets.len(),
+            Self::Wide(offsets) => offsets.len(),
+        }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    /// Whether the offsets are stored as 32-bit values.
+    pub fn is_narrow(&self) -> bool {
+        matches!(self, Self::Narrow(_))
+    }
+
+    /// The offset at `index`. Panics when out of range.
+    #[inline]
+    pub fn at(&self, index: usize) -> usize {
+        match self {
+            Self::Narrow(offsets) => offsets[index] as usize,
+            Self::Wide(offsets) => offsets[index] as usize,
+        }
+    }
+
+    /// The offset at `index`, if there is one.
+    pub fn get(&self, index: usize) -> Option<usize> {
+        (index < self.len()).then(|| self.at(index))
+    }
+
+    /// Positions of the entries of `row`.
+    #[inline]
+    pub fn range(&self, row: usize) -> std::ops::Range<usize> {
+        match self {
+            Self::Narrow(offsets) => offsets[row] as usize..offsets[row + 1] as usize,
+            Self::Wide(offsets) => offsets[row] as usize..offsets[row + 1] as usize,
+        }
+    }
+
+    /// The offsets as 64-bit values.
+    pub fn to_vec(&self) -> Vec<u64> {
+        (0..self.len()).map(|index| self.at(index) as u64).collect()
+    }
+}
+
+/// Offsets compare by value, whatever their width.
+impl PartialEq for CsrOffsets {
+    fn eq(&self, other: &Self) -> bool {
+        self.len() == other.len() && (0..self.len()).all(|index| self.at(index) == other.at(index))
+    }
+}
+
+impl Eq for CsrOffsets {}
 
 /// Ranks are 32-bit and searches reserve `u32::MAX` as "no state", so a
 /// hierarchy holds fewer than `u32::MAX` states. Arc counts are unbounded.
@@ -318,6 +403,41 @@ mod tests {
     }
 
     #[test]
+    fn offsets_narrow_while_they_fit_and_compare_by_value() {
+        let narrow = CsrOffsets::from_wide(vec![0, 3, u64::from(u32::MAX)]);
+        assert!(narrow.is_narrow());
+        assert_eq!(narrow.range(1), 3..u32::MAX as usize);
+        assert_eq!(narrow.get(2), Some(u32::MAX as usize));
+        assert_eq!(narrow.get(3), None);
+        let wide = CsrOffsets::from_wide(vec![0, 3, u64::from(u32::MAX) + 1]);
+        assert!(!wide.is_narrow());
+        assert_eq!(wide.range(1), 3..u32::MAX as usize + 1);
+        assert_eq!(wide.to_vec(), vec![0, 3, u64::from(u32::MAX) + 1]);
+        // The same offsets in either width are equal and hash alike.
+        let as_wide = CsrOffsets::Wide(vec![0_u64, 2, 3, 3].into());
+        let as_narrow = CsrOffsets::from_wide(vec![0, 2, 3, 3]);
+        assert_eq!(as_wide, as_narrow);
+        let mut bundle = DatasetAccelerationBundle::from_arcs(
+            CacheBundleId::new("t"),
+            AccelerationBundleStats::default(),
+            vec![2, 0, 1],
+            &[(2, 1), (2, 0), (0, 1)],
+            &[(1, 2), (1, 0), (0, 2)],
+        )
+        .expect("valid hierarchy");
+        let key = bundle.hierarchy_key;
+        for offsets in [
+            &mut bundle.upward_first_out,
+            &mut bundle.downward_first_in,
+            &mut bundle.downward_first_out,
+        ] {
+            *offsets = CsrOffsets::Wide(offsets.to_vec().into());
+        }
+        bundle.validate().expect("consistent");
+        assert_eq!(bundle.compute_hierarchy_key(), key);
+    }
+
+    #[test]
     fn from_arcs_lays_out_rank_ordered_rows() {
         // Order 2, 0, 1: edge 2 has rank 0, edge 0 rank 1, edge 1 rank 2.
         let bundle = DatasetAccelerationBundle::from_arcs(
@@ -331,14 +451,15 @@ mod tests {
         bundle.validate().expect("consistent");
         assert_eq!(bundle.edge_rank, vec![1, 2, 0]);
         // Upward rows by tail rank, heads ascending by rank.
-        assert_eq!(bundle.upward_first_out, vec![0, 2, 3, 3]);
+        assert!(bundle.upward_first_out.is_narrow());
+        assert_eq!(bundle.upward_first_out.to_vec(), vec![0, 2, 3, 3]);
         assert_eq!(bundle.upward_head, vec![1, 2, 2]);
         // Downward arcs by head rank, tails ascending by rank.
-        assert_eq!(bundle.downward_first_in, vec![0, 2, 3, 3]);
+        assert_eq!(bundle.downward_first_in.to_vec(), vec![0, 2, 3, 3]);
         assert_eq!(bundle.downward_tail, vec![1, 2, 2]);
         // By tail rank, heads in edge order: edge 1 (rank 2) reaches
         // edge 0 (rank 1) before edge 2 (rank 0).
-        assert_eq!(bundle.downward_first_out, vec![0, 0, 1, 3]);
+        assert_eq!(bundle.downward_first_out.to_vec(), vec![0, 0, 1, 3]);
         assert_eq!(bundle.downward_head, vec![0, 1, 0]);
         assert_eq!(bundle.upward_position(0, 2), Some(1));
         assert_eq!(bundle.downward_position(2, 1), Some(2));

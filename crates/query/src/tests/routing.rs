@@ -2095,7 +2095,7 @@ fn fixed_point_shortcut_unpacks_lower_triangle_including_zero_costs() {
         let mut metrics = test_metrics();
         metrics.edge_metrics[0].set_generalized_cost(Some(middle_cost));
         let (bundle, compiled) = build_test_cch(&topology, &metrics);
-        let shortcut_row = bundle.upward_first_out[1] as usize..bundle.upward_first_out[2] as usize;
+        let shortcut_row = bundle.upward_range(1);
         assert!(
             bundle.upward_head[shortcut_row].contains(&2),
             "contracting state 0 must add 1 -> 2"

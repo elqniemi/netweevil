@@ -665,3 +665,118 @@ fn rejects_tolerances_outside_the_range() {
         assert!(CompactionOptions { tolerance_m }.validate().is_err());
     }
 }
+
+/// A point snaps to a compacted network at the same distance as to the
+/// source network, to within the tolerance, and the place it snaps to lies
+/// within the tolerance of the source geometry.
+///
+/// The snapped position itself can move farther than the tolerance: the
+/// nearest point of a line that turned slightly, seen from far away, slides
+/// along the line, and a point between two streets can change sides.
+#[test]
+fn points_snap_to_a_compacted_network_within_the_tolerance() {
+    use std::sync::Arc;
+
+    use netweevil_query::{LabeledPoint, PreparedRoutingEngine, SnapOptions};
+
+    let profile = netweevil_profile::load_profile(
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/profiles/car_research_v1.yml"),
+    )
+    .expect("car profile loads");
+    let engine = |topology: TopologyBundle| {
+        let metrics = netweevil_profile::compile_profile_bundle(
+            &profile,
+            &topology,
+            netweevil_core::CacheBundleId::new("grid"),
+        )
+        .expect("profile compiles");
+        PreparedRoutingEngine::new(Arc::new(topology), Arc::new(metrics), None)
+            .expect("engine builds")
+    };
+    let (full, _, _) = build_topology_from_scan(Path::new("grid"), wiggly_grid(4.0), &mut |_| {})
+        .expect("full topology builds");
+    let segments = (0..full.edge_count())
+        .map(|edge| {
+            let edge = full.routing_edge(edge);
+            (
+                metres(&full.nodes[edge.from.0 as usize]),
+                metres(&full.nodes[edge.to.0 as usize]),
+            )
+        })
+        .collect::<Vec<_>>();
+    let full_engine = engine(full);
+    let options = SnapOptions {
+        max_distance_m: 5_000.0,
+        ..SnapOptions::default()
+    };
+
+    for tolerance_m in [0.0, 1.0, 5.0] {
+        let (compacted, _, summary) = build_compacted_topology_from_scan(
+            Path::new("grid"),
+            wiggly_grid(4.0),
+            CompactionOptions { tolerance_m },
+        )
+        .expect("compacted topology builds");
+        assert!(tolerance_m == 0.0 || summary.removed_node_count > 0);
+        let compacted_engine = engine(compacted);
+        // The snapper measures in a local plane and the check below in
+        // another; they agree to well under a millimetre at this extent.
+        let slack_m = 1.0e-3;
+        let mut random = Sequence(11);
+        let mut moved = 0;
+        for index in 0..600 {
+            // The grid spans 1000 m; points fall on and around it.
+            let (lon, lat) = lon_lat(
+                random.next() * 1_400.0 - 200.0,
+                random.next() * 1_400.0 - 200.0,
+            );
+            let point = LabeledPoint {
+                id: format!("p{index}"),
+                lon,
+                lat,
+                z: None,
+            };
+            for is_origin in [true, false] {
+                let nearest = |engine: &PreparedRoutingEngine| {
+                    engine
+                        .snap_route_candidates_with_options(&point, &options, is_origin)
+                        .expect("the point snaps")
+                        .remove(0)
+                };
+                let (before, after) = (nearest(&full_engine), nearest(&compacted_engine));
+                assert!(
+                    (before.snap_distance_m - after.snap_distance_m).abs() <= tolerance_m + slack_m,
+                    "snap distance {} became {} at {tolerance_m} m",
+                    before.snap_distance_m,
+                    after.snap_distance_m
+                );
+                let place = metres(&TopologyNode::new(
+                    after.snapped_lon,
+                    after.snapped_lat,
+                    f64::NAN,
+                ));
+                let off_source = segments
+                    .iter()
+                    .map(|&(from, to)| distance_to_segment(place, from, to))
+                    .fold(f64::INFINITY, f64::min);
+                assert!(
+                    off_source <= tolerance_m + slack_m,
+                    "snapped {off_source} m off the source geometry at {tolerance_m} m"
+                );
+                let before = metres(&TopologyNode::new(
+                    before.snapped_lon,
+                    before.snapped_lat,
+                    f64::NAN,
+                ));
+                if (before[0] - place[0]).hypot(before[1] - place[1]) > slack_m {
+                    moved += 1;
+                }
+            }
+        }
+        if tolerance_m == 0.0 {
+            assert_eq!(moved, 0, "nothing moves without a tolerance");
+        } else {
+            assert!(moved > 0, "the test must cover moved geometry");
+        }
+    }
+}
