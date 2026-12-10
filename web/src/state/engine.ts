@@ -121,6 +121,16 @@ export async function refreshService(): Promise<ServiceInfo | null> {
   }
 }
 
+/** Reads the stored cell layers, for forms that take a layer as a zone, as demand or as jobs. */
+export async function refreshCellLayers(): Promise<void> {
+  try {
+    const reply = await engine().call<{ layers?: { layer_id: string; columns?: { name: string }[] }[] }>("GET", "/v1/h3/layers");
+    setState({ cellLayers: (reply.data.layers ?? []).map((layer) => ({ layer_id: layer.layer_id, columns: (layer.columns ?? []).map((column) => column.name) })) });
+  } catch {
+    setState({ cellLayers: [] });
+  }
+}
+
 /** The UTC offset of a time zone on a date, as `+02:00`. */
 export function zoneOffset(timeZone: string, date: string): string {
   try {
@@ -351,6 +361,7 @@ export async function loadDataset(activation: Activation, options: { fit?: boole
     void result;
     await refreshWorkspace();
     const service = await refreshService();
+    void refreshCellLayers();
     finishJob(jobId, { message: service ? `${service.loaded_profiles.length} profile${service.loaded_profiles.length === 1 ? "" : "s"} ready` : "" });
     const bounds = service?.dataset.topology_bounds;
     if (bounds && options.fit !== false) {

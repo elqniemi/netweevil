@@ -1,3 +1,4 @@
+import { clickTarget, setClickTarget, useMapEdit } from "../state/mapEdit";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { formatBytes } from "../engine/budget";
 import { currentBudget, deviceMemoryGib, engine, setMemoryLimit } from "../state/engine";
@@ -355,6 +356,19 @@ export function HoverCard() {
 
 export function AreaBanner() {
   const area = useStore((s) => s.area);
+  useMapEdit();
+  const target = clickTarget();
+  if (!area?.active && target) {
+    return (
+      <div className="banner" role="status">
+        <Icon name="pin" />
+        <span>{target.instruction}</span>
+        <button type="button" className="btn btn-quiet btn-small" onClick={() => setClickTarget(null)}>
+          Done
+        </button>
+      </div>
+    );
+  }
   if (!area?.active) return null;
   return (
     <div className="banner" role="status">

@@ -319,6 +319,8 @@ export interface AppState {
   simulation: SimulationView;
   /** Whether a newer version of the app is waiting to be used. */
   updateReady: boolean;
+  /** Stored cell layers and their column names, for forms that choose one. */
+  cellLayers: { layer_id: string; columns: string[] }[];
 }
 
 let pointCounter = 0;
@@ -378,6 +380,7 @@ const initialState: AppState = {
   area: null,
   simulation: { id: null, frameIndex: 0, frameCount: 0, playing: false, timeS: 0, agents: null, edges: null },
   updateReady: false,
+  cellLayers: [],
 };
 
 const PERSIST_KEY = "netweevil-web-v1";

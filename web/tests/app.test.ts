@@ -70,27 +70,53 @@ describe("tool catalog", () => {
       expect(TOOL_BY_ID[id], id).toBeDefined();
     }
   });
-  it("builds a vehicle routing problem from depot and stops", () => {
-    const slots: Record<string, { id: string; lon: number; lat: number; weight?: number; latest_s?: number }[]> = {
-      depot: [{ id: "depot", lon: 6.56, lat: 53.21 }],
-      stops: [
-        { id: "s1", lon: 6.57, lat: 53.22, weight: 2 },
-        { id: "s2", lon: 6.58, lat: 53.23, latest_s: 3600 },
-      ],
+  it("sends the vehicle routing problem of the form, with the first depot for types that name none", () => {
+    const problem = {
+      fleet: { depots: [{ id: "depot", lon: 6.56, lat: 53.21 }], vehicle_types: [{ type_id: "van", count: 2, capacity: [5] }, { type_id: "bike", depot: "depot" }] },
+      jobs: [{ id: "s1", lon: 6.57, lat: 53.22, delivery: [2] }],
+      options: { time_limit_s: 1 },
     };
-    const ctx = { form: { vehicles: 2, capacity: 5, shift_duration_s: 7200, service_s: 60, time_limit_s: 1 }, points: (slot: string) => slots[slot] ?? [], profileId: "car" } as unknown as BuildContext;
-    const body = vrpRequest(ctx) as { request: { fleet: { depots: unknown[]; vehicle_types: Record<string, unknown>[] }; jobs: Record<string, unknown>[]; options: Record<string, unknown>; output: Record<string, unknown> } };
-    const request = body.request;
-    expect(request.fleet.depots).toEqual([{ id: "depot", lon: 6.56, lat: 53.21 }]);
-    expect(request.fleet.vehicle_types[0]).toMatchObject({ depot: "depot", count: 2, capacity: [5], open_end: false, profile_id: "car", shift: { earliest_s: 0, latest_s: 7200 } });
-    expect(request.jobs[0]).toMatchObject({ id: "s1", delivery: [2], service_s: 60, required: true });
-    expect(request.jobs[1]).toMatchObject({ id: "s2", delivery: [1], time_windows: [{ earliest_s: 0, latest_s: 3600 }] });
-    expect(request.options).toMatchObject({ seed: 0, time_limit_s: 1 });
-    expect(request.output).toEqual({ geometry: true });
+    for (const stored of [problem, JSON.stringify(problem)]) {
+      const ctx = { form: { problem: stored }, points: () => [], profileId: "car" } as unknown as BuildContext;
+      const body = vrpRequest(ctx) as { request: { fleet: { depots: unknown[]; vehicle_types: Record<string, unknown>[] }; jobs: unknown[]; options: unknown; output: unknown } };
+      expect(body.request.fleet.depots).toEqual(problem.fleet.depots);
+      expect(body.request.fleet.vehicle_types).toEqual([{ type_id: "van", count: 2, capacity: [5], depot: "depot" }, { type_id: "bike", depot: "depot" }]);
+      expect(body.request.jobs).toEqual(problem.jobs);
+      expect(body.request.options).toEqual({ time_limit_s: 1 });
+      expect(body.request.output).toEqual({ geometry: true });
+    }
+    expect(TOOL_BY_ID.vrp.ready({ form: { problem }, points: () => [], profileId: "car" } as unknown as BuildContext)).toBeNull();
+    expect(TOOL_BY_ID.vrp.ready({ form: {}, points: () => [], profileId: "car" } as unknown as BuildContext)).toBe("Depots: Add at least one depot");
+  });
+  it("adds the cost model of the form to the requests that take one", () => {
+    const model = { per_km: 0.35, zones: [{ id: "centre", entry_charge: 5, polygon: [[[6.5, 53.2], [6.6, 53.2], [6.6, 53.3], [6.5, 53.2]]] }] };
+    const route = { id: "r", origin: { id: "o", lon: 6.5, lat: 53.2 }, destination: { id: "d", lon: 6.6, lat: 53.3 }, vias: [] };
+    const ctx = (form: Record<string, unknown>) => ({ form, points: () => [{ id: "p", lon: 6.5, lat: 53.2 }], routes: [{ route, index: 0 }], profileId: "car", engineMode: "auto" }) as unknown as BuildContext;
+    const routed = TOOL_BY_ID.route.buildEach!(ctx({ cost_model: model }), route, 0) as { request: Record<string, unknown> };
+    expect(routed.request.cost_model).toEqual(model);
+    expect((TOOL_BY_ID.route.buildEach!(ctx({}), route, 0) as { request: Record<string, unknown> }).request.cost_model).toBeUndefined();
+    const matrix = TOOL_BY_ID.matrix.build!(ctx({ cost_model: JSON.stringify(model) })) as { request: { origins: Record<string, unknown> } };
+    expect(matrix.request.origins.cost_model).toEqual(model);
+    const reach = TOOL_BY_ID.accessibility.build!(ctx({ cost_model: model, impedance: "money", thresholds_s: "5, 10" })) as { request: Record<string, unknown> };
+    expect(reach.request.impedance).toBe("money");
+    for (const id of ["route", "directions", "waypoints", "od", "matrix", "accessibility", "service_area", "betweenness", "trip"] as const) {
+      expect(TOOL_BY_ID[id].fields.find((field) => field.key === "cost_model")?.editor, id).toBe("cost_model");
+    }
+  });
+  it("gives every JSON field of a request a form, except whole profile documents", () => {
+    const plain = TOOLS.flatMap((tool) => tool.fields.filter((field) => field.type === "json" && !field.editor).map((field) => `${tool.id}.${field.key}`));
+    expect([...new Set(plain.map((name) => name.split(".")[1]))]).toEqual(["profile_inline"]);
+  });
+  it("leaves out a scenario that names no road, and names one that has none", () => {
+    const route = { id: "r", origin: { id: "o", lon: 6.5, lat: 53.2 }, destination: { id: "d", lon: 6.6, lat: 53.3 }, vias: [] };
+    const build = (scenario: unknown) => (TOOL_BY_ID.route.buildEach!({ form: { scenario }, points: () => [], routes: [{ route, index: 0 }], profileId: "car", engineMode: "auto" } as unknown as BuildContext, route, 0) as { request: Record<string, unknown> }).request.scenario;
+    expect(build({ features: [] })).toBeUndefined();
+    expect(build({ id: "x" })).toBeUndefined();
+    expect(build({ features: [{ source_feature_id: 7, force_closed: true }] })).toEqual({ id: "scenario", features: [{ source_feature_id: 7, force_closed: true }] });
   });
   it("passes a pasted VROOM problem on as one", () => {
     const vroom = { vehicles: [{ id: 1, start: [6.56, 53.21] }], jobs: [{ id: 1, location: [6.57, 53.22] }] };
-    const ctx = { form: { problem_json: JSON.stringify(vroom) }, points: () => [], profileId: "car" } as unknown as BuildContext;
+    const ctx = { form: { problem: vroom }, points: () => [], profileId: "car" } as unknown as BuildContext;
     expect(vrpRequest(ctx)).toEqual({ vroom, output: { geometry: true } });
   });
 });

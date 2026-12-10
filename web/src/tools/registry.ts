@@ -1,3 +1,4 @@
+import type { EditorId } from "../editors/defs";
 import type { InputPoint, ResponseFormat, RouteInput, ToolId } from "../state/store";
 import type { ServiceInfo } from "../api/types";
 import { DEFAULT_TRANSIT_MODES, TRANSIT_MODE_OPTIONS, transitModeSelection } from "../state/transitModes";
@@ -23,6 +24,8 @@ export interface Field {
   placeholder?: string;
   /** Group heading rendered as a collapsible section. */
   group?: string;
+  /** For `json` fields: the form that edits the document. The JSON stays available beside it. */
+  editor?: EditorId;
   /** Field only rendered when this predicate holds for the current form. */
   when?: (form: Record<string, unknown>) => boolean;
 }
@@ -271,6 +274,9 @@ function bool(form: Record<string, unknown>, key: string): boolean {
 }
 
 function parseJson(form: Record<string, unknown>, key: string): unknown {
+  // Form editors store the document itself; text comes from older sessions and shared links.
+  const stored = form[key];
+  if (typeof stored === "object" && stored !== null) return Array.isArray(stored) ? (stored.length ? stored : undefined) : Object.keys(stored).length ? stored : undefined;
   const s = str(form, key);
   if (!s) return undefined;
   try {
@@ -278,6 +284,16 @@ function parseJson(form: Record<string, unknown>, key: string): unknown {
   } catch {
     throw new Error(`${key} is not valid JSON`);
   }
+}
+
+/** A scenario overlay of the form: nothing when it names no road, and with a name when the form gave none. */
+function scenarioDocument(form: Record<string, unknown>, key: string): unknown {
+  const value = parseJson(form, key);
+  if (!value || typeof value !== "object" || Array.isArray(value)) return value;
+  const record = value as Record<string, unknown>;
+  if (Array.isArray(record.features) && record.features.length === 0) return undefined;
+  if (!("features" in record) && Object.keys(record).every((name) => name === "id")) return undefined;
+  return { id: "scenario", ...record };
 }
 
 function list(form: Record<string, unknown>, key: string): string[] {
@@ -348,7 +364,7 @@ function temporal(form: Record<string, unknown>) {
   const arr = str(form, "arrive_by");
   if (dep) out.departure_time = dep;
   if (arr) out.arrive_by = arr;
-  const scenario = parseJson(form, "scenario");
+  const scenario = scenarioDocument(form, "scenario");
   if (scenario) out.scenario = scenario;
   const holidays = list(form, "holidays");
   if (holidays.length) out.holidays = holidays;
@@ -358,6 +374,8 @@ function temporal(form: Record<string, unknown>) {
   if (labels !== undefined) out.max_labels_per_state = labels;
   const traffic = str(form, "traffic");
   if (traffic && traffic !== "auto") out.traffic = traffic;
+  const costModel = parseJson(form, "cost_model");
+  if (costModel) out.cost_model = costModel;
   return out;
 }
 
@@ -817,6 +835,8 @@ const serviceAreaFields: Field[] = [
     options: [
       { value: "travel_time_s", label: "travel time (s)" },
       { value: "distance_m", label: "distance (m)" },
+      { value: "money", label: "money (needs a cost model)" },
+      { value: "generalized_cost", label: "generalized cost (needs a cost model)" },
     ],
   },
   {
@@ -1068,7 +1088,7 @@ const scenarioBatchTool: ToolDef = {
   build: (ctx) => {
     const form = ctx.form;
     const scenarios: Record<string, unknown>[] = [];
-    const overlay = parseJson(form, "scenario_overlay");
+    const overlay = scenarioDocument(form, "scenario_overlay");
     if (overlay) scenarios.push({ id: "overlay_case", overlay });
     const ranking = parseJson(form, "ranking");
     const topK = num(form, "top_k") ?? 3;
@@ -1488,6 +1508,8 @@ function tripRequest(ctx: BuildContext) {
     ...vehicle(form),
   };
   if (Object.keys(optimizer).length) request.optimizer = optimizer;
+  const costModel = parseJson(form, "cost_model");
+  if (costModel) request.cost_model = costModel;
   return request;
 }
 

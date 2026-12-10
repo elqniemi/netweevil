@@ -28,7 +28,10 @@ import { GROUP_LABELS, GROUP_ORDER, TOOLS, TOOL_BY_ID, commonFields, fieldGroups
 import { formatClock, parseClock, stopLetter } from "../tools/clock";
 import { fieldDefaults, type Field, type SlotDef, type ToolDef } from "../tools/registry";
 import { selectedModes } from "../state/transitModes";
+import { EDITORS } from "../editors/defs";
 import { fmtNumber } from "./format";
+import { StructuredField } from "./StructuredField";
+import { VrpImport } from "./VrpImport";
 import { Icon } from "./icons";
 
 function coordinate(point: InputPoint, digits = 5): string {
@@ -107,6 +110,21 @@ function FieldControl({ tool, field, value, service }: { tool: ToolDef; field: F
         <input type="text" inputMode="numeric" value={String(value ?? "")} placeholder="HH:MM" aria-invalid={!!error} onChange={(event) => set(event.target.value)} />
         {error ? <small className="hint hint-error">{error}</small> : hint}
       </label>
+    );
+  }
+  if (field.type === "json" && field.editor) {
+    return (
+      <StructuredField
+        def={EDITORS[field.editor]}
+        label={field.label}
+        hint={field.hint}
+        value={value}
+        onChange={set}
+        scope={`${tool.id}.${field.key}`}
+        wide={field.editor === "vrp" || field.editor === "siting" || field.editor === "cost_model" || field.editor === "overlays"}
+      >
+        {field.editor === "vrp" ? <VrpImport /> : null}
+      </StructuredField>
     );
   }
   if (field.type === "json") {
