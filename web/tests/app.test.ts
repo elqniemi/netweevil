@@ -61,8 +61,8 @@ describe("tool catalog", () => {
     const ids = TOOLS.map((tool) => tool.id);
     expect(new Set(ids).size).toBe(ids.length);
     for (const tool of TOOLS) {
-      // The GTFS editor is a panel of its own and sends no request from a form.
-      if (tool.input !== "editor") expect(tool.build ?? tool.buildEach, tool.id).toBeTypeOf("function");
+      // The GTFS editor and the cell layers are panels of their own and send no request from a form.
+      if (tool.input !== "editor" && tool.input !== "cells") expect(tool.build ?? tool.buildEach, tool.id).toBeTypeOf("function");
       expect(commonFields(tool).length + fieldGroups(tool).reduce((sum, [, fields]) => sum + fields.length, 0)).toBe(tool.fields.length);
     }
   });
