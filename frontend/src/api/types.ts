@@ -187,8 +187,19 @@ export interface DatasetSummary {
   node_count: number | null;
   edge_count: number | null;
   has_acceleration: boolean;
+  /** Shape-node removal of the dataset, when it was compacted. */
+  compaction?: DatasetCompaction;
   compiled_profile_ids: string[];
   active: boolean;
+}
+
+export interface DatasetCompaction {
+  tolerance_m: number;
+  source_node_count: number;
+  source_edge_count: number;
+  removed_node_count: number;
+  removed_edge_count: number;
+  max_deviation_m: number;
 }
 
 export interface ProfileFileInfo {

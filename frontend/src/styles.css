@@ -1283,6 +1283,74 @@ p.error-text {
   padding-bottom: 2px;
 }
 
+/* Inputs of the planning tools: vehicle types, travel modes and point
+   sources. Each item is a name row, its fields, and one group of rarer fields. */
+
+.plan-inputs > .form-grid {
+  padding-bottom: var(--space-5);
+}
+
+.points-head .segmented,
+.points-head .plan-source {
+  margin-left: auto;
+}
+
+.points-head .btn + .segmented,
+.points-head .btn + .plan-source {
+  margin-left: 0;
+}
+
+.plan-source {
+  width: auto;
+  max-width: 60%;
+}
+
+.plan-item {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+  padding: var(--space-4) 0 var(--space-5);
+}
+
+.plan-item + .plan-item {
+  border-top: 1px solid var(--border);
+}
+
+.plan-item:has(> details) {
+  padding-bottom: 0;
+}
+
+.plan-item-head {
+  display: flex;
+  align-items: center;
+  gap: var(--space-4);
+}
+
+.plan-item-head > input[type="text"] {
+  flex: 1;
+  min-width: 0;
+  font-weight: var(--weight-strong);
+}
+
+.plan-item-head > select {
+  width: auto;
+}
+
+.plan-count {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  color: var(--text-2);
+}
+
+.plan-count input {
+  width: 64px;
+}
+
+.plan-import {
+  padding-bottom: var(--space-5);
+}
+
 .paste {
   display: flex;
   flex-direction: column;
@@ -1311,6 +1379,8 @@ p.error-text {
   gap: var(--space-3);
   font-size: var(--text-sm);
   min-height: var(--control-h-sm);
+  /* Rows keep their height when the list scrolls. */
+  flex-shrink: 0;
 }
 
 .point-list li.point-row-wrap {
@@ -1516,6 +1586,7 @@ p.error-text {
 }
 
 .form details,
+.plan-item details,
 .request-group {
   border-top: 1px solid var(--border);
 }
@@ -1555,6 +1626,7 @@ summary {
 }
 
 .form summary,
+.plan-item summary,
 .request-group > summary {
   min-height: 32px;
   padding: var(--space-3) 0;
@@ -1563,12 +1635,15 @@ summary {
 
 .form summary:hover,
 .form details[open] > summary,
+.plan-item summary:hover,
+.plan-item details[open] > summary,
 .request-group > summary:hover,
 .request-group[open] > summary {
   color: var(--text);
 }
 
-.form details .form-grid {
+.form details .form-grid,
+.plan-item details .form-grid {
   padding: var(--space-1) 0 var(--space-5);
 }
 
@@ -1846,6 +1921,17 @@ summary {
 .results-meta {
   color: var(--text-3);
   font-size: var(--text-sm);
+}
+
+/* The stage of a running job, under the progress bar. */
+.results-job {
+  display: flex;
+  justify-content: space-between;
+  gap: var(--space-4);
+  margin: var(--space-3) 0 var(--space-4);
+  color: var(--text-2);
+  font-size: var(--text-sm);
+  font-variant-numeric: tabular-nums;
 }
 
 .tabs {
@@ -2448,6 +2534,16 @@ tr[tabindex]:focus-visible {
   gap: var(--space-3);
   align-items: center;
   flex-wrap: wrap;
+}
+
+.summary > .trip-summary:first-child {
+  margin-top: 0;
+}
+
+.plan-warnings {
+  margin: 0;
+  padding-left: var(--space-6);
+  color: var(--text-2);
 }
 
 .trip-status {

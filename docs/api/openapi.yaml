@@ -6591,6 +6591,12 @@ components:
           type: boolean
           default: false
           description: Run the request as a job and return the job id.
+        exports:
+          type: array
+          description: Other formats of the same plan. The JSON response then has an `exports` object with one member for each name. `geojson` and `vroom` are objects, `csv` and `sol` are text. It cannot be used with `format` other than `json`.
+          items:
+            type: string
+            enum: [geojson, csv, vroom, sol]
     VrpRequest:
       type: object
       required: [fleet]
@@ -7113,6 +7119,26 @@ components:
           type: boolean
           default: false
           description: Run the request as a job and return the job id.
+        exports:
+          type: array
+          description: Tables of the same solution. The JSON response then has an `exports` list in the same order. Each entry has `format`, `table` and `scenario` as requested, and `content` (an object for GeoJSON, text for CSV). It cannot be used with the `format` query.
+          items:
+            type: object
+            additionalProperties: false
+            required: [format]
+            properties:
+              format:
+                type: string
+                enum: [geojson, csv]
+              table:
+                type: string
+                description: One table, as the `table` query. Without it, GeoJSON has the chosen sites and the allocation lines, and CSV has the allocation.
+              scenario:
+                type: string
+              max_lines:
+                type: integer
+                minimum: 0
+                description: Most allocation lines in the GeoJSON.
     LocationAllocationRequest:
       type: object
       required: [demand, candidates, modes, problem]

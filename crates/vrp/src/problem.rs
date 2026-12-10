@@ -678,6 +678,10 @@ fn compile(request: &VrpProblem, neighbours: usize) -> Result<Problem> {
         let start = terminal(vehicle.start_depot)?;
         let end = terminal(vehicle.end_depot)?;
         let mut capacity = pad(&vehicle.capacity, &what)?;
+        // A vehicle type without a capacity has no load limit.
+        if vehicle.capacity.is_empty() {
+            capacity[..user_dims].fill(f64::INFINITY);
+        }
         let initial = pad(&vehicle.initial_load, &what)?;
         if let Some(dim) = stops_dim {
             capacity[dim] = vehicle

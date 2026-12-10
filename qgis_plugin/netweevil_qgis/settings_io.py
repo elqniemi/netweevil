@@ -171,6 +171,7 @@ class SettingsIoMixin:
                 "{}/trip_layer_id".format(SETTINGS_PREFIX),
                 self.trip_layer_combo.currentLayer().id(),
             )
+        self.save_planning_settings()
 
     def load_settings(self):
         self.workspace_root_edit.setText(
@@ -599,6 +600,7 @@ class SettingsIoMixin:
             self.matrix_destinations_file_label,
         )
         self.load_trip_settings()
+        self.load_planning_settings()
         self.load_advanced_settings("route", include_failure_modes=True)
         self.load_advanced_settings("batch", include_failure_modes=True)
         self.load_advanced_settings("service_area", include_failure_modes=False)

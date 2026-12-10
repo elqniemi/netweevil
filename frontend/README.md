@@ -167,7 +167,7 @@ metadata. The tabs below it are Summary, Table and JSON.
 
 - `.kv` is a list of name and value pairs. `.kv-figures` shows the main
   numbers of a result in a grid.
-- `DataTable` in `ResultsPanel.tsx` renders every table. It sorts, and above
+- `DataTable` in `DataTable.tsx` renders every table. It sorts, and above
   120 rows it renders only the rows in view. Numeric columns align right.
   Do not write a table by hand for result rows.
 - While a request runs, the results show a `.progress` bar. Use the

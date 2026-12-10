@@ -57,6 +57,11 @@ For one vehicle and one visiting order, use
     the iterations and the best cost while the search runs, and has the
     response body in `result` when the job is done.
 
+    Add `"exports": ["geojson", "csv", "vroom", "sol"]` to the body to get
+    other formats of the same plan in the JSON response. The response then
+    has an `exports` object with one member for each name. Use it with
+    `async`, because a job result has one format.
+
 `examples/requests/vrp_fixture.json` is a request of three jobs on a short
 street. The tests of the CLI run it.
 
@@ -121,7 +126,7 @@ A vehicle type has these fields:
 | `depot` | none | Depot where the counted vehicles start and end |
 | `end_depot` | `depot` | Another depot to end at |
 | `open_end` | `false` | The route ends at its last stop |
-| `capacity` | no limit | One value for each load dimension |
+| `capacity` | no limit | One value for each load dimension. A list that is shorter than the loads of the jobs has capacity 0 in the other dimensions |
 | `fixed_cost` | 0 | Cost of using one vehicle |
 | `cost_per_hour` | 0 | Cost of one hour of route duration |
 | `shift` | none | Window in which the route runs |

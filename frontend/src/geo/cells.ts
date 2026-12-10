@@ -304,3 +304,49 @@ export function importBody(text: string, settings: ImportSettings): CellLayerWri
   if (columns) body.columns = columns;
   return body;
 }
+
+// --- Demand from polygons ---
+
+export interface DistributeSettings {
+  layerId: string;
+  /** Property of the features with the value; empty counts each feature as 1. */
+  value: string;
+  resolution: number;
+  /** Layer column; empty uses the value property, or `weight`. */
+  column: string;
+}
+
+/** Numeric properties of the features of a GeoJSON text, in order of first appearance. */
+export function numericProperties(text: string): string[] {
+  const names: string[] = [];
+  let collection: unknown;
+  try {
+    collection = JSON.parse(text);
+  } catch {
+    return names;
+  }
+  const features = (collection as { features?: unknown } | null)?.features;
+  if (!Array.isArray(features)) return names;
+  for (const feature of features.slice(0, 200)) {
+    const properties = (feature as { properties?: unknown } | null)?.properties;
+    if (typeof properties !== "object" || properties === null) continue;
+    for (const [name, value] of Object.entries(properties)) if (typeof value === "number" && !names.includes(name)) names.push(name);
+  }
+  return names;
+}
+
+/** The `/v1/demand/distribute` request that spreads polygon values over the cells of a layer. */
+export function distributeBody(text: string, settings: DistributeSettings): Record<string, unknown> {
+  let features: unknown;
+  try {
+    features = JSON.parse(text);
+  } catch {
+    throw new Error("The file is not valid JSON");
+  }
+  const collection = features as { type?: unknown; features?: unknown } | null;
+  if (!collection || collection.type !== "FeatureCollection" || !Array.isArray(collection.features)) throw new Error("The file is not a GeoJSON FeatureCollection");
+  if (!collection.features.length) throw new Error("The file has no features");
+  const body: Record<string, unknown> = { features, resolution: settings.resolution, store_layer: { layer_id: settings.layerId, ...(settings.column ? { column: settings.column } : {}) } };
+  if (settings.value) body.value = settings.value;
+  return body;
+}

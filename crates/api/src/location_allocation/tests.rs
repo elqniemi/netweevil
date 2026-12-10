@@ -274,3 +274,59 @@ async fn reads_and_writes_interchange_tables() {
     .unwrap_err();
     assert!(format!("{error:?}").contains("not available with async"));
 }
+
+/// `exports` adds tables of the same solution to the JSON response, so a
+/// job result holds the map layers and the CSV tables of one solve.
+#[tokio::test]
+async fn adds_tables_of_the_solution_as_exports() {
+    let state = state();
+    let response = post(
+        &state,
+        None,
+        json!({"request": request(), "exports": [
+            {"format": "geojson", "max_lines": 2},
+            {"format": "csv", "table": "sites"},
+            {"format": "csv"}
+        ]}),
+    )
+    .await
+    .unwrap();
+    assert_eq!(response["result"]["demand_count"], 3);
+    let exports = response["exports"].as_array().unwrap();
+    assert_eq!(exports.len(), 3);
+    assert_eq!(exports[0]["format"], "geojson");
+    assert_eq!(exports[0]["content"]["type"], "FeatureCollection");
+    assert_eq!(exports[1]["table"], "sites");
+    assert!(exports[1]["content"].as_str().unwrap().starts_with("id,"));
+    assert!(
+        exports[2]["content"]
+            .as_str()
+            .unwrap()
+            .starts_with("demand_id,")
+    );
+
+    let plain = post(&state, None, json!({"request": request()}))
+        .await
+        .unwrap();
+    assert!(plain.get("exports").is_none());
+
+    let error = post(
+        &state,
+        Some("geojson"),
+        json!({"request": request(), "exports": [{"format": "csv"}]}),
+    )
+    .await
+    .unwrap_err();
+    assert!(format!("{error:?}").contains("exports"), "{error:?}");
+    let error = post(
+        &state,
+        None,
+        json!({"request": request(), "exports": [{"format": "gpkg"}]}),
+    )
+    .await
+    .unwrap_err();
+    assert!(
+        format!("{error:?}").contains("unknown export format"),
+        "{error:?}"
+    );
+}

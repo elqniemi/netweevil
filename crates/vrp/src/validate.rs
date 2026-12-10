@@ -299,7 +299,11 @@ impl Checker<'_> {
         use ViolationKind as K;
         let problem = self.problem;
         let dims = self.dims;
-        let capacity = self.padded(&vt.capacity);
+        let mut capacity = self.padded(&vt.capacity);
+        // A vehicle type without a capacity has no load limit.
+        if vt.capacity.is_empty() {
+            capacity.iter_mut().for_each(|c| *c = f64::INFINITY);
+        }
         // Goods from the depot that the stops of the trip starting at
         // `from` need on board.
         let stocked = |checker: &Self, from: usize| -> Vec<f64> {

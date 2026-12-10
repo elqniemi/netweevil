@@ -43,6 +43,90 @@ pub(crate) struct LocationAllocationExecutionRequest {
     /// Run as a tracked job and return its id at once.
     #[serde(default, rename = "async")]
     run_async: bool,
+    /// Tables of the same solution, added to a JSON response as
+    /// `exports[]`.
+    #[serde(default)]
+    exports: Vec<ExportRequest>,
+}
+
+/// One further rendering of the solution: what the query parameters
+/// `format`, `table`, `scenario` and `max_lines` select.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ExportRequest {
+    /// `geojson` or `csv`.
+    format: String,
+    #[serde(default)]
+    table: Option<String>,
+    #[serde(default)]
+    scenario: Option<String>,
+    #[serde(default)]
+    max_lines: Option<usize>,
+}
+
+/// An [`ExportRequest`] with its names checked.
+#[derive(Debug, Clone)]
+struct Export {
+    csv: bool,
+    table: Option<Table>,
+    scenario: Option<String>,
+    max_lines: usize,
+}
+
+impl Export {
+    fn of(request: &ExportRequest) -> Result<Self, ApiError> {
+        let csv = if request.format.eq_ignore_ascii_case("csv") {
+            true
+        } else if request.format.eq_ignore_ascii_case("geojson") {
+            false
+        } else {
+            return Err(ApiError::bad_request(format!(
+                "unknown export format '{}': use geojson or csv",
+                request.format
+            )));
+        };
+        let table = request
+            .table
+            .as_deref()
+            .map(Table::parse)
+            .transpose()
+            .map_err(|error| ApiError::bad_request(format!("{error:#}")))?;
+        Ok(Self {
+            csv,
+            table,
+            scenario: request.scenario.clone(),
+            max_lines: request.max_lines.unwrap_or(DEFAULT_GEOJSON_LINES),
+        })
+    }
+
+    /// `{format, table?, scenario?, content}`: `content` is a GeoJSON
+    /// collection or the CSV text.
+    fn render(&self, outcome: &SitingOutcome) -> anyhow::Result<Value> {
+        let scenario = self.scenario.as_deref();
+        let content = match (self.csv, self.table) {
+            (true, None | Some(Table::Allocation)) => {
+                Value::String(outcome.allocation_csv(scenario)?)
+            }
+            (true, Some(table)) => Value::String(outcome.feature_table(table, scenario)?.to_csv()),
+            (false, None) => outcome.geojson(scenario, self.max_lines)?,
+            (false, Some(table)) => {
+                let mut table = outcome.feature_table(table, scenario)?;
+                limit_lines(&mut table, self.max_lines);
+                table.to_geojson()
+            }
+        };
+        let mut export = serde_json::json!({
+            "format": if self.csv { "csv" } else { "geojson" },
+            "content": content,
+        });
+        if let Some(table) = self.table {
+            export["table"] = Value::String(table.name().to_string());
+        }
+        if let Some(scenario) = scenario {
+            export["scenario"] = Value::String(scenario.to_string());
+        }
+        Ok(export)
+    }
 }
 
 #[derive(Debug, Deserialize)]
@@ -196,6 +280,16 @@ pub(crate) async fn location_allocation_handler(
         validate_layer_id(layer_id).map_err(crate::h3::bad_request)?;
     }
     let shape = Shape::of(&query)?;
+    if !payload.exports.is_empty() && shape != Shape::Json {
+        return Err(ApiError::bad_request(
+            "exports adds tables to the JSON response; leave format out",
+        ));
+    }
+    let exports = payload
+        .exports
+        .iter()
+        .map(Export::of)
+        .collect::<Result<Vec<_>, _>>()?;
     if payload.run_async && matches!(shape, Shape::Csv(_)) {
         return Err(ApiError::bad_request(
             "format=csv is not available with async; use format=geojson or JSON",
@@ -227,11 +321,19 @@ pub(crate) async fn location_allocation_handler(
           -> anyhow::Result<Value> {
         let mut collection = match shape {
             Shape::Json | Shape::Csv(_) => {
-                return Ok(serde_json::to_value(LocationAllocationResponse {
+                let rendered = exports
+                    .iter()
+                    .map(|export| export.render(&outcome))
+                    .collect::<anyhow::Result<Vec<_>>>()?;
+                let mut value = serde_json::to_value(LocationAllocationResponse {
                     dataset_id,
                     result: outcome.result,
                     stored_layer,
-                })?);
+                })?;
+                if !rendered.is_empty() {
+                    value["exports"] = Value::Array(rendered);
+                }
+                return Ok(value);
             }
             Shape::GeoJson => outcome.geojson(scenario.as_deref(), max_lines)?,
             Shape::GeoJsonTable(table) => {

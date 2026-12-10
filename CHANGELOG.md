@@ -6,6 +6,28 @@ All notable changes to NetWeevil are in this file.
 
 ### Added
 
+- Web console: a Vehicle routing tool and a Location-allocation tool in a
+  new Planning group. Both run as jobs with progress, draw the result on the
+  map and have a summary with one row for each route or site. Vehicle
+  routing reads jobs from map clicks, CSV or GeoJSON files and cell layers,
+  and imports VROOM problems. Location-allocation reads demand and
+  candidates from map clicks, files and cell layers, and draws the trade-off
+  curve.
+- Web console: cost-model inputs for route, waypoints, OD pairs, matrix and
+  trip, money and generalized-cost thresholds for service areas, and the
+  impedance of accessibility. Setup has the compaction option of an import
+  and shows its effect. Cells has **Import polygons**
+  (`POST /v1/demand/distribute`).
+- QGIS plugin: a Vehicle Routing tab and a Location-Allocation tab. They
+  read point layers of the project, run the request as a job and load the
+  result as memory layers.
+- `POST /v1/vrp` and `POST /v1/location-allocation` take `exports` in the
+  envelope. The JSON response then has the other formats of the same result,
+  so one job returns the result and its files.
+- Vehicle routing: a vehicle type without `capacity` has no load limit, as
+  the guide says. It had capacity 0 when jobs had amounts, so every job was
+  unassigned. The progress of a `/v1/vrp` job now moves between the rounds
+  of the search.
 - Demand and environment layers from OSM, Overture and custom data:
   `netweevil demand extract`, `demand distribute`, `demand zones` and
   `demand presets`, the crate `netweevil-demand` and
