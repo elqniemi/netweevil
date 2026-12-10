@@ -3,6 +3,7 @@ import type { LabeledPoint, ServiceInfo } from "../api/types";
 import type { PoolStatus } from "../engine/client";
 import type { FatalKind } from "../engine/protocol";
 import type { FeatureCollection } from "../geo/features";
+import type { TerrainState } from "./terrain";
 
 /**
  * Analyses of the browser app. The first block is shared with the local
@@ -301,6 +302,10 @@ export interface AppState {
   memoryLimit: number | null;
   /** Geometry a panel shows under the results: the level of an indoor site, a cell layer. */
   reference: FeatureCollection | null;
+  /** GeoJSON files shown in the 3D view. */
+  referenceLayers: { name: string; features: FeatureCollection }[];
+  /** The loaded dataset's heights as terrain, read when the 3D view is on. */
+  terrain: TerrainState;
   /** Counts live traffic changes, so the status shown follows them. */
   trafficRevision: number;
   /** Ids of the stored indoor sites. */
@@ -375,6 +380,8 @@ const initialState: AppState = {
   indoorSites: [],
   trafficRevision: 0,
   reference: null,
+  referenceLayers: [],
+  terrain: { source: null, status: null, error: null },
   pendingFiles: [],
   pool: null,
   result: null,
@@ -560,10 +567,16 @@ export function setRouteEnd(index: number, end: RouteEnd, point: InputPoint | nu
   });
 }
 
+/** A point at another place. Its fixed altitude was for the old one. */
+function movedPoint(point: InputPoint, lon: number, lat: number): InputPoint {
+  const { z: _, ...rest } = point;
+  return { ...rest, lon, lat };
+}
+
 export function moveRouteEnd(index: number, end: RouteEnd, lon: number, lat: number) {
   const current = state.routes[index]?.[end];
   if (!current) return;
-  setRouteEnd(index, end, { ...current, lon, lat });
+  setRouteEnd(index, end, movedPoint(current, lon, lat));
 }
 
 export function swapRoute(index: number) {
@@ -627,7 +640,7 @@ export function placeRoutePoint(lon: number, lat: number, viaMode = false): Rout
     addVia(index, { ...point("via"), kind: "break" });
     return "via";
   }
-  setRouteEnd(index, state.activeEnd, { ...route[state.activeEnd]!, lon, lat });
+  setRouteEnd(index, state.activeEnd, movedPoint(route[state.activeEnd]!, lon, lat));
   return state.activeEnd;
 }
 

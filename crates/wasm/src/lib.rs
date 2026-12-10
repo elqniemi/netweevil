@@ -16,6 +16,7 @@
 
 pub mod clip;
 mod ops;
+mod terrain;
 
 use std::cell::RefCell;
 
@@ -232,6 +233,9 @@ pub unsafe extern "C" fn nw_call(
 ///   plan of a vehicle routing reply as VROOM JSON, CSV or GeoJSON.
 /// - `features_read`: the points and areas of a GeoPackage, GeoJSON, CSV or
 ///   GeoParquet file as GeoJSON in longitude and latitude.
+/// - `terrain_info`, `terrain_tile`: the heights of the loaded dataset as
+///   terrain. A tile is RGBA pixels in the Terrarium encoding; one without
+///   heights answers 404.
 /// - `storage`, `storage_clean`: what the workspace stores, and removal of
 ///   files that nothing refers to.
 ///
@@ -246,8 +250,19 @@ pub unsafe extern "C" fn nw_op(
 ) -> *mut Reply {
     let name = unsafe { take_string(name_ptr, name_len) };
     let body = unsafe { take(body_ptr, body_len) };
+    if name == "terrain_tile" {
+        return match terrain_tile_op(&body) {
+            Ok(pixels) => Reply::new(
+                200,
+                pixels,
+                &json!({"content_type": "application/octet-stream"}),
+            ),
+            Err(error) => Reply::json(error.status, &error.body),
+        };
+    }
     let outcome = match name.as_str() {
         "clip_pbf" => clip_op(&body),
+        "terrain_info" => terrain_info_op(),
         "memory" => Ok(json!({"linear_memory_bytes": linear_memory_bytes()})),
         "demand_presets" => Ok(ops::demand_presets()),
         other => workspace_op(other, &body),
@@ -284,6 +299,35 @@ fn workspace_op(name: &str, body: &[u8]) -> Result<Value, OpError> {
         }
     };
     outcome.map_err(OpError::from)
+}
+
+fn loaded_heights() -> Result<netweevil_api::LoadedHeights, OpError> {
+    API.with(|slot| {
+        slot.borrow()
+            .as_ref()
+            .ok_or_else(|| OpError::bad_request("the workspace is not open"))?
+            .loaded_heights()?
+            .ok_or_else(|| OpError::bad_request("no dataset is loaded"))
+    })
+}
+
+fn terrain_info_op() -> Result<Value, OpError> {
+    let heights = loaded_heights()?;
+    Ok(match &heights.sampler {
+        Some(sampler) => terrain::describe(&heights.dataset_id, sampler, heights.lat),
+        None => json!({"available": false, "dataset_id": heights.dataset_id}),
+    })
+}
+
+fn terrain_tile_op(body: &[u8]) -> Result<Vec<u8>, OpError> {
+    let request: terrain::TileRequest = serde_json::from_slice(body)
+        .map_err(|error| OpError::bad_request(format!("invalid terrain tile request: {error}")))?;
+    let heights = loaded_heights()?;
+    let sampler = heights
+        .sampler
+        .ok_or_else(|| OpError::not_found("the dataset has no height file"))?;
+    terrain::tile(&sampler, &request)?
+        .ok_or_else(|| OpError::not_found("the height file does not cover this tile"))
 }
 
 #[derive(serde::Deserialize)]
@@ -369,6 +413,13 @@ impl OpError {
         Self {
             status: 400,
             body: json!({"error": message.to_string()}),
+        }
+    }
+
+    pub(crate) fn not_found(message: impl std::fmt::Display) -> Self {
+        Self {
+            status: 404,
+            ..Self::bad_request(message)
         }
     }
 }
