@@ -252,13 +252,12 @@ function SimulationDetail({ simulationId }: { simulationId: string }) {
     }
     setZoneBusy(true);
     await control({
-      add_zone: {
-        zone: {
-          zone_id: `zone_${Date.now().toString(36)}`,
-          label: "Console closure",
-          polygon: corners.map((p) => [p.lon, p.lat]),
-          effect: { kind: "no_access", modes: [] },
-        },
+      command: "add_zone",
+      zone: {
+        zone_id: `zone_${Date.now().toString(36)}`,
+        label: "Console closure",
+        polygon: corners.map((p) => [p.lon, p.lat]),
+        effect: { kind: "no_access", modes: [] },
       },
     });
     setZoneBusy(false);
@@ -327,24 +326,24 @@ function SimulationDetail({ simulationId }: { simulationId: string }) {
       )}
       <div className="sim-controls">
         {active && status?.state !== "paused" && (
-          <button type="button" className="btn btn-small" onClick={() => control("pause")}>
+          <button type="button" className="btn btn-small" onClick={() => control({ command: "pause" })}>
             Pause
           </button>
         )}
         {status?.state === "paused" && (
-          <button type="button" className="btn btn-small" onClick={() => control("resume")}>
+          <button type="button" className="btn btn-small" onClick={() => control({ command: "resume" })}>
             Resume
           </button>
         )}
         {active && (
-          <button type="button" className="btn btn-ghost btn-small" onClick={() => control("cancel")}>
+          <button type="button" className="btn btn-ghost btn-small" onClick={() => control({ command: "cancel" })}>
             Cancel
           </button>
         )}
         {active && (
           <>
             <input type="number" step={0.1} min={0.05} max={3} value={speedFactor} onChange={(e) => setSpeedFactor(Number(e.target.value))} aria-label="Speed factor for all roads" title="Speed factor for all roads, for example for weather" />
-            <button type="button" className="btn btn-small" onClick={() => control({ set_global_speed_factor: { factor: speedFactor } })}>
+            <button type="button" className="btn btn-small" onClick={() => control({ command: "set_global_speed_factor", factor: speedFactor })}>
               Set speed factor
             </button>
             <button type="button" className="btn btn-small" onClick={addZoneFromMap} disabled={zoneBusy}>
