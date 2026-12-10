@@ -824,6 +824,7 @@ impl OsmSourceState {
                 self.restrictions.values().flatten(),
             ),
             tolerance_m: options.tolerance_m,
+            mode: options.mode,
         })
     }
 

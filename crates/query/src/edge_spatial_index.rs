@@ -80,10 +80,10 @@ impl EdgeSpatialIndex {
         edges
     }
 
-    /// Indexed edges whose endpoint bounding box intersects
-    /// `[west, south, east, north]`, in ascending edge order. Edges are
-    /// straight between their nodes, so this is exact up to the segment
-    /// crossing only a corner of the box.
+    /// Indexed edges whose bounding box intersects `[west, south, east,
+    /// north]`, in ascending edge order. The box of an edge covers its
+    /// whole polyline, so no edge that enters the area is missed; an edge
+    /// that only passes a corner of the area is included too.
     pub(crate) fn edges_in_bbox(&self, topology: &TopologyBundle, bbox: [f64; 4]) -> Vec<u32> {
         let mut edges = self.tree.edges_in_bbox(topology, bbox);
         if self.routable.is_some() {
@@ -125,16 +125,13 @@ impl EdgeTree {
             f64::NEG_INFINITY,
         ];
         for &edge_id in &self.edge_ids[start..end] {
-            let edge = topology.routing_edge(edge_id as usize);
-            for node in [
-                &topology.nodes[edge.from.0 as usize],
-                &topology.nodes[edge.to.0 as usize],
-            ] {
-                bounds[0] = bounds[0].min(node.lon());
-                bounds[1] = bounds[1].min(node.lat());
-                bounds[2] = bounds[2].max(node.lon());
-                bounds[3] = bounds[3].max(node.lat());
-            }
+            // The bounds of the whole polyline of the edge, which for a
+            // straight edge are those of its two nodes.
+            let edge = topology.edge_bounds(edge_id as usize);
+            bounds[0] = bounds[0].min(edge[0]);
+            bounds[1] = bounds[1].min(edge[1]);
+            bounds[2] = bounds[2].max(edge[2]);
+            bounds[3] = bounds[3].max(edge[3]);
         }
         // This is no larger than any member edge's projection scale. Thus
         // distance to the box is a lower bound for the snapper's local metric,
@@ -160,13 +157,11 @@ impl EdgeTree {
         let midpoint = start + (end - start) / 2;
         self.edge_ids[start..end].select_nth_unstable_by(midpoint - start, |&left, &right| {
             let center = |edge_id| {
-                let edge = topology.routing_edge(edge_id as usize);
-                let from = &topology.nodes[edge.from.0 as usize];
-                let to = &topology.nodes[edge.to.0 as usize];
+                let bounds = topology.edge_bounds(edge_id as usize);
                 if longitude_axis {
-                    from.lon() + to.lon()
+                    bounds[0] + bounds[2]
                 } else {
-                    from.lat() + to.lat()
+                    bounds[1] + bounds[3]
                 }
             };
             center(left)
@@ -245,15 +240,7 @@ impl EdgeTree {
                 for &edge_id in
                     &self.edge_ids[node.first as usize..(node.first + node.count) as usize]
                 {
-                    let edge = topology.routing_edge(edge_id as usize);
-                    let from = &topology.nodes[edge.from.0 as usize];
-                    let to = &topology.nodes[edge.to.0 as usize];
-                    if intersects([
-                        from.lon().min(to.lon()),
-                        from.lat().min(to.lat()),
-                        from.lon().max(to.lon()),
-                        from.lat().max(to.lat()),
-                    ]) {
+                    if intersects(topology.edge_bounds(edge_id as usize)) {
                         edges.push(edge_id);
                     }
                 }

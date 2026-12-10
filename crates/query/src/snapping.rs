@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 
 use anyhow::{Result, bail};
-use netweevil_core::{TopologyBundle, TopologyNode};
+use netweevil_core::{EdgePoint, TopologyBundle, TopologyNode};
 
 use crate::*;
 
@@ -366,25 +366,23 @@ fn collect_snap_candidates(
             continue;
         }
         let edge = topology.routing_edge(edge_index as usize);
-        let from = &topology.nodes[edge.from.0 as usize];
-        let to = &topology.nodes[edge.to.0 as usize];
-        let projection = project_point_onto_segment(point.lon, point.lat, from, to);
-        let candidate_z = if projection.fraction == 0.0 {
-            from.elevation_m()
-        } else if projection.fraction == 1.0 {
-            to.elevation_m()
-        } else {
-            (from.z().is_finite() && to.z().is_finite()).then_some(projection.z)
-        };
+        let projection =
+            project_point_onto_edge(topology, edge_index as usize, point.lon, point.lat);
         if projection.distance_m > radius_m
             || !edge_matches_filters(topology, edge_index as usize, &options.attribute_filters)
-            || !elevation_is_eligible(point, candidate_z, options.z_window_m)
+            || !elevation_is_eligible(point, projection.elevation, options.z_window_m)
             || constraint.is_some_and(|constraint| {
                 let driving_side = constraint
                     .driving_side
                     .or_else(|| topology.edge_driving_side(edge_index as usize))
                     .unwrap_or_default();
-                !edge_matches_point_constraint(point, from, to, constraint, driving_side)
+                !edge_matches_point_constraint(
+                    point,
+                    projection.from,
+                    projection.to,
+                    constraint,
+                    driving_side,
+                )
             })
         {
             continue;
@@ -466,16 +464,9 @@ pub(crate) fn nearest_segments(
             .candidates(point.lon, point.lat, radius_m)
         {
             let edge = topology.routing_edge(edge_index as usize);
-            let from = &topology.nodes[edge.from.0 as usize];
-            let to = &topology.nodes[edge.to.0 as usize];
-            let projection = project_point_onto_segment(point.lon, point.lat, from, to);
-            let z = if projection.fraction == 0.0 {
-                from.elevation_m()
-            } else if projection.fraction == 1.0 {
-                to.elevation_m()
-            } else {
-                (from.z().is_finite() && to.z().is_finite()).then_some(projection.z)
-            };
+            let projection =
+                project_point_onto_edge(topology, edge_index as usize, point.lon, point.lat);
+            let z = projection.elevation;
             if projection.distance_m > radius_m
                 || !edge_matches_filters(topology, edge_index as usize, &options.attribute_filters)
                 || !elevation_is_eligible(point, z, options.z_window_m)
@@ -484,7 +475,13 @@ pub(crate) fn nearest_segments(
                         .driving_side
                         .or_else(|| topology.edge_driving_side(edge_index as usize))
                         .unwrap_or_default();
-                    !edge_matches_point_constraint(point, from, to, constraint, driving_side)
+                    !edge_matches_point_constraint(
+                        point,
+                        projection.from,
+                        projection.to,
+                        constraint,
+                        driving_side,
+                    )
                 })
             {
                 continue;
@@ -494,9 +491,14 @@ pub(crate) fn nearest_segments(
                 fraction: projection.fraction,
             };
             match segments.iter_mut().find(|segment| {
-                let other = topology.routing_edge(segment.edges[0].edge_index as usize);
-                // Edges are straight, so reversed endpoints share geometry.
-                other.from == edge.to && other.to == edge.from
+                let other_index = segment.edges[0].edge_index as usize;
+                let other = topology.routing_edge(other_index);
+                // Reversed endpoints share geometry when both edges are
+                // straight or have the same polyline.
+                other.from == edge.to
+                    && other.to == edge.from
+                    && topology.edge_shape_row(other_index)
+                        == topology.edge_shape_row(edge_index as usize)
             }) {
                 Some(segment) => segment.edges.push(directed),
                 None => segments.push(NearestSegment {
@@ -538,17 +540,19 @@ fn validate_point_constraint(constraint: &PointSnapConstraint) -> Result<()> {
     Ok(())
 }
 
+/// Whether the piece `from`-`to` of an edge (longitude and latitude, in
+/// travel direction) on which the point snaps meets the constraint.
 fn edge_matches_point_constraint(
     point: &LabeledPoint,
-    from: &TopologyNode,
-    to: &TopologyNode,
+    from: (f64, f64),
+    to: (f64, f64),
     constraint: &PointSnapConstraint,
     driving_side: DrivingSide,
 ) -> bool {
-    // Use the same local road tangent as projection, including its latitude
-    // scale. Cross-product sign is positive on the left of travel.
-    let dx = projected_delta_x(from.lon(), from.lat(), to.lon());
-    let dy = projected_delta_y(from.lat(), to.lat());
+    // Use the local road tangent with the latitude scale of the piece's
+    // tail. Cross-product sign is positive on the left of travel.
+    let dx = projected_delta_x(from.0, from.1, to.0);
+    let dy = projected_delta_y(from.1, to.1);
     let length = dx.hypot(dy);
     if length <= f64::EPSILON {
         return constraint.bearing.is_none() && constraint.approach == SnapApproach::Unrestricted;
@@ -563,8 +567,8 @@ fn edge_matches_point_constraint(
     if constraint.approach == SnapApproach::Unrestricted {
         return true;
     }
-    let px = projected_delta_x(from.lon(), from.lat(), point.lon);
-    let py = projected_delta_y(from.lat(), point.lat);
+    let px = projected_delta_x(from.0, from.1, point.lon);
+    let py = projected_delta_y(from.1, point.lat);
     let side_distance = (dx * py - dy * px) / length;
     if side_distance.abs() <= constraint.street_side_tolerance_m {
         return true;
@@ -642,6 +646,93 @@ struct SegmentProjection {
     lat: f64,
     z: f64,
     distance_m: f64,
+}
+
+/// The nearest place to a point on an edge.
+struct EdgeProjection {
+    /// Share of the edge before the place, in travel direction: the part
+    /// of the edge's cost a route pays to reach it.
+    fraction: f64,
+    lon: f64,
+    lat: f64,
+    /// Elevation of the place, zero when unknown.
+    z: f64,
+    /// Elevation of the place when the source has one there.
+    elevation: Option<f64>,
+    distance_m: f64,
+    /// Ends of the straight piece of the edge the place lies on, in travel
+    /// direction.
+    from: (f64, f64),
+    to: (f64, f64),
+}
+
+/// Projects a point onto the polyline of an edge; a straight edge is one
+/// piece between its nodes.
+///
+/// The pieces are visited in the stored direction of the polyline, which
+/// the two directions of a two-way edge share, and the first nearest piece
+/// wins. Both directions therefore snap to one place, with shares `s` and
+/// `1 - s`. The share of a place inside a piece is interpolated between
+/// the shares of its ends, which follow the lengths of the source segments.
+fn project_point_onto_edge(
+    topology: &TopologyBundle,
+    edge_index: usize,
+    lon: f64,
+    lat: f64,
+) -> EdgeProjection {
+    let (mut points, reversed) = topology.edge_points_stored(edge_index);
+    let mut previous = points.next().expect("an edge has two points");
+    let mut best: Option<(SegmentProjection, EdgePoint, EdgePoint)> = None;
+    for next in points {
+        let projection = project_point_onto_segment(
+            lon,
+            lat,
+            &TopologyNode::new(previous.lon, previous.lat, previous.z),
+            &TopologyNode::new(next.lon, next.lat, next.z),
+        );
+        if best
+            .as_ref()
+            .is_none_or(|(nearest, _, _)| projection.distance_m < nearest.distance_m)
+        {
+            best = Some((projection, previous, next));
+        }
+        previous = next;
+    }
+    let (projection, from, to) = best.expect("an edge has a piece");
+    let elevation = if projection.fraction == 0.0 {
+        from.z.is_finite().then_some(from.z)
+    } else if projection.fraction == 1.0 {
+        to.z.is_finite().then_some(to.z)
+    } else {
+        (from.z.is_finite() && to.z.is_finite()).then_some(projection.z)
+    };
+    let share = from.share + (to.share - from.share) * projection.fraction;
+    let (fraction, from, to) = if reversed {
+        (1.0 - share, to, from)
+    } else {
+        (share, from, to)
+    };
+    EdgeProjection {
+        fraction,
+        lon: projection.lon,
+        lat: projection.lat,
+        z: projection.z,
+        elevation,
+        distance_m: projection.distance_m,
+        from: (from.lon, from.lat),
+        to: (to.lon, to.lat),
+    }
+}
+
+/// Share of an edge before the place on it nearest to a point, in travel
+/// direction. Edges with a polyline are searched along the polyline.
+pub fn edge_share_nearest_point(
+    topology: &TopologyBundle,
+    edge_index: usize,
+    lon: f64,
+    lat: f64,
+) -> f64 {
+    project_point_onto_edge(topology, edge_index, lon, lat).fraction
 }
 
 thread_local! {

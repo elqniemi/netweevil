@@ -45,10 +45,16 @@ fn scan(nodes: &[(i64, f64, f64, f64)], ways: &[(i64, &[i64])]) -> ScanOutput {
 }
 
 fn removed(scan: &ScanOutput, tolerance_m: f64) -> Vec<i64> {
-    ShapeNodeRemoval::plan_scan(scan, CompactionOptions { tolerance_m })
-        .removed
-        .ids()
-        .to_vec()
+    ShapeNodeRemoval::plan_scan(
+        scan,
+        CompactionOptions {
+            tolerance_m,
+            ..Default::default()
+        },
+    )
+    .removed
+    .ids()
+    .to_vec()
 }
 
 fn distance_to_segment(point: [f64; 2], from: [f64; 2], to: [f64; 2]) -> f64 {
@@ -75,7 +81,13 @@ fn removes_shape_nodes_within_the_tolerance_only() {
     );
     assert_eq!(removed(&scan, 0.0), Vec::<i64>::new());
     assert_eq!(removed(&scan, 0.2), Vec::<i64>::new());
-    let plan = ShapeNodeRemoval::plan_scan(&scan, CompactionOptions { tolerance_m: 1.0 });
+    let plan = ShapeNodeRemoval::plan_scan(
+        &scan,
+        CompactionOptions {
+            tolerance_m: 1.0,
+            ..Default::default()
+        },
+    );
     assert_eq!(plan.removed.ids(), [3, 4]);
     assert_eq!(plan.candidate_node_count, 3);
     assert!(plan.max_deviation_m > 0.5 && plan.max_deviation_m <= 1.0);
@@ -192,7 +204,13 @@ fn undoes_a_simplification_that_changes_a_crossing() {
             (12, &[11, 12, 13, 14, 15]),
         ],
     );
-    let plan = ShapeNodeRemoval::plan_scan(&scan, CompactionOptions { tolerance_m: 5.0 });
+    let plan = ShapeNodeRemoval::plan_scan(
+        &scan,
+        CompactionOptions {
+            tolerance_m: 5.0,
+            ..Default::default()
+        },
+    );
     assert_eq!(plan.removed.ids(), [12, 13, 14]);
     assert_eq!(plan.crossing_kept_node_count, 3);
 }
@@ -209,7 +227,13 @@ fn keeps_an_existing_crossing_without_a_shared_node() {
         (7, 50.0, 20.0, 0.0),
     ];
     let scan = scan(&nodes, &[(10, &[1, 2, 3, 4]), (11, &[6, 7])]);
-    let plan = ShapeNodeRemoval::plan_scan(&scan, CompactionOptions { tolerance_m: 1.0 });
+    let plan = ShapeNodeRemoval::plan_scan(
+        &scan,
+        CompactionOptions {
+            tolerance_m: 1.0,
+            ..Default::default()
+        },
+    );
     assert_eq!(plan.removed.ids(), [2, 3]);
     assert_eq!(plan.crossing_kept_node_count, 0);
 }
@@ -233,7 +257,13 @@ fn service_roads_and_ferries_keep_every_node() {
     );
     scan.pending_ways[1].road_class = RoadClass::Service;
     scan.pending_ways[2].road_class = RoadClass::Ferry;
-    let plan = ShapeNodeRemoval::plan_scan(&scan, CompactionOptions { tolerance_m: 1.0 });
+    let plan = ShapeNodeRemoval::plan_scan(
+        &scan,
+        CompactionOptions {
+            tolerance_m: 1.0,
+            ..Default::default()
+        },
+    );
     assert_eq!(plan.removed.ids(), [2, 3]);
     assert_eq!(plan.candidate_node_count, 2);
 }
@@ -257,7 +287,13 @@ fn keeps_the_node_that_decides_a_turn_class() {
         &nodes,
         &[(10, &[1, 2]), (11, &[2, 3, 4]), (13, &[12, 13, 14])],
     );
-    let plan = ShapeNodeRemoval::plan_scan(&scan, CompactionOptions { tolerance_m: 5.0 });
+    let plan = ShapeNodeRemoval::plan_scan(
+        &scan,
+        CompactionOptions {
+            tolerance_m: 5.0,
+            ..Default::default()
+        },
+    );
     assert_eq!(plan.removed.ids(), [13]);
     assert_eq!(plan.turn_kept_node_count, 1);
     assert_eq!(plan.crossing_kept_node_count, 0);
@@ -270,7 +306,13 @@ fn keeps_the_node_that_decides_a_turn_class() {
         (4, 300.0, 25.0, 0.0),
     ];
     let gentle = super::tests::scan(&nodes, &[(10, &[1, 2][..]), (11, &[2, 3, 4][..])]);
-    let plan = ShapeNodeRemoval::plan_scan(&gentle, CompactionOptions { tolerance_m: 10.0 });
+    let plan = ShapeNodeRemoval::plan_scan(
+        &gentle,
+        CompactionOptions {
+            tolerance_m: 10.0,
+            ..Default::default()
+        },
+    );
     assert_eq!(plan.removed.ids(), [3]);
     assert_eq!(plan.turn_kept_node_count, 0);
 }
@@ -503,7 +545,10 @@ fn compaction_keeps_the_junction_network_and_edge_lengths() {
         let (compacted, _, summary) = build_compacted_topology_from_scan(
             Path::new("grid"),
             wiggly_grid(4.0),
-            CompactionOptions { tolerance_m },
+            CompactionOptions {
+                tolerance_m,
+                ..Default::default()
+            },
         )
         .expect("compacted topology builds");
 
@@ -640,7 +685,10 @@ fn short_segments_stay_edges_and_merged_edges_add_up_durations() {
     let (compacted, _, _) = build_compacted_topology_from_scan(
         Path::new("line"),
         scan,
-        CompactionOptions { tolerance_m: 1.0 },
+        CompactionOptions {
+            tolerance_m: 1.0,
+            ..Default::default()
+        },
     )
     .expect("compacted topology builds");
     assert_eq!(compacted.nodes.len(), 6);
@@ -659,10 +707,31 @@ fn short_segments_stay_edges_and_merged_edges_add_up_durations() {
 
 #[test]
 fn rejects_tolerances_outside_the_range() {
-    assert!(CompactionOptions { tolerance_m: 0.0 }.validate().is_ok());
-    assert!(CompactionOptions { tolerance_m: 5.0 }.validate().is_ok());
+    assert!(
+        CompactionOptions {
+            tolerance_m: 0.0,
+            ..Default::default()
+        }
+        .validate()
+        .is_ok()
+    );
+    assert!(
+        CompactionOptions {
+            tolerance_m: 5.0,
+            ..Default::default()
+        }
+        .validate()
+        .is_ok()
+    );
     for tolerance_m in [-1.0, f64::NAN, f64::INFINITY, 1_000.0] {
-        assert!(CompactionOptions { tolerance_m }.validate().is_err());
+        assert!(
+            CompactionOptions {
+                tolerance_m,
+                ..Default::default()
+            }
+            .validate()
+            .is_err()
+        );
     }
 }
 
@@ -714,7 +783,10 @@ fn points_snap_to_a_compacted_network_within_the_tolerance() {
         let (compacted, _, summary) = build_compacted_topology_from_scan(
             Path::new("grid"),
             wiggly_grid(4.0),
-            CompactionOptions { tolerance_m },
+            CompactionOptions {
+                tolerance_m,
+                ..Default::default()
+            },
         )
         .expect("compacted topology builds");
         assert!(tolerance_m == 0.0 || summary.removed_node_count > 0);
@@ -779,4 +851,214 @@ fn points_snap_to_a_compacted_network_within_the_tolerance() {
             assert!(moved > 0, "the test must cover moved geometry");
         }
     }
+}
+
+fn junction_options(tolerance_m: f64) -> CompactionOptions {
+    CompactionOptions {
+        tolerance_m,
+        mode: CompactionMode::Junction,
+    }
+}
+
+/// The polyline of an edge in metres from the test origin.
+fn polyline(topology: &TopologyBundle, edge: usize) -> Vec<[f64; 2]> {
+    topology
+        .edge_points(edge)
+        .map(|point| metres(&TopologyNode::new(point.lon, point.lat, 0.0)))
+        .collect()
+}
+
+/// Largest distance from the vertices and segment midpoints of `from` to
+/// the line `to`.
+fn directed_distance(from: &[[f64; 2]], to: &[[f64; 2]]) -> f64 {
+    let to_line = |point: [f64; 2]| {
+        to.windows(2)
+            .map(|pair| distance_to_segment(point, pair[0], pair[1]))
+            .fold(f64::INFINITY, f64::min)
+    };
+    from.iter()
+        .copied()
+        .chain(from.windows(2).map(|pair| {
+            [
+                (pair[0][0] + pair[1][0]) / 2.0,
+                (pair[0][1] + pair[1][1]) / 2.0,
+            ]
+        }))
+        .map(to_line)
+        .fold(0.0, f64::max)
+}
+
+#[test]
+fn junction_mode_keeps_junctions_as_nodes_and_shapes_as_polylines() {
+    // Interior points are stored as 1e-7 degrees, about a centimetre.
+    const STORED_M: f64 = 0.02;
+    let (full, _, _) = build_topology_from_scan(Path::new("grid"), wiggly_grid(4.0), &mut |_| {})
+        .expect("full topology builds");
+    let mut point_counts = Vec::new();
+    for tolerance_m in [0.0, 1.0, 5.0] {
+        let (compacted, _, summary) = build_compacted_topology_from_scan(
+            Path::new("grid"),
+            wiggly_grid(4.0),
+            junction_options(tolerance_m),
+        )
+        .expect("junction topology builds");
+        assert_eq!(summary.mode, CompactionMode::Junction);
+        assert!(compacted.has_edge_shapes());
+        assert_eq!(
+            summary.shape_point_count,
+            compacted.edge_layers.shapes.point_count() as u64
+        );
+        assert!(summary.max_deviation_m <= tolerance_m);
+        assert!(summary.max_along_shift_m <= tolerance_m);
+        point_counts.push(summary.shape_point_count);
+
+        // The same nodes leave the graph at every tolerance: all that are
+        // not junctions, ends, signals or held by a restriction.
+        assert_eq!(summary.removed_node_count, summary.candidate_node_count);
+        assert_eq!(
+            summary.removed_node_count,
+            (full.nodes.len() - compacted.nodes.len()) as u64
+        );
+
+        // The edges are the full edges merged through the removed nodes:
+        // same ends, way, direction, flags and summed length.
+        let merged = contract(&full, &compacted);
+        assert_eq!(
+            sorted(merged.iter().map(|(edge, _)| edge.clone()).collect()),
+            sorted(identities(&compacted)),
+            "tolerance {tolerance_m}"
+        );
+
+        // No edge from a node to itself and no two edges of one direction
+        // between the same nodes.
+        let mut ends = FxHashSet::default();
+        for edge in 0..compacted.edge_count() {
+            let routing = compacted.routing_edge(edge);
+            assert_ne!(routing.from, routing.to);
+            assert!(ends.insert((routing.from, routing.to)));
+        }
+
+        for edge in 0..compacted.edge_count() {
+            let routing = compacted.routing_edge(edge);
+            let line = polyline(&compacted, edge);
+            let identity = &identities(&compacted)[edge];
+            let (_, shape) = merged
+                .iter()
+                .find(|(candidate, _)| candidate == identity)
+                .expect("the edge has a source run");
+
+            // The polyline starts and ends at the nodes and stays within
+            // the tolerance of the source shape, and the shape of it.
+            assert_eq!(
+                node_key(&compacted.nodes[routing.from.0 as usize]),
+                identity.from
+            );
+            assert!(directed_distance(shape, &line) <= tolerance_m + STORED_M);
+            assert!(directed_distance(&line, shape) <= tolerance_m + STORED_M);
+
+            // Shares rise from 0 to 1.
+            let shares = compacted
+                .edge_points(edge)
+                .map(|point| point.share)
+                .collect::<Vec<_>>();
+            assert_eq!((shares[0], *shares.last().expect("share")), (0.0, 1.0));
+            assert!(shares.windows(2).all(|pair| pair[0] <= pair[1]));
+
+            // Within the exact reach of each end the polyline is the
+            // source shape, node for node, and one node beyond it.
+            let reach = f64::from(netweevil_core::EXACT_SHAPE_REACH_M);
+            for (shape, line) in [
+                (shape.clone(), line.clone()),
+                (
+                    shape.iter().rev().copied().collect::<Vec<_>>(),
+                    line.iter().rev().copied().collect::<Vec<_>>(),
+                ),
+            ] {
+                let mut along = 0.0;
+                for index in 1..shape.len() - 1 {
+                    along += ((shape[index][0] - shape[index - 1][0])
+                        .hypot(shape[index][1] - shape[index - 1][1]))
+                    .round();
+                    let stored = line[index.min(line.len() - 1)];
+                    assert!(
+                        (stored[0] - shape[index][0]).hypot(stored[1] - shape[index][1])
+                            <= STORED_M,
+                        "tolerance {tolerance_m}: node {index} of edge {edge} is kept"
+                    );
+                    if along >= reach {
+                        break;
+                    }
+                }
+            }
+        }
+
+        // The two directions of a street share one stored polyline.
+        for edge in 0..compacted.edge_count() {
+            let routing = compacted.routing_edge(edge);
+            let Some(reverse) = (0..compacted.edge_count()).find(|&other| {
+                let other = compacted.routing_edge(other);
+                other.from == routing.to && other.to == routing.from
+            }) else {
+                continue;
+            };
+            assert_eq!(
+                compacted.edge_shape_row(edge),
+                compacted.edge_shape_row(reverse)
+            );
+            let mut back = polyline(&compacted, reverse);
+            back.reverse();
+            assert_eq!(polyline(&compacted, edge), back);
+        }
+
+        // Restrictions carry over.
+        assert_eq!(
+            full.turn_restrictions.len(),
+            compacted.turn_restrictions.len()
+        );
+    }
+    // A larger tolerance keeps fewer points; zero keeps every node that is
+    // not on the line between its neighbours.
+    assert!(point_counts[0] >= point_counts[1] && point_counts[1] >= point_counts[2]);
+    assert!(point_counts[2] > 0);
+}
+
+#[test]
+fn junction_mode_keeps_loops_and_parallel_streets_apart() {
+    // Way 10 leaves junction 1 and comes back to it. Ways 11 and 12 both
+    // run from junction 1 to junction 5. Way 13 makes 1 and 5 junctions.
+    let scan = scan(
+        &[
+            (1, 0.0, 0.0, 0.0),
+            (2, 100.0, 100.0, 0.0),
+            (3, 200.0, 0.0, 0.0),
+            (4, 100.0, -100.0, 0.0),
+            (5, 0.0, 400.0, 0.0),
+            (6, -50.0, 200.0, 0.0),
+            (7, 50.0, 200.0, 0.0),
+            (8, -300.0, 0.0, 0.0),
+            (9, -300.0, 400.0, 0.0),
+        ],
+        &[
+            (10, &[1, 2, 3, 4, 1]),
+            (11, &[1, 6, 5]),
+            (12, &[1, 7, 5]),
+            (13, &[8, 1]),
+            (14, &[5, 9]),
+        ],
+    );
+    let (compacted, _, _) =
+        build_compacted_topology_from_scan(Path::new("loop"), scan, junction_options(1.0))
+            .expect("junction topology builds");
+    let mut ends = FxHashSet::default();
+    for edge in 0..compacted.edge_count() {
+        let routing = compacted.routing_edge(edge);
+        assert_ne!(routing.from, routing.to, "no edge from a node to itself");
+        assert!(
+            ends.insert((routing.from, routing.to)),
+            "one edge per direction between two nodes"
+        );
+    }
+    // The loop keeps two of its three inner nodes and one of the two
+    // parallel streets keeps its middle node.
+    assert_eq!(compacted.nodes.len(), 4 + 2 + 1);
 }

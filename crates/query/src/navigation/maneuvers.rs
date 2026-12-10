@@ -19,7 +19,11 @@ use crate::{DrivingSide, RouteResult, RoutingGraph};
 
 /// Distance along the route used to measure headings at a junction, so a
 /// short kink right at the node does not decide the turn.
-const HEADING_LOOKAHEAD_M: u32 = 20;
+///
+/// A junction-compacted dataset keeps the source geometry of every edge
+/// over this distance from each end, so its headings are those of the
+/// uncompacted network.
+const HEADING_LOOKAHEAD_M: u32 = netweevil_core::EXACT_SHAPE_REACH_M;
 /// Turns closer together than this across a junction pair are one turn
 /// (crossing a dual carriageway).
 const INTERNAL_EDGE_MAX_M: u64 = 30;
@@ -324,6 +328,46 @@ impl ManeuverBuilder<'_> {
         self.route.edge_path[position] as usize
     }
 
+    /// The point `distance_m` along an edge from its tail, or from its head
+    /// against the travel direction when `backwards`; the far end when the
+    /// edge is shorter. On an edge with a polyline the point lies on the
+    /// polyline at that distance.
+    fn along_edge(&self, edge_index: usize, distance_m: u32, backwards: bool) -> [f64; 2] {
+        let edge = self.topology.routing_edge(edge_index);
+        if !self.topology.edge_has_interior(edge_index) {
+            let (near, far) = if backwards {
+                (self.node(edge.to), self.node(edge.from))
+            } else {
+                (self.node(edge.from), self.node(edge.to))
+            };
+            return along(near, far, distance_m, edge.length_m);
+        }
+        // Walk the straight pieces as the edges they were, with their
+        // whole-metre lengths, so the point is the one the uncompacted
+        // network gives.
+        let mut points = self.topology.edge_points(edge_index).collect::<Vec<_>>();
+        if backwards {
+            points.reverse();
+        }
+        let length_m = f64::from(edge.length_m);
+        let mut before = 0;
+        let mut place = [points[0].lon, points[0].lat];
+        for pair in points.windows(2) {
+            let piece_m = ((pair[1].share - pair[0].share).abs() * length_m).round() as u32;
+            place = along(
+                [pair[0].lon, pair[0].lat],
+                [pair[1].lon, pair[1].lat],
+                distance_m.saturating_sub(before),
+                piece_m,
+            );
+            before += piece_m;
+            if before >= distance_m {
+                break;
+            }
+        }
+        place
+    }
+
     fn node(&self, node: NodeId) -> [f64; 2] {
         let node = &self.topology.nodes[node.0 as usize];
         [node.lon(), node.lat()]
@@ -436,8 +480,7 @@ impl ManeuverBuilder<'_> {
         let mut point = junction;
         for back in (0..position).rev() {
             let edge = self.topology.routing_edge(self.edge(back));
-            let (near, far) = (self.node(edge.to), self.node(edge.from));
-            point = along(near, far, HEADING_LOOKAHEAD_M - travelled, edge.length_m);
+            point = self.along_edge(self.edge(back), HEADING_LOOKAHEAD_M - travelled, true);
             travelled += edge.length_m;
             if travelled >= HEADING_LOOKAHEAD_M {
                 break;
@@ -453,8 +496,7 @@ impl ManeuverBuilder<'_> {
         let mut point = junction;
         for ahead in position..self.route.edge_path.len() {
             let edge = self.topology.routing_edge(self.edge(ahead));
-            let (near, far) = (self.node(edge.from), self.node(edge.to));
-            point = along(near, far, HEADING_LOOKAHEAD_M - travelled, edge.length_m);
+            point = self.along_edge(self.edge(ahead), HEADING_LOOKAHEAD_M - travelled, false);
             travelled += edge.length_m;
             if travelled >= HEADING_LOOKAHEAD_M {
                 break;
@@ -464,38 +506,78 @@ impl ManeuverBuilder<'_> {
     }
 
     /// Heading of a branch, following it while it has a single onward edge.
+    ///
+    /// The walk takes at most eight steps beyond the first. On an edge with
+    /// a polyline each straight piece is a step, as each was an edge before
+    /// the nodes between them left the graph, so the heading is the one the
+    /// uncompacted network gives.
     fn heading_of_branch(&self, first: usize) -> f64 {
         let topology = &self.topology.edge_based_topology;
-        let start = self.topology.routing_edge(first);
-        let junction = self.node(start.from);
-        let (mut edge_index, mut edge) = (first, start);
-        let mut travelled = edge.length_m;
+        let junction = self.node(self.topology.routing_edge(first).from);
+        // The straight pieces of an edge with their whole-metre lengths.
+        let pieces_of = |edge_index: usize| {
+            let length_m = f64::from(self.topology.routing_edge(edge_index).length_m);
+            let points = self.topology.edge_points(edge_index).collect::<Vec<_>>();
+            let whole_edge = points.len() == 2;
+            points
+                .windows(2)
+                .map(|pair| {
+                    let piece_m = if whole_edge {
+                        length_m
+                    } else {
+                        ((pair[1].share - pair[0].share) * length_m).round()
+                    };
+                    (
+                        [pair[0].lon, pair[0].lat],
+                        [pair[1].lon, pair[1].lat],
+                        piece_m as u32,
+                    )
+                })
+                .collect::<Vec<_>>()
+        };
+        let mut edge_index = first;
+        let mut pieces = pieces_of(first);
+        let mut at = 0;
+        let mut travelled = pieces[0].2;
         for _ in 0..8 {
             if travelled >= HEADING_LOOKAHEAD_M {
                 break;
             }
-            let mut onward = topology.edge_transition_edges[topology.edge_transition_first_out
-                [edge_index] as usize
-                ..topology.edge_transition_first_out[edge_index + 1] as usize]
-                .iter()
-                .map(|&next| next as usize)
-                .filter(|&next| {
-                    self.graph.edge_costs[next].is_finite()
-                        && self.topology.routing_edge(next).to != edge.from
-                });
-            let (Some(next), None) = (onward.next(), onward.next()) else {
-                break;
-            };
-            edge_index = next;
-            edge = self.topology.routing_edge(next);
-            travelled += edge.length_m;
+            if at + 1 < pieces.len() {
+                // The next piece was the single onward edge of this one,
+                // when the profile can use it.
+                if !self.graph.edge_costs[edge_index].is_finite() {
+                    break;
+                }
+                at += 1;
+            } else {
+                let edge = self.topology.routing_edge(edge_index);
+                let mut onward = topology.edge_transition_edges[topology.edge_transition_first_out
+                    [edge_index]
+                    as usize
+                    ..topology.edge_transition_first_out[edge_index + 1] as usize]
+                    .iter()
+                    .map(|&next| next as usize)
+                    .filter(|&next| {
+                        self.graph.edge_costs[next].is_finite()
+                            && self.topology.routing_edge(next).to != edge.from
+                    });
+                let (Some(next), None) = (onward.next(), onward.next()) else {
+                    break;
+                };
+                edge_index = next;
+                pieces = pieces_of(next);
+                at = 0;
+            }
+            travelled += pieces[at].2;
         }
-        let before = travelled.saturating_sub(edge.length_m);
+        let (from, to, piece_m) = pieces[at];
+        let before = travelled.saturating_sub(piece_m);
         let end = along(
-            self.node(edge.from),
-            self.node(edge.to),
+            from,
+            to,
             HEADING_LOOKAHEAD_M.saturating_sub(before),
-            edge.length_m,
+            piece_m,
         );
         bearing(junction, end)
     }
@@ -1019,8 +1101,12 @@ impl ManeuverBuilder<'_> {
         let snapped = [destination.snapped_lon, destination.snapped_lat];
         let mut arrive = Draft::new(ManeuverType::Arrive, count, snapped);
         arrive.approach_highway = Some(self.highway(self.edge(count - 1)));
-        let last = self.topology.routing_edge(self.edge(count - 1));
-        let (from, to) = (self.node(last.from), self.node(last.to));
+        // The straight piece of the last edge on which the route arrives.
+        let [from, to] = self.topology.edge_segment_at(
+            self.edge(count - 1),
+            destination.snapped_edge_fraction.unwrap_or(1.0),
+        );
+        let (from, to) = ([from.lon, from.lat], [to.lon, to.lat]);
         arrive.bearing_before = Some(bearing(from, to));
         let cos_lat = snapped[1].to_radians().cos();
         let along = [(to[0] - from[0]) * cos_lat, to[1] - from[1]];

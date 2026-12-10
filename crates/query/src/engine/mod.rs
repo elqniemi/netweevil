@@ -978,9 +978,31 @@ pub(crate) fn build_route_geometry(
     let mut geometry = Vec::with_capacity(edge_indexes.len() + 2);
     geometry.push([origin.snapped_lon, origin.snapped_lat, origin.snapped_z]);
     for (position, &edge_index) in edge_indexes.iter().enumerate() {
-        if position + 1 == edge_indexes.len()
-            && destination.snapped_edge_id == Some(edge_index as u32)
-        {
+        // The route uses the first edge from the origin's share and the
+        // last edge up to the destination's share; interior points of an
+        // edge polyline outside those shares are not on the route.
+        let from_share = match (
+            position,
+            origin.snapped_edge_id,
+            origin.snapped_edge_fraction,
+        ) {
+            (0, Some(edge), Some(fraction)) if edge as usize == edge_index => fraction,
+            _ => 0.0,
+        };
+        let ends_on_edge = position + 1 == edge_indexes.len()
+            && destination.snapped_edge_id == Some(edge_index as u32);
+        let to_share = match destination.snapped_edge_fraction {
+            Some(fraction) if ends_on_edge => fraction,
+            _ => 1.0,
+        };
+        if topology.edge_has_interior(edge_index) {
+            for point in topology.edge_points(edge_index) {
+                if point.share > from_share && point.share < to_share && point.share < 1.0 {
+                    geometry.push([point.lon, point.lat, point.z_or_zero()]);
+                }
+            }
+        }
+        if ends_on_edge {
             break;
         }
         let node = &topology.nodes[topology.routing_edge(edge_index).to.0 as usize];
@@ -1087,16 +1109,16 @@ pub(crate) fn classify_turn(
     const STRAIGHT_THRESHOLD_RAD: f64 = 30.0_f64.to_radians();
     const UTURN_THRESHOLD_RAD: f64 = 150.0_f64.to_radians();
 
-    let previous = topology.routing_edge(previous_edge_index);
-    let next = topology.routing_edge(next_edge_index);
-    let from = &topology.nodes[previous.from.0 as usize];
-    let via = &topology.nodes[previous.to.0 as usize];
-    let to = &topology.nodes[next.to.0 as usize];
+    // The turn is between the last piece of the edge that arrives and the
+    // first piece of the edge that leaves, which for straight edges are
+    // the edges themselves.
+    let [from, via] = topology.edge_last_segment(previous_edge_index);
+    let [_, to] = topology.edge_first_segment(next_edge_index);
 
-    let in_x = projected_delta_x(from.lon(), via.lat(), via.lon());
-    let in_y = projected_delta_y(from.lat(), via.lat());
-    let out_x = projected_delta_x(via.lon(), via.lat(), to.lon());
-    let out_y = projected_delta_y(via.lat(), to.lat());
+    let in_x = projected_delta_x(from.lon, via.lat, via.lon);
+    let in_y = projected_delta_y(from.lat, via.lat);
+    let out_x = projected_delta_x(via.lon, via.lat, to.lon);
+    let out_y = projected_delta_y(via.lat, to.lat);
 
     let in_norm = (in_x * in_x + in_y * in_y).sqrt();
     let out_norm = (out_x * out_x + out_y * out_y).sqrt();

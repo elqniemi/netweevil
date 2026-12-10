@@ -1472,6 +1472,11 @@ const TOPOLOGY_TAG_STORED_TRANSITIONS: &str = "topology";
 /// node adjacency and the edge-transition table are left out when the
 /// reader can rebuild them from the edge endpoints.
 const TOPOLOGY_TAG: &str = "topology_v2";
+/// Tag of a topology bundle whose edges have interior geometry (junction
+/// compaction): the layout of [`TOPOLOGY_TAG`] followed by the edge shape
+/// columns. Readers that do not know the tag refuse the bundle, so none
+/// draws such an edge as a straight line.
+const TOPOLOGY_TAG_SHAPES: &str = "topology_v3";
 
 /// The adjacency that [`EdgeBasedTopology::build`] gives for `routing`.
 fn derived_edge_based_topology(node_count: usize, routing: &[RoutingEdge]) -> EdgeBasedTopology {
@@ -1495,10 +1500,14 @@ fn encode_topology_as(
     let layers = &bundle.edge_layers;
     let edge_count = layers.routing.len();
     layers.validate().map_err(anyhow::Error::msg)?;
+    let shapes = &layers.shapes;
+    shapes.validate(edge_count).map_err(anyhow::Error::msg)?;
     writer.write_bincode(&if legacy {
         TOPOLOGY_TAG_STORED_TRANSITIONS
-    } else {
+    } else if shapes.is_empty() {
         TOPOLOGY_TAG
+    } else {
+        TOPOLOGY_TAG_SHAPES
     })?;
     writer.write_bincode(&TopologyHeader {
         schema_version: bundle.schema_version,
@@ -1646,16 +1655,30 @@ fn encode_topology_as(
             .collect::<Vec<_>>()
     };
     writer.write_u32s(&widen(&elevation.edge_max_uphill_permille))?;
-    writer.write_u32s(&widen(&elevation.edge_max_downhill_permille))
+    writer.write_u32s(&widen(&elevation.edge_max_downhill_permille))?;
+    if !legacy && !shapes.is_empty() {
+        // Points of one polyline are near each other, so the coordinate
+        // columns delta-encode to a byte or two per value.
+        let (edge_rows, first_point, lon_e7, lat_e7, share, z) = shapes.columns();
+        let widen = |values: &[i32]| values.iter().map(|v| i64::from(*v)).collect::<Vec<_>>();
+        writer.write_u32s(edge_rows)?;
+        writer.write_u32s(first_point)?;
+        writer.write_i64s(&widen(lon_e7))?;
+        writer.write_i64s(&widen(lat_e7))?;
+        writer.write_f32s(share)?;
+        writer.write_f32s(z)?;
+    }
+    Ok(())
 }
 
 pub(crate) fn read_topology_sectioned(bytes: &BundleBytes, path: &Path) -> Result<TopologyBundle> {
     let mut reader = SectionReader::shared(bytes, path)?;
     let tag: String = reader.read_bincode()?;
-    if tag != TOPOLOGY_TAG && tag != TOPOLOGY_TAG_STORED_TRANSITIONS {
+    if tag != TOPOLOGY_TAG && tag != TOPOLOGY_TAG_STORED_TRANSITIONS && tag != TOPOLOGY_TAG_SHAPES {
         bail!("expected a topology bundle, found '{tag}'");
     }
-    let flagged_transitions = tag == TOPOLOGY_TAG;
+    let flagged_transitions = tag != TOPOLOGY_TAG_STORED_TRANSITIONS;
+    let has_shapes = tag == TOPOLOGY_TAG_SHAPES;
     let header: TopologyHeader = reader.read_bincode()?;
     if header.schema_version != TOPOLOGY_BUNDLE_SCHEMA_VERSION {
         return Err(unsupported_format_error(path));
@@ -1841,12 +1864,33 @@ pub(crate) fn read_topology_sectioned(bytes: &BundleBytes, path: &Path) -> Resul
                 ensure_len(name, len, expected)?;
             }
         }
+        let shapes = if has_shapes {
+            let narrow = |values: Vec<i64>| -> Result<Vec<i32>> {
+                values
+                    .into_iter()
+                    .map(|value| i32::try_from(value).context("edge shape coordinate out of range"))
+                    .collect()
+            };
+            netweevil_core::EdgeShapes::from_columns(
+                reader.read_u32s()?,
+                reader.read_u32s()?,
+                narrow(reader.read_i64s()?)?,
+                narrow(reader.read_i64s()?)?,
+                reader.read_f32s()?,
+                reader.read_f32s()?,
+                edge_count,
+            )
+            .map_err(anyhow::Error::msg)?
+        } else {
+            netweevil_core::EdgeShapes::default()
+        };
         Ok((
             node_component_ids,
             edge_component_ids,
             feature_attributes,
             temporal_rule_sets,
             (node_admin_area, node_timezone, uphill, downhill),
+            shapes,
         ))
     })();
     let (
@@ -1855,7 +1899,9 @@ pub(crate) fn read_topology_sectioned(bytes: &BundleBytes, path: &Path) -> Resul
         feature_attributes,
         temporal_rule_sets,
         (node_admin_area, node_timezone, uphill, downhill),
+        shapes,
     ) = rest?;
+    edge_layers.shapes = shapes;
 
     Ok(TopologyBundle {
         schema_version: header.schema_version,

@@ -362,8 +362,6 @@ pub(crate) fn execute_betweenness_with_graph(
         .filter(|edge_index| request.include_zero || scores[*edge_index] > 0.0)
         .map(|edge_index| {
             let edge = topology.routing_edge(edge_index);
-            let from = &topology.nodes[edge.from.0 as usize];
-            let to = &topology.nodes[edge.to.0 as usize];
             BetweennessEdgeScore {
                 edge_id: edge_index as u32,
                 source_way_id: topology.edge_source_way_id(edge_index),
@@ -376,10 +374,7 @@ pub(crate) fn execute_betweenness_with_graph(
                     0.0
                 },
                 routed_pair_count: routed_counts[edge_index],
-                geometry: vec![
-                    [from.lon(), from.lat(), finite_z(from.z())],
-                    [to.lon(), to.lat(), finite_z(to.z())],
-                ],
+                geometry: topology.edge_geometry(edge_index),
             }
         })
         .collect();
@@ -477,8 +472,4 @@ fn nearest_selected_point(
         lat: candidate.snapped_lat,
         z: Some(candidate.snapped_z),
     })
-}
-
-fn finite_z(z: f64) -> f64 {
-    if z.is_finite() { z } else { 0.0 }
 }

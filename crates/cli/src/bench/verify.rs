@@ -44,6 +44,11 @@ pub(crate) enum BenchVerifyCommand {
     /// rule), and the accelerated engine with the exact one. Fails when a
     /// route got costlier or the engines disagree.
     SnapFrame(VerifySnapFrameArgs),
+    /// Compare a dataset imported with `--compact=junction` with the
+    /// uncompacted import of the same source: junction topology, edge sums,
+    /// polyline distance, route costs between junctions, routes between
+    /// coordinates, guidance text and service areas.
+    Junction(super::verify_junction::VerifyJunctionArgs),
 }
 
 #[derive(Args, Debug)]
@@ -1619,5 +1624,6 @@ pub(crate) fn bench_verify(paths: &WorkspacePaths, command: BenchVerifyCommand) 
         BenchVerifyCommand::Timed(args) => verify_timed(paths, args),
         BenchVerifyCommand::Static(args) => verify_static(paths, args),
         BenchVerifyCommand::SnapFrame(args) => verify_snap_frame(paths, args),
+        BenchVerifyCommand::Junction(args) => super::verify_junction::verify_junction(paths, args),
     }
 }

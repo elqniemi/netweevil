@@ -4,9 +4,9 @@ use anyhow::{Result, bail};
 use netweevil_core::{
     AdminBoundarySource, CacheBundleId, ConnectedComponentKind, ConnectedComponentsMeta,
     DemImportSummary, DirectedEdge, EDGE_FLAG_ROUNDABOUT, EDGE_FLAG_TARGET_TRAFFIC_SIGNAL,
-    EdgeBasedTopology, EdgeId, EdgeNameBundle, NodeId, TOPOLOGY_BUNDLE_SCHEMA_VERSION,
-    TopologyBundle, TopologyBundleMeta, TopologyElevation, TopologyNode, VehicleRestriction,
-    VehicleRestrictionTable,
+    EdgeBasedTopology, EdgeId, EdgeNameBundle, EdgeShapesBuilder, NodeId, ShapePoint,
+    TOPOLOGY_BUNDLE_SCHEMA_VERSION, TopologyBundle, TopologyBundleMeta, TopologyElevation,
+    TopologyNode, VehicleRestriction, VehicleRestrictionTable,
 };
 use std::collections::BTreeMap;
 
@@ -14,7 +14,7 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use serde::{Deserialize, Serialize};
 
 use crate::admin::{AdminIndex, read_boundaries_file};
-use crate::compact::{CompactionOptions, ShapeNodeRemoval};
+use crate::compact::{CompactionMode, CompactionOptions, ShapeNodeRemoval};
 use crate::dem::{DemRaster, LonLatBounds};
 use crate::elevation::{DemSampling, SegmentElevation, assign_node_elevations, segment_elevation};
 use crate::guidance::GuidanceInterner;
@@ -146,10 +146,16 @@ fn emit_compaction_progress(
         progress,
         DatasetImportStage::BuildTopology,
         None,
-        format!(
-            "Selecting shape nodes to remove within {} m",
-            options.tolerance_m
-        ),
+        match options.mode {
+            CompactionMode::Tolerance => format!(
+                "Selecting shape nodes to remove within {} m",
+                options.tolerance_m
+            ),
+            CompactionMode::Junction => format!(
+                "Selecting junctions and simplifying edge shapes within {} m",
+                options.tolerance_m
+            ),
+        },
     );
 }
 
@@ -392,6 +398,8 @@ pub(crate) fn build_topology(
     let mut source_edge_count = 0_u64;
 
     let mut edges = Vec::new();
+    let mut shapes = EdgeShapesBuilder::new();
+    let mut shape_point_count = 0_u64;
     let mut edge_highways = Vec::new();
     let mut guidance = GuidanceInterner::new();
     // (destination-only, conditional access) per edge.
@@ -411,6 +419,9 @@ pub(crate) fn build_topology(
                     &source_node_ids,
                     &source_nodes,
                     topology_index.as_deref(),
+                    removal
+                        .filter(|removal| removal.mode == CompactionMode::Junction)
+                        .map(|removal| &removal.shape_points),
                     dem,
                     &structure_ways,
                 )
@@ -441,7 +452,12 @@ pub(crate) fn build_topology(
                     to_osm_id,
                     length_m,
                     profile,
+                    shape,
                 } = segment;
+                let shape_row = (!shape.is_empty()).then(|| {
+                    shape_point_count += shape.len() as u64;
+                    shapes.push_row(&shape)
+                });
                 let SegmentElevation {
                     ascent_m,
                     descent_m,
@@ -464,6 +480,9 @@ pub(crate) fn build_topology(
 
                 if way.has_forward_edge() {
                     let edge_id = checked_u32(edges.len(), "directed edges")?;
+                    if let Some(row) = shape_row {
+                        shapes.set_edge(edge_id as usize, row, false);
+                    }
                     edge_masks.push((way.forward_destination_only, way.forward_conditional_access));
                     vehicle_restrictions.add_edge(edge_id, &way.vehicle_restrictions);
                     edges.push(DirectedEdge {
@@ -500,6 +519,9 @@ pub(crate) fn build_topology(
 
                 if way.has_reverse_edge() {
                     let edge_id = checked_u32(edges.len(), "directed edges")?;
+                    if let Some(row) = shape_row {
+                        shapes.set_edge(edge_id as usize, row, true);
+                    }
                     edge_masks.push((way.reverse_destination_only, way.reverse_conditional_access));
                     vehicle_restrictions.add_edge(edge_id, &way.vehicle_restrictions);
                     edges.push(DirectedEdge {
@@ -614,6 +636,7 @@ pub(crate) fn build_topology(
         });
     }
     edge_layers.vehicle_restrictions = vehicle_restrictions.finish();
+    edge_layers.shapes = shapes.finish();
     let bundle = TopologyBundle {
         schema_version: TOPOLOGY_BUNDLE_SCHEMA_VERSION,
         source_path: source_path.display().to_string(),
@@ -667,6 +690,9 @@ pub(crate) fn build_topology(
     };
     let compaction = removal.map(|removal| netweevil_persist::manifest::DatasetCompaction {
         tolerance_m: removal.tolerance_m,
+        mode: removal.mode,
+        shape_point_count,
+        max_along_shift_m: removal.max_along_shift_m,
         source_node_count: node_coordinate_count as u64,
         source_edge_count,
         candidate_node_count: removal.candidate_node_count,
@@ -843,6 +869,9 @@ struct Segment {
     to_osm_id: i64,
     length_m: u32,
     profile: SegmentElevation,
+    /// Junction compaction: the removed nodes inside the segment that its
+    /// polyline keeps, in way order, each with its share of the length.
+    shape: Vec<ShapePoint>,
 }
 
 /// The segments of `way` and the number of source segments they were
@@ -855,6 +884,7 @@ fn way_segments(
     node_ids: &IdIndex,
     nodes: &[TopologyNode],
     topology_index: Option<&[u32]>,
+    shape_points: Option<&IdIndex>,
     dem: Option<&DemSampling<'_>>,
     structure_ways: &FxHashSet<i64>,
 ) -> (Vec<Segment>, u64) {
@@ -902,6 +932,7 @@ fn way_segments(
                 to_osm_id: to,
                 length_m,
                 profile,
+                shape: Vec::new(),
             });
             continue;
         };
@@ -913,6 +944,16 @@ fn way_segments(
                 .last_mut()
                 .expect("a removed node follows a segment of its way");
             debug_assert_eq!(merged.to_osm_id, from);
+            if shape_points.is_some_and(|points| points.contains(from)) {
+                // The share holds the length before the node until the
+                // segment is complete.
+                merged.shape.push(ShapePoint {
+                    lon: from_lon,
+                    lat: from_lat,
+                    z: from_z,
+                    share: f64::from(merged.length_m) + short_pieces_m,
+                });
+            }
             merged.to_osm_id = to;
             merged.to_id = NodeId(topology_index[to_index]);
             merged.length_m += length_m;
@@ -938,12 +979,21 @@ fn way_segments(
                 to_osm_id: to,
                 length_m,
                 profile,
+                shape: Vec::new(),
             });
         }
         if topology_index[to_index] != REMOVED_NODE {
             // The merged segment is complete: add the pieces that rounded
             // to zero, which an unmerged edge takes from its coordinates.
             if let Some(merged) = segments.last_mut() {
+                let total_m = f64::from(merged.length_m) + short_pieces_m;
+                for point in &mut merged.shape {
+                    point.share = if total_m > 0.0 {
+                        (point.share / total_m).clamp(0.0, 1.0)
+                    } else {
+                        0.0
+                    };
+                }
                 merged.length_m += short_pieces_m.round() as u32;
             }
             short_pieces_m = 0.0;

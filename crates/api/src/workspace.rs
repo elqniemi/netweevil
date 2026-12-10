@@ -570,6 +570,11 @@ pub(crate) struct CompactionRequest {
     /// move; 1 when absent.
     #[serde(default)]
     pub(crate) tolerance_m: Option<f64>,
+    /// `tolerance` (the default) removes shape nodes within the tolerance.
+    /// `junction` keeps only junctions as nodes; each edge keeps a
+    /// polyline within the tolerance.
+    #[serde(default)]
+    pub(crate) mode: netweevil_ingest::CompactionMode,
 }
 
 fn default_true() -> bool {
@@ -585,6 +590,7 @@ impl CompactionRequest {
             tolerance_m: self
                 .tolerance_m
                 .unwrap_or(netweevil_ingest::DEFAULT_COMPACTION_TOLERANCE_M),
+            mode: self.mode,
         };
         options
             .validate()

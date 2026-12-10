@@ -510,7 +510,7 @@ pub fn sumo_fcd_xml<'a>(frames: impl Iterator<Item = &'a Frame>, network: &SimNe
                 frame.agent_id[index],
                 number(lon, 7),
                 number(lat, 7),
-                number(network.edge_heading_deg(edge), 1),
+                number(network.edge_heading_at(edge, fraction), 1),
                 number(frame.speed_mps[index] as f64, 2),
                 number(fraction * network.edge_length_m[edge as usize] as f64, 2),
             );

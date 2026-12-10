@@ -674,9 +674,15 @@ fn dataset_manifests_without_compaction_still_parse_and_write_unchanged() {
         crossing_kept_node_count: 0,
         turn_kept_node_count: 0,
         max_deviation_m: 0.7,
+        mode: Default::default(),
+        shape_point_count: 0,
+        max_along_shift_m: 0.0,
     });
     let written = serde_json::to_value(&manifest).expect("manifest serializes");
     assert_eq!(written["compaction"]["tolerance_m"], 1.0);
+    // The default mode and the junction-only values are left out.
+    assert!(written["compaction"].get("mode").is_none());
+    assert!(written["compaction"].get("shape_point_count").is_none());
     let read: DatasetManifest = serde_json::from_value(written).expect("manifest parses");
     assert_eq!(read.compaction, manifest.compaction);
 }

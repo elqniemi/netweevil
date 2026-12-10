@@ -124,16 +124,14 @@ impl LinkGraph {
         edges
     }
 
-    /// Node coordinates along a link: the start node and the end node of
-    /// each edge.
+    /// Coordinates along a link: the line of each edge in turn.
     pub fn link_polyline(&self, network: &SimNetwork, link: u32) -> Vec<[f64; 2]> {
         let edges = self.edges(link);
         let mut points = Vec::with_capacity(edges.len() + 1);
         let first = network.edge_from[edges[0] as usize] as usize;
         points.push([network.node_lon[first], network.node_lat[first]]);
         for &edge in edges {
-            let to = network.edge_to[edge as usize] as usize;
-            points.push([network.node_lon[to], network.node_lat[to]]);
+            network.push_edge_tail(edge as usize, &mut points);
         }
         points
     }

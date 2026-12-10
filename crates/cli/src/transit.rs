@@ -785,9 +785,21 @@ fn exact_edge_candidate(
     let edge = topology.routing_edge(edge_index as usize);
     let from = &topology.nodes[edge.from.0 as usize];
     let to = &topology.nodes[edge.to.0 as usize];
-    let z = match (from.elevation_m(), to.elevation_m()) {
-        (Some(from), Some(to)) => from + (to - from) * fraction,
-        _ => 0.0,
+    // An edge with a polyline is placed along it; a straight edge between
+    // its nodes.
+    let (snapped_lon, snapped_lat, z) = if topology.edge_has_interior(edge_index as usize) {
+        let place = topology.edge_point_at(edge_index as usize, fraction);
+        (place.lon, place.lat, place.z_or_zero())
+    } else {
+        let z = match (from.elevation_m(), to.elevation_m()) {
+            (Some(from), Some(to)) => from + (to - from) * fraction,
+            _ => 0.0,
+        };
+        (
+            from.lon() + (to.lon() - from.lon()) * fraction,
+            from.lat() + (to.lat() - from.lat()) * fraction,
+            z,
+        )
     };
     Ok(SnappedPoint {
         point_id: point.id.clone(),
@@ -798,8 +810,8 @@ fn exact_edge_candidate(
         } else {
             edge.to.0
         },
-        snapped_lon: from.lon() + (to.lon() - from.lon()) * fraction,
-        snapped_lat: from.lat() + (to.lat() - from.lat()) * fraction,
+        snapped_lon,
+        snapped_lat,
         snapped_z: z,
         snap_distance_m: 0.0,
         // Query endpoint candidates use the routing edge index here.
@@ -816,6 +828,14 @@ fn projected_edge_fraction(
     edge_index: u32,
     point: &LabeledPoint,
 ) -> f64 {
+    if topology.edge_has_interior(edge_index as usize) {
+        return netweevil_query::edge_share_nearest_point(
+            topology,
+            edge_index as usize,
+            point.lon,
+            point.lat,
+        );
+    }
     let edge = topology.routing_edge(edge_index as usize);
     let from = &topology.nodes[edge.from.0 as usize];
     let to = &topology.nodes[edge.to.0 as usize];

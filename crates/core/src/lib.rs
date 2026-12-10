@@ -10,6 +10,7 @@ pub mod acceleration;
 pub mod attributes;
 pub mod column;
 pub mod dataset;
+pub mod edge_shape;
 pub mod elevation;
 pub mod geo;
 pub mod graph;
@@ -32,6 +33,9 @@ pub use attributes::{
 };
 pub use column::Column;
 pub use dataset::{BuildStage, CacheBundleId, DatasetId, SourceFormat, TravelMode};
+pub use edge_shape::{
+    EXACT_SHAPE_REACH_M, EdgePoint, EdgePoints, EdgeShapes, EdgeShapesBuilder, ShapePoint,
+};
 pub use elevation::{
     DemFormat, DemImportSummary, DemSourceInfo, ELEVATION_RASTER_SCHEMA_VERSION,
     ElevationRasterHeader, RasterCrs, RasterGrid, TopologyElevation,

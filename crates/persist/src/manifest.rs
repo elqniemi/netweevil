@@ -55,9 +55,39 @@ pub struct DatasetManifest {
     pub compaction: Option<DatasetCompaction>,
 }
 
+/// How compaction reduces a network.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CompactionMode {
+    /// Remove the shape nodes within the tolerance. The edges between the
+    /// kept nodes are straight.
+    #[default]
+    Tolerance,
+    /// Remove every node that is not a junction. An edge runs from
+    /// junction to junction and keeps its shape, simplified to the
+    /// tolerance, as a polyline.
+    Junction,
+}
+
+impl CompactionMode {
+    pub fn is_tolerance(&self) -> bool {
+        *self == Self::Tolerance
+    }
+
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::Tolerance => "tolerance",
+            Self::Junction => "junction",
+        }
+    }
+}
+
 /// What network compaction removed from a dataset.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct DatasetCompaction {
+    /// `tolerance` (the default, left out of the file) or `junction`.
+    #[serde(default, skip_serializing_if = "CompactionMode::is_tolerance")]
+    pub mode: CompactionMode,
     /// Largest distance, in metres, the geometry between kept nodes may
     /// move.
     pub tolerance_m: f64,
@@ -82,9 +112,27 @@ pub struct DatasetCompaction {
     /// turn at a junction (straight, left, right or U-turn).
     #[serde(default)]
     pub turn_kept_node_count: u64,
-    /// Largest distance of a removed node from the edge that replaces it.
+    /// Largest distance of a removed node from the edge that replaces it;
+    /// in junction mode, from the polyline of its edge.
     #[serde(default)]
     pub max_deviation_m: f64,
+    /// Junction mode: interior points of the edge polylines.
+    #[serde(default, skip_serializing_if = "is_zero_u64")]
+    pub shape_point_count: u64,
+    /// Junction mode: the largest distance, in metres along an edge,
+    /// between the place of a removed node on the polyline and its place
+    /// on the source segments. Bounds the cost difference of a route that
+    /// starts or ends part-way along an edge.
+    #[serde(default, skip_serializing_if = "is_zero_f64")]
+    pub max_along_shift_m: f64,
+}
+
+fn is_zero_u64(value: &u64) -> bool {
+    *value == 0
+}
+
+fn is_zero_f64(value: &f64) -> bool {
+    *value == 0.0
 }
 
 /// Shortcut density of the last full CCH ordering.
