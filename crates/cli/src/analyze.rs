@@ -2465,7 +2465,10 @@ fn load_edge_names(paths: &WorkspacePaths, dataset_id: &str) -> Result<Option<Ve
 }
 
 /// Street names and guidance tags of the dataset's edges.
-fn load_edge_name_bundle(paths: &WorkspacePaths, dataset_id: &str) -> Result<EdgeNameBundle> {
+pub(crate) fn load_edge_name_bundle(
+    paths: &WorkspacePaths,
+    dataset_id: &str,
+) -> Result<EdgeNameBundle> {
     let dataset_manifest = read_dataset_manifest(paths, dataset_id)
         .with_context(|| format!("reading dataset manifest for '{dataset_id}'"))?;
     if let Some(bundle_ref) = dataset_manifest.edge_name_bundle.as_ref() {

@@ -3,6 +3,7 @@ import { formatBytes } from "../engine/budget";
 import {
   COMPACT_IMPORT_AVAILABLE,
   COMPACTION_LEVELS,
+  type CompactionMode,
   attachFile,
   addProfile,
   changeSelection,
@@ -57,6 +58,7 @@ function DatasetImportForm({ file }: { file: PendingFile }) {
   const [chosen, setChosen] = useState<string[]>(["car"]);
   const [busy, setBusy] = useState(false);
   const [compact, setCompact] = useState<number | null>(null);
+  const [compactMode, setCompactMode] = useState<CompactionMode>("tolerance");
   const [mapping, setMapping] = useState<string | null>(null);
   const [dem, setDem] = useState<string | null>(null);
   const isPackage = file.kind === "geopackage";
@@ -69,14 +71,14 @@ function DatasetImportForm({ file }: { file: PendingFile }) {
   const bbox = scope === "area" ? (area?.bbox ?? null) : null;
   // Read so the check below is redone when the limit changes in Settings.
   useStore((s) => s.memoryLimit);
-  const check = checkImport(file.kind === "overture" ? "overture" : "osm", file.size, scope === "area" ? 0.25 : 1, compact);
+  const check = checkImport(file.kind === "overture" ? "overture" : "osm", file.size, scope === "area" ? 0.25 : 1, compact, compactMode);
   const nameTaken = existing.some((dataset) => dataset.dataset_id === name);
   const nameValid = /^[a-z0-9][a-z0-9_-]*$/.test(name);
   const blocked = busy || !nameValid || nameTaken || chosen.length === 0 || (scope === "area" && !bbox) || (scope === "all" && check.verdict.kind === "too-large") || (isPackage && !mapping);
   const canClip = file.kind === "osm";
   const start = async () => {
     setBusy(true);
-    const ok = await importDataset({ fileName: file.name, name, templates: chosen, clip: bbox, compactToleranceM: compact, mappingFileName: mapping, demFileName: dem });
+    const ok = await importDataset({ fileName: file.name, name, templates: chosen, clip: bbox, compactToleranceM: compact, compactMode, mappingFileName: mapping, demFileName: dem });
     setBusy(false);
     if (ok) setState({ area: null, panel: "tool" });
   };
@@ -144,10 +146,17 @@ function DatasetImportForm({ file }: { file: PendingFile }) {
         {COMPACT_IMPORT_AVAILABLE && (
           <label className="field field-wide">
             <span>Detail</span>
-            <select value={compact ?? ""} onChange={(event) => setCompact(event.target.value === "" ? null : Number(event.target.value))}>
+            <select
+              value={compact == null ? "" : `${compactMode}:${compact}`}
+              onChange={(event) => {
+                const [mode, tolerance] = event.target.value.split(":");
+                setCompact(event.target.value === "" ? null : Number(tolerance));
+                setCompactMode(mode === "junction" ? "junction" : "tolerance");
+              }}
+            >
               <option value="">Full: every node of the source</option>
               {COMPACTION_LEVELS.map((level) => (
-                <option key={level.toleranceM} value={level.toleranceM}>
+                <option key={`${level.mode}:${level.toleranceM}`} value={`${level.mode}:${level.toleranceM}`}>
                   {level.label}
                 </option>
               ))}

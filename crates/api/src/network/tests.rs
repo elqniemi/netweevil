@@ -9,11 +9,21 @@ fn node(z: f64) -> TopologyNode {
     TopologyNode::new(114.16, 22.28, z)
 }
 
+/// A point of an edge line, as the edge geometry is written from.
+fn edge_point(z: f64) -> netweevil_core::EdgePoint {
+    netweevil_core::EdgePoint {
+        lon: 114.16,
+        lat: 22.28,
+        z,
+        share: 0.0,
+    }
+}
+
 #[test]
 fn network_coordinates_and_ranges_preserve_vertical_edges() {
     let from = node(-18.5);
     let to = node(6.5);
-    assert_eq!(node_coordinate(&from), [114.16, 22.28, -18.5]);
+    assert_eq!(edge_point(-18.5).z_or_zero(), -18.5);
     let properties = vertical_properties(&from, &to, &FeatureAttributeTable::default(), 0);
     assert_eq!(properties["elevation_known"], true);
     assert_eq!(properties["min_elevation_m"], -18.5);
@@ -33,7 +43,7 @@ fn unknown_elevation_is_explicit_and_serializes_without_nan() {
         &FeatureAttributeTable::default(),
         0,
     );
-    assert_eq!(node_coordinate(&node(f64::NAN))[2], 0.0);
+    assert_eq!(edge_point(f64::NAN).z_or_zero(), 0.0);
     assert_eq!(properties["elevation_known"], false);
     assert!(properties["elevation_m"].is_null());
     assert!(properties["from_z_m"].is_null());

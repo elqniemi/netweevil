@@ -74,31 +74,53 @@ Import a road network from OSM, Overture or GeoPackage sources
 Usage: netweevil dataset import [OPTIONS] --name <NAME> <SOURCES>...
 
 Arguments:
-  <SOURCES>...  OSM `.osm.pbf` extract, an Overture transportation GeoParquet file, or a directory of Overture parquet files
+  <SOURCES>...
+          OSM `.osm.pbf` extract, an Overture transportation GeoParquet file, or a directory of Overture parquet files
 
 Options:
       --name <NAME>
           Id of the new dataset
+
       --output <OUTPUT>
-          Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
+          Output on stdout: `text`, or `json` for one JSON document when the command ends
+          
+          [default: text]
+          [possible values: text, json]
+
       --format <FORMAT>
-          Source format; detected from the path when omitted [possible values: osm-pbf, overture, gpkg]
+          Source format; detected from the path when omitted
+          
+          [possible values: osm-pbf, overture, gpkg]
+
       --mapping <MAPPING>
           GeoPackage field/semantic mapping (YAML or JSON)
+
       --admin-boundaries <ADMIN_BOUNDARIES>
           Country (admin_level 2) and state (admin_level 4) boundaries as GeoJSON or OSM PBF, used instead of the boundary relations in an OSM extract (for extracts that cut them)
+
       --dem <DEM>
           DEM (ESRI ASCII grid `.asc` or GeoTIFF) sampled for node heights and edge grades of OSM and Overture sources
+
       --dem-crs <DEM_CRS>
           DEM CRS as `EPSG:<code>` or a `+proj=` definition; GeoTIFFs normally carry their own, ASCII grids default to longitude/latitude
+
       --dem-vertical-datum <DEM_VERTICAL_DATUM>
           Vertical datum label recorded with DEM heights (for example `HKPD`)
-      --compact
-          Remove shape nodes whose removal moves the geometry by at most `--tolerance-m`, which makes the dataset smaller in memory and on disk. Junctions, turn restrictions and edge lengths are kept
+
+      --compact[=<MODE>]
+          Make the dataset smaller in memory and on disk. `--compact` removes the shape nodes whose removal moves the geometry by at most `--tolerance-m`. `--compact=junction` removes every node that is not a junction: an edge then runs from junction to junction and keeps its shape as a polyline within `--tolerance-m`. Junctions, turn restrictions and edge lengths are kept in both modes
+
+          Possible values:
+          - tolerance: Remove shape nodes within the tolerance; edges are straight
+          - junction:  Keep only junctions as nodes; edges keep a polyline within the tolerance
+
       --tolerance-m <TOLERANCE_M>
-          Largest distance in metres that `--compact` may move the geometry between two kept nodes [default: 1]
+          Largest distance in metres that `--compact` may move the geometry between two kept nodes
+          
+          [default: 1]
+
   -h, --help
-          Print help
+          Print help (see a summary with '-h')
 ```
 
 #### `netweevil dataset fetch` { #netweevil-dataset-fetch }
@@ -185,6 +207,15 @@ Options:
           Largest distance in metres that the geometry between two kept nodes may move
           
           [default: 1]
+
+      --mode <MODE>
+          `tolerance` removes shape nodes within the tolerance. `junction` keeps only junctions as nodes and gives each edge a polyline
+
+          Possible values:
+          - tolerance: Remove shape nodes within the tolerance; edges are straight
+          - junction:  Keep only junctions as nodes; edges keep a polyline within the tolerance
+          
+          [default: tolerance]
 
       --restore
           Rebuild with every source node instead of compacting
@@ -2951,6 +2982,8 @@ Commands:
   sparse-matrix  Compare the sparse cutoff matrix with the dense cost matrix, cell by cell
   timed          Compare time-dependent routes of the default engine with the exhaustive label search, route by route
   static         Compare static routes of the orientation query with one hierarchy search per pair of snap orientations, result by result, and time both
+  snap-frame     Compare static routes that snap in the frame of the point with routes that snap in the frame of each edge's tail node (the earlier rule), and the accelerated engine with the exact one. Fails when a route got costlier or the engines disagree
+  junction       Compare a dataset imported with `--compact=junction` with the uncompacted import of the same source: junction topology, edge sums, polyline distance, route costs between junctions, routes between coordinates, guidance text and service areas
   help           Print this message or the help of the given subcommand(s)
 
 Options:
@@ -3108,6 +3141,67 @@ Options:
       --show <SHOW>                Print at most this many differing routes [default: 10]
       --json <JSON>                Write the report as JSON to this path
   -h, --help                       Print help
+```
+
+##### `netweevil bench verify snap-frame` { #netweevil-bench-verify-snap-frame }
+
+```text
+Compare static routes that snap in the frame of the point with routes that snap in the frame of each edge's tail node (the earlier rule), and the accelerated engine with the exact one. Fails when a route got costlier or the engines disagree
+
+Usage: netweevil bench verify snap-frame [OPTIONS] --dataset <DATASET> --profile <PROFILE>
+
+Options:
+      --dataset <DATASET>        Id of an imported dataset
+      --output <OUTPUT>          Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
+      --profile <PROFILE>        Routing profile file (YAML or TOML)
+      --corpus <CORPUS>          Route corpora (CSV) from `bench corpus`; may be given several times
+      --random <RANDOM>          Number of random pairs added to the corpus rows [default: 2000]
+      --jitter-m <JITTER_M>      Largest distance of a random point from its network node, in metres [default: 30]
+      --seed <SEED>              Seed of the random pairs [default: 1]
+      --noise-cost <NOISE_COST>  Cost differences up to this count as equal. The two frames place a snapped point millimetres apart, which changes the cost of the first and last edge by that share [default: 0.01]
+      --show <SHOW>              Print at most this many routes per group [default: 10]
+      --json <JSON>              Write the report as JSON to this path
+  -h, --help                     Print help
+```
+
+##### `netweevil bench verify junction` { #netweevil-bench-verify-junction }
+
+```text
+Compare a dataset imported with `--compact=junction` with the uncompacted import of the same source: junction topology, edge sums, polyline distance, route costs between junctions, routes between coordinates, guidance text and service areas
+
+Usage: netweevil bench verify junction [OPTIONS] --dataset <DATASET> --reference <REFERENCE> --profile <PROFILE>
+
+Options:
+      --dataset <DATASET>
+          Id of the dataset imported with `--compact=junction`
+      --output <OUTPUT>
+          Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
+      --reference <REFERENCE>
+          Id of the uncompacted import of the same source
+      --profile <PROFILE>
+          Routing profile file (YAML or TOML), compiled on both datasets
+      --corpus <CORPUS>
+          Route corpora (CSV) from `bench corpus`; may be given several times. Their rows are routed between coordinates
+      --random <RANDOM>
+          Number of random pairs of junctions, and of random pairs of coordinates [default: 2000]
+      --jitter-m <JITTER_M>
+          Largest distance of a random coordinate from its junction, in metres [default: 30]
+      --seed <SEED>
+          Seed of the random pairs [default: 1]
+      --guidance <GUIDANCE>
+          Number of junction pairs whose guidance text is compared [default: 200]
+      --service-areas <SERVICE_AREAS>
+          Number of junctions whose service area is compared [default: 20]
+      --service-area-s <SERVICE_AREA_S>
+          Travel time limit of the service areas, in seconds [default: 300]
+      --noise-cost <NOISE_COST>
+          Cost differences between junctions up to this count as equal, on top of the rounding of the search. The engine searches on weights in units of 1/1024, so a route of `n` edges is within `n / 2048` of the cheapest; the two datasets give routes of different edge counts [default: 0.01]
+      --show <SHOW>
+          Print at most this many examples per group [default: 5]
+      --json <JSON>
+          Write the report as JSON to this path
+  -h, --help
+          Print help
 ```
 
 ### `netweevil api` { #netweevil-api }

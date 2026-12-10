@@ -374,3 +374,49 @@ fn bundle_section_sizes_list_every_section() {
     assert_eq!(sections[5].stored_bytes, 16, "four 32-bit offsets");
     assert!(sections.iter().all(|s| s.stored_bytes == s.inflated_bytes));
 }
+
+#[test]
+fn edge_shapes_round_trip_and_leave_other_bundles_as_they_were() {
+    use netweevil_core::{EdgeShapesBuilder, ShapePoint};
+    let plain = topology();
+    let plain_bytes = topology_bytes(&plain);
+    let mut shaped = topology();
+    let mut builder = EdgeShapesBuilder::new();
+    let row = builder.push_row(&[
+        ShapePoint {
+            lon: 6.5001234,
+            lat: 53.2004321,
+            z: 2.5,
+            share: 0.25,
+        },
+        ShapePoint {
+            lon: 6.5002,
+            lat: 53.2005,
+            z: f64::NAN,
+            share: 0.75,
+        },
+    ]);
+    builder.set_edge(0, row, false);
+    builder.set_edge(1, row, true);
+    shaped.edge_layers.shapes = builder.finish();
+
+    let bytes = topology_bytes(&shaped);
+    let read = read_topology_sectioned(&shared(bytes.clone()), Path::new("t.bin"))
+        .expect("topology with edge shapes reads");
+    assert_eq!(
+        format!("{:?}", read.edge_layers.shapes),
+        format!("{:?}", shaped.edge_layers.shapes)
+    );
+    let points = read.edge_points(1).collect::<Vec<_>>();
+    assert_eq!(points.len(), 4);
+    assert_eq!((points[2].lon, points[2].lat), (6.5001234, 53.2004321));
+    assert_eq!(points[2].z, 2.5);
+    assert!(points[1].z.is_nan());
+    assert_eq!(topology_bytes(&read), bytes);
+
+    // A topology without shapes is written as before, and reads without
+    // them.
+    let read = read_topology_sectioned(&shared(plain_bytes.clone()), Path::new("t.bin")).unwrap();
+    assert!(!read.has_edge_shapes());
+    assert_eq!(topology_bytes(&read), plain_bytes);
+}

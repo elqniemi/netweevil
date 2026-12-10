@@ -1,7 +1,7 @@
 //! Compacted imports, their updates and their routes.
 
 use super::*;
-use crate::CompactionOptions;
+use crate::{CompactionMode, CompactionOptions};
 use netweevil_persist::manifest::DatasetCompaction;
 
 /// [`osm_grid`] with three shape nodes on every block of every street, up
@@ -69,7 +69,10 @@ fn import_compacted(
         DatasetImportOptions {
             name: name.to_string(),
             source: source.display().to_string(),
-            compaction: tolerance_m.map(|tolerance_m| CompactionOptions { tolerance_m }),
+            compaction: tolerance_m.map(|tolerance_m| CompactionOptions {
+                tolerance_m,
+                ..Default::default()
+            }),
             ..Default::default()
         },
         |_| {},
@@ -178,6 +181,86 @@ fn compacted_imports_route_between_junctions_like_the_full_import() {
 }
 
 #[test]
+fn junction_imports_route_between_junctions_like_the_full_import() {
+    let dir = TempDir::new("junction-routes");
+    let paths = WorkspacePaths::discover(dir.path()).expect("workspace");
+    let source = dir.join("wiggly.osm.pbf");
+    write_pbf(&source, &wiggly_grid());
+
+    let full = import_compacted(&paths, &source, "full", None);
+    let full_meta = full.topology_meta.as_ref().unwrap();
+    let profile = car_profile();
+    let full_engines = engines(&full, &profile);
+    let pairs = junction_pairs();
+
+    let mut node_counts = Vec::new();
+    for (name, tolerance_m) in [("j0", 0.0), ("j1", 1.0), ("j5", 5.0)] {
+        let junction = import_dataset(
+            &paths,
+            std::slice::from_ref(&source),
+            DatasetImportOptions {
+                name: name.to_string(),
+                source: source.display().to_string(),
+                compaction: Some(CompactionOptions {
+                    tolerance_m,
+                    mode: CompactionMode::Junction,
+                }),
+                ..Default::default()
+            },
+            |_| {},
+        )
+        .expect("dataset imports");
+        let summary = compaction(&junction);
+        let meta = junction.topology_meta.as_ref().unwrap();
+        assert_eq!(summary.mode, CompactionMode::Junction);
+        assert_eq!(summary.tolerance_m, tolerance_m);
+        assert_eq!(
+            summary.removed_node_count,
+            full_meta.node_count - meta.node_count
+        );
+        assert!(summary.max_deviation_m <= tolerance_m);
+        assert!(summary.max_along_shift_m <= tolerance_m);
+        assert_eq!(meta.turn_count, full_meta.turn_count);
+        node_counts.push(meta.node_count);
+
+        // The bundle on disk holds the polylines.
+        let bundle = topology(&junction);
+        assert!(bundle.has_edge_shapes());
+        assert_eq!(
+            bundle.edge_layers.shapes.point_count() as u64,
+            summary.shape_point_count
+        );
+
+        // The snapshot restores the source state of a junction dataset.
+        let snapshot: OsmSourceSnapshot =
+            read_source_snapshot_bundle(&junction.source_snapshot_bundle.as_ref().unwrap().path)
+                .expect("snapshot reads");
+        assert_eq!(snapshot.topology_node_ids.len() as u64, meta.node_count);
+        OsmSourceState::from_snapshot(snapshot, &bundle)
+            .expect("the snapshot restores the source state");
+
+        // Distance, travel time and cost between junctions do not change,
+        // with and without the CCH.
+        let junction_engines = engines(&junction, &profile);
+        let routable = assert_same_routes(&full_engines.exact, &junction_engines.exact, &pairs);
+        assert!(routable > 500, "{routable} routable pairs");
+        assert_same_routes(
+            &junction_engines.exact,
+            &junction_engines.accelerated,
+            &pairs,
+        );
+    }
+    // The graph does not depend on the tolerance: only the polylines do.
+    assert!(node_counts.windows(2).all(|pair| pair[0] == pair[1]));
+    let junctions = (GRID_SIDE * GRID_SIDE) as u64;
+    assert!(
+        (junctions..=junctions + 16).contains(&node_counts[0]),
+        "{} nodes",
+        node_counts[0]
+    );
+}
+
+#[test]
 fn updates_keep_the_compaction_of_the_dataset() {
     let dir = TempDir::new("compact-update");
     let paths = WorkspacePaths::discover(dir.path()).expect("workspace");
@@ -209,6 +292,46 @@ fn updates_keep_the_compaction_of_the_dataset() {
 }
 
 #[test]
+fn updates_keep_the_junction_compaction_of_the_dataset() {
+    let dir = TempDir::new("junction-update");
+    let paths = WorkspacePaths::discover(dir.path()).expect("workspace");
+    let fixture = write_fixture(&dir, &wiggly_grid(), &osm_grid_edits());
+    let import = |source: &Path, name: &str| {
+        import_dataset(
+            &paths,
+            &[source.to_path_buf()],
+            DatasetImportOptions {
+                name: name.to_string(),
+                source: source.display().to_string(),
+                compaction: Some(CompactionOptions {
+                    tolerance_m: 1.0,
+                    mode: CompactionMode::Junction,
+                }),
+                ..Default::default()
+            },
+            |_| {},
+        )
+        .expect("dataset imports")
+    };
+    let imported = import(&fixture.base, "city");
+    let full = import(&fixture.edited, "city_full");
+    assert_eq!(compaction(&imported).mode, CompactionMode::Junction);
+    assert!(compaction(&imported).shape_point_count > 0);
+
+    // An update gives the topology and the polylines a fresh import of
+    // the edited source has.
+    let updated = update(
+        &paths,
+        "city",
+        DatasetUpdateInput::OsmChanges(vec![fixture.change.clone()]),
+        ReorderPolicy::Never,
+    )
+    .manifest;
+    assert_same_topology(&dir, &updated, &full);
+    assert_eq!(updated.compaction, full.compaction);
+}
+
+#[test]
 fn a_dataset_is_recompacted_from_its_source_snapshot() {
     let dir = TempDir::new("compact-again");
     let paths = WorkspacePaths::discover(dir.path()).expect("workspace");
@@ -221,7 +344,10 @@ fn a_dataset_is_recompacted_from_its_source_snapshot() {
     let recompacted = update(
         &paths,
         "city",
-        DatasetUpdateInput::Compaction(Some(CompactionOptions { tolerance_m: 5.0 })),
+        DatasetUpdateInput::Compaction(Some(CompactionOptions {
+            tolerance_m: 5.0,
+            ..Default::default()
+        })),
         ReorderPolicy::Always,
     )
     .manifest;
@@ -244,7 +370,10 @@ fn a_dataset_is_recompacted_from_its_source_snapshot() {
         &paths,
         DatasetUpdateOptions {
             dataset_id: "city".to_string(),
-            input: DatasetUpdateInput::Compaction(Some(CompactionOptions { tolerance_m: -1.0 })),
+            input: DatasetUpdateInput::Compaction(Some(CompactionOptions {
+                tolerance_m: -1.0,
+                ..Default::default()
+            })),
             reorder: ReorderPolicy::Always,
         },
         |_| {},
@@ -269,7 +398,13 @@ fn a_network_built_from_bytes_in_memory_is_the_imported_one() {
 
     for (name, compaction) in [
         ("plain", None),
-        ("compact", Some(CompactionOptions { tolerance_m: 1.0 })),
+        (
+            "compact",
+            Some(CompactionOptions {
+                tolerance_m: 1.0,
+                ..Default::default()
+            }),
+        ),
     ] {
         let imported = import_compacted(
             &paths,

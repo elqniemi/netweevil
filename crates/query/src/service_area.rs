@@ -2355,9 +2355,13 @@ fn service_area_polygon_geometry(
 
     let subsegments = segments
         .iter()
-        .map(|segment| {
+        .flat_map(|segment| {
+            // One straight piece per pair of consecutive points.
             let coords = service_area_segment_coords_2d(topology, segment);
-            (coords[0], coords[1])
+            coords
+                .windows(2)
+                .map(|piece| (piece[0], piece[1]))
+                .collect::<Vec<_>>()
         })
         .collect::<Vec<_>>();
     let polygons =
@@ -2393,31 +2397,18 @@ fn service_area_segment_coords(
     topology: &TopologyBundle,
     segment: &ReachableEdgeInterval,
 ) -> Vec<[f64; 3]> {
-    let edge = topology.routing_edge(segment.edge_index);
-    let from_node = &topology.nodes[edge.from.0 as usize];
-    let to_node = &topology.nodes[edge.to.0 as usize];
-    let from = [
-        from_node.lon(),
-        from_node.lat(),
-        if from_node.z().is_finite() {
-            from_node.z()
-        } else {
-            0.0
-        },
-    ];
-    let to = [
-        to_node.lon(),
-        to_node.lat(),
-        if to_node.z().is_finite() {
-            to_node.z()
-        } else {
-            0.0
-        },
-    ];
-    vec![
-        interpolate_edge_point_3d(from, to, segment.start_fraction),
-        interpolate_edge_point_3d(from, to, segment.end_fraction),
-    ]
+    // The reached part of the edge along its polyline; a straight edge
+    // gives the two interpolated ends.
+    let mut coords = Vec::with_capacity(2);
+    topology.push_edge_geometry(
+        segment.edge_index,
+        segment.start_fraction,
+        segment.end_fraction,
+        true,
+        true,
+        &mut coords,
+    );
+    coords
 }
 
 fn service_area_segment_coords_2d(

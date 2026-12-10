@@ -2303,6 +2303,7 @@ pub(crate) use cost_model::bench_cost_model;
 mod bulk;
 pub(crate) use bulk::bench_bulk;
 mod verify;
+mod verify_junction;
 pub(crate) use verify::bench_verify;
 
 #[cfg(test)]

@@ -1048,6 +1048,15 @@ source bundle also holds the removed nodes, so `dataset update` and
 describes a dataset with every source node. See
 [Compact a dataset](../guides/datasets.md#compact-a-dataset).
 
+A dataset imported with `--compact=junction` has `"mode": "junction"` in
+that object, with the number of polyline points and the largest shift along
+an edge. Its topology bundle has the tag `topology_v3` and three more
+sections: for each edge a polyline row and a direction bit, the offsets of
+the rows, and the points. A point is a longitude and a latitude in 1e-7
+degrees, the share of the edge length before it, and a height. Both
+directions of an edge share one row. A dataset without polylines is written
+as `topology_v2`.
+
 ## Compiled profiles
 
 A compiled profile manifest has the id `<dataset_id>-<profile_id>`. It
@@ -1110,8 +1119,8 @@ no value wider than it needs:
 
 Each bundle starts with a tag that names its layout. The reader accepts the
 tags `topology` and `acceleration` of earlier builds (stored adjacency
-lists, 64-bit offsets) next to the current `topology_v2` and
-`acceleration_v2`, so a dataset that an earlier build imported loads
+lists, 64-bit offsets) next to the current `topology_v2`, `topology_v3`
+(junction datasets) and `acceleration_v2`, so a dataset that an earlier build imported loads
 without a re-import. A new import writes the current layout. On the
 Groningen extract the current layout takes 106 MB for all bundles of an
 uncompacted dataset with one profile. The earlier layout took 139 MB.
@@ -1403,6 +1412,14 @@ flowchart TB
 | Rank | The position of a state in the elimination order. |
 | Lower triangle | For an arc `x -> y`, a middle state `v` with a lower rank and the arcs `x -> v` and `v -> y`. |
 | Weight unit | 1/1024 of the metric unit. |
+
+A directed road edge joins two nodes of the topology. In most datasets it
+is the straight segment between two consecutive vertices of a source way.
+In a dataset imported with `--compact=junction` it runs from one junction
+to the next and has a polyline. The hierarchy and the search do not differ:
+the states are the edges of the dataset. Snapping, geometry and guidance
+read the polyline. See
+[Junction mode](../guides/datasets.md#junction-mode).
 
 ## Dataset build
 
@@ -8811,7 +8828,7 @@ does not download it again.
 | `--dem` | none | DEM to sample. See [Regions and elevation](regions-and-elevation.md#elevation) |
 | `--dem-crs` | none | DEM CRS |
 | `--dem-vertical-datum` | none | Vertical datum label |
-| `--compact` | off | Remove shape nodes within a tolerance. See [Compact a dataset](#compact-a-dataset) |
+| `--compact[=MODE]` | off | Remove shape nodes. `tolerance` (the default mode) or `junction`. See [Compact a dataset](#compact-a-dataset) |
 | `--tolerance-m` | 1.0 | Tolerance of `--compact` in metres, from 0 to 100 |
 
 Each import assigns IANA time zones. Boundaries add driving sides, border
@@ -8967,7 +8984,7 @@ The web console uses the workspace endpoints. All writes stay under
 | `mapping` | Upload name of a GeoPackage mapping |
 | `admin_boundaries` | Upload name of a boundaries file |
 | `dem` | `{source, crs?, vertical_datum?}`. `source` is an upload name |
-| `compaction` | `{tolerance_m?, enabled?}`. See [Compact a dataset](#compact-a-dataset) |
+| `compaction` | `{mode?, tolerance_m?, enabled?}`. See [Compact a dataset](#compact-a-dataset) |
 
 !!! note
     All file fields are upload names in `.netweevil/uploads/`, never server
@@ -9103,6 +9120,180 @@ Recompile the profiles afterwards.
 to all source nodes and compacts the result at the recorded tolerance.
 Overture and GeoPackage datasets have no source snapshot. Import them again
 to change their compaction.
+
+### Junction mode
+
+`--compact=junction` removes every node that only gives a way its shape,
+at any distance from the line. An edge runs from one kept node to the
+next. The shape between them is a polyline, stored once for both
+directions of the edge and simplified to the tolerance. `--compact`
+without a value, and `--compact=tolerance`, are the mode described above.
+
+=== "CLI"
+
+    ```bash
+    cargo run -p netweevil-cli -- dataset import \
+      datasets/groningen-latest.osm.pbf \
+      --name groningen_junction --compact=junction --tolerance-m 1.0
+
+    cargo run -p netweevil-cli -- dataset compact \
+      --dataset groningen_junction --mode junction --tolerance-m 5.0
+    ```
+
+=== "HTTP"
+
+    `examples/api/dataset_import_junction.json` is this request body:
+
+    ```json
+    {
+      "sources": ["groningen-latest.osm.pbf"],
+      "name": "groningen_junction",
+      "compaction": {"mode": "junction", "tolerance_m": 1.0}
+    }
+    ```
+
+    `mode` is `tolerance` (the default) or `junction`. The update request
+    takes the same object.
+
+The node and edge counts do not depend on the tolerance. The tolerance sets
+only how many points the polylines hold. The nodes in the list under
+[What stays the same](#what-stays-the-same) stay nodes, with these
+differences:
+
+- The node next to a junction that decides a turn class becomes a polyline
+  point. The turn class reads the first and the last piece of the polyline.
+- The polyline keeps every source point within 30 m of each end of an
+  edge. Turn classes and guidance headings near a junction are those of the
+  uncompacted network.
+- The node where a way turns back on itself (a heading change of 160
+  degrees or more over 20 m, a hairpin) stays a node, so guidance gives its
+  instruction there.
+- A way from a node back to the same node keeps two inner nodes, and one of
+  two ways between the same two nodes keeps one. No edge runs from a node to
+  itself and no two edges of one direction join the same two nodes.
+
+What a junction dataset keeps:
+
+- Each edge has the sum of the whole-metre lengths, ascent, descent and
+  duration of the source segments it replaces, and the same access,
+  attributes and turn restrictions.
+- A route between two kept nodes has the cost of the uncompacted network,
+  within the rounding of the search (see
+  [Rounding error](../concepts/routing-engine.md#rounding-error)).
+- A point snaps onto the polyline. The snap distance differs from that of
+  the uncompacted network by at most the tolerance.
+- A position on an edge is a share of its length. Each polyline point
+  stores the share of the source length that lies before it, so a route
+  that starts or ends part-way along an edge is charged for the source
+  length up to the snapped place. Between two polyline points the place of
+  a removed node moves along the edge by at most the value the import
+  prints as "largest shift along an edge". It is at most the tolerance in
+  the datasets measured here.
+- Route geometries, isochrones, vector tiles, `/v1/network`, guidance,
+  annotations, avoid areas, betweenness, H3 summaries, transit access, the
+  simulation and the SUMO export read the polyline. No operation refuses a
+  junction dataset.
+
+What differs from the uncompacted network:
+
+- A route between coordinates differs in distance by at most
+  `2 * (2 * tolerance + largest shift) + 0.04` metres while both ends snap
+  to the same place of the same road. Between two roads at nearly the same
+  distance the nearer one can change, as in tolerance mode.
+- A U-turn in the middle of a way is made at the next kept node, which is
+  the next junction, way end or hairpin.
+- A service area in the default `overlap` boundary mode counts every edge
+  that crosses the limit as a whole. The edges are longer, so the polygon
+  is larger. Use `cut_at_boundary` for areas that match the uncompacted
+  network.
+- Cost-model zones and H3 edge counts place an edge at its middle. A long
+  edge that crosses a zone border is inside or outside as a whole.
+- A profile with a slope model computes one speed for the whole edge from
+  the summed ascent and descent, as in tolerance mode.
+- The height profile of a transit walk leg has one value for each edge.
+- The MATSim export writes links without geometry. Their lengths are exact.
+- Polyline points are stored as 1e-7 degrees, about 1 cm.
+- Guidance text can differ where the uncompacted network has an edge
+  shorter than 30 m between a junction and a shape node. Guidance treats
+  such an edge as part of the junction.
+
+`dataset update` keeps the mode and the tolerance of the dataset. The
+topology bundle of a junction dataset has the tag `topology_v3`. A build
+from before this mode cannot read it. Other datasets keep their format.
+
+#### Check a junction dataset
+
+`bench verify junction` compares a junction dataset with the uncompacted
+import of the same source. See
+[Verify a junction dataset](benchmarking.md#verify-a-junction-dataset).
+
+#### Measured on Groningen, junction mode
+
+One run for each value, with `examples/profiles/car_research_v3.yml`, on a
+machine that ran other work (load average 3 to 7). Differences of 10 to 20
+percent in the times are noise. The first two columns were measured with
+an earlier build of the same change.
+
+| | No compaction | Tolerance 1 m | Junction 1 m | Junction 5 m |
+| --- | --- | --- | --- | --- |
+| Nodes | 504,584 | 355,264 | 207,169 | 207,169 |
+| Directed edges | 1,040,431 | 755,695 | 473,011 | 473,011 |
+| CCH shortcuts | 5,225,305 | 4,459,709 | 3,635,752 | 3,635,752 |
+| Polyline points | 0 | 0 | 250,378 | 219,000 |
+| Topology bundle (MB) | 6.30 | 4.80 | 5.14 | 4.91 |
+| Acceleration bundle (MB) | 66.75 | 53.08 | 39.13 | 39.13 |
+| Metric bundle of the profile (MB) | 31.12 | 25.74 | 20.09 | 20.09 |
+| Source bundle (MB) | 2.24 | 3.07 | 3.72 | 3.72 |
+| Names bundle (MB) | 0.08 | 0.08 | 0.08 | 0.08 |
+| All bundles (MB) | 106.49 | 86.77 | 68.16 | 67.93 |
+| Resident memory of `api serve` after load (MB) | 258.4 | 198.2 | 147.6 | 147.1 |
+| Resident memory after 2,000 locates (MB) | 265.4 | 204.8 | 152.6 | 152.0 |
+| Import time (s) | 10.07 | 9.47 | 5.82 | 6.26 |
+| Peak memory of the import (MB) | 699 | 571 | 457 | 458 |
+| `/v1/locate`, mean of 2,000 points (ms) | 0.575 | 0.721 | 0.585 | 0.409 |
+| Route, mean of 2,000 (ms) | 0.46 | 0.41 | 0.34 | 0.31 |
+| Route with geometry, mean (ms) | 0.46 | 0.43 | 0.34 | 0.32 |
+| 200 x 200 matrix, mean of 5 (ms) | 250 | 219 | 186 | 186 |
+
+`bench verify junction` against the uncompacted dataset, 2,000 random
+junction pairs, 2,000 coordinate pairs within 30 m of junctions, 200
+guidance routes and 20 service areas of 300 s:
+
+| | Car, 1 m | Car, 5 m | Bicycle, 1 m | Pedestrian, 1 m |
+| --- | --- | --- | --- | --- |
+| Edges that are not the sum of their source segments | 0 | 0 | 0 | 0 |
+| Largest distance between polyline and source (m) | 1.000 | 5.000 | 1.000 | 1.000 |
+| Largest shift along an edge (m) | 1.000 | 4.738 | 1.000 | 1.000 |
+| Junction pairs routed on both | 1,956 | 1,956 | 1,934 | 1,937 |
+| Of them with another cost | 0 | 0 | 0 | 0 |
+| Largest cost difference between junctions | 0.0034 | 0.0034 | 0.228 | 5.34 |
+| Junction pairs routed on the junction dataset only | 5 | 5 | 5 | 4 |
+| Coordinate pairs routed on both | 1,954 | 1,979 | 1,927 | 1,941 |
+| Bound for coordinate routes (m) | 6.04 | 29.52 | 6.04 | 6.04 |
+| Coordinate routes beyond the bound | 0 | 0 | 0 | 0 |
+| Coordinate routes with an end on another road | 0 | 0 | 1 | 1 |
+| Guidance: same text / other text | 193 / 0 | 193 / 0 | 192 / 1 | 193 / 4 |
+| Service area, `cut_at_boundary`: mean / largest area difference (%) | 0.06 / 0.65 | 0.11 / 0.65 | 0.26 / 1.41 | 0.69 / 3.30 |
+| Service area, `overlap`: mean / largest area difference (%) | 8.4 / 32.4 | 8.3 / 32.1 | 17.4 / 106.9 | 22.3 / 77.7 |
+
+The car run at 5 m also read `examples/perf/groningen_routes.csv` (25
+routes). The profiles are `car_research_v3`,
+`bicycle_cycle_path_preferred_v1` and `pedestrian_research_v1`.
+
+- A cost counts as another cost when it differs by more than 0.01 plus
+  1/2048 for each edge of the two routes. The largest differences of the
+  bicycle and pedestrian runs are at junctions the profile cannot use: the
+  point snaps to the nearest usable edge, 65 and 47 such pairs. They are
+  held to the bound for coordinate routes. One of them snaps to another
+  road.
+- The pairs routed on the junction dataset only have an end whose eight
+  nearest snap candidates in the uncompacted network are all on a part
+  that the other end cannot reach. The junction dataset has fewer nodes,
+  so its candidates reach further. No pair routed on the uncompacted
+  dataset only.
+- Of the 2,000 routes of a corpus made on the uncompacted dataset, `bench
+  run` routes all at 1 m and all but 3 at 5 m. The 3 have an end that snaps
+  to another road.
 
 ### Measured on Groningen
 
@@ -10702,6 +10893,7 @@ error when a result differs.
 | `bench verify sparse-matrix` | Sparse cutoff matrix | Dense cost matrix with the same cutoffs, pair by pair |
 | `bench verify timed` | Default engine for routes with `departure_time` | Exhaustive label search, route by route |
 | `bench verify static` | Static routes with one query for all snap orientations | One hierarchy search for each pair of orientations |
+| `bench verify snap-frame` | Static routes that snap in the frame of the point | The same routes with the earlier snap projection, and the exact engine |
 
 ```bash
 netweevil bench verify sparse-matrix --dataset groningen \
@@ -10717,6 +10909,19 @@ netweevil bench verify static --dataset groningen \
   --profile examples/profiles/car_research_v3.yml \
   --corpus examples/perf/groningen_routes.csv --random 3000
 ```
+
+`verify snap-frame` routes each pair twice: with the snap projection in the
+frame of the point, and in the frame of the tail node of each edge, which
+was the rule before. In the earlier frame the two directions of a two-way
+edge got snapped positions millimetres apart. Routing took them for two
+places and kept one direction, so a route could pass its destination and
+come back from the next node. The check fails when a route got costlier by
+more than `--noise-cost`, when a pair has a route in one frame only, or when
+the accelerated and the exact engine give different costs. On Groningen
+with `car_research_v3`, 2,025 pairs (25 corpus rows and 2,000 random pairs):
+1,946 routed, 1,721 with the same path (cost differences up to 0.008), 3
+with another path at the same cost, 222 cheaper (the largest saving is
+221.9 cost units), 0 costlier, 0 engine differences.
 
 `verify sparse-matrix` samples points near network nodes. It reports the
 pairs that only one matrix has and the pairs with other values.
@@ -10750,6 +10955,53 @@ differences.
 `verify static` compares the complete route result, with geometry and edge
 path, as JSON. It then times both paths in alternating passes on one thread
 and reports the hierarchy searches for each route.
+
+## Verify a junction dataset
+
+`bench verify junction` compares a dataset imported with
+`--compact=junction` with the uncompacted import of the same source. Both
+need the profile compiled.
+
+```bash
+netweevil bench verify junction \
+  --dataset groningen_junction --reference groningen \
+  --profile examples/profiles/car_research_v3.yml \
+  --corpus examples/perf/groningen_routes.csv \
+  --json junction_check.json
+```
+
+| Flag | Default | Meaning |
+| --- | --- | --- |
+| `--random` | 2000 | Random pairs of junctions, and as many pairs of coordinates near them |
+| `--jitter-m` | 30 | Largest distance of a coordinate from its junction |
+| `--seed` | 1 | Random seed |
+| `--corpus` | none | Route corpus to add to the coordinate pairs. Repeat for more |
+| `--guidance` | 200 | Junction pairs whose instruction text is compared |
+| `--service-areas` | 20 | Service areas compared, in both boundary modes |
+| `--service-area-s` | 300 | Limit of the service areas in seconds |
+| `--noise-cost` | 0.01 | Cost difference that counts as equal |
+| `--show` | 5 | Examples printed for each kind of difference |
+
+The command exits with an error when:
+
+- a node has no node of the reference at its place, an edge is not a chain
+  of reference edges, a reference edge is replaced by no edge or by more
+  than one, or the turns out of an edge differ;
+- the length, ascent, travel time or cost of an edge is not the sum over
+  its chain;
+- a polyline is further than the tolerance plus 0.02 m from its chain;
+- a route between two junctions differs in cost by more than `--noise-cost`
+  plus 1/2048 for each edge of the two routes;
+- a pair routes on the reference only;
+- a route between coordinates differs in distance by more than
+  `2 * (2 * tolerance + largest shift along an edge) + 0.04` metres while
+  both ends snap within half of that of the same place.
+
+It reports without failing: pairs that route on the junction dataset only,
+routes with an end that snaps to another place, junctions the profile
+cannot snap to (held to the coordinate bound), guidance text differences
+and service area differences. The datasets guide has the
+[values for Groningen](datasets.md#measured-on-groningen-junction-mode).
 
 ## Related pages
 
@@ -13476,31 +13728,53 @@ Import a road network from OSM, Overture or GeoPackage sources
 Usage: netweevil dataset import [OPTIONS] --name <NAME> <SOURCES>...
 
 Arguments:
-  <SOURCES>...  OSM `.osm.pbf` extract, an Overture transportation GeoParquet file, or a directory of Overture parquet files
+  <SOURCES>...
+          OSM `.osm.pbf` extract, an Overture transportation GeoParquet file, or a directory of Overture parquet files
 
 Options:
       --name <NAME>
           Id of the new dataset
+
       --output <OUTPUT>
-          Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
+          Output on stdout: `text`, or `json` for one JSON document when the command ends
+
+          [default: text]
+          [possible values: text, json]
+
       --format <FORMAT>
-          Source format; detected from the path when omitted [possible values: osm-pbf, overture, gpkg]
+          Source format; detected from the path when omitted
+
+          [possible values: osm-pbf, overture, gpkg]
+
       --mapping <MAPPING>
           GeoPackage field/semantic mapping (YAML or JSON)
+
       --admin-boundaries <ADMIN_BOUNDARIES>
           Country (admin_level 2) and state (admin_level 4) boundaries as GeoJSON or OSM PBF, used instead of the boundary relations in an OSM extract (for extracts that cut them)
+
       --dem <DEM>
           DEM (ESRI ASCII grid `.asc` or GeoTIFF) sampled for node heights and edge grades of OSM and Overture sources
+
       --dem-crs <DEM_CRS>
           DEM CRS as `EPSG:<code>` or a `+proj=` definition; GeoTIFFs normally carry their own, ASCII grids default to longitude/latitude
+
       --dem-vertical-datum <DEM_VERTICAL_DATUM>
           Vertical datum label recorded with DEM heights (for example `HKPD`)
-      --compact
-          Remove shape nodes whose removal moves the geometry by at most `--tolerance-m`, which makes the dataset smaller in memory and on disk. Junctions, turn restrictions and edge lengths are kept
+
+      --compact[=<MODE>]
+          Make the dataset smaller in memory and on disk. `--compact` removes the shape nodes whose removal moves the geometry by at most `--tolerance-m`. `--compact=junction` removes every node that is not a junction: an edge then runs from junction to junction and keeps its shape as a polyline within `--tolerance-m`. Junctions, turn restrictions and edge lengths are kept in both modes
+
+          Possible values:
+          - tolerance: Remove shape nodes within the tolerance; edges are straight
+          - junction:  Keep only junctions as nodes; edges keep a polyline within the tolerance
+
       --tolerance-m <TOLERANCE_M>
-          Largest distance in metres that `--compact` may move the geometry between two kept nodes [default: 1]
+          Largest distance in metres that `--compact` may move the geometry between two kept nodes
+
+          [default: 1]
+
   -h, --help
-          Print help
+          Print help (see a summary with '-h')
 ```
 
 #### `netweevil dataset fetch`
@@ -13587,6 +13861,15 @@ Options:
           Largest distance in metres that the geometry between two kept nodes may move
 
           [default: 1]
+
+      --mode <MODE>
+          `tolerance` removes shape nodes within the tolerance. `junction` keeps only junctions as nodes and gives each edge a polyline
+
+          Possible values:
+          - tolerance: Remove shape nodes within the tolerance; edges are straight
+          - junction:  Keep only junctions as nodes; edges keep a polyline within the tolerance
+
+          [default: tolerance]
 
       --restore
           Rebuild with every source node instead of compacting
@@ -16353,6 +16636,8 @@ Commands:
   sparse-matrix  Compare the sparse cutoff matrix with the dense cost matrix, cell by cell
   timed          Compare time-dependent routes of the default engine with the exhaustive label search, route by route
   static         Compare static routes of the orientation query with one hierarchy search per pair of snap orientations, result by result, and time both
+  snap-frame     Compare static routes that snap in the frame of the point with routes that snap in the frame of each edge's tail node (the earlier rule), and the accelerated engine with the exact one. Fails when a route got costlier or the engines disagree
+  junction       Compare a dataset imported with `--compact=junction` with the uncompacted import of the same source: junction topology, edge sums, polyline distance, route costs between junctions, routes between coordinates, guidance text and service areas
   help           Print this message or the help of the given subcommand(s)
 
 Options:
@@ -16510,6 +16795,67 @@ Options:
       --show <SHOW>                Print at most this many differing routes [default: 10]
       --json <JSON>                Write the report as JSON to this path
   -h, --help                       Print help
+```
+
+##### `netweevil bench verify snap-frame`
+
+```text
+Compare static routes that snap in the frame of the point with routes that snap in the frame of each edge's tail node (the earlier rule), and the accelerated engine with the exact one. Fails when a route got costlier or the engines disagree
+
+Usage: netweevil bench verify snap-frame [OPTIONS] --dataset <DATASET> --profile <PROFILE>
+
+Options:
+      --dataset <DATASET>        Id of an imported dataset
+      --output <OUTPUT>          Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
+      --profile <PROFILE>        Routing profile file (YAML or TOML)
+      --corpus <CORPUS>          Route corpora (CSV) from `bench corpus`; may be given several times
+      --random <RANDOM>          Number of random pairs added to the corpus rows [default: 2000]
+      --jitter-m <JITTER_M>      Largest distance of a random point from its network node, in metres [default: 30]
+      --seed <SEED>              Seed of the random pairs [default: 1]
+      --noise-cost <NOISE_COST>  Cost differences up to this count as equal. The two frames place a snapped point millimetres apart, which changes the cost of the first and last edge by that share [default: 0.01]
+      --show <SHOW>              Print at most this many routes per group [default: 10]
+      --json <JSON>              Write the report as JSON to this path
+  -h, --help                     Print help
+```
+
+##### `netweevil bench verify junction`
+
+```text
+Compare a dataset imported with `--compact=junction` with the uncompacted import of the same source: junction topology, edge sums, polyline distance, route costs between junctions, routes between coordinates, guidance text and service areas
+
+Usage: netweevil bench verify junction [OPTIONS] --dataset <DATASET> --reference <REFERENCE> --profile <PROFILE>
+
+Options:
+      --dataset <DATASET>
+          Id of the dataset imported with `--compact=junction`
+      --output <OUTPUT>
+          Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
+      --reference <REFERENCE>
+          Id of the uncompacted import of the same source
+      --profile <PROFILE>
+          Routing profile file (YAML or TOML), compiled on both datasets
+      --corpus <CORPUS>
+          Route corpora (CSV) from `bench corpus`; may be given several times. Their rows are routed between coordinates
+      --random <RANDOM>
+          Number of random pairs of junctions, and of random pairs of coordinates [default: 2000]
+      --jitter-m <JITTER_M>
+          Largest distance of a random coordinate from its junction, in metres [default: 30]
+      --seed <SEED>
+          Seed of the random pairs [default: 1]
+      --guidance <GUIDANCE>
+          Number of junction pairs whose guidance text is compared [default: 200]
+      --service-areas <SERVICE_AREAS>
+          Number of junctions whose service area is compared [default: 20]
+      --service-area-s <SERVICE_AREA_S>
+          Travel time limit of the service areas, in seconds [default: 300]
+      --noise-cost <NOISE_COST>
+          Cost differences between junctions up to this count as equal, on top of the rounding of the search. The engine searches on weights in units of 1/1024, so a route of `n` edges is within `n / 2048` of the cheapest; the two datasets give routes of different edge counts [default: 0.01]
+      --show <SHOW>
+          Print at most this many examples per group [default: 5]
+      --json <JSON>
+          Write the report as JSON to this path
+  -h, --help
+          Print help
 ```
 
 ### `netweevil api`

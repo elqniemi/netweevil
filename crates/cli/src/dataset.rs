@@ -69,15 +69,44 @@ pub(crate) struct DatasetImportArgs {
     /// Vertical datum label recorded with DEM heights (for example `HKPD`).
     #[arg(long, requires = "dem")]
     dem_vertical_datum: Option<String>,
-    /// Remove shape nodes whose removal moves the geometry by at most
-    /// `--tolerance-m`, which makes the dataset smaller in memory and on
-    /// disk. Junctions, turn restrictions and edge lengths are kept.
-    #[arg(long)]
-    compact: bool,
+    /// Make the dataset smaller in memory and on disk. `--compact` removes
+    /// the shape nodes whose removal moves the geometry by at most
+    /// `--tolerance-m`. `--compact=junction` removes every node that is not
+    /// a junction: an edge then runs from junction to junction and keeps
+    /// its shape as a polyline within `--tolerance-m`. Junctions, turn
+    /// restrictions and edge lengths are kept in both modes.
+    #[arg(
+        long,
+        value_enum,
+        value_name = "MODE",
+        num_args = 0..=1,
+        require_equals = true,
+        default_missing_value = "tolerance"
+    )]
+    compact: Option<CompactModeArg>,
     /// Largest distance in metres that `--compact` may move the geometry
     /// between two kept nodes.
     #[arg(long, requires = "compact", default_value_t = DEFAULT_COMPACTION_TOLERANCE_M)]
     tolerance_m: f64,
+}
+
+/// Compaction mode on the command line.
+#[derive(clap::ValueEnum, Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum CompactModeArg {
+    /// Remove shape nodes within the tolerance; edges are straight.
+    Tolerance,
+    /// Keep only junctions as nodes; edges keep a polyline within the
+    /// tolerance.
+    Junction,
+}
+
+impl From<CompactModeArg> for netweevil_ingest::CompactionMode {
+    fn from(mode: CompactModeArg) -> Self {
+        match mode {
+            CompactModeArg::Tolerance => Self::Tolerance,
+            CompactModeArg::Junction => Self::Junction,
+        }
+    }
 }
 
 #[derive(Args, Debug)]
@@ -89,6 +118,15 @@ pub(crate) struct DatasetCompactArgs {
     /// nodes may move.
     #[arg(long, default_value_t = DEFAULT_COMPACTION_TOLERANCE_M, conflicts_with = "restore")]
     tolerance_m: f64,
+    /// `tolerance` removes shape nodes within the tolerance. `junction`
+    /// keeps only junctions as nodes and gives each edge a polyline.
+    #[arg(
+        long,
+        value_enum,
+        default_value = "tolerance",
+        conflicts_with = "restore"
+    )]
+    mode: CompactModeArg,
     /// Rebuild with every source node instead of compacting.
     #[arg(long)]
     restore: bool,
@@ -183,8 +221,9 @@ pub(crate) fn dataset_import(paths: &WorkspacePaths, args: DatasetImportArgs) ->
                 crs: args.dem_crs,
                 vertical_datum: args.dem_vertical_datum,
             }),
-            compaction: args.compact.then_some(CompactionOptions {
+            compaction: args.compact.map(|mode| CompactionOptions {
                 tolerance_m: args.tolerance_m,
+                mode: mode.into(),
             }),
         },
         |event| render_import_progress(&event, &mut progress_line_len),
@@ -215,19 +254,36 @@ pub(crate) fn dataset_import(paths: &WorkspacePaths, args: DatasetImportArgs) ->
 }
 
 fn print_compaction(manifest: &netweevil_persist::manifest::DatasetManifest) {
-    if let Some(compaction) = manifest.compaction.as_ref() {
+    let Some(compaction) = manifest.compaction.as_ref() else {
+        return;
+    };
+    if compaction.mode == netweevil_ingest::CompactionMode::Junction {
         println!(
-            "compaction at {} m: removed {} of {} nodes and {} of {} directed edges; largest deviation {:.3} m; {} nodes kept to preserve crossings and {} to preserve turn classes",
+            "junction compaction at {} m: removed {} of {} nodes and {} of {} directed edges; {} interior points kept in edge polylines; largest deviation {:.3} m, largest shift along an edge {:.3} m; {} points kept to preserve crossings and {} to preserve turn classes",
             compaction.tolerance_m,
             compaction.removed_node_count,
             compaction.source_node_count,
             compaction.removed_edge_count,
             compaction.source_edge_count,
+            compaction.shape_point_count,
             compaction.max_deviation_m,
+            compaction.max_along_shift_m,
             compaction.crossing_kept_node_count,
             compaction.turn_kept_node_count,
         );
+        return;
     }
+    println!(
+        "compaction at {} m: removed {} of {} nodes and {} of {} directed edges; largest deviation {:.3} m; {} nodes kept to preserve crossings and {} to preserve turn classes",
+        compaction.tolerance_m,
+        compaction.removed_node_count,
+        compaction.source_node_count,
+        compaction.removed_edge_count,
+        compaction.source_edge_count,
+        compaction.max_deviation_m,
+        compaction.crossing_kept_node_count,
+        compaction.turn_kept_node_count,
+    );
 }
 
 pub(crate) fn dataset_compact(paths: &WorkspacePaths, args: DatasetCompactArgs) -> Result<()> {
@@ -238,6 +294,7 @@ pub(crate) fn dataset_compact(paths: &WorkspacePaths, args: DatasetCompactArgs) 
             dataset_id: args.dataset,
             input: DatasetUpdateInput::Compaction((!args.restore).then_some(CompactionOptions {
                 tolerance_m: args.tolerance_m,
+                mode: args.mode.into(),
             })),
             // The edge set changes everywhere, so the previous order does
             // not carry over.
@@ -420,7 +477,14 @@ pub(crate) fn dataset_list(paths: &WorkspacePaths) -> Result<()> {
             manifest
                 .compaction
                 .as_ref()
-                .map(|compaction| format!("\tcompacted at {} m", compaction.tolerance_m))
+                .map(|compaction| match compaction.mode {
+                    netweevil_ingest::CompactionMode::Tolerance => {
+                        format!("\tcompacted at {} m", compaction.tolerance_m)
+                    }
+                    netweevil_ingest::CompactionMode::Junction => {
+                        format!("\tcompacted to junctions at {} m", compaction.tolerance_m)
+                    }
+                })
                 .unwrap_or_default()
         );
     }

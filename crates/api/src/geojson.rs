@@ -108,6 +108,20 @@ pub(crate) fn route_result_geojson(
 ) -> Value {
     let coordinates = if let Some(geometry) = result.geometry.as_ref() {
         raw_coordinates(geometry)
+    } else if service.topology.has_edge_shapes()
+        && !result.edge_path.is_empty()
+        && result
+            .edge_path
+            .iter()
+            .all(|&edge| (edge as usize) < service.topology.edge_count())
+    {
+        // Edges with polylines: draw each edge of the path along its own.
+        let topology = &service.topology;
+        let mut line = Vec::new();
+        for (position, &edge) in result.edge_path.iter().enumerate() {
+            topology.push_edge_geometry(edge as usize, 0.0, 1.0, position == 0, true, &mut line);
+        }
+        raw_coordinates(&line)
     } else {
         let nodes = result
             .node_path

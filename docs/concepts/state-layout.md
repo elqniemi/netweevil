@@ -116,6 +116,15 @@ source bundle also holds the removed nodes, so `dataset update` and
 describes a dataset with every source node. See
 [Compact a dataset](../guides/datasets.md#compact-a-dataset).
 
+A dataset imported with `--compact=junction` has `"mode": "junction"` in
+that object, with the number of polyline points and the largest shift along
+an edge. Its topology bundle has the tag `topology_v3` and three more
+sections: for each edge a polyline row and a direction bit, the offsets of
+the rows, and the points. A point is a longitude and a latitude in 1e-7
+degrees, the share of the edge length before it, and a height. Both
+directions of an edge share one row. A dataset without polylines is written
+as `topology_v2`.
+
 ## Compiled profiles
 
 A compiled profile manifest has the id `<dataset_id>-<profile_id>`. It
@@ -178,8 +187,8 @@ no value wider than it needs:
 
 Each bundle starts with a tag that names its layout. The reader accepts the
 tags `topology` and `acceleration` of earlier builds (stored adjacency
-lists, 64-bit offsets) next to the current `topology_v2` and
-`acceleration_v2`, so a dataset that an earlier build imported loads
+lists, 64-bit offsets) next to the current `topology_v2`, `topology_v3`
+(junction datasets) and `acceleration_v2`, so a dataset that an earlier build imported loads
 without a re-import. A new import writes the current layout. On the
 Groningen extract the current layout takes 106 MB for all bundles of an
 uncompacted dataset with one profile. The earlier layout took 139 MB.

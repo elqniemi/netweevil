@@ -49,6 +49,14 @@ flowchart TB
 | Lower triangle | For an arc `x -> y`, a middle state `v` with a lower rank and the arcs `x -> v` and `v -> y`. |
 | Weight unit | 1/1024 of the metric unit. |
 
+A directed road edge joins two nodes of the topology. In most datasets it
+is the straight segment between two consecutive vertices of a source way.
+In a dataset imported with `--compact=junction` it runs from one junction
+to the next and has a polyline. The hierarchy and the search do not differ:
+the states are the edges of the dataset. Snapping, geometry and guidance
+read the polyline. See
+[Junction mode](../guides/datasets.md#junction-mode).
+
 ## Dataset build
 
 The import builds the hierarchy one time for each dataset.

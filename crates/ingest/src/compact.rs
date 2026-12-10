@@ -50,6 +50,7 @@ use netweevil_core::RoadClass;
 use netweevil_core::geo::{
     EARTH_RADIUS_M, distance_3d_meters, projected_delta_x, projected_delta_y,
 };
+pub use netweevil_persist::manifest::CompactionMode;
 
 use crate::pbf::IdIndex;
 use crate::restrictions::{TurnRestrictionCandidate, ViaSpec};
@@ -65,15 +66,24 @@ pub const DEFAULT_COMPACTION_TOLERANCE_M: f64 = 1.0;
 /// Import option: remove shape nodes whose removal moves the geometry by
 /// at most `tolerance_m` metres. Zero removes only nodes that lie exactly on
 /// the line between their neighbours.
+///
+/// In [`CompactionMode::Junction`] every node that could be removed at a
+/// large enough tolerance is removed from the graph, and the tolerance
+/// bounds the polyline each edge keeps instead: the distance of a removed
+/// node from the polyline, and the distance along the edge between its
+/// place on the polyline and its place on the source segments.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct CompactionOptions {
     pub tolerance_m: f64,
+    #[serde(default)]
+    pub mode: CompactionMode,
 }
 
 impl Default for CompactionOptions {
     fn default() -> Self {
         Self {
             tolerance_m: DEFAULT_COMPACTION_TOLERANCE_M,
+            mode: CompactionMode::Tolerance,
         }
     }
 }
@@ -95,8 +105,15 @@ impl CompactionOptions {
 #[derive(Debug, Clone, Default)]
 pub(crate) struct ShapeNodeRemoval {
     pub(crate) tolerance_m: f64,
+    pub(crate) mode: CompactionMode,
     /// Source ids of the removed nodes.
     pub(crate) removed: IdIndex,
+    /// Junction mode: the removed nodes that stay as interior points of
+    /// the polyline of their edge.
+    pub(crate) shape_points: IdIndex,
+    /// Junction mode: largest distance along an edge between the place of
+    /// a removed node on the polyline and on the source segments.
+    pub(crate) max_along_shift_m: f64,
     /// Nodes that are not pinned and so could be removed.
     pub(crate) candidate_node_count: u64,
     /// Nodes kept because their removal would have changed which edges
@@ -141,6 +158,7 @@ impl ShapeNodeRemoval {
                 &scan.restriction_candidates,
             ),
             tolerance_m: options.tolerance_m,
+            mode: options.mode,
         })
     }
 }
@@ -213,6 +231,7 @@ pub(crate) struct PlanInput<'a> {
     pub(crate) coord: &'a (dyn Fn(usize) -> (f64, f64, f64) + Sync),
     pub(crate) pinned: Vec<i64>,
     pub(crate) tolerance_m: f64,
+    pub(crate) mode: CompactionMode,
 }
 
 type Coord<'a> = &'a (dyn Fn(usize) -> (f64, f64, f64) + Sync);
@@ -223,6 +242,9 @@ const NO_POSITION: u32 = u32::MAX;
 struct WayPlan {
     /// Coordinate-table position per way node, or [`NO_POSITION`].
     positions: Vec<u32>,
+    /// Way nodes that could be removed before any guard pinned one. In
+    /// junction mode these all leave the graph.
+    candidate: Vec<bool>,
     /// Way nodes that may be removed. The guards clear flags; nothing sets
     /// one again, which bounds the planning loop.
     free: Vec<bool>,
@@ -231,6 +253,9 @@ struct WayPlan {
     keep: Vec<bool>,
     /// Largest distance of a removed node from its replacement edge.
     max_deviation_m: f64,
+    /// Largest shift of a removed node along its replacement edge, when
+    /// the plan bounds it.
+    max_along_shift_m: f64,
     /// Whether `free` changed since `keep` was computed.
     stale: bool,
 }
@@ -253,7 +278,9 @@ pub(crate) fn plan(input: PlanInput<'_>) -> ShapeNodeRemoval {
         coord,
         pinned,
         tolerance_m,
+        mode,
     } = input;
+    let junction = mode == CompactionMode::Junction;
     assert_eq!(ways.len(), frozen.len(), "one frozen flag per way");
     assert!(
         node_count < NO_POSITION as usize,
@@ -322,16 +349,25 @@ pub(crate) fn plan(input: PlanInput<'_>) -> ShapeNodeRemoval {
             WayPlan {
                 keep: Vec::new(),
                 positions,
+                candidate: free.clone(),
                 free,
                 max_deviation_m: 0.0,
+                max_along_shift_m: 0.0,
                 stale: true,
             }
         })
         .collect::<Vec<_>>();
+    if junction {
+        keep_hairpins(&mut plans, coord);
+        keep_merged_edges_distinct(&mut plans);
+    }
     let candidate_node_count = plans
         .iter()
         .map(|plan| plan.free.iter().filter(|free| **free).count() as u64)
         .sum();
+    if junction {
+        keep_end_segments(&mut plans, coord);
+    }
 
     // Simplify, then let the guards pin nodes and simplify the ways they
     // touched again, until the guards find nothing. A pinned node splits
@@ -342,7 +378,7 @@ pub(crate) fn plan(input: PlanInput<'_>) -> ShapeNodeRemoval {
         plans
             .par_iter_mut()
             .filter(|plan| plan.stale)
-            .for_each(|plan| simplify_way(plan, coord, tolerance_m));
+            .for_each(|plan| simplify_way(plan, coord, tolerance_m, junction));
         let crossings = pin_changed_crossings(&mut plans, coord);
         let turns = pin_changed_turns(&mut plans, &uses, coord);
         crossing_kept_node_count += crossings;
@@ -352,16 +388,33 @@ pub(crate) fn plan(input: PlanInput<'_>) -> ShapeNodeRemoval {
         }
     }
 
+    // In tolerance mode the nodes the simplification drops leave the graph.
+    // In junction mode every candidate leaves it, and those the
+    // simplification keeps become interior points of the edge polylines.
     let mut removed = Vec::new();
+    let mut shape_points = Vec::new();
     for (way, plan) in ways.iter().zip(&plans) {
-        for (id, keep) in way.iter().zip(&plan.keep) {
-            if !keep {
+        for (index, (id, keep)) in way.iter().zip(&plan.keep).enumerate() {
+            if junction {
+                if plan.candidate[index] {
+                    removed.push(*id);
+                    if *keep {
+                        shape_points.push(*id);
+                    }
+                }
+            } else if !keep {
                 removed.push(*id);
             }
         }
     }
     ShapeNodeRemoval {
         tolerance_m,
+        mode,
+        shape_points: IdIndex::new(shape_points),
+        max_along_shift_m: plans
+            .iter()
+            .map(|plan| plan.max_along_shift_m)
+            .fold(0.0, f64::max),
         removed: IdIndex::new(removed),
         candidate_node_count,
         crossing_kept_node_count,
@@ -373,13 +426,207 @@ pub(crate) fn plan(input: PlanInput<'_>) -> ShapeNodeRemoval {
     }
 }
 
+/// Makes the candidates where a way turns back on itself stay graph nodes.
+///
+/// Guidance measures the heading into and out of every node over
+/// [`GUIDANCE_HEADING_LOOKAHEAD_M`] of the route and says the route turns
+/// back when the two differ by [`GUIDANCE_REVERSE_TURN_DEG`] or more, also
+/// at a node that only gives a path its shape (a hairpin). The same measure
+/// is taken here along the way. Where the way ends within the lookahead the
+/// route continues on an edge this cannot see, so the limit is 45 degrees
+/// lower there.
+///
+/// [`GUIDANCE_HEADING_LOOKAHEAD_M`]: netweevil_core::GUIDANCE_HEADING_LOOKAHEAD_M
+/// [`GUIDANCE_REVERSE_TURN_DEG`]: netweevil_core::GUIDANCE_REVERSE_TURN_DEG
+fn keep_hairpins(plans: &mut [WayPlan], coord: Coord<'_>) {
+    let lookahead_m = f64::from(netweevil_core::GUIDANCE_HEADING_LOOKAHEAD_M);
+    let bearing = |from: [f64; 2], to: [f64; 2]| {
+        let delta = (to[0] - from[0]).to_radians();
+        let (from_lat, to_lat) = (from[1].to_radians(), to[1].to_radians());
+        (delta.sin() * to_lat.cos())
+            .atan2(from_lat.cos() * to_lat.sin() - from_lat.sin() * to_lat.cos() * delta.cos())
+            .to_degrees()
+    };
+    plans.par_iter_mut().for_each(|plan| {
+        let count = plan.positions.len() as isize;
+        let place = |index: isize| {
+            let (lon, lat, _) = coord(plan.positions[index as usize] as usize);
+            [lon, lat]
+        };
+        // The point `lookahead_m` along the way from `index` in direction
+        // `step`, and whether the way ended first.
+        let look = |index: isize, step: isize| {
+            let mut travelled = 0.0;
+            let mut at = index;
+            let mut point = place(index);
+            loop {
+                let next = at + step;
+                if next < 0 || next >= count || plan.positions[next as usize] == NO_POSITION {
+                    return (point, true);
+                }
+                let (from, to) = (
+                    coord(plan.positions[at as usize] as usize),
+                    coord(plan.positions[next as usize] as usize),
+                );
+                let length_m = distance_3d_meters(from.0, from.1, from.2, to.0, to.1, to.2).round();
+                let remaining_m = lookahead_m - travelled;
+                point = if length_m == 0.0 || remaining_m >= length_m {
+                    [to.0, to.1]
+                } else {
+                    let share = remaining_m / length_m;
+                    [
+                        from.0 + (to.0 - from.0) * share,
+                        from.1 + (to.1 - from.1) * share,
+                    ]
+                };
+                travelled += length_m;
+                if travelled >= lookahead_m {
+                    return (point, false);
+                }
+                at = next;
+            }
+        };
+        let hairpins = (0..count)
+            .filter(|&index| plan.candidate[index as usize])
+            .filter(|&index| {
+                let here = place(index);
+                let (back, back_cut) = look(index, -1);
+                let (ahead, ahead_cut) = look(index, 1);
+                let turn =
+                    (bearing(here, ahead) - bearing(back, here) + 180.0).rem_euclid(360.0) - 180.0;
+                let margin = if back_cut || ahead_cut { 45.0 } else { 1.0 };
+                turn.abs() >= netweevil_core::GUIDANCE_REVERSE_TURN_DEG - margin
+            })
+            .collect::<Vec<_>>();
+        for index in hairpins {
+            plan.free[index as usize] = false;
+            plan.candidate[index as usize] = false;
+        }
+    });
+}
+
+/// Makes the candidates near the two ends of every run stay as points of
+/// the edge polyline: those less than [`EXACT_SHAPE_REACH_M`] along the
+/// way from the end, and the first one at or beyond it. A merged edge then
+/// leaves its first node and reaches its last node along the source
+/// segments, so turn angles, turn classes and the headings guidance
+/// measures at a junction are those of the uncompacted network. Only the
+/// stretch between the two ends is simplified.
+fn keep_end_segments(plans: &mut [WayPlan], coord: Coord<'_>) {
+    let reach = f64::from(netweevil_core::EXACT_SHAPE_REACH_M);
+    plans.par_iter_mut().for_each(|plan| {
+        let length = |a: usize, b: usize| {
+            let (from, to) = (
+                coord(plan.positions[a] as usize),
+                coord(plan.positions[b] as usize),
+            );
+            distance_3d_meters(from.0, from.1, from.2, to.0, to.1, to.2).round()
+        };
+        let mut start = 0;
+        while start + 1 < plan.positions.len() {
+            let mut end = start + 1;
+            while plan.candidate[end] {
+                end += 1;
+            }
+            let mut along = 0.0;
+            #[allow(clippy::needless_range_loop)]
+            for index in start + 1..end {
+                along += length(index - 1, index);
+                plan.free[index] = false;
+                if along >= reach {
+                    break;
+                }
+            }
+            let mut along = 0.0;
+            for index in (start + 1..end).rev() {
+                along += length(index, index + 1);
+                plan.free[index] = false;
+                if along >= reach {
+                    break;
+                }
+            }
+            start = end;
+        }
+    });
+}
+
+/// Junction mode merges every run of candidates between two kept nodes
+/// into one edge. Two cases would give edges the source does not have, and
+/// that code which finds an edge by its two nodes cannot tell apart:
+///
+/// - a run that starts and ends at the same node (a loop road) would
+///   become an edge from a node to itself;
+/// - two runs between the same two nodes (two roads around a block, a
+///   dual carriageway between two junctions) would become parallel edges,
+///   as would a run next to a plain segment between its ends.
+///
+/// A loop keeps two of its nodes and a second run keeps its middle node,
+/// so every merged edge is the only one between its ends.
+fn keep_merged_edges_distinct(plans: &mut [WayPlan]) {
+    let key = |a: u32, b: u32| (a.min(b), a.max(b));
+    let mut seen = FxHashSet::<(u32, u32)>::default();
+    // Segments without candidates stay as they are; runs must not double
+    // them.
+    for plan in plans.iter() {
+        for index in 1..plan.positions.len() {
+            let (a, b) = (plan.positions[index - 1], plan.positions[index]);
+            if a != NO_POSITION && b != NO_POSITION && !plan.free[index - 1] && !plan.free[index] {
+                seen.insert(key(a, b));
+            }
+        }
+    }
+    for plan in plans.iter_mut() {
+        let mut start = 0;
+        while start + 1 < plan.positions.len() {
+            let mut end = start + 1;
+            while plan.free[end] {
+                end += 1;
+            }
+            let interior = end - start - 1;
+            if interior > 0 {
+                let (a, b) = (plan.positions[start], plan.positions[end]);
+                let pinned = if a == b {
+                    if interior == 1 {
+                        vec![start + 1]
+                    } else {
+                        vec![
+                            start + 1 + (interior - 1) / 3,
+                            start + 1 + (2 * interior - 1) / 3,
+                        ]
+                    }
+                } else if !seen.insert(key(a, b)) {
+                    vec![start + 1 + (interior - 1) / 2]
+                } else {
+                    Vec::new()
+                };
+                for index in pinned {
+                    plan.free[index] = false;
+                    plan.candidate[index] = false;
+                }
+            }
+            start = end;
+        }
+    }
+}
+
 /// Computes `plan.keep`: Douglas-Peucker over each run of free nodes
 /// between two nodes that are not free.
-fn simplify_way(plan: &mut WayPlan, coord: Coord<'_>, tolerance_m: f64) {
+///
+/// With `bound_along`, a node also stays when the line that replaces it
+/// would move it along the way by more than the tolerance. The place of a
+/// node on the source is the sum of the whole-metre lengths of the segments
+/// before it, which is what an edge of the uncompacted network costs. Its
+/// place on the replacement line is its projection onto the line, as a
+/// share of the summed lengths between the two ends of the line. A route
+/// that starts or ends part-way along a merged edge pays for the second;
+/// the bound keeps it within the tolerance of the first.
+fn simplify_way(plan: &mut WayPlan, coord: Coord<'_>, tolerance_m: f64, bound_along: bool) {
     plan.keep = plan.free.iter().map(|free| !free).collect();
     plan.max_deviation_m = 0.0;
+    plan.max_along_shift_m = 0.0;
     plan.stale = false;
     let mut points = Vec::new();
+    let mut along = Vec::new();
     let mut stack = Vec::new();
     let mut start = 0;
     while start + 1 < plan.positions.len() {
@@ -390,32 +637,73 @@ fn simplify_way(plan: &mut WayPlan, coord: Coord<'_>, tolerance_m: f64) {
         }
         if end > start + 1 {
             local_points(&plan.positions[start..=end], coord, &mut points);
+            along.clear();
+            if bound_along {
+                let mut sum = 0.0;
+                along.push(sum);
+                for pair in plan.positions[start..=end].windows(2) {
+                    let (from, to) = (coord(pair[0] as usize), coord(pair[1] as usize));
+                    sum += distance_3d_meters(from.0, from.1, from.2, to.0, to.1, to.2).round();
+                    along.push(sum);
+                }
+            }
             stack.clear();
             stack.push((0_usize, points.len() - 1));
             while let Some((first, last)) = stack.pop() {
-                let Some((index, distance)) = (first + 1..last)
+                let shift_of = |index: usize| {
+                    if !bound_along {
+                        return 0.0;
+                    }
+                    let share = segment_parameter(points[index], points[first], points[last]);
+                    ((along[index] - along[first]) - share * (along[last] - along[first])).abs()
+                };
+                let Some((index, distance, shift)) = (first + 1..last)
                     .map(|index| {
                         (
                             index,
                             point_segment_distance(points[index], points[first], points[last]),
+                            shift_of(index),
                         )
                     })
-                    .max_by(|left, right| left.1.total_cmp(&right.1))
+                    .max_by(|left, right| left.1.max(left.2).total_cmp(&right.1.max(right.2)))
                 else {
                     continue;
                 };
                 // A node whose distance is not a number stays too.
-                if distance.is_nan() || distance > tolerance_m {
+                if distance.is_nan() || distance > tolerance_m || shift > tolerance_m {
                     plan.keep[start + index] = true;
                     stack.push((first, index));
                     stack.push((index, last));
                 } else {
-                    plan.max_deviation_m = plan.max_deviation_m.max(distance);
+                    // The node with the largest of the two measures is
+                    // within the tolerance, so every node of the run is,
+                    // in both.
+                    for index in first + 1..last {
+                        plan.max_deviation_m = plan.max_deviation_m.max(point_segment_distance(
+                            points[index],
+                            points[first],
+                            points[last],
+                        ));
+                        plan.max_along_shift_m = plan.max_along_shift_m.max(shift_of(index));
+                    }
                 }
             }
         }
         start = end;
     }
+}
+
+/// Where the projection of `point` onto the segment `from`-`to` lies, from
+/// 0 at `from` to 1 at `to`.
+fn segment_parameter(point: [f64; 3], from: [f64; 3], to: [f64; 3]) -> f64 {
+    let delta = [to[0] - from[0], to[1] - from[1], to[2] - from[2]];
+    let offset = [point[0] - from[0], point[1] - from[1], point[2] - from[2]];
+    let along = offset[0] * delta[0] + offset[1] * delta[1] + offset[2] * delta[2];
+    let length_squared = delta[0] * delta[0] + delta[1] * delta[1] + delta[2] * delta[2];
+    if length_squared <= 0.0 {
+        return 0.0;
+    }
+    (along / length_squared).clamp(0.0, 1.0)
 }
 
 /// Makes the way nodes `indexes` of `plan` stay for good; returns how many

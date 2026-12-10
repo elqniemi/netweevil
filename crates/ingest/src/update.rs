@@ -174,6 +174,7 @@ where
             .as_ref()
             .map(|compaction| CompactionOptions {
                 tolerance_m: compaction.tolerance_m,
+                mode: compaction.mode,
             }),
     };
     if let Some(compaction) = &compaction {

@@ -372,6 +372,10 @@ pub struct TopologyEdgeLayers {
     /// by edge.
     #[serde(default)]
     pub vehicle_restrictions: VehicleRestrictionTable,
+    /// Interior geometry of edges that replace several source segments
+    /// (junction compaction). Empty when every edge is straight.
+    #[serde(default)]
+    pub shapes: crate::EdgeShapes,
     /// Row of each interned key, covering `profile_rows[..profile_lookup_len]`.
     #[serde(skip)]
     profile_lookup: std::collections::HashMap<ProfileRowKey, u32>,
@@ -419,6 +423,7 @@ impl TopologyEdgeLayers {
             profile_row_index: Vec::with_capacity(edge_count),
             name_indexes: Vec::with_capacity(edge_count),
             vehicle_restrictions: VehicleRestrictionTable::default(),
+            shapes: crate::EdgeShapes::default(),
             profile_lookup: std::collections::HashMap::new(),
             profile_lookup_len: 0,
         }

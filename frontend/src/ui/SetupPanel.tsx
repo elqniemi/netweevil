@@ -337,6 +337,7 @@ function NetworkStep({ info }: { info: WorkspaceInfo | null }) {
   const [format, setFormat] = useState("");
   const [compact, setCompact] = useState(false);
   const [tolerance, setTolerance] = useState("1");
+  const [junctionMode, setJunctionMode] = useState(false);
   const [jobId, setJobId] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const job = useJob(jobId, () => void queryClient.invalidateQueries({ queryKey: ["workspace"] }));
@@ -349,7 +350,7 @@ function NetworkStep({ info }: { info: WorkspaceInfo | null }) {
   const start = async () => {
     setError(null);
     try {
-      const started = await call<{ job_id: string }>("/v1/workspace/datasets/import", { body: { sources: [source], name, format: format || null, ...(compact ? { compaction: { tolerance_m: toleranceM } } : {}) } });
+      const started = await call<{ job_id: string }>("/v1/workspace/datasets/import", { body: { sources: [source], name, format: format || null, ...(compact ? { compaction: junctionMode ? { mode: "junction", tolerance_m: toleranceM } : { tolerance_m: toleranceM } } : {}) } });
       setJobId(started.job_id);
     } catch (e) {
       setError((e as Error).message);
@@ -390,6 +391,12 @@ function NetworkStep({ info }: { info: WorkspaceInfo | null }) {
           <input type="checkbox" checked={compact} onChange={(e) => setCompact(e.target.checked)} />
           <span>Compact the network</span>
         </label>
+        {compact && (
+          <label className="field field-check field-wide" title="Keeps graph nodes only at junctions and stores the shape of each road separately. The network gets much smaller and route costs between junctions stay the same.">
+            <input type="checkbox" checked={junctionMode} onChange={(e) => setJunctionMode(e.target.checked)} />
+            <span>Keep nodes at junctions only</span>
+          </label>
+        )}
         {compact && (
           <label className="field">
             <span>Tolerance (m)</span>

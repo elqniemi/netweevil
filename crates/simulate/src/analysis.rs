@@ -306,16 +306,11 @@ impl ResultComparison {
             .iter()
             .filter(|edge| (edge.edge as usize) < network.edge_count())
             .map(|edge| {
-                let from = network.edge_from[edge.edge as usize] as usize;
-                let to = network.edge_to[edge.edge as usize] as usize;
                 json!({
                     "type": "Feature",
                     "geometry": {
                         "type": "LineString",
-                        "coordinates": [
-                            [network.node_lon[from], network.node_lat[from]],
-                            [network.node_lon[to], network.node_lat[to]],
-                        ],
+                        "coordinates": network.edge_polyline(edge.edge as usize),
                     },
                     "properties": {
                         "edge": edge.edge,

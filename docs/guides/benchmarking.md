@@ -370,6 +370,7 @@ error when a result differs.
 | `bench verify sparse-matrix` | Sparse cutoff matrix | Dense cost matrix with the same cutoffs, pair by pair |
 | `bench verify timed` | Default engine for routes with `departure_time` | Exhaustive label search, route by route |
 | `bench verify static` | Static routes with one query for all snap orientations | One hierarchy search for each pair of orientations |
+| `bench verify snap-frame` | Static routes that snap in the frame of the point | The same routes with the earlier snap projection, and the exact engine |
 
 ```bash
 netweevil bench verify sparse-matrix --dataset groningen \
@@ -385,6 +386,19 @@ netweevil bench verify static --dataset groningen \
   --profile examples/profiles/car_research_v3.yml \
   --corpus examples/perf/groningen_routes.csv --random 3000
 ```
+
+`verify snap-frame` routes each pair twice: with the snap projection in the
+frame of the point, and in the frame of the tail node of each edge, which
+was the rule before. In the earlier frame the two directions of a two-way
+edge got snapped positions millimetres apart. Routing took them for two
+places and kept one direction, so a route could pass its destination and
+come back from the next node. The check fails when a route got costlier by
+more than `--noise-cost`, when a pair has a route in one frame only, or when
+the accelerated and the exact engine give different costs. On Groningen
+with `car_research_v3`, 2,025 pairs (25 corpus rows and 2,000 random pairs):
+1,946 routed, 1,721 with the same path (cost differences up to 0.008), 3
+with another path at the same cost, 222 cheaper (the largest saving is
+221.9 cost units), 0 costlier, 0 engine differences.
 
 `verify sparse-matrix` samples points near network nodes. It reports the
 pairs that only one matrix has and the pairs with other values.
@@ -418,6 +432,53 @@ differences.
 `verify static` compares the complete route result, with geometry and edge
 path, as JSON. It then times both paths in alternating passes on one thread
 and reports the hierarchy searches for each route.
+
+## Verify a junction dataset
+
+`bench verify junction` compares a dataset imported with
+`--compact=junction` with the uncompacted import of the same source. Both
+need the profile compiled.
+
+```bash
+netweevil bench verify junction \
+  --dataset groningen_junction --reference groningen \
+  --profile examples/profiles/car_research_v3.yml \
+  --corpus examples/perf/groningen_routes.csv \
+  --json junction_check.json
+```
+
+| Flag | Default | Meaning |
+| --- | --- | --- |
+| `--random` | 2000 | Random pairs of junctions, and as many pairs of coordinates near them |
+| `--jitter-m` | 30 | Largest distance of a coordinate from its junction |
+| `--seed` | 1 | Random seed |
+| `--corpus` | none | Route corpus to add to the coordinate pairs. Repeat for more |
+| `--guidance` | 200 | Junction pairs whose instruction text is compared |
+| `--service-areas` | 20 | Service areas compared, in both boundary modes |
+| `--service-area-s` | 300 | Limit of the service areas in seconds |
+| `--noise-cost` | 0.01 | Cost difference that counts as equal |
+| `--show` | 5 | Examples printed for each kind of difference |
+
+The command exits with an error when:
+
+- a node has no node of the reference at its place, an edge is not a chain
+  of reference edges, a reference edge is replaced by no edge or by more
+  than one, or the turns out of an edge differ;
+- the length, ascent, travel time or cost of an edge is not the sum over
+  its chain;
+- a polyline is further than the tolerance plus 0.02 m from its chain;
+- a route between two junctions differs in cost by more than `--noise-cost`
+  plus 1/2048 for each edge of the two routes;
+- a pair routes on the reference only;
+- a route between coordinates differs in distance by more than
+  `2 * (2 * tolerance + largest shift along an edge) + 0.04` metres while
+  both ends snap within half of that of the same place.
+
+It reports without failing: pairs that route on the junction dataset only,
+routes with an end that snaps to another place, junctions the profile
+cannot snap to (held to the coordinate bound), guidance text differences
+and service area differences. The datasets guide has the
+[values for Groningen](datasets.md#measured-on-groningen-junction-mode).
 
 ## Related pages
 

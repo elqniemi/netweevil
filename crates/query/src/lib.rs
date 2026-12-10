@@ -81,6 +81,7 @@ pub use scenario_batch::*;
 pub use service_area::*;
 pub use service_area_sequence::*;
 pub(crate) use snapping::*;
+pub use snapping::{edge_share_nearest_point, with_tail_frame_snap_projection};
 pub use temporal::{
     HolidayCalendarDocument, ScenarioFeatureOverride, ScenarioOverlay, TemporalContext,
     TemporalOverlayDocument, TemporalOverlayRow, TemporalOverlaySeries, everyday_mask,

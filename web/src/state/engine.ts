@@ -30,9 +30,13 @@ export const COMPACT_IMPORT_AVAILABLE = true;
  * `api serve` on the Groningen extract (docs/guides/datasets.md); the
  * browser was not measured separately.
  */
-export const COMPACTION_LEVELS: { toleranceM: number; label: string; loadedShare: number }[] = [
-  { toleranceM: 1, label: "Compact (1 m): fewer nodes, line shapes within 1 m", loadedShare: 0.76 },
-  { toleranceM: 5, label: "Coarse (5 m): fewest nodes, line shapes within 5 m", loadedShare: 0.64 },
+export type CompactionMode = "tolerance" | "junction";
+
+export const COMPACTION_LEVELS: { mode: CompactionMode; toleranceM: number; label: string; loadedShare: number }[] = [
+  { mode: "tolerance", toleranceM: 1, label: "Compact (1 m): fewer nodes, line shapes within 1 m", loadedShare: 0.76 },
+  { mode: "tolerance", toleranceM: 5, label: "Coarse (5 m): fewest shape nodes, line shapes within 5 m", loadedShare: 0.64 },
+  { mode: "junction", toleranceM: 1, label: "Junctions only (1 m): nodes at junctions, line shapes within 1 m", loadedShare: 0.57 },
+  { mode: "junction", toleranceM: 5, label: "Junctions only (5 m): nodes at junctions, line shapes within 5 m", loadedShare: 0.57 },
 ];
 
 let client: EngineClient | null = null;
@@ -255,11 +259,11 @@ export interface ImportCheck {
 }
 
 /** The share of a drawn rectangle's area in a file is unknown; assume data is spread evenly over the smaller of the two. */
-export function checkImport(kind: "osm" | "gtfs" | "overture", fileBytes: number, shareOfFile = 1, compactToleranceM: number | null = null): ImportCheck {
+export function checkImport(kind: "osm" | "gtfs" | "overture", fileBytes: number, shareOfFile = 1, compactToleranceM: number | null = null, compactMode: CompactionMode = "tolerance"): ImportCheck {
   const budget = currentBudget();
   const scaled = Math.max(1, fileBytes * Math.min(1, Math.max(0.01, shareOfFile)));
   const estimate = kind === "gtfs" ? estimateGtfsImport(scaled) : estimateOsmImport(scaled);
-  const level = COMPACTION_LEVELS.find((entry) => entry.toleranceM === compactToleranceM);
+  const level = COMPACTION_LEVELS.find((entry) => entry.toleranceM === compactToleranceM && entry.mode === compactMode);
   if (level && kind !== "gtfs") {
     // Compaction runs after the file is read, so the import peak stays as it is.
     estimate.loadedBytes = Math.round(estimate.loadedBytes * level.loadedShare);
@@ -470,6 +474,7 @@ export interface DatasetImport {
   clip: [number, number, number, number] | null;
   /** Compact the network to this tolerance in metres; null keeps every node. */
   compactToleranceM?: number | null;
+  compactMode?: CompactionMode;
   /** Name of the chosen mapping file; a GeoPackage import needs one. */
   mappingFileName?: string | null;
   /** Name of a chosen elevation raster (GeoTIFF); the dataset then answers height requests. */
@@ -531,7 +536,9 @@ export async function importDataset(request: DatasetImport): Promise<boolean> {
         body.format = "geo_package";
         body.mapping = mappingUpload;
       }
-      if (request.compactToleranceM != null) body.compaction = { tolerance_m: request.compactToleranceM };
+      if (request.compactToleranceM != null) {
+        body.compaction = request.compactMode === "junction" ? { mode: "junction", tolerance_m: request.compactToleranceM } : { tolerance_m: request.compactToleranceM };
+      }
       if (demUpload) body.dem = { source: demUpload };
       const record = await session.job("/v1/workspace/datasets/import", body, { onProgress, signal: controller.signal });
       datasetId = String(record.result?.dataset_id ?? request.name);

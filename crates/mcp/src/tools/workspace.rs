@@ -131,7 +131,7 @@ pub(crate) fn import_dataset_tool() -> Tool {
                 "mapping": {"type": "string", "description": "Mapping file; GeoPackage needs one."},
                 "admin_boundaries": {"type": "string", "description": "GeoJSON or OSM PBF file."},
                 "dem": {"type": "string", "description": "Elevation raster: ESRI ASCII grid or GeoTIFF."},
-                "compaction": {"type": "object", "additionalProperties": false, "description": "Leave out shape nodes. Makes the dataset smaller; distances and times stay.", "properties": {"tolerance_m": {"type": "number", "minimum": 0, "maximum": 100, "description": "How far the geometry may move. Default 1."}}},
+                "compaction": {"type": "object", "additionalProperties": false, "description": "Leave out shape nodes. Makes the dataset smaller; distances and times stay.", "properties": {"tolerance_m": {"type": "number", "minimum": 0, "maximum": 100, "description": "How far the geometry may move. Default 1."}, "mode": {"type": "string", "enum": ["tolerance", "junction"], "description": "tolerance (default) removes shape nodes; junction keeps only junctions as nodes and is much smaller."}}},
                 "wait_seconds": wait_schema(300)
             }),
         ),
