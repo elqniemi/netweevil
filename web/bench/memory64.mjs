@@ -3,13 +3,15 @@
  * the same import and the same requests on one worker of each, the times,
  * and whether the replies are equal.
  *
- *   pnpm --dir web exec vite --port 5199        # in another terminal
- *   node web/bench/memory64.mjs <extract.osm.pbf> [--rounds 3] [--only 64]
+ *   pnpm --dir web build
+ *   pnpm --dir web preview --port 5199          # in another terminal
+ *   node web/bench/memory64.mjs <extract.osm.pbf> [--rounds 3] [--only 64] [--progress]
  *     [--bbox west,south,east,north] [--url http://localhost:5199/]
  *
  * `--bbox` is where the places of the requests lie; the default is in the
  * province of Groningen. `--only 64` runs an extract that 4 GB cannot hold.
- * Both modules must be in web/public/engine (`scripts/build_web.sh --engine
+ * A development server also works, but a saved source file reloads its pages
+ * and ends the run. Both modules must be in web/public/engine (`scripts/build_web.sh --engine
  * --wasm64`). A round runs one module after the other, each in a new
  * browser profile, so both see the same load of the machine.
  */
@@ -21,7 +23,7 @@ import { chromium } from "@playwright/test";
 
 const { values: options, positionals } = parseArgs({
   allowPositionals: true,
-  options: { rounds: { type: "string", default: "3" }, only: { type: "string" }, bbox: { type: "string", default: "6.35,53.12,6.75,53.32" }, url: { type: "string", default: "http://localhost:5199/" } },
+  options: { rounds: { type: "string", default: "3" }, only: { type: "string" }, progress: { type: "boolean" }, bbox: { type: "string", default: "6.35,53.12,6.75,53.32" }, url: { type: "string", default: "http://localhost:5199/" } },
 });
 const [extract] = positionals;
 const url = options.url;
@@ -113,6 +115,19 @@ async function run(memory64, bbox) {
     }, (memory64 ? 16 : 4) * GIB);
     await page.locator('input[type="file"][accept*=".pbf"]').first().setInputFiles(extract);
     const name = basename(extract).split(".")[0].toLowerCase();
+    if (options.progress) {
+      let last = "";
+      const watch = setInterval(async () => {
+        const line = await page
+          .evaluate(() => {
+            const job = window.netweevil.getState().jobs.find((job) => job.state === "running");
+            return `${job?.stage ?? ""} ${job?.message ?? ""}`.slice(0, 140) + ` | ${Math.round(window.netweevil.engine().status().usedBytes / 1e6)} MB`;
+          })
+          .catch(() => null);
+        if (line === null) clearInterval(watch);
+        else if (line !== last) console.log(new Date().toISOString().slice(11, 19), (last = line));
+      }, 5000);
+    }
     const outcome = await page.evaluate(inPage, { fileName: basename(extract), name, work: requests(bbox) });
     if (outcome.error) throw new Error(outcome.error);
     if (outcome.memory64 !== memory64) throw new Error(`the ${memory64 ? "64" : "32"}-bit module was asked for and the other one ran`);

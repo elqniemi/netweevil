@@ -20,6 +20,8 @@ interface Handle {
   engine(): {
     call(method: string, path: string, body?: unknown, options?: unknown): Promise<{ status: number; data: unknown; bytes: number }>;
     op(name: string, body: unknown): Promise<{ data: unknown }>;
+    mount(name: string, file: Blob): Promise<void>;
+    unmount(name: string): Promise<void>;
     status(): { workers: WorkerStatus[] };
     restart(): void;
   };
@@ -97,5 +99,37 @@ test.describe("with the 64-bit module", () => {
     expect(await route(page)).toContain("total_distance_m");
     const memory = await page.evaluate(async () => (await (window as unknown as { netweevil: Handle }).netweevil.engine().op("memory", {})).data as { linear_memory_bytes: number });
     expect(memory.linear_memory_bytes).toBe((await writer(page))?.memoryBytes);
+  });
+
+  test("memory grows past 4 GB and the engine keeps working", async ({ page }) => {
+    test.skip(!process.env.NETWEEVIL_E2E_LARGE, "needs about 10 GB of free memory; set NETWEEVIL_E2E_LARGE=1 to run it");
+    test.setTimeout(600_000);
+    await ready(page);
+    await importSample(page);
+    await limit(page, 16);
+    const before = await route(page);
+    // A file of 4.5 GB that the engine reads whole: a point, blanks, and a
+    // second point past 4 GB. The blanks are one block named many times, so
+    // only the engine holds the file in memory.
+    const points = await page.evaluate(async (gib) => {
+      const handle = (window as unknown as { netweevil: Handle }).netweevil;
+      const point = (id: string, lon: number) => `{"type":"Feature","properties":{"id":"${id}"},"geometry":{"type":"Point","coordinates":[${lon},53.2194]}}`;
+      const block = new Blob([new Uint8Array(64 * 1024 ** 2).fill(32)]);
+      const blanks = Array.from({ length: (4.5 * gib) / block.size }, () => block);
+      const file = new Blob([`{"type":"FeatureCollection","features":[${point("first", 6.56)},`, ...blanks, `${point("last", 6.57)}]}`]);
+      await handle.engine().mount("large.geojson", file);
+      const reply = await handle.engine().op("features_read", { source: "large.geojson" });
+      await handle.engine().unmount("large.geojson");
+      return (reply.data as { features: { properties: { id: string }; geometry: { coordinates: number[] } }[] }).features.map((feature) => [feature.properties.id, feature.geometry.coordinates[0]]);
+    }, GIB);
+    expect(points).toEqual([
+      ["first", 6.56],
+      ["last", 6.57],
+    ]);
+    const worker = await writer(page);
+    console.log(`the worker holds ${((worker?.memoryBytes ?? 0) / GIB).toFixed(1)} GiB`);
+    expect(worker?.memory64).toBe(true);
+    expect(worker?.memoryBytes).toBeGreaterThan(4.5 * GIB);
+    expect(await route(page)).toBe(before);
   });
 });

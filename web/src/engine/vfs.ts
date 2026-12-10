@@ -35,8 +35,8 @@ export interface Backing {
 
 /** Smallest slice read from a blob; later small reads are served from it. */
 const READ_AHEAD = 1 << 20;
-/** Largest slice read from a blob at once: the slice passes through a buffer of its own, and browsers limit those. */
-const READ_LARGEST = 64 << 20;
+/** Most bytes handed to the browser in one read or write. With a 64-bit engine a single call can be larger than browsers take. */
+const LARGEST_STEP = 64 << 20;
 
 /** Minimal shape of `FileReaderSync`, which only exists in workers. */
 interface SyncReader {
@@ -72,8 +72,8 @@ export class BlobBacking implements Backing {
     if (offset >= size) return 0;
     const length = Math.min(into.length, size - offset);
     if (length >= READ_AHEAD) {
-      for (let done = 0; done < length; done += READ_LARGEST) {
-        into.set(this.reader(this.blob.slice(offset + done, offset + Math.min(length, done + READ_LARGEST))), done);
+      for (let done = 0; done < length; done += LARGEST_STEP) {
+        into.set(this.reader(this.blob.slice(offset + done, offset + Math.min(length, done + LARGEST_STEP))), done);
       }
       return length;
     }
@@ -153,13 +153,19 @@ export class HandleBacking implements Backing {
   }
 
   read(offset: number, into: Uint8Array): number {
-    return this.handle.read(into, { at: offset });
+    let read = 0;
+    while (read < into.length) {
+      const count = this.handle.read(into.subarray(read, read + LARGEST_STEP), { at: offset + read });
+      if (count <= 0) break;
+      read += count;
+    }
+    return read;
   }
 
   write(offset: number, data: Uint8Array): number {
     let written = 0;
     while (written < data.length) {
-      const count = this.handle.write(data.subarray(written), { at: offset + written });
+      const count = this.handle.write(data.subarray(written, written + LARGEST_STEP), { at: offset + written });
       if (count <= 0) throw new VfsError("IO");
       written += count;
     }
