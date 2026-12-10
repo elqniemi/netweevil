@@ -10,6 +10,7 @@ pnpm dev                        # http://localhost:5183/
 pnpm typecheck
 pnpm test                       # unit tests
 pnpm e2e --project=chromium     # browser tests with the sample extract (also: firefox, webkit)
+xvfb-run -a pnpm e2e            # all three, on a machine without a display (Firefox needs one for WebGL)
 pnpm build                      # static site in dist/
 ```
 

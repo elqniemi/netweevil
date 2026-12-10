@@ -13501,10 +13501,38 @@ pnpm --dir web e2e          # browser tests with the sample extract
 ```
 
 The browser tests need the engine module (`scripts/build_web.sh --engine`)
-and a browser (`pnpm --dir web exec playwright install chromium`; the
-configuration also has Firefox and WebKit projects, chosen with
-`--project`). `.github/workflows/web.yml` builds the module, runs the type
-check, the unit tests and the browser tests in the three browsers.
+and the browsers (`pnpm --dir web exec playwright install`; `--project`
+runs one of `chromium`, `firefox` and `webkit`). Two things differ between
+the browsers:
+
+- Headless Firefox has WebGL only when an X display exists. On a machine
+  without one, run the tests under `xvfb-run -a`. Without WebGL the tests
+  that click the map are skipped with that reason; when `CI` is set they
+  fail instead.
+- WebKit gives a private window no private file storage, and a Playwright
+  context is a private window. The WebKit tests run in a context with a
+  profile folder, which is what a normal window is.
+
+When a test fails, the browser's console warnings and errors, the page's
+errors and the engine's state are printed and attached to the report.
+
+`.github/workflows/web.yml` builds the module once (cached by its
+sources), runs the type check and the unit tests, and runs the browser
+tests as one job per browser. A failed browser job uploads the Playwright
+report with traces and screenshots. The same tests run on a machine
+without the browsers' system packages in the Playwright container image
+of the installed version:
+
+```bash
+docker run --rm --init --ipc=host -u "$(id -u):$(id -g)" -e HOME=/tmp -e CI=1 \
+  -v "$PWD":"$PWD" -w "$PWD/web" mcr.microsoft.com/playwright:v1.65.2-noble \
+  xvfb-run -a node node_modules/@playwright/test/cli.js test --project=firefox
+```
+
+The image has no pnpm, which the configuration uses to start the
+development server: start the server outside the container and name it in
+`NETWEEVIL_E2E_URL`, or put a `pnpm` script on the `PATH` that runs
+`node_modules/.bin/vite`.
 
 Building the module needs the WASI SDK, because SQLite (GeoPackage) is C
 code: set `WASI_SDK_PATH`, or unpack the SDK to `/opt/wasi-sdk` or
@@ -13556,11 +13584,26 @@ and clean-up. They do what the matching CLI commands do.
 The app needs WebAssembly, workers, the origin private file system with
 synchronous access in workers, and WebGL for the map.
 
-| Browser | State |
-| --- | --- |
-| Chromium 159 | All browser tests pass (26 of 26), against the development server. The Overture test needs a file named in `NETWEEVIL_OVERTURE_FILE` and is skipped without it. |
-| Firefox 159 | Not run for this version: Firefox did not start on the test machine (system packages missing). An earlier version passed its tests that do not click the map. |
-| WebKit | Not run. Playwright's WebKit did not start on the test machine (no EGL display without system packages). The workflow in `.github/workflows/web.yml` installs the system packages and runs the three browsers. |
+When the browser lacks WebAssembly, workers or the private file system,
+the app shows a notice in place of the first screen. It names each missing
+feature and what the app uses it for, and says what to do. The private
+file system is asked for at the start and not only looked up, because a
+private window of Safari or Firefox has the function and refuses the
+call; the notice then says to open the page in a normal window. Without
+WebGL the app runs and shows a notice in place of the map: points come
+from CSV or GeoJSON files and results are read in the panel.
+
+The tests were run on 2026-12-10 in the Playwright 1.65.2 container image
+(`mcr.microsoft.com/playwright:v1.65.2-noble`) under `xvfb-run`, against
+the development server, with the module as the compiler makes it.
+
+| Browser | State | Tests skipped |
+| --- | --- | --- |
+| Chromium 159 | 29 of 30 pass. | The Overture test: it needs a file named in `NETWEEVIL_OVERTURE_FILE`. |
+| Firefox 159 | 29 of 30 pass. The map needs an X display in headless mode (software WebGL through Mesa). | The Overture test, for the same reason. Without a display and without `CI` set, also the six tests that click the map. |
+| WebKit (Playwright build 2388, reports Safari 27.2) | 29 of 30 pass in a context with a profile folder. In a private window the app does not run and shows the notice; one test asserts that. | The Overture test, for the same reason. |
+
+Safari itself was not run; Playwright's WebKit on Linux stands in for it.
 
 ### Threads and 64-bit memory: what was evaluated
 
