@@ -123,6 +123,11 @@ impl NodeCoords {
             .map(|position| &self.coords[position])
     }
 
+    /// Position of `id` in the sorted node order.
+    pub(crate) fn position(&self, id: i64) -> Option<usize> {
+        self.ids.position(id)
+    }
+
     pub(crate) fn get_mut(&mut self, id: &i64) -> Option<&mut (f64, f64, f64)> {
         self.ids
             .position(*id)

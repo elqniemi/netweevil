@@ -1,0 +1,14 @@
+TINY1
+
+VEHICLE
+NUMBER     CAPACITY
+  3          20
+
+CUSTOMER
+CUST NO.  XCOORD.   YCOORD.    DEMAND   READY TIME  DUE DATE   SERVICE   TIME
+
+    0      40         50          0          0       240          0
+    1      45         68         10          0       200         10
+    2      45         70         10          0       200         10
+    3      42         66         10         90       120         10
+    4      35         40         10          0       200         10

@@ -1,0 +1,29 @@
+[package]
+name = "netweevil-siting"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+description = "Location-allocation on NetWeevil's routing engines: multimodal cost layers from street and transit networks for the facility solver"
+repository.workspace = true
+keywords.workspace = true
+categories.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+netweevil-facility = { path = "../facility" }
+netweevil-h3 = { path = "../h3" }
+netweevil-query = { path = "../query" }
+netweevil-transit = { path = "../transit" }
+rayon.workspace = true
+rusqlite.workspace = true
+rustc-hash.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+time = { workspace = true, features = ["macros"] }
+
+[dev-dependencies]
+netweevil-query = { path = "../query", features = ["test-fixtures"] }
+
+[lints]
+workspace = true

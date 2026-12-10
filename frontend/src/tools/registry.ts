@@ -2,6 +2,10 @@ import type { InputPoint, ResponseFormat, RouteInput, ToolId } from "../state/st
 import type { ServiceInfo } from "../api/types";
 import { DEFAULT_TRANSIT_MODES, TRANSIT_MODE_OPTIONS, transitModeSelection } from "../state/transitModes";
 import { parseClock } from "./clock";
+import type { EditorId } from "../editors/defs";
+import { costModelBody, hasCostModel } from "./costModel";
+import { bool, list, num, numberList, parseJson, round, scenarioDocument, str } from "./formValues";
+import { locationAllocationTool, vrpTool } from "./planning";
 
 export type FieldType = "number" | "text" | "select" | "multiselect" | "checkbox" | "datetime" | "json" | "list" | "clock";
 
@@ -23,6 +27,8 @@ export interface Field {
   placeholder?: string;
   /** Group heading rendered as a collapsible section. */
   group?: string;
+  /** For `json` fields: the form that edits the document. The JSON stays available beside it. */
+  editor?: EditorId;
   /** Field only rendered when this predicate holds for the current form. */
   when?: (form: Record<string, unknown>) => boolean;
 }
@@ -67,7 +73,7 @@ export interface BuildContext {
 export interface ToolDef {
   id: ToolId;
   label: string;
-  group: "street" | "batch" | "transit" | "indoor" | "simulation" | "cells";
+  group: "street" | "batch" | "planning" | "transit" | "indoor" | "simulation" | "cells";
   path: string;
   method: "POST" | "GET";
   description: string;
@@ -102,11 +108,11 @@ const snapFields: Field[] = [
   { key: "snap_z_window_m", label: "Elevation window (m)", type: "number", default: undefined, min: 0, step: 1, group: "Snapping", placeholder: "none" },
   {
     key: "snap_attribute_filters",
-    label: "Attribute filters (JSON)",
+    label: "Attribute filters",
     type: "json",
-    default: "",
+    editor: "attribute_filters",
     group: "Snapping",
-    placeholder: '{"indoor_location": "outdoor"}',
+    hint: "Points snap only to roads whose attribute has the value, for example indoor_location = outdoor.",
   },
 ];
 
@@ -162,20 +168,20 @@ const temporalFields: Field[] = [
   { key: "arrive_by", label: "Arrive by", type: "datetime", group: "Time", placeholder: "2026-05-12T09:00:00+02:00" },
   {
     key: "scenario",
-    label: "Scenario overlay (JSON)",
+    label: "Closed and slowed roads",
     type: "json",
+    editor: "scenario",
     group: "Time",
-    placeholder: '{"id": "closure", "features": [{"source_feature_id": 900002, "force_closed": true}]}',
-    hint: "Per-feature overrides: force_closed, force_open, speed_factor, replace_rules, rules.",
+    hint: "Roads closed, opened or slowed for this request only.",
   },
   { key: "holidays", label: "Holidays (comma-separated dates)", type: "list", group: "Time", placeholder: "2026-01-01, 2026-12-25" },
   {
     key: "overlays",
-    label: "Overlays (JSON)",
+    label: "Timed values per road",
     type: "json",
+    editor: "overlays",
     group: "Time",
-    placeholder: '[{"id": "shade", "rows": [{"feature_id": 900001, "t_start": "2026-07-10T09:30:00+08:00", "t_end": "2026-07-10T10:00:00+08:00", "shade_fraction": 0.75}]}]',
-    hint: "List of overlay documents; each row is feature_id, t_start, t_end (RFC 3339) plus named numeric values. Later overlays take precedence.",
+    hint: "Later overlays take precedence over earlier ones.",
   },
   { key: "max_labels_per_state", label: "Max labels per state", type: "number", min: 1, step: 1, group: "Time", placeholder: "default" },
 ];
@@ -205,12 +211,10 @@ function trafficField(batch: boolean): Field {
 const avoidFields: Field[] = [
   {
     key: "avoid",
-    label: "Avoid (JSON)",
+    label: "Places, areas and roads to avoid",
     type: "json",
+    editor: "avoid",
     group: "Avoid",
-    placeholder:
-      '{"points": [{"lon": 6.56, "lat": 53.21, "radius_m": 25, "penalty_factor": 3.0}], "polygons": [{"rings": [[[6.55, 53.2], [6.57, 53.2], [6.57, 53.22], [6.55, 53.2]]]}], "source_feature_ids": [123456]}',
-    hint: "points (radius_m defaults to 10), polygons (GeoJSON rings, outer first) and source_feature_ids. Omit penalty_factor to exclude matching edges entirely; a number in [1, 1000] multiplies their cost.",
   },
 ];
 
@@ -244,6 +248,13 @@ const alternativeFields: Field[] = [
   { key: "alt_max_search_attempts", label: "Max search attempts", type: "number", min: 1, step: 1, group: "Alternatives", placeholder: "default", when: (f) => Number(f.alt_max_routes ?? 1) > 1 },
 ];
 
+const COST_MODEL_GROUP = "Cost model";
+
+/** The cost model of a request, in its own group. */
+function costModelField(extra: Partial<Field> = {}): Field {
+  return { key: "cost_model", label: "Cost model", type: "json", editor: "cost_model", group: COST_MODEL_GROUP, hint: "What travel costs in money: rates, tolls and zones. Results then report money.", ...extra };
+}
+
 // --- Helpers ---
 
 export function fieldDefaults(tool: ToolDef): Record<string, unknown> {
@@ -252,57 +263,10 @@ export function fieldDefaults(tool: ToolDef): Record<string, unknown> {
   return out;
 }
 
-function num(form: Record<string, unknown>, key: string): number | undefined {
-  const v = form[key];
-  if (v === undefined || v === null || v === "") return undefined;
-  const n = Number(v);
-  return Number.isFinite(n) ? n : undefined;
-}
-
-function str(form: Record<string, unknown>, key: string): string | undefined {
-  const v = form[key];
-  if (v === undefined || v === null) return undefined;
-  const s = String(v).trim();
-  return s === "" ? undefined : s;
-}
-
-function bool(form: Record<string, unknown>, key: string): boolean {
-  return form[key] === true || form[key] === "true";
-}
-
-function parseJson(form: Record<string, unknown>, key: string): unknown {
-  const s = str(form, key);
-  if (!s) return undefined;
-  try {
-    return JSON.parse(s);
-  } catch {
-    throw new Error(`${key} is not valid JSON`);
-  }
-}
-
-function list(form: Record<string, unknown>, key: string): string[] {
-  const s = str(form, key);
-  if (!s) return [];
-  return s
-    .split(",")
-    .map((x) => x.trim())
-    .filter(Boolean);
-}
-
-function numberList(form: Record<string, unknown>, key: string): number[] {
-  return list(form, key)
-    .map(Number)
-    .filter((n) => Number.isFinite(n));
-}
-
 function labeled(p: InputPoint) {
   const out: Record<string, unknown> = { id: p.id, lon: round(p.lon), lat: round(p.lat) };
   if (p.z !== undefined) out.z = p.z;
   return out;
-}
-
-function round(v: number) {
-  return Math.round(v * 1e6) / 1e6;
 }
 
 function snap(form: Record<string, unknown>) {
@@ -348,7 +312,7 @@ function temporal(form: Record<string, unknown>) {
   const arr = str(form, "arrive_by");
   if (dep) out.departure_time = dep;
   if (arr) out.arrive_by = arr;
-  const scenario = parseJson(form, "scenario");
+  const scenario = scenarioDocument(form, "scenario");
   if (scenario) out.scenario = scenario;
   const holidays = list(form, "holidays");
   if (holidays.length) out.holidays = holidays;
@@ -386,6 +350,12 @@ function vehicle(form: Record<string, unknown>) {
   return Object.keys(out).length ? { vehicle: out } : {};
 }
 
+/** Request cost model (`{cost_model: ...}` or nothing), flattened next to `avoid` and `vehicle`. */
+function costModel(form: Record<string, unknown>) {
+  const model = costModelBody(form.cost_model);
+  return model ? { cost_model: model } : {};
+}
+
 function alternatives(form: Record<string, unknown>) {
   const maxRoutes = num(form, "alt_max_routes") ?? 1;
   if (maxRoutes <= 1) return undefined;
@@ -421,7 +391,7 @@ function routeId(ctx: BuildContext, key: string, fallback: string, index: number
   return ctx.routes.length > 1 ? `${base}_${index + 1}` : base;
 }
 
-function pointSet(ctx: BuildContext, slot: string, opts: { geometry?: boolean; avoid?: boolean; vehicle?: boolean } = {}) {
+function pointSet(ctx: BuildContext, slot: string, opts: { geometry?: boolean; avoid?: boolean; vehicle?: boolean; costModel?: boolean } = {}) {
   const form = ctx.form;
   return {
     points: ctx.points(slot).map(labeled),
@@ -432,6 +402,7 @@ function pointSet(ctx: BuildContext, slot: string, opts: { geometry?: boolean; a
     ...temporal(form),
     ...(opts.avoid ? avoid(form) : {}),
     ...(opts.vehicle ? vehicle(form) : {}),
+    ...(opts.costModel ? costModel(form) : {}),
   };
 }
 
@@ -448,20 +419,21 @@ const routeFields: Field[] = [
   trafficField(false),
   ...avoidFields,
   ...vehicleFields,
+  costModelField(),
   {
     key: "component_constraints",
-    label: "Component constraints (JSON)",
+    label: "Limits on cost components",
     type: "json",
+    editor: "constraints",
     group: "Multi-criteria",
-    placeholder: '[{"component": "shade_fraction", "max_value": 0.4}]',
   },
-  { key: "pareto", label: "Pareto options (JSON)", type: "json", group: "Multi-criteria", placeholder: '{"component": "shade_fraction", "max_routes": 4}' },
+  { key: "pareto", label: "Trade-off routes", type: "json", editor: "pareto", group: "Multi-criteria", hint: "Returns the routes that trade the cost against one component." },
   {
     key: "profile_overrides",
-    label: "Profile overrides (JSON)",
+    label: "Changes to the profile",
     type: "json",
+    editor: "profile_overrides",
     group: "Request-defined profile",
-    placeholder: '{"preferences": {"use_highways": 0.2}, "turns": {"left_penalty_s": 12}}',
     hint: "Merged over the selected profile; the API compiles and caches the result.",
   },
   { key: "profile_inline", label: "Inline profile document (JSON)", type: "json", group: "Request-defined profile", placeholder: '{"profile": {"id": "...", "mode": "car", ...}}' },
@@ -532,6 +504,7 @@ function buildRoute(ctx: BuildContext, route: RouteInput, index: number, directi
     returns: returns(form),
     ...avoid(form),
     ...vehicle(form),
+    ...(directions ? {} : costModel(form)),
   };
   Object.assign(request, temporal(form));
   if (!directions) {
@@ -645,6 +618,7 @@ const waypointsTool: ToolDef = {
     ...returnFields,
     ...temporalFields.slice(0, 1),
     ...avoidFields,
+    costModelField(),
   ],
   buildEach: (ctx, route, index) => {
     const pts = [route.origin!, ...route.vias, route.destination!];
@@ -661,6 +635,7 @@ const waypointsTool: ToolDef = {
       returns: returns(ctx.form),
       ...temporal(ctx.form),
       ...avoid(ctx.form),
+      ...costModel(ctx.form),
     };
     return envelope(ctx, request, false);
   },
@@ -701,6 +676,7 @@ const odTool: ToolDef = {
     trafficField(true),
     ...avoidFields,
     ...vehicleFields,
+    costModelField(),
   ],
   build: (ctx) => {
     const pairs = ctx.routes.map(({ route, index }) => ({ pair_id: `pair_${index + 1}`, origin: labeled(route.origin!), destination: labeled(route.destination!) }));
@@ -713,6 +689,7 @@ const odTool: ToolDef = {
       ...temporal(ctx.form),
       ...avoid(ctx.form),
       ...vehicle(ctx.form),
+      ...costModel(ctx.form),
     };
     const alt = alternatives(ctx.form);
     if (alt) request.alternatives = alt;
@@ -757,10 +734,11 @@ const matrixTool: ToolDef = {
     trafficField(true),
     ...avoidFields,
     ...vehicleFields,
+    costModelField(),
   ],
   build: (ctx) =>
     envelope(ctx, {
-      origins: pointSet(ctx, "origins", { avoid: true, vehicle: true }),
+      origins: pointSet(ctx, "origins", { avoid: true, vehicle: true, costModel: true }),
       destinations: pointSet(ctx, "destinations"),
     }),
   ready: (ctx) => needPoints(ctx, "origins", 1, "origin") ?? needPoints(ctx, "destinations", 1, "destination"),
@@ -784,16 +762,31 @@ const accessibilityTool: ToolDef = {
   ],
   fields: [
     { key: "category_id", label: "Category id", type: "text", default: "destinations" },
-    { key: "thresholds_s", label: "Thresholds (s, comma-separated)", type: "text", default: "300, 600, 900" },
-    { key: "max_travel_time_s", label: "Max travel time (s)", type: "number", default: 900, min: 1, step: 60 },
+    {
+      key: "impedance",
+      label: "Impedance",
+      type: "select",
+      default: "travel_time",
+      options: [
+        { value: "travel_time", label: "travel time (s)" },
+        { value: "money", label: "money" },
+        { value: "generalized_cost", label: "generalized cost" },
+      ],
+    },
+    { key: "thresholds_s", label: "Thresholds (comma-separated)", type: "text", default: "300, 600, 900", hint: "In the unit of the impedance: seconds or money." },
+    { key: "max_travel_time_s", label: "Search limit", type: "number", default: 900, min: 0, step: 60, hint: "Destinations beyond this are not counted." },
+    costModelField({ when: (f) => (f.impedance ?? "travel_time") !== "travel_time" }),
     ...snapFields,
     ...connectivityFields,
     ...temporalFields,
     ...avoidFields,
   ],
-  build: (ctx) =>
-    envelope(ctx, {
-      origins: pointSet(ctx, "origins", { geometry: false, avoid: true }),
+  build: (ctx) => {
+    const impedance = str(ctx.form, "impedance") ?? "travel_time";
+    const priced = impedance !== "travel_time";
+    if (impedance === "money" && !hasCostModel(ctx.form.cost_model)) throw new Error("Set the rates of the cost model for the money impedance");
+    return envelope(ctx, {
+      origins: pointSet(ctx, "origins", { geometry: false, avoid: true, costModel: priced }),
       categories: [
         {
           category_id: str(ctx.form, "category_id") ?? "destinations",
@@ -802,13 +795,18 @@ const accessibilityTool: ToolDef = {
       ],
       thresholds_s: numberList(ctx.form, "thresholds_s"),
       max_travel_time_s: num(ctx.form, "max_travel_time_s") ?? 900,
-    }),
+      ...(priced ? { impedance } : {}),
+    });
+  },
   ready: (ctx) => needPoints(ctx, "origins", 1, "origin") ?? needPoints(ctx, "destinations", 1, "destination"),
 };
 
+/** Threshold metrics that a cost model applies to. */
+const PRICED_METRICS = ["money", "generalized_cost"];
+
 const serviceAreaFields: Field[] = [
   { key: "analysis_id", label: "Analysis id", type: "text", default: "console_service_area" },
-  { key: "thresholds", label: "Thresholds (comma-separated)", type: "text", default: "300, 600, 900" },
+  { key: "thresholds", label: "Thresholds (comma-separated)", type: "text", default: "300, 600, 900", hint: "In the unit of the metric. Money and generalized cost take no departure time." },
   {
     key: "metric",
     label: "Threshold metric",
@@ -817,8 +815,11 @@ const serviceAreaFields: Field[] = [
     options: [
       { value: "travel_time_s", label: "travel time (s)" },
       { value: "distance_m", label: "distance (m)" },
+      { value: "money", label: "money" },
+      { value: "generalized_cost", label: "generalized cost" },
     ],
   },
+  costModelField({ when: (f) => PRICED_METRICS.includes(String(f.metric ?? "travel_time_s")) }),
   {
     key: "output_mode",
     label: "Output",
@@ -906,6 +907,8 @@ function serviceAreaRequest(ctx: BuildContext) {
   if (maxFeatures !== undefined) returns.max_features = maxFeatures;
   const maxPoints = num(form, "max_geometry_points");
   if (maxPoints !== undefined) returns.max_geometry_points = maxPoints;
+  const priced = PRICED_METRICS.includes(metric);
+  if (metric === "money" && !hasCostModel(form.cost_model)) throw new Error("Set the rates of the cost model for money thresholds");
   return {
     analysis_id: str(form, "analysis_id") ?? "console_service_area",
     origins: ctx.points("origins").map(labeled),
@@ -923,6 +926,7 @@ function serviceAreaRequest(ctx: BuildContext) {
     ...temporal(form),
     ...avoid(form),
     ...vehicle(form),
+    ...(priced ? costModel(form) : {}),
   };
 }
 
@@ -963,7 +967,10 @@ const serviceAreaSequenceTool: ToolDef = {
     { key: "end_time", label: "End time", type: "datetime", default: "2026-05-12T09:00:00+02:00" },
     { key: "step_s", label: "Step (s)", type: "number", default: 1800, min: 60, step: 300 },
     { key: "departure_times", label: "Explicit departure times (comma-separated, overrides range)", type: "text", placeholder: "" },
-    ...serviceAreaFields,
+    // A sequence takes no cost model, so it has no money or generalized-cost thresholds.
+    ...serviceAreaFields
+      .filter((f) => f.key !== "cost_model")
+      .map((f) => (f.key === "metric" && Array.isArray(f.options) ? { ...f, options: f.options.filter((o) => !PRICED_METRICS.includes(o.value)) } : f.key === "thresholds" ? { ...f, hint: undefined } : f)),
     ...temporalFields.slice(2),
     ...avoidFields,
   ],
@@ -1047,17 +1054,18 @@ const scenarioBatchTool: ToolDef = {
     { key: "departure_time", label: "Departure time", type: "datetime", default: "2026-05-12T08:30:00+02:00" },
     {
       key: "scenario_overlay",
-      label: "Scenario overlay (JSON, blank = baseline only)",
+      label: "Closed and slowed roads",
       type: "json",
-      placeholder: '{"id": "closure", "features": [{"source_feature_id": 900002, "force_closed": true}]}',
+      editor: "scenario",
+      hint: "One scenario case. Without roads the batch runs the baseline only.",
     },
     {
       key: "ranking",
-      label: "Feature ranking (JSON)",
+      label: "Roads to close, by score",
       type: "json",
+      editor: "ranking",
       group: "Top-k closures",
-      placeholder: '[{"source_feature_id": 900002, "score": 9.0}, {"source_feature_id": 900001, "score": 4.5}]',
-      hint: "The highest-scoring features are closed; scores of repeated features are summed.",
+      hint: "Scores of repeated roads are summed.",
     },
     { key: "top_k", label: "Closures to apply", type: "number", default: 3, min: 1, step: 1, group: "Top-k closures" },
     { key: "group_attribute", label: "Attribute", type: "text", group: "Attribute group closure", placeholder: "bridge" },
@@ -1068,7 +1076,7 @@ const scenarioBatchTool: ToolDef = {
   build: (ctx) => {
     const form = ctx.form;
     const scenarios: Record<string, unknown>[] = [];
-    const overlay = parseJson(form, "scenario_overlay");
+    const overlay = scenarioDocument(form, "scenario_overlay");
     if (overlay) scenarios.push({ id: "overlay_case", overlay });
     const ranking = parseJson(form, "ranking");
     const topK = num(form, "top_k") ?? 3;
@@ -1273,7 +1281,7 @@ const transitRouteTool: ToolDef = {
     };
     return body;
   },
-  ready: (ctx) => (!ctx.feedId ? "No transit feed loaded in the API" : needRoute(ctx)),
+  ready: (ctx) => (!ctx.feedId ? "Load a transit feed in Setup first" : needRoute(ctx)),
 };
 
 const transitDirectionsTool: ToolDef = {
@@ -1337,7 +1345,7 @@ const transitServiceAreaTool: ToolDef = {
       },
     };
   },
-  ready: (ctx) => (!ctx.feedId ? "No transit feed loaded in the API" : needPoints(ctx, "origins", 1, "origin")),
+  ready: (ctx) => (!ctx.feedId ? "Load a transit feed in Setup first" : needPoints(ctx, "origins", 1, "origin")),
 };
 
 const simulationTool: ToolDef = {
@@ -1486,6 +1494,7 @@ function tripRequest(ctx: BuildContext) {
     snap: snap(form),
     returns: returns(form),
     ...vehicle(form),
+    ...costModel(form),
   };
   if (Object.keys(optimizer).length) request.optimizer = optimizer;
   return request;
@@ -1519,6 +1528,7 @@ const tripTool: ToolDef = {
     returnFields[0],
     ...returnFields.slice(-2),
     ...vehicleFields,
+    costModelField(),
   ],
   build: (ctx) => envelope(ctx, tripRequest(ctx), false),
   ready: (ctx) => needPoints(ctx, "stops", 2, "stops"),
@@ -1909,6 +1919,8 @@ export const TOOLS: ToolDef[] = [
   betweennessTool,
   scenarioBatchTool,
   networkTool,
+  vrpTool,
+  locationAllocationTool,
   transitRouteTool,
   transitDirectionsTool,
   transitServiceAreaTool,
@@ -1924,6 +1936,7 @@ export const TOOL_BY_ID: Record<ToolId, ToolDef> = Object.fromEntries(TOOLS.map(
 export const GROUP_LABELS: Record<ToolDef["group"], string> = {
   street: "Street routing",
   batch: "Batch analysis",
+  planning: "Planning",
   transit: "Transit",
   indoor: "Indoor",
   simulation: "Simulation",

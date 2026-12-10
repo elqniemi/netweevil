@@ -30,6 +30,10 @@ The service also sends its own description:
 - `GET /openapi.yaml` sends the OpenAPI document.
 - `GET /docs` sends a Swagger UI page. The page loads Swagger UI from a CDN.
   Thus the browser must have internet access.
+- `GET /llms.txt` and `GET /llms-full.txt` send the documentation as
+  Markdown for language models.
+- `POST /mcp` is the Model Context Protocol endpoint for AI agents. See
+  [AI agents](../guides/ai-agents.md).
 
 ## Content types
 
@@ -38,6 +42,8 @@ The service also sends its own description:
 - Network tiles are Mapbox Vector Tiles (`application/vnd.mapbox-vector-tile`).
 - Terrain tiles are PNG images (`image/png`).
 - `POST /v1/workspace/uploads` accepts the raw file as the request body.
+- The `/v1/arrow/*` endpoints return bulk results as Arrow IPC streams,
+  Parquet files or CSV. See [Arrow tables](arrow.md).
 
 The service allows requests from all origins (CORS). It has no
 authentication. Do not expose it to a network that you do not trust.
@@ -70,6 +76,10 @@ Analysis responses use one response envelope:
 The `service` object identifies the dataset, the profile and the engine that
 calculated the result.
 
+`POST /v1/route/barebones` and `POST /v1/route/barebones/batch` send their
+result without this envelope. See
+[Barebones routes](../guides/routing.md#barebones-routes).
+
 ## GeoJSON format switch
 
 Some operations accept the query parameter `format=geojson`:
@@ -90,6 +100,8 @@ geometry. These operations accept the switch:
 - `/v1/betweenness`, `/v1/scenario-batch`
 - `/v1/transit-service-area`
 - `/v1/indoor/route`, `/v1/door-to-door/route`
+- `/v1/vrp` (also `vroom`, `csv` and `sol`; route lines follow the streets
+  only with `output.geometry`)
 - `/v1/simulation/{simulation_id}/frames` (last frame only)
 
 Some operations always send GeoJSON, for example `/v1/expansion`,

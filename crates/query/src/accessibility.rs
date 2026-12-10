@@ -262,6 +262,7 @@ pub(crate) fn execute_accessibility_with_graph(
         destination_count,
         max_travel_time_s: request.max_travel_time_s,
         thresholds_s: thresholds,
+        impedance: AccessibilityImpedance::TravelTime,
         row_count: rows.len(),
         succeeded_count,
         failed_count,
@@ -402,7 +403,7 @@ fn empty_accessibility_counts(thresholds: &[f64]) -> BTreeMap<String, usize> {
         .collect()
 }
 
-fn accessibility_threshold_key(threshold_s: f64) -> String {
+pub(crate) fn accessibility_threshold_key(threshold_s: f64) -> String {
     if (threshold_s.fract()).abs() <= f64::EPSILON {
         format!("{threshold_s:.0}")
     } else {

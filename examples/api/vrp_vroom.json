@@ -1,0 +1,202 @@
+{
+  "vehicles": [
+    {
+      "id": 1,
+      "profile": "car",
+      "start": [
+        6.576,
+        53.2405
+      ],
+      "end": [
+        6.576,
+        53.2405
+      ],
+      "capacity": [
+        20
+      ],
+      "time_window": [
+        0,
+        14400
+      ]
+    },
+    {
+      "id": 2,
+      "profile": "car",
+      "start": [
+        6.553,
+        53.196
+      ],
+      "end": [
+        6.553,
+        53.196
+      ],
+      "capacity": [
+        20
+      ],
+      "time_window": [
+        0,
+        14400
+      ]
+    }
+  ],
+  "jobs": [
+    {
+      "id": 1,
+      "location": [
+        6.54712,
+        53.19845
+      ],
+      "delivery": [
+        1
+      ],
+      "service": 180
+    },
+    {
+      "id": 2,
+      "location": [
+        6.51947,
+        53.22155
+      ],
+      "delivery": [
+        2
+      ],
+      "service": 180
+    },
+    {
+      "id": 3,
+      "location": [
+        6.57561,
+        53.24398
+      ],
+      "delivery": [
+        1
+      ],
+      "service": 180
+    },
+    {
+      "id": 4,
+      "location": [
+        6.51562,
+        53.21542
+      ],
+      "delivery": [
+        1
+      ],
+      "service": 180
+    },
+    {
+      "id": 5,
+      "location": [
+        6.53797,
+        53.22246
+      ],
+      "delivery": [
+        1
+      ],
+      "service": 180
+    },
+    {
+      "id": 6,
+      "location": [
+        6.60245,
+        53.19683
+      ],
+      "delivery": [
+        1
+      ],
+      "service": 180
+    },
+    {
+      "id": 7,
+      "location": [
+        6.58087,
+        53.22438
+      ],
+      "delivery": [
+        1
+      ],
+      "service": 180
+    },
+    {
+      "id": 8,
+      "location": [
+        6.57498,
+        53.2132
+      ],
+      "delivery": [
+        1
+      ],
+      "service": 180
+    },
+    {
+      "id": 9,
+      "location": [
+        6.51662,
+        53.24091
+      ],
+      "delivery": [
+        2
+      ],
+      "service": 180
+    },
+    {
+      "id": 10,
+      "location": [
+        6.55761,
+        53.22184
+      ],
+      "delivery": [
+        4
+      ],
+      "service": 180
+    },
+    {
+      "id": 11,
+      "location": [
+        6.54543,
+        53.23837
+      ],
+      "delivery": [
+        1
+      ],
+      "service": 180
+    },
+    {
+      "id": 12,
+      "location": [
+        6.52284,
+        53.22367
+      ],
+      "delivery": [
+        1
+      ],
+      "service": 180
+    }
+  ],
+  "shipments": [
+    {
+      "amount": [
+        2
+      ],
+      "pickup": {
+        "id": 101,
+        "location": [
+          6.5362,
+          53.2405
+        ],
+        "service": 120
+      },
+      "delivery": {
+        "id": 102,
+        "location": [
+          6.589,
+          53.204
+        ],
+        "service": 120
+      }
+    }
+  ],
+  "options": {
+    "g": true
+  }
+}

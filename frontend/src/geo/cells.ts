@@ -4,7 +4,7 @@
 // the API has returned.
 
 import type { CellAggregation, CellColumnSpec, CellColumnSummary, CellLayerWriteRequest, CellPaintOp, CellPaintRequest } from "../api/types";
-import { heatRamp, ramp, type Feature, type FeatureCollection } from "./features";
+import { PALETTE, heatRamp, ramp, type Feature, type FeatureCollection } from "./features";
 
 export type LonLat = [number, number];
 
@@ -55,13 +55,11 @@ export function cellValueColor(value: unknown, min: number | null, max: number |
 /** Surge colour: neutral at the minimum multiplier, darkest at the maximum. */
 export function surgeColor(multiplier: unknown, min: number = SURGE_MULTIPLIER.min, max: number = SURGE_MULTIPLIER.max): string | null {
   if (typeof multiplier !== "number" || !Number.isFinite(multiplier)) return null;
-  if (multiplier <= min) return NEUTRAL;
+  if (multiplier <= min) return PALETTE.neutral;
   const t = max > min ? (multiplier - min) / (max - min) : 1;
   return heatRamp(Math.max(0, Math.min(1, t)));
 }
 
-const NEUTRAL = "#c3ccd4";
-const OUTLINE = "#6b7a87";
 
 /** Adds `_color`, `_line` and `_fill` to cell hexagons, coloured by one column. */
 export function styleValueCells(collection: FeatureCollection, column: string, stats: CellColumnSummary | null): FeatureCollection {
@@ -69,7 +67,7 @@ export function styleValueCells(collection: FeatureCollection, column: string, s
     const color = column ? cellValueColor(f.properties[column], stats?.min ?? null, stats?.max ?? null) : null;
     return {
       ...f,
-      properties: { ...f.properties, _kind: "cell", _color: color ?? OUTLINE, _line: color ? "#0b2f6f" : OUTLINE, _fill: color ? 0.62 : 0, _width: color ? 0.6 : 1 },
+      properties: { ...f.properties, _kind: "cell", _color: color ?? PALETTE.grey, _line: color ? ramp(1) : PALETTE.grey, _fill: color ? 0.62 : 0, _width: color ? 0.6 : 1 },
     };
   });
   return { type: "FeatureCollection", features };
@@ -79,10 +77,10 @@ export function styleValueCells(collection: FeatureCollection, column: string, s
 export function styleSurgeCells(collection: FeatureCollection, min: number = SURGE_MULTIPLIER.min, max: number = SURGE_MULTIPLIER.max): FeatureCollection {
   const features = collection.features.map((f): Feature => {
     const color = surgeColor(f.properties.multiplier, min, max);
-    const neutral = color === NEUTRAL;
+    const neutral = color === PALETTE.neutral;
     return {
       ...f,
-      properties: { ...f.properties, _kind: "surge", _color: color ?? OUTLINE, _line: color && !neutral ? "#6b0f1a" : OUTLINE, _fill: color ? (neutral ? 0.25 : 0.68) : 0, _width: 0.6 },
+      properties: { ...f.properties, _kind: "surge", _color: color ?? PALETTE.grey, _line: color && !neutral ? heatRamp(1) : PALETTE.grey, _fill: color ? (neutral ? 0.25 : 0.68) : 0, _width: 0.6 },
     };
   });
   return { type: "FeatureCollection", features };
@@ -102,12 +100,12 @@ function shortNumber(value: number): string {
 export function valueLegend(column: string, stats: CellColumnSummary | null): CellLegend | null {
   if (!column || !stats || stats.min === null || stats.max === null) return null;
   const { min, max } = stats;
-  const colors = [0, 0.25, 0.5, 0.75, 1].map((t) => cellValueColor(min + (max - min) * t, min, max) ?? OUTLINE);
+  const colors = [0, 0.25, 0.5, 0.75, 1].map((t) => cellValueColor(min + (max - min) * t, min, max) ?? PALETTE.grey);
   return { title: column, colors, labels: [shortNumber(min), shortNumber((min + max) / 2), shortNumber(max)] };
 }
 
 export function surgeLegend(min: number = SURGE_MULTIPLIER.min, max: number = SURGE_MULTIPLIER.max): CellLegend {
-  const colors = [NEUTRAL, ...[0.25, 0.5, 0.75, 1].map((t) => surgeColor(min + (max - min) * t, min, max) ?? OUTLINE)];
+  const colors = [PALETTE.neutral, ...[0.25, 0.5, 0.75, 1].map((t) => surgeColor(min + (max - min) * t, min, max) ?? PALETTE.grey)];
   return { title: "Surge multiplier", colors, labels: [`${shortNumber(min)}×`, `${shortNumber((min + max) / 2)}×`, `${shortNumber(max)}×`] };
 }
 
@@ -304,5 +302,51 @@ export function importBody(text: string, settings: ImportSettings): CellLayerWri
   }
   const columns = importColumns(text, settings);
   if (columns) body.columns = columns;
+  return body;
+}
+
+// --- Demand from polygons ---
+
+export interface DistributeSettings {
+  layerId: string;
+  /** Property of the features with the value; empty counts each feature as 1. */
+  value: string;
+  resolution: number;
+  /** Layer column; empty uses the value property, or `weight`. */
+  column: string;
+}
+
+/** Numeric properties of the features of a GeoJSON text, in order of first appearance. */
+export function numericProperties(text: string): string[] {
+  const names: string[] = [];
+  let collection: unknown;
+  try {
+    collection = JSON.parse(text);
+  } catch {
+    return names;
+  }
+  const features = (collection as { features?: unknown } | null)?.features;
+  if (!Array.isArray(features)) return names;
+  for (const feature of features.slice(0, 200)) {
+    const properties = (feature as { properties?: unknown } | null)?.properties;
+    if (typeof properties !== "object" || properties === null) continue;
+    for (const [name, value] of Object.entries(properties)) if (typeof value === "number" && !names.includes(name)) names.push(name);
+  }
+  return names;
+}
+
+/** The `/v1/demand/distribute` request that spreads polygon values over the cells of a layer. */
+export function distributeBody(text: string, settings: DistributeSettings): Record<string, unknown> {
+  let features: unknown;
+  try {
+    features = JSON.parse(text);
+  } catch {
+    throw new Error("The file is not valid JSON");
+  }
+  const collection = features as { type?: unknown; features?: unknown } | null;
+  if (!collection || collection.type !== "FeatureCollection" || !Array.isArray(collection.features)) throw new Error("The file is not a GeoJSON FeatureCollection");
+  if (!collection.features.length) throw new Error("The file has no features");
+  const body: Record<string, unknown> = { features, resolution: settings.resolution, store_layer: { layer_id: settings.layerId, ...(settings.column ? { column: settings.column } : {}) } };
+  if (settings.value) body.value = settings.value;
   return body;
 }

@@ -159,6 +159,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "arrow-csv"
+version = "56.2.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "bfa9bf02705b5cf762b6f764c65f04ae9082c7cfc4e96e0c33548ee3f67012eb"
+dependencies = [
+ "arrow-array",
+ "arrow-cast",
+ "arrow-schema",
+ "chrono",
+ "csv",
+ "csv-core",
+ "regex",
+]
+
+[[package]]
 name = "arrow-data"
 version = "56.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -357,6 +372,8 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7a0dd1ca384932ff3641c8718a02769f1698e7563dc6974ffd03346116310423"
 dependencies = [
  "find-msvc-tools",
+ "jobserver",
+ "libc",
  "shlex",
 ]
 
@@ -1152,6 +1169,16 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "92ecc6618181def0457392ccd0ee51198e065e016d1d527a7ac1b6dc7c1f09d2"
 
 [[package]]
+name = "jobserver"
+version = "0.1.35"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "1c00acbd29eabad4a2392fa0e921c874934dbbf4194312ad20f04a0ed67a3cb3"
+dependencies = [
+ "getrandom 0.4.2",
+ "libc",
+]
+
+[[package]]
 name = "js-sys"
 version = "0.3.91"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1378,14 +1405,20 @@ dependencies = [
  "futures-util",
  "mime_guess",
  "mvt",
+ "netweevil-client",
+ "netweevil-columnar",
  "netweevil-core",
+ "netweevil-demand",
+ "netweevil-fleetplan",
  "netweevil-h3",
  "netweevil-ingest",
+ "netweevil-mcp",
  "netweevil-persist",
  "netweevil-profile",
  "netweevil-query",
  "netweevil-simulate",
  "netweevil-site",
+ "netweevil-siting",
  "netweevil-transit",
  "rayon",
  "serde",
@@ -1393,6 +1426,7 @@ dependencies = [
  "serde_yaml",
  "time",
  "tokio",
+ "tower",
  "tower-http",
  "tracing",
 ]
@@ -1402,11 +1436,17 @@ name = "netweevil-cli"
 version = "0.4.0-alpha"
 dependencies = [
  "anyhow",
+ "arrow-array",
  "clap",
  "csv",
+ "flate2",
  "md5",
  "netweevil-api",
+ "netweevil-client",
+ "netweevil-columnar",
  "netweevil-core",
+ "netweevil-demand",
+ "netweevil-fleetplan",
  "netweevil-h3",
  "netweevil-ingest",
  "netweevil-persist",
@@ -1415,6 +1455,7 @@ dependencies = [
  "netweevil-report",
  "netweevil-simulate",
  "netweevil-site",
+ "netweevil-siting",
  "netweevil-transit",
  "serde",
  "serde_json",
@@ -1425,11 +1466,93 @@ dependencies = [
 ]
 
 [[package]]
+name = "netweevil-client"
+version = "0.4.0-alpha"
+dependencies = [
+ "anyhow",
+ "netweevil-columnar",
+ "netweevil-query",
+ "serde",
+ "serde_json",
+ "ureq",
+]
+
+[[package]]
+name = "netweevil-columnar"
+version = "0.4.0-alpha"
+dependencies = [
+ "anyhow",
+ "arrow-array",
+ "arrow-buffer",
+ "arrow-csv",
+ "arrow-ipc",
+ "arrow-schema",
+ "hex",
+ "netweevil-query",
+ "parquet",
+ "rayon",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "netweevil-core"
 version = "0.4.0-alpha"
 dependencies = [
  "bytemuck",
  "serde",
+]
+
+[[package]]
+name = "netweevil-demand"
+version = "0.4.0-alpha"
+dependencies = [
+ "anyhow",
+ "arrow-array",
+ "arrow-json",
+ "arrow-schema",
+ "bytes",
+ "csv",
+ "h3o",
+ "netweevil-core",
+ "netweevil-h3",
+ "netweevil-ingest",
+ "netweevil-query",
+ "netweevil-simulate",
+ "parquet",
+ "proj4rs",
+ "rayon",
+ "rusqlite",
+ "rustc-hash",
+ "serde",
+ "serde_json",
+ "serde_yaml",
+]
+
+[[package]]
+name = "netweevil-facility"
+version = "0.4.0-alpha"
+dependencies = [
+ "anyhow",
+ "rayon",
+ "rustc-hash",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "netweevil-fleetplan"
+version = "0.4.0-alpha"
+dependencies = [
+ "anyhow",
+ "netweevil-h3",
+ "netweevil-profile",
+ "netweevil-query",
+ "netweevil-vrp",
+ "rayon",
+ "serde",
+ "serde_json",
+ "time",
 ]
 
 [[package]]
@@ -1465,6 +1588,7 @@ dependencies = [
  "arrow-array",
  "arrow-json",
  "arrow-schema",
+ "bytes",
  "chrono-tz",
  "csv",
  "flate2",
@@ -1490,6 +1614,20 @@ dependencies = [
  "tiff",
  "tzf-rs",
  "uuid",
+]
+
+[[package]]
+name = "netweevil-mcp"
+version = "0.4.0-alpha"
+dependencies = [
+ "axum",
+ "futures-util",
+ "netweevil-persist",
+ "serde_json",
+ "serde_yaml",
+ "tokio",
+ "tower",
+ "tracing",
 ]
 
 [[package]]
@@ -1530,6 +1668,7 @@ dependencies = [
  "anyhow",
  "arrow-json",
  "bytemuck",
+ "bytes",
  "chrono",
  "chrono-tz",
  "csv",
@@ -1597,6 +1736,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "netweevil-siting"
+version = "0.4.0-alpha"
+dependencies = [
+ "anyhow",
+ "netweevil-facility",
+ "netweevil-h3",
+ "netweevil-query",
+ "netweevil-transit",
+ "rayon",
+ "rusqlite",
+ "rustc-hash",
+ "serde",
+ "serde_json",
+ "time",
+]
+
+[[package]]
 name = "netweevil-transit"
 version = "0.4.0-alpha"
 dependencies = [
@@ -1611,6 +1767,39 @@ dependencies = [
  "serde_json",
  "time",
  "zip",
+]
+
+[[package]]
+name = "netweevil-vrp"
+version = "0.4.0-alpha"
+dependencies = [
+ "anyhow",
+ "rayon",
+ "rustc-hash",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "netweevil-wasm"
+version = "0.4.0-alpha"
+dependencies = [
+ "anyhow",
+ "flate2",
+ "netweevil-api",
+ "netweevil-core",
+ "netweevil-demand",
+ "netweevil-fleetplan",
+ "netweevil-h3",
+ "netweevil-ingest",
+ "netweevil-persist",
+ "netweevil-profile",
+ "netweevil-report",
+ "netweevil-site",
+ "osmpbfreader",
+ "serde",
+ "serde_json",
+ "serde_yaml",
 ]
 
 [[package]]
@@ -1795,8 +1984,10 @@ dependencies = [
  "num-bigint",
  "paste",
  "seq-macro",
+ "snap",
  "thrift",
  "twox-hash",
+ "zstd",
 ]
 
 [[package]]
@@ -2377,6 +2568,12 @@ dependencies = [
  "static_assertions",
  "version_check",
 ]
+
+[[package]]
+name = "snap"
+version = "1.1.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "199905e6153d6405f9728fe44daace35f8f837bbf830bb6e85fbd5828709a886"
 
 [[package]]
 name = "socket2"
@@ -3473,4 +3670,32 @@ dependencies = [
  "crc32fast",
  "log",
  "simd-adler32",
+]
+
+[[package]]
+name = "zstd"
+version = "0.13.6"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b04655dc7bf4abd8ebe23dac6bef20fceea52a29ad19e37a4101b3951d7e8b45"
+dependencies = [
+ "zstd-safe",
+]
+
+[[package]]
+name = "zstd-safe"
+version = "7.4.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "df2575690b2a3eccad509fe7898cdde32a5afca06a06449ff4dcfb318c7b7281"
+dependencies = [
+ "zstd-sys",
+]
+
+[[package]]
+name = "zstd-sys"
+version = "2.2.0+zstd.1.6.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "c3f4089cda6dda4dc43c43dd9f8964140064fd2f752f3da46c3a483c3c175160"
+dependencies = [
+ "cc",
+ "pkg-config",
 ]

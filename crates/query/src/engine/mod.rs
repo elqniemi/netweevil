@@ -2,6 +2,8 @@ mod acceleration;
 mod automaton;
 mod avoid_engine;
 mod cch_query;
+mod cost_engine;
+mod cost_requests;
 mod exact;
 mod fallback;
 mod graph;
@@ -11,6 +13,7 @@ mod recustomize;
 mod restricted_astar;
 mod scratch_pool;
 mod shared_structure;
+mod sparse_matrix;
 mod state_heap;
 mod vehicle_engine;
 mod zeroed_array;
@@ -18,16 +21,21 @@ mod zeroed_array;
 pub(crate) use acceleration::*;
 pub(crate) use automaton::*;
 pub(crate) use avoid_engine::*;
+pub use cch_query::hierarchy_route_search_count;
 pub(crate) use cch_query::*;
+pub(crate) use cost_engine::*;
+pub use exact::with_separate_orientation_searches;
 pub(crate) use exact::*;
 pub(crate) use fallback::*;
 pub(crate) use graph::*;
+pub use many_to_many::SparseMatrixStats;
 pub(crate) use many_to_many::*;
 pub(crate) use radix_heap::*;
 pub(crate) use recustomize::*;
 pub(crate) use restricted_astar::*;
 pub(crate) use scratch_pool::*;
 pub(crate) use shared_structure::*;
+pub use sparse_matrix::{SparseCostMatrix, SparseCostRequest};
 pub(crate) use state_heap::*;
 pub(crate) use vehicle_engine::*;
 pub(crate) use zeroed_array::*;
@@ -56,6 +64,12 @@ pub struct PreparedRoutingEngine {
     vehicle_engines: DerivedEngineCache<Vec<u32>>,
     /// Set on engines built for an avoid set; their metric already applies it.
     avoid_applied: bool,
+    /// Engines for recent request cost models (see `cost_engine`).
+    cost_engines: DerivedEngineCache<CostEngineKey>,
+    /// Set on engines built for a cost model; their metric already applies it.
+    cost: Option<Arc<ResolvedCostModel>>,
+    /// Customization tables for metrics derived from this engine's.
+    customizer: Arc<SharedCustomizer>,
     avoid_index: std::sync::OnceLock<Option<crate::edge_spatial_index::EdgeSpatialIndex>>,
 }
 
@@ -83,7 +97,12 @@ impl PreparedRoutingEngine {
         validate_execution_inputs(topology.as_ref(), metrics.as_ref())?;
         register_topology(&topology);
         let weights = customized.or_else(|| {
-            customize_loaded_metrics(topology.as_ref(), metrics.as_ref(), acceleration.as_deref())
+            customize_loaded_metrics(
+                topology.as_ref(),
+                metrics.as_ref(),
+                acceleration.as_deref(),
+                None,
+            )
         });
         let default_routing_graph = build_routing_graph_with_weights(
             topology.as_ref(),
@@ -129,6 +148,9 @@ impl PreparedRoutingEngine {
             avoid_engines: DerivedEngineCache::default(),
             vehicle_engines: DerivedEngineCache::default(),
             avoid_applied: false,
+            cost_engines: DerivedEngineCache::default(),
+            cost: None,
+            customizer: Arc::default(),
             avoid_index: std::sync::OnceLock::new(),
         }
     }
@@ -153,17 +175,18 @@ impl PreparedRoutingEngine {
     ) -> Result<Self> {
         let acceleration = self.dataset_acceleration();
         validate_execution_inputs(self.topology.as_ref(), metrics.as_ref())?;
-        let weights = customize_loaded_metrics(
+        let mut weights = customize_loaded_metrics(
             self.topology.as_ref(),
             metrics.as_ref(),
             acceleration.as_deref(),
+            Some((self.customizer.as_ref(), self.metrics.as_ref())),
         );
         // Speed-only changes keep the adjacency: share it with this engine.
         let shared = self.default_routing_graph.with_metrics(
             self.topology.as_ref(),
             self.metrics.as_ref(),
             metrics.clone(),
-            weights.as_ref().and_then(CchWeights::as_arcs),
+            &mut weights,
         );
         let mut default_routing_graph = match shared {
             Some(graph) => graph,
@@ -194,6 +217,9 @@ impl PreparedRoutingEngine {
             avoid_engines: DerivedEngineCache::default(),
             vehicle_engines: DerivedEngineCache::default(),
             avoid_applied: false,
+            cost_engines: DerivedEngineCache::default(),
+            cost: None,
+            customizer: self.customizer.clone(),
             avoid_index: std::sync::OnceLock::new(),
         })
     }
@@ -226,6 +252,9 @@ impl PreparedRoutingEngine {
         &self,
         request: &crate::TraceMatchRequest,
     ) -> Result<crate::TraceMatchResult> {
+        if let Some(result) = self.execute_trace_match_with_cost_model(request)? {
+            return Ok(result);
+        }
         if let Some(engine) = self.temporal_target(&request.temporal, EngineMode::Auto)? {
             return engine.execute_trace_match(request);
         }
@@ -240,6 +269,9 @@ impl PreparedRoutingEngine {
         &self,
         request: &crate::WaypointRequest,
     ) -> Result<crate::WaypointResult> {
+        if let Some(result) = self.execute_waypoints_with_cost_model(request)? {
+            return Ok(result);
+        }
         if let Some(engine) = self.temporal_target(&request.temporal, EngineMode::Auto)? {
             return engine.execute_waypoints(request);
         }
@@ -252,6 +284,9 @@ impl PreparedRoutingEngine {
     }
 
     pub fn execute_trip(&self, request: &crate::TripRequest) -> Result<crate::TripResult> {
+        if let Some(result) = self.execute_trip_with_cost_model(request)? {
+            return Ok(result);
+        }
         if let Some(engine) = self.request_target(
             &AvoidOptions::default(),
             request.vehicle.as_ref(),
@@ -273,6 +308,11 @@ impl PreparedRoutingEngine {
         &self,
         request: &crate::TripRequest,
     ) -> Result<crate::trip_solver::TourProblem> {
+        if let Some(engine) = self.trip_cost_target(request)? {
+            let mut inner = request.clone();
+            inner.cost_model = None;
+            return engine.trip_tour_problem(&inner);
+        }
         if let Some(engine) = self.request_target(
             &AvoidOptions::default(),
             request.vehicle.as_ref(),
@@ -412,6 +452,7 @@ impl PreparedRoutingEngine {
             || request.temporal.requires_exact_labels()
             || !request.temporal.avoid.is_empty()
             || request.temporal.vehicle.is_some()
+            || request.temporal.cost_model.is_some()
         {
             return self.execute_route(request);
         }
@@ -437,6 +478,30 @@ impl PreparedRoutingEngine {
         edge_names: Option<&[String]>,
         mode: EngineMode,
     ) -> Result<RouteResult> {
+        if let Some(options) = request.temporal.approximation.as_ref() {
+            options.validate()?;
+        }
+        let mut route = self.route_with_optional_edge_names(request, edge_names, mode)?;
+        report_exact_approximation(&request.temporal, &mut route);
+        Ok(route)
+    }
+
+    fn route_with_optional_edge_names(
+        &self,
+        request: &RouteRequest,
+        edge_names: Option<&[String]>,
+        mode: EngineMode,
+    ) -> Result<RouteResult> {
+        if let Some(engine) = self.cost_target([&request.temporal], mode)? {
+            let mut inner = request.clone();
+            inner.temporal.cost_model = None;
+            let mut result =
+                engine.execute_route_with_optional_edge_names(&inner, edge_names, mode)?;
+            if let Some(cost) = engine.cost_model() {
+                cost.finish_route(&mut result, &request.origin);
+            }
+            return Ok(result);
+        }
         match self.request_adjustment(&request.temporal.avoid, request.temporal.vehicle.as_ref())? {
             RequestAdjustment::Unchanged => {}
             RequestAdjustment::Avoid(resolved) => {
@@ -487,6 +552,15 @@ impl PreparedRoutingEngine {
         document: &OdPairsDocument,
         mode: EngineMode,
     ) -> Result<OdResult> {
+        if let Some(engine) = self.cost_target([&document.temporal], mode)? {
+            let mut inner = document.clone();
+            inner.temporal.cost_model = None;
+            let mut result = engine.execute_od_with_mode(&inner, mode)?;
+            if let Some(cost) = engine.cost_model() {
+                cost.finish_od(&mut result, document);
+            }
+            return Ok(result);
+        }
         if let Some(engine) = self.temporal_target(&document.temporal, mode)? {
             return engine.execute_od_with_mode(document, mode);
         }
@@ -527,6 +601,18 @@ impl PreparedRoutingEngine {
         destinations: &PointSetDocument,
         mode: EngineMode,
     ) -> Result<MatrixResult> {
+        if let Some(engine) = self.cost_target([&origins.temporal, &destinations.temporal], mode)? {
+            let without = |points: &PointSetDocument| PointSetDocument {
+                temporal: without_cost_model(&points.temporal),
+                ..points.clone()
+            };
+            let mut result =
+                engine.execute_matrix_with_mode(&without(origins), &without(destinations), mode)?;
+            if let Some(cost) = engine.cost_model() {
+                cost.finish_matrix(&mut result, origins);
+            }
+            return Ok(result);
+        }
         let avoid = AvoidOptions::union([&origins.temporal.avoid, &destinations.temporal.avoid]);
         let vehicle = crate::vehicle::single_request_vehicle([
             origins.temporal.vehicle.as_ref(),
@@ -573,6 +659,19 @@ impl PreparedRoutingEngine {
         request: &AccessibilityRequest,
         mode: EngineMode,
     ) -> Result<AccessibilityResult> {
+        if let Some(result) = self.execute_impedance_accessibility(request, mode)? {
+            return Ok(result);
+        }
+        reject_cost_model(
+            "accessibility by travel time",
+            "set impedance to money or generalized_cost",
+            std::iter::once(&request.origins.temporal).chain(
+                request
+                    .categories
+                    .iter()
+                    .map(|category| &category.destinations.temporal),
+            ),
+        )?;
         let avoid = AvoidOptions::union(
             std::iter::once(&request.origins.temporal.avoid).chain(
                 request
@@ -645,6 +744,11 @@ impl PreparedRoutingEngine {
         &self,
         request: &ServiceAreaSequenceRequest,
     ) -> Result<ServiceAreaSequenceResult> {
+        reject_cost_model(
+            "service area sequences",
+            "use a service area with money or generalized_cost thresholds",
+            [&request.request.temporal],
+        )?;
         if let Some(engine) = self.temporal_target(&request.request.temporal, EngineMode::Auto)? {
             return engine.execute_service_area_sequence(request);
         }
@@ -657,6 +761,11 @@ impl PreparedRoutingEngine {
     }
 
     pub fn execute_betweenness(&self, request: &BetweennessRequest) -> Result<BetweennessResult> {
+        if let Some(engine) = self.cost_target([&request.temporal], EngineMode::Auto)? {
+            let mut inner = request.clone();
+            inner.temporal.cost_model = None;
+            return engine.execute_betweenness(&inner);
+        }
         if let Some(engine) = self.temporal_target(&request.temporal, EngineMode::Auto)? {
             return engine.execute_betweenness(request);
         }
@@ -673,6 +782,11 @@ impl PreparedRoutingEngine {
         &self,
         request: &BetweennessRequest,
     ) -> Result<BetweennessResult> {
+        if let Some(engine) = self.cost_target([&request.temporal], EngineMode::Auto)? {
+            let mut inner = request.clone();
+            inner.temporal.cost_model = None;
+            return engine.execute_betweenness_with_pair_results(&inner);
+        }
         if let Some(engine) = self.temporal_target(&request.temporal, EngineMode::Auto)? {
             return engine.execute_betweenness_with_pair_results(request);
         }
@@ -690,6 +804,14 @@ impl PreparedRoutingEngine {
         request: &ServiceAreaRequest,
         mode: EngineMode,
     ) -> Result<ServiceAreaResult> {
+        if let Some(result) = self.execute_impedance_service_area(request, mode)? {
+            return Ok(result);
+        }
+        reject_cost_model(
+            "service areas with travel_time_s or distance_m thresholds",
+            "bound the area with money or generalized_cost thresholds",
+            [&request.temporal],
+        )?;
         if let Some(engine) = self.temporal_target(&request.temporal, mode)? {
             return engine.execute_service_area_with_mode(request, mode);
         }
@@ -856,9 +978,31 @@ pub(crate) fn build_route_geometry(
     let mut geometry = Vec::with_capacity(edge_indexes.len() + 2);
     geometry.push([origin.snapped_lon, origin.snapped_lat, origin.snapped_z]);
     for (position, &edge_index) in edge_indexes.iter().enumerate() {
-        if position + 1 == edge_indexes.len()
-            && destination.snapped_edge_id == Some(edge_index as u32)
-        {
+        // The route uses the first edge from the origin's share and the
+        // last edge up to the destination's share; interior points of an
+        // edge polyline outside those shares are not on the route.
+        let from_share = match (
+            position,
+            origin.snapped_edge_id,
+            origin.snapped_edge_fraction,
+        ) {
+            (0, Some(edge), Some(fraction)) if edge as usize == edge_index => fraction,
+            _ => 0.0,
+        };
+        let ends_on_edge = position + 1 == edge_indexes.len()
+            && destination.snapped_edge_id == Some(edge_index as u32);
+        let to_share = match destination.snapped_edge_fraction {
+            Some(fraction) if ends_on_edge => fraction,
+            _ => 1.0,
+        };
+        if topology.edge_has_interior(edge_index) {
+            for point in topology.edge_points(edge_index) {
+                if point.share > from_share && point.share < to_share && point.share < 1.0 {
+                    geometry.push([point.lon, point.lat, point.z_or_zero()]);
+                }
+            }
+        }
+        if ends_on_edge {
             break;
         }
         let node = &topology.nodes[topology.routing_edge(edge_index).to.0 as usize];
@@ -965,16 +1109,16 @@ pub(crate) fn classify_turn(
     const STRAIGHT_THRESHOLD_RAD: f64 = 30.0_f64.to_radians();
     const UTURN_THRESHOLD_RAD: f64 = 150.0_f64.to_radians();
 
-    let previous = topology.routing_edge(previous_edge_index);
-    let next = topology.routing_edge(next_edge_index);
-    let from = &topology.nodes[previous.from.0 as usize];
-    let via = &topology.nodes[previous.to.0 as usize];
-    let to = &topology.nodes[next.to.0 as usize];
+    // The turn is between the last piece of the edge that arrives and the
+    // first piece of the edge that leaves, which for straight edges are
+    // the edges themselves.
+    let [from, via] = topology.edge_last_segment(previous_edge_index);
+    let [_, to] = topology.edge_first_segment(next_edge_index);
 
-    let in_x = projected_delta_x(from.lon(), via.lat(), via.lon());
-    let in_y = projected_delta_y(from.lat(), via.lat());
-    let out_x = projected_delta_x(via.lon(), via.lat(), to.lon());
-    let out_y = projected_delta_y(via.lat(), to.lat());
+    let in_x = projected_delta_x(from.lon, via.lat, via.lon);
+    let in_y = projected_delta_y(from.lat, via.lat);
+    let out_x = projected_delta_x(via.lon, via.lat, to.lon);
+    let out_y = projected_delta_y(via.lat, to.lat);
 
     let in_norm = (in_x * in_x + in_y * in_y).sqrt();
     let out_norm = (out_x * out_x + out_y * out_y).sqrt();

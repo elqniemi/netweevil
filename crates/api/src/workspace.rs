@@ -16,8 +16,8 @@ use axum::extract::{Path as AxumPath, Query, State};
 use futures_util::StreamExt;
 use netweevil_core::SourceFormat;
 use netweevil_ingest::{
-    DEFAULT_MAX_FILL_GROWTH, DatasetImportOptions, DatasetUpdateInput, DatasetUpdateOptions,
-    DemImportOptions, ReorderPolicy, import_dataset, update_dataset,
+    CompactionOptions, DEFAULT_MAX_FILL_GROWTH, DatasetImportOptions, DatasetUpdateInput,
+    DatasetUpdateOptions, DemImportOptions, ReorderPolicy, import_dataset, update_dataset,
 };
 use netweevil_persist::manifest::now_rfc3339;
 use netweevil_persist::{
@@ -27,11 +27,12 @@ use netweevil_persist::{
 };
 use netweevil_profile::{ProfileDocument, load_profile};
 use netweevil_transit::{
-    TransitBundle, TransitFeedManifest, TransitImportOptions, import_gtfs, transit_import_summary,
-    write_transit_bundle,
+    TransitBundle, TransitFeedManifest, TransitImportOptions, import_gtfs, import_gtfs_clipped,
+    transit_import_summary, write_transit_bundle,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+#[cfg(not(target_family = "wasm"))]
 use tokio::io::AsyncWriteExt;
 use tracing::info;
 
@@ -72,6 +73,9 @@ pub(crate) struct DatasetSummary {
     pub(crate) node_count: Option<u64>,
     pub(crate) edge_count: Option<u64>,
     pub(crate) has_acceleration: bool,
+    /// Shape-node removal of the dataset, when it was compacted.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) compaction: Option<netweevil_persist::manifest::DatasetCompaction>,
     pub(crate) compiled_profile_ids: Vec<String>,
     pub(crate) active: bool,
 }
@@ -120,7 +124,7 @@ pub(crate) async fn workspace_info(
     State(state): State<ApiState>,
 ) -> Result<Json<WorkspaceInfo>, ApiError> {
     let workspace = Arc::clone(&state.workspace);
-    let info = tokio::task::spawn_blocking(move || build_workspace_info(&workspace))
+    let info = crate::rt::spawn_blocking(move || build_workspace_info(&workspace))
         .await
         .map_err(|error| ApiError::internal(error.to_string()))?
         .map_err(|error| ApiError::internal(format!("{error:#}")))?;
@@ -159,6 +163,7 @@ fn build_workspace_info(workspace: &Workspace) -> Result<WorkspaceInfo> {
             node_count: manifest.topology_meta.as_ref().map(|meta| meta.node_count),
             edge_count: manifest.topology_meta.as_ref().map(|meta| meta.edge_count),
             has_acceleration: manifest.acceleration_bundle.is_some(),
+            compaction: manifest.compaction,
         })
         .collect();
 
@@ -265,7 +270,7 @@ pub(crate) fn scenario_id_of_feed(
 }
 
 fn canonical_string(path: &Path) -> String {
-    fs::canonicalize(path)
+    crate::rt::canonicalize(path)
         .unwrap_or_else(|_| path.to_path_buf())
         .display()
         .to_string()
@@ -394,27 +399,53 @@ pub(crate) async fn upload_file(
         .paths
         .uploads_dir
         .join(format!("{name}.uploading"));
-    let mut file = tokio::fs::File::create(&partial)
-        .await
-        .map_err(|error| ApiError::internal(format!("creating {}: {error}", partial.display())))?;
-    let mut stream = body.into_data_stream();
-    let mut size = 0_u64;
-    while let Some(chunk) = stream.next().await {
-        let chunk =
-            chunk.map_err(|error| ApiError::bad_request(format!("upload interrupted: {error}")))?;
-        size += chunk.len() as u64;
-        if let Err(error) = file.write_all(&chunk).await {
-            let _ = tokio::fs::remove_file(&partial).await;
-            return Err(ApiError::internal(format!("writing upload: {error}")));
+    #[cfg(not(target_family = "wasm"))]
+    let size = {
+        let mut file = tokio::fs::File::create(&partial).await.map_err(|error| {
+            ApiError::internal(format!("creating {}: {error}", partial.display()))
+        })?;
+        let mut stream = body.into_data_stream();
+        let mut size = 0_u64;
+        while let Some(chunk) = stream.next().await {
+            let chunk = chunk
+                .map_err(|error| ApiError::bad_request(format!("upload interrupted: {error}")))?;
+            size += chunk.len() as u64;
+            if let Err(error) = file.write_all(&chunk).await {
+                let _ = tokio::fs::remove_file(&partial).await;
+                return Err(ApiError::internal(format!("writing upload: {error}")));
+            }
         }
-    }
-    file.flush()
-        .await
-        .map_err(|error| ApiError::internal(format!("flushing upload: {error}")))?;
-    drop(file);
-    tokio::fs::rename(&partial, &path)
-        .await
-        .map_err(|error| ApiError::internal(format!("finishing upload: {error}")))?;
+        file.flush()
+            .await
+            .map_err(|error| ApiError::internal(format!("flushing upload: {error}")))?;
+        drop(file);
+        tokio::fs::rename(&partial, &path)
+            .await
+            .map_err(|error| ApiError::internal(format!("finishing upload: {error}")))?;
+        size
+    };
+    // Wasm builds have no async file IO; the write is synchronous.
+    #[cfg(target_family = "wasm")]
+    let size = {
+        let mut file = fs::File::create(&partial).map_err(|error| {
+            ApiError::internal(format!("creating {}: {error}", partial.display()))
+        })?;
+        let mut stream = body.into_data_stream();
+        let mut size = 0_u64;
+        while let Some(chunk) = stream.next().await {
+            let chunk = chunk
+                .map_err(|error| ApiError::bad_request(format!("upload interrupted: {error}")))?;
+            size += chunk.len() as u64;
+            if let Err(error) = std::io::Write::write_all(&mut file, &chunk) {
+                let _ = fs::remove_file(&partial);
+                return Err(ApiError::internal(format!("writing upload: {error}")));
+            }
+        }
+        drop(file);
+        fs::rename(&partial, &path)
+            .map_err(|error| ApiError::internal(format!("finishing upload: {error}")))?;
+        size
+    };
     info!(name = %name, size_bytes = size, "upload stored");
     Ok(Json(UploadInfo {
         kind: upload_kind(&name),
@@ -492,13 +523,11 @@ fn resolve_profile_source(paths: &WorkspacePaths, raw: &str) -> Result<PathBuf> 
         paths.profiles_dir.clone(),
         paths.root.join("examples").join("profiles"),
     ];
-    let canonical = candidate
-        .canonicalize()
+    let canonical = crate::rt::canonicalize(&candidate)
         .map_err(|_| anyhow!("profile '{raw}' was not found"))?;
     let contained = canonical.is_file()
         && allowed.iter().any(|dir| {
-            dir.canonicalize()
-                .is_ok_and(|dir| canonical.parent() == Some(dir.as_path()))
+            crate::rt::canonicalize(dir).is_ok_and(|dir| canonical.parent() == Some(dir.as_path()))
         });
     if !contained {
         bail!(
@@ -526,6 +555,48 @@ pub(crate) struct DatasetImportRequest {
     /// DEM to sample for node heights and edge grades.
     #[serde(default)]
     pub(crate) dem: Option<DemImportRequest>,
+    /// Remove shape nodes within a tolerance to shrink the network.
+    #[serde(default)]
+    pub(crate) compaction: Option<CompactionRequest>,
+}
+
+/// Network compaction of an import or update.
+#[derive(Debug, Clone, Copy, Deserialize)]
+pub(crate) struct CompactionRequest {
+    /// `false` imports every source node; in an update it restores them.
+    #[serde(default = "default_true")]
+    pub(crate) enabled: bool,
+    /// Largest distance in metres the geometry between kept nodes may
+    /// move; 1 when absent.
+    #[serde(default)]
+    pub(crate) tolerance_m: Option<f64>,
+    /// `tolerance` (the default) removes shape nodes within the tolerance.
+    /// `junction` keeps only junctions as nodes; each edge keeps a
+    /// polyline within the tolerance.
+    #[serde(default)]
+    pub(crate) mode: netweevil_ingest::CompactionMode,
+}
+
+fn default_true() -> bool {
+    true
+}
+
+impl CompactionRequest {
+    fn options(self) -> Result<Option<CompactionOptions>, ApiError> {
+        if !self.enabled {
+            return Ok(None);
+        }
+        let options = CompactionOptions {
+            tolerance_m: self
+                .tolerance_m
+                .unwrap_or(netweevil_ingest::DEFAULT_COMPACTION_TOLERANCE_M),
+            mode: self.mode,
+        };
+        options
+            .validate()
+            .map_err(|error| ApiError::bad_request(error.to_string()))?;
+        Ok(Some(options))
+    }
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -592,6 +663,11 @@ pub(crate) async fn import_dataset_handler(
         })
         .transpose()
         .map_err(|error| ApiError::bad_request(error.to_string()))?;
+    let compaction = payload
+        .compaction
+        .map(CompactionRequest::options)
+        .transpose()?
+        .flatten();
     let name = payload.name.clone();
     let label = format!("Import dataset '{name}'");
     let source_label = sources
@@ -614,6 +690,7 @@ pub(crate) async fn import_dataset_handler(
                     mapping,
                     admin_boundaries,
                     dem,
+                    compaction,
                 },
                 |event| job.progress(event.stage.label(), &event.message, event.stage_percent),
             )?;
@@ -640,7 +717,7 @@ pub(crate) async fn delete_dataset(
         ));
     }
     let paths = state.workspace.paths.clone();
-    tokio::task::spawn_blocking(move || remove_dataset(&paths, &dataset_id))
+    crate::rt::spawn_blocking(move || remove_dataset(&paths, &dataset_id))
         .await
         .map_err(|error| ApiError::internal(error.to_string()))?
         .map_err(|error| ApiError::bad_request(format!("{error:#}")))?;
@@ -689,7 +766,10 @@ fn remove_dataset(paths: &WorkspacePaths, dataset_id: &str) -> Result<()> {
 /// Deletes derived files only when they resolve inside `.netweevil/`; the
 /// check follows `..` and symlinks, so a manifest cannot point outside it.
 pub(crate) fn remove_workspace_file(paths: &WorkspacePaths, path: &Path) {
-    let (Ok(path), Ok(state_dir)) = (path.canonicalize(), paths.state_dir.canonicalize()) else {
+    let (Ok(path), Ok(state_dir)) = (
+        crate::rt::canonicalize(path),
+        crate::rt::canonicalize(&paths.state_dir),
+    ) else {
         return;
     };
     if path.starts_with(&state_dir) {
@@ -906,6 +986,9 @@ pub(crate) struct TransitImportRequest {
     pub(crate) service_start: String,
     #[serde(default = "default_service_days")]
     pub(crate) service_days: u32,
+    /// Region and filters: keep a part of the feed.
+    #[serde(default)]
+    pub(crate) clip: Option<crate::transit_clip::TransitClipRequest>,
 }
 
 fn default_service_days() -> u32 {
@@ -930,6 +1013,34 @@ pub(crate) async fn import_transit_handler(
     }
     let source = resolve_upload(&paths, &payload.source)
         .map_err(|error| ApiError::bad_request(error.to_string()))?;
+    let clip = payload.clip.clone().filter(|clip| !clip.is_empty());
+    if let Some(clip) = &clip {
+        clip.validate()
+            .map_err(|error| ApiError::bad_request(error.to_string()))?;
+        if let Some(dataset_id) = &clip.dataset {
+            validate_identifier(dataset_id)?;
+            if !paths
+                .datasets_dir
+                .join(format!("{dataset_id}.json"))
+                .exists()
+            {
+                return Err(ApiError::bad_request(format!(
+                    "dataset '{dataset_id}' of `clip.dataset` does not exist; import it first"
+                )));
+            }
+        }
+    }
+    // The loaded dataset has its nodes in memory already.
+    let loaded_topology = clip
+        .as_ref()
+        .and_then(|clip| clip.dataset.as_deref())
+        .and_then(|dataset_id| {
+            state
+                .workspace
+                .runtime()
+                .filter(|runtime| runtime.active.dataset_id == dataset_id)
+                .map(|runtime| Arc::clone(&runtime.topology))
+        });
     if state.workspace.jobs.is_running("transit-import") {
         return Err(ApiError::conflict(
             "another transit import is still running",
@@ -942,16 +1053,26 @@ pub(crate) async fn import_transit_handler(
         &label,
         move |job| {
             job.progress("Import", &format!("Reading {}", source.display()), None);
-            let bundle = import_gtfs(
-                &source,
-                TransitImportOptions {
-                    name: payload.name.clone(),
-                    source_label: source.display().to_string(),
-                    service_start_date: payload.service_start.clone(),
-                    service_days: payload.service_days,
-                },
-            )
-            .with_context(|| format!("importing GTFS feed {}", source.display()))?;
+            let options = TransitImportOptions {
+                name: payload.name.clone(),
+                source_label: source.display().to_string(),
+                service_start_date: payload.service_start.clone(),
+                service_days: payload.service_days,
+            };
+            let (bundle, report) = match &clip {
+                Some(clip) => {
+                    let clip = clip.resolve(&paths, loaded_topology.as_deref())?;
+                    drop(loaded_topology);
+                    let (bundle, report) = import_gtfs_clipped(&source, options, &clip)
+                        .with_context(|| format!("importing GTFS feed {}", source.display()))?;
+                    (bundle, Some(report))
+                }
+                None => (
+                    import_gtfs(&source, options)
+                        .with_context(|| format!("importing GTFS feed {}", source.display()))?,
+                    None,
+                ),
+            };
             job.progress("Write", "Writing transit bundle", None);
             let manifest = write_transit_feed(
                 &paths,
@@ -959,14 +1080,18 @@ pub(crate) async fn import_transit_handler(
                 &format!("GTFS transit feed {}", payload.name),
                 &source.display().to_string(),
             )?;
-            Ok(json!({
+            let mut result = json!({
                 "feed_id": manifest.feed_id,
                 "stop_count": manifest.stop_count,
                 "route_count": manifest.route_count,
                 "trip_count": manifest.trip_count,
                 "connection_count": manifest.connection_count,
                 "bundle_path": manifest.bundle_path,
-            }))
+            });
+            if let Some(report) = report {
+                result["clip"] = serde_json::to_value(report)?;
+            }
+            Ok(result)
         },
     );
     Ok(Json(JobStarted { job_id }))
@@ -1021,7 +1146,7 @@ pub(crate) async fn delete_transit_feed(
     AxumPath(feed_id): AxumPath<String>,
 ) -> Result<Json<Value>, ApiError> {
     let workspace = Arc::clone(&state.workspace);
-    tokio::task::spawn_blocking(move || remove_transit_feed(&workspace, &feed_id))
+    crate::rt::spawn_blocking(move || remove_transit_feed(&workspace, &feed_id))
         .await
         .map_err(|error| ApiError::internal(error.to_string()))?
         .map_err(|error| ApiError::bad_request(format!("{error:#}")))?;
@@ -1273,6 +1398,10 @@ pub(crate) struct DatasetUpdateRequest {
     pub(crate) reorder: ReorderMode,
     #[serde(default)]
     pub(crate) max_fill_growth: Option<f64>,
+    /// Instead of `diffs` or `source`: rebuild the dataset from its source
+    /// snapshot with this compaction.
+    #[serde(default)]
+    pub(crate) compaction: Option<CompactionRequest>,
 }
 
 /// Applies change files (or a newer extract) to an OSM dataset in the
@@ -1297,9 +1426,14 @@ pub(crate) async fn update_dataset_handler(
     let resolve = |raw: &str| {
         resolve_upload(&paths, raw).map_err(|error| ApiError::bad_request(error.to_string()))
     };
-    let input = match (payload.source.as_deref(), payload.diffs.is_empty()) {
-        (Some(source), true) => DatasetUpdateInput::Source(resolve(source)?),
-        (None, false) => DatasetUpdateInput::OsmChanges(
+    let input = match (
+        payload.source.as_deref(),
+        payload.diffs.is_empty(),
+        payload.compaction,
+    ) {
+        (None, true, Some(compaction)) => DatasetUpdateInput::Compaction(compaction.options()?),
+        (Some(source), true, None) => DatasetUpdateInput::Source(resolve(source)?),
+        (None, false, None) => DatasetUpdateInput::OsmChanges(
             payload
                 .diffs
                 .iter()
@@ -1308,11 +1442,14 @@ pub(crate) async fn update_dataset_handler(
         ),
         _ => {
             return Err(ApiError::bad_request(
-                "give either `diffs` (osmChange files) or `source` (an OSM PBF extract)",
+                "give one of `diffs` (osmChange files), `source` (an OSM PBF extract) or `compaction`",
             ));
         }
     };
     let reorder = match payload.reorder {
+        // A changed compaction changes the edge set everywhere, so the
+        // previous order does not carry over.
+        _ if payload.compaction.is_some() => ReorderPolicy::Always,
         ReorderMode::Auto => ReorderPolicy::Auto {
             max_fill_growth: payload.max_fill_growth.unwrap_or(DEFAULT_MAX_FILL_GROWTH),
         },

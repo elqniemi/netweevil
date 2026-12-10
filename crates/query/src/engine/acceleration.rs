@@ -12,11 +12,15 @@ use crate::*;
 /// Lazily filled lower-triangle witnesses for every hierarchy arc of one
 /// customized metric, shared by all threads querying it.
 ///
-/// Each entry is [`UNPACK_UNKNOWN`] until first unpacked, [`UNPACK_BASE_ARC`]
-/// for an arc without a lower triangle of equal weight, or the triangle's
-/// middle rank plus one. Ranks stay below `u32::MAX`, so the encoding holds
-/// for any arc count. The arrays are zero-allocated, so only pages of arcs
-/// that some route has unpacked are ever committed.
+/// Each arc owns [`UNPACK_ENTRY_WIDTH`] consecutive words. The first is
+/// [`UNPACK_UNKNOWN`] until first unpacked, [`UNPACK_BASE_ARC`] for an arc
+/// without a lower triangle of equal weight, or the triangle's middle rank
+/// plus one. Ranks stay below `u32::MAX`, so the encoding holds for any arc
+/// count. The other two words are the positions of the triangle's downward
+/// and upward child arcs, so unpacking a known arc reads one entry instead
+/// of searching two adjacency rows. Arc positions index `u32` offset arrays
+/// and therefore fit a word. The arrays are zero-allocated, so only pages of
+/// arcs that some route has unpacked are ever committed.
 pub(crate) struct UnpackTable {
     upward: Box<[AtomicU32]>,
     downward: Box<[AtomicU32]>,
@@ -24,21 +28,25 @@ pub(crate) struct UnpackTable {
 
 const UNPACK_UNKNOWN: u32 = 0;
 const UNPACK_BASE_ARC: u32 = u32::MAX;
+const UNPACK_ENTRY_WIDTH: usize = 3;
 
 impl UnpackTable {
     pub(crate) fn new(upward_len: usize, downward_len: usize) -> Self {
         Self {
-            upward: bytemuck::zeroed_slice_box(upward_len),
-            downward: bytemuck::zeroed_slice_box(downward_len),
+            upward: bytemuck::zeroed_slice_box(upward_len * UNPACK_ENTRY_WIDTH),
+            downward: bytemuck::zeroed_slice_box(downward_len * UNPACK_ENTRY_WIDTH),
         }
     }
 
-    fn entry(&self, arc: HierarchyArc) -> &AtomicU32 {
-        if arc.is_upward() {
-            &self.upward[arc.position]
+    /// The witness word and the two child positions of one arc.
+    fn entry(&self, arc: HierarchyArc) -> &[AtomicU32] {
+        let words = if arc.is_upward() {
+            &self.upward
         } else {
-            &self.downward[arc.position]
-        }
+            &self.downward
+        };
+        let start = arc.position * UNPACK_ENTRY_WIDTH;
+        &words[start..start + UNPACK_ENTRY_WIDTH]
     }
 }
 
@@ -140,11 +148,10 @@ pub(crate) fn push_unpacked_arc(
     debug_assert!(stack.is_empty());
     stack.push(arc);
     while let Some(arc) = stack.pop() {
-        let Some(middle) = unpack_witness(acceleration, arc) else {
+        let Some((left, right)) = unpack_children(acceleration, arc) else {
             edge_indexes.push(arc.head_edge(source) as usize);
             continue;
         };
-        let (left, right) = arc.children(source, middle);
         // Process left before right: LIFO stack, so push right first.
         stack.push(right);
         stack.push(left);
@@ -159,17 +166,72 @@ pub(crate) fn push_unpacked_arc(
 /// witness from the graph's [`UnpackTable`], so summaries and explicit
 /// paths agree on the chosen decomposition.
 pub(crate) fn unpack_witness(acceleration: &AccelerationGraph, arc: HierarchyArc) -> Option<u32> {
-    let entry = acceleration.unpack.entry(arc);
-    let mut witness = entry.load(AtomicOrdering::Relaxed);
-    if witness == UNPACK_UNKNOWN {
-        witness =
-            find_unpack_witness(acceleration, arc).map_or(UNPACK_BASE_ARC, |middle| middle + 1);
-        entry.store(witness, AtomicOrdering::Relaxed);
-    }
-    (witness != UNPACK_BASE_ARC).then(|| witness - 1)
+    unpack_triangle(acceleration, arc).map(|(middle, _, _)| middle)
 }
 
-fn find_unpack_witness(acceleration: &AccelerationGraph, arc: HierarchyArc) -> Option<u32> {
+/// The child arcs of the triangle [`unpack_witness`] names: `tail -> middle`
+/// downward, then `middle -> head` upward. Equal to
+/// [`HierarchyArc::children`] of the witness, read from the memoized
+/// positions.
+pub(crate) fn unpack_children(
+    acceleration: &AccelerationGraph,
+    arc: HierarchyArc,
+) -> Option<(HierarchyArc, HierarchyArc)> {
+    let (middle, left, right) = unpack_triangle(acceleration, arc)?;
+    let children = (
+        HierarchyArc {
+            tail: arc.tail,
+            head: middle,
+            position: left as usize,
+        },
+        HierarchyArc {
+            tail: middle,
+            head: arc.head,
+            position: right as usize,
+        },
+    );
+    debug_assert_eq!(
+        children,
+        arc.children(acceleration.source.as_ref(), middle),
+        "memoized child positions name the witness triangle"
+    );
+    Some(children)
+}
+
+/// Middle rank and child arc positions of an arc's memoized triangle.
+#[inline]
+fn unpack_triangle(acceleration: &AccelerationGraph, arc: HierarchyArc) -> Option<(u32, u32, u32)> {
+    let entry = acceleration.unpack.entry(arc);
+    // The witness word is published last with `Release`, so an `Acquire`
+    // load that sees it also sees the child positions written before it.
+    // Racing writers store identical values.
+    let witness = entry[0].load(AtomicOrdering::Acquire);
+    if witness == UNPACK_UNKNOWN {
+        let found = find_unpack_witness(acceleration, arc);
+        let (witness, left, right) = match found {
+            Some((middle, left, right)) => (middle + 1, left as u32, right as u32),
+            None => (UNPACK_BASE_ARC, 0, 0),
+        };
+        entry[1].store(left, AtomicOrdering::Relaxed);
+        entry[2].store(right, AtomicOrdering::Relaxed);
+        entry[0].store(witness, AtomicOrdering::Release);
+        return found.map(|(middle, _, _)| (middle, left, right));
+    }
+    (witness != UNPACK_BASE_ARC).then(|| {
+        (
+            witness - 1,
+            entry[1].load(AtomicOrdering::Relaxed),
+            entry[2].load(AtomicOrdering::Relaxed),
+        )
+    })
+}
+
+/// Witness middle rank with the positions of its downward and upward child
+/// arcs.
+fn find_unpack_witness(
+    acceleration: &AccelerationGraph,
+    arc: HierarchyArc,
+) -> Option<(u32, usize, usize)> {
     let source = acceleration.source.as_ref();
     let ranked = &acceleration.ranked;
     let weight = ranked.weight(arc.is_upward(), arc.position);
@@ -180,18 +242,19 @@ fn find_unpack_witness(acceleration: &AccelerationGraph, arc: HierarchyArc) -> O
     source.downward_head[source.downward_out_range(arc.tail as usize)]
         .iter()
         .copied()
-        .find(|&middle| {
+        .find_map(|middle| {
             if middle >= arc.head {
-                return false;
+                return None;
             }
-            let Some(right) = source.upward_position(middle, arc.head) else {
-                return false;
-            };
+            let right = source.upward_position(middle, arc.head)?;
             let left = source
                 .downward_position(arc.tail, middle)
                 .expect("downward arc is in its head's row");
-            netweevil_core::add_cch_weights(ranked.weight(false, left), ranked.weight(true, right))
-                == weight
+            (netweevil_core::add_cch_weights(
+                ranked.weight(false, left),
+                ranked.weight(true, right),
+            ) == weight)
+                .then_some((middle, left, right))
         })
 }
 

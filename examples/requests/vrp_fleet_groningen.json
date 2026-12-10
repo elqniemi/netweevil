@@ -1,0 +1,50 @@
+{
+  "depots": [
+    {
+      "id": "depot-north",
+      "lon": 6.576,
+      "lat": 53.2405
+    },
+    {
+      "id": "depot-south",
+      "lon": 6.553,
+      "lat": 53.196
+    }
+  ],
+  "vehicle_types": [
+    {
+      "type_id": "van",
+      "capacity": [
+        20
+      ],
+      "open_end": true
+    },
+    {
+      "type_id": "car",
+      "capacity": [
+        4
+      ],
+      "open_end": true
+    }
+  ],
+  "vehicles": [
+    {
+      "id": "car_1",
+      "lon": 6.5665,
+      "lat": 53.2194,
+      "vehicle_type": "car"
+    },
+    {
+      "id": "van_1",
+      "lon": 6.5716,
+      "lat": 53.2148,
+      "vehicle_type": "van"
+    },
+    {
+      "id": "van_2",
+      "lon": 6.548,
+      "lat": 53.226,
+      "vehicle_type": "van"
+    }
+  ]
+}

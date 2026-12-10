@@ -3,14 +3,23 @@
 //! areas/accessibility), GTFS transit, traffic simulation, reports,
 //! performance benchmarks, and the local HTTP API server.
 
+/// Sends every `println!` of this crate through [`out::line`], so that
+/// `--output json` can hold the lines back and print one JSON document.
+macro_rules! println {
+    () => { $crate::out::line(String::new()) };
+    ($($arg:tt)*) => { $crate::out::line(format!($($arg)*)) };
+}
+
 mod analyze;
 mod api;
 mod bench;
 mod cache;
 mod dataset;
+mod demand;
 mod experiment;
 mod h3;
 mod indoor;
+mod out;
 mod profile;
 mod report;
 mod simulate;
@@ -20,7 +29,7 @@ mod transit;
 use std::env;
 
 use anyhow::{Context, Result};
-use clap::{Parser, Subcommand};
+use clap::{CommandFactory, FromArgMatches, Parser, Subcommand};
 use netweevil_persist::WorkspacePaths;
 use netweevil_persist::manifest::{AlgorithmInfo, SoftwareInfo};
 use tracing_subscriber::EnvFilter;
@@ -30,34 +39,56 @@ use crate::analyze::{
     analyze_od, analyze_route, analyze_route_batch, analyze_scenario_batch, analyze_service_area,
     analyze_service_area_sequence, analyze_transit_batch, analyze_transit_route, analyze_trip,
 };
-use crate::api::{ApiCommand, BootstrapArgs, api_serve, bootstrap};
+use crate::api::{ApiCommand, BootstrapArgs, McpCommand, api_serve, bootstrap, mcp_serve};
 use crate::bench::{
-    BenchCommand, bench_compare, bench_corpus, bench_http, bench_run, bench_traffic, bench_trip,
+    BenchCommand, bench_bulk, bench_compare, bench_corpus, bench_cost_model, bench_http, bench_run,
+    bench_traffic, bench_trip, bench_verify,
 };
 use crate::cache::{CacheCommand, cache_list, cache_prune};
 use crate::dataset::{
-    DatasetCommand, dataset_audit, dataset_fetch, dataset_import, dataset_list, dataset_update,
+    DatasetCommand, dataset_audit, dataset_compact, dataset_fetch, dataset_import, dataset_list,
+    dataset_update,
 };
+use crate::demand::{DemandCommand, demand_command};
 use crate::experiment::{ExperimentCommand, experiment_run};
 use crate::h3::{H3Command, h3_command};
 use crate::indoor::{IndoorCommand, indoor_command};
 use crate::profile::{ProfileCommand, profile_compile, profile_validate};
 use crate::report::{ReportCommand, report_render};
-use crate::simulate::{SimulateCommand, simulate_run, simulate_validate};
+use crate::simulate::{SimulateCommand, simulate_command};
 use crate::traffic::{TrafficCommand, traffic_command};
 use crate::transit::{
     TransitBindingsCommand, TransitCommand, TransitTransfersCommand, transit_apply_bindings,
-    transit_build_transfers, transit_import, transit_list,
+    transit_build_transfers, transit_clip, transit_import, transit_list,
 };
 
-fn main() -> Result<()> {
+fn main() -> std::process::ExitCode {
     tracing_subscriber::fmt()
         .with_env_filter(EnvFilter::from_default_env())
         .with_target(false)
+        // Logs go to stderr so that stdout holds only results (JSON, tables)
+        // and the MCP stream of `mcp serve`.
+        .with_writer(std::io::stderr)
         .compact()
         .init();
 
-    let cli = Cli::parse();
+    let matches = Cli::command().get_matches();
+    let cli = match Cli::from_arg_matches(&matches) {
+        Ok(cli) => cli,
+        Err(error) => error.exit(),
+    };
+    out::set_json_mode(cli.output == OutputFormat::Json);
+    // The subcommand path, for example `analyze route`.
+    let mut names = Vec::new();
+    let mut level = &matches;
+    while let Some((name, sub)) = level.subcommand() {
+        names.push(name.to_string());
+        level = sub;
+    }
+    out::finish(&names.join(" "), run(cli))
+}
+
+fn run(cli: Cli) -> Result<()> {
     let cwd = env::current_dir().context("resolving current directory")?;
     let paths = WorkspacePaths::discover(cwd)?;
 
@@ -67,10 +98,12 @@ fn main() -> Result<()> {
             DatasetCommand::Fetch(args) => dataset_fetch(&paths, args),
             DatasetCommand::Audit(args) => dataset_audit(&paths, args),
             DatasetCommand::Update(args) => dataset_update(&paths, args),
+            DatasetCommand::Compact(args) => dataset_compact(&paths, args),
             DatasetCommand::List => dataset_list(&paths),
         },
         Command::Transit { command: transit } => match transit {
             TransitCommand::Import(args) => transit_import(&paths, args),
+            TransitCommand::Clip(args) => transit_clip(&paths, args),
             TransitCommand::Bindings { command } => match command {
                 TransitBindingsCommand::Apply(args) => transit_apply_bindings(&paths, args),
             },
@@ -82,6 +115,7 @@ fn main() -> Result<()> {
         Command::Traffic { command } => traffic_command(&paths, command),
         Command::Indoor { command } => indoor_command(&paths, command),
         Command::H3 { command } => h3_command(&paths, command),
+        Command::Demand { command } => demand_command(&paths, command),
         Command::Profile { command: profile } => match profile {
             ProfileCommand::Validate { profile } => profile_validate(&profile),
             ProfileCommand::Compile { dataset, profile } => {
@@ -104,6 +138,10 @@ fn main() -> Result<()> {
             AnalyzeCommand::TransitRoute(args) => analyze_transit_route(&paths, args),
             AnalyzeCommand::TransitBatch(args) => analyze_transit_batch(&paths, args),
             AnalyzeCommand::Trip(args) => analyze_trip(&paths, args),
+            AnalyzeCommand::LocationAllocation(args) => {
+                analyze::analyze_location_allocation(&paths, args)
+            }
+            AnalyzeCommand::Vrp(args) => analyze::analyze_vrp(&paths, args),
             AnalyzeCommand::IndoorRoute(args) => indoor::analyze_indoor_route(&paths, args),
             AnalyzeCommand::DoorToDoor(args) => indoor::analyze_door_to_door(&paths, args),
         },
@@ -112,10 +150,7 @@ fn main() -> Result<()> {
         } => match experiment {
             ExperimentCommand::Run { study } => experiment_run(&paths, &study),
         },
-        Command::Simulate { command: simulate } => match simulate {
-            SimulateCommand::Validate { scenario } => simulate_validate(&scenario),
-            SimulateCommand::Run(args) => simulate_run(&paths, args),
-        },
+        Command::Simulate { command: simulate } => simulate_command(&paths, simulate),
         Command::Report { command: report } => match report {
             ReportCommand::Render { manifest, out } => report_render(&manifest, out.as_deref()),
         },
@@ -130,9 +165,15 @@ fn main() -> Result<()> {
             BenchCommand::Compare(args) => bench_compare(args),
             BenchCommand::Trip(args) => bench_trip(&paths, args),
             BenchCommand::Traffic(args) => bench_traffic(&paths, args),
+            BenchCommand::CostModel(args) => bench_cost_model(&paths, args),
+            BenchCommand::Bulk(args) => bench_bulk(args),
+            BenchCommand::Verify(command) => bench_verify(&paths, command),
         },
         Command::Api { command: api } => match api {
             ApiCommand::Serve(args) => api_serve(paths, args),
+        },
+        Command::Mcp { command: mcp } => match mcp {
+            McpCommand::Serve(args) => mcp_serve(paths, args),
         },
         Command::Bootstrap(args) => bootstrap(paths, args),
     }
@@ -142,11 +183,24 @@ fn main() -> Result<()> {
 #[command(
     name = "netweevil",
     version,
-    about = "Analyze OSM road networks, GTFS transit and traffic on your computer"
+    about = "Analyze OSM road networks, GTFS transit and traffic on your computer",
+    after_help = "With `--output json`, a command prints one JSON document on stdout when it ends: \
+                  `ok`, `command`, `messages`, the `files` that it wrote, the `result` when that \
+                  is a JSON file of at most 1 MB, and `error` with `causes` on failure. Log lines \
+                  go to stderr. Exit codes: 0 success, 1 failure, 2 wrong arguments."
 )]
 struct Cli {
+    /// Output on stdout: `text`, or `json` for one JSON document when the command ends
+    #[arg(long, global = true, value_enum, default_value_t = OutputFormat::Text)]
+    output: OutputFormat,
     #[command(subcommand)]
     command: Command,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
+enum OutputFormat {
+    Text,
+    Json,
 }
 
 #[derive(Subcommand, Debug)]
@@ -175,6 +229,12 @@ enum Command {
     H3 {
         #[command(subcommand)]
         command: H3Command,
+    },
+    /// Build demand, candidate-site and environment layers from OSM,
+    /// Overture and custom data.
+    Demand {
+        #[command(subcommand)]
+        command: DemandCommand,
     },
     /// Validate routing profiles and compile them for a dataset.
     Profile {
@@ -215,6 +275,11 @@ enum Command {
     Api {
         #[command(subcommand)]
         command: ApiCommand,
+    },
+    /// Run the Model Context Protocol (MCP) server for AI agents.
+    Mcp {
+        #[command(subcommand)]
+        command: McpCommand,
     },
     /// Start the API and web console in setup mode for a new workspace.
     Bootstrap(BootstrapArgs),

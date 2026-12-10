@@ -262,24 +262,7 @@ fn decode_polyline(encoded: &str, precision: u32) -> Result<Vec<[f64; 2]>, Strin
 }
 
 fn encode_polyline(points: &[[f64; 2]], precision: u32) -> String {
-    let scale = 10_f64.powi(precision as i32);
-    let mut output = String::new();
-    let mut previous = (0_i64, 0_i64);
-    let push = |value: i64, output: &mut String| {
-        let mut value = if value < 0 { !(value << 1) } else { value << 1 };
-        while value >= 0x20 {
-            output.push(char::from((0x20 | (value & 0x1f)) as u8 + 63));
-            value >>= 5;
-        }
-        output.push(char::from(value as u8 + 63));
-    };
-    for &[lon, lat] in points {
-        let current = ((lat * scale).round() as i64, (lon * scale).round() as i64);
-        push(current.0 - previous.0, &mut output);
-        push(current.1 - previous.1, &mut output);
-        previous = current;
-    }
-    output
+    netweevil_query::encode_polyline(points.iter().copied(), precision)
 }
 
 #[cfg(test)]

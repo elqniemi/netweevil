@@ -484,9 +484,19 @@ pub(crate) struct TempDir(PathBuf);
 impl TempDir {
     pub(crate) fn new(tag: &str) -> Self {
         static COUNTER: AtomicU64 = AtomicU64::new(0);
-        let path = std::env::temp_dir().join(format!(
+        // `std::env::temp_dir` is not available on WASI; the test runner
+        // names a directory there.
+        #[cfg(target_family = "wasm")]
+        let base = PathBuf::from(std::env::var("TMPDIR").unwrap_or_else(|_| "/tmp".into()));
+        #[cfg(not(target_family = "wasm"))]
+        let base = std::env::temp_dir();
+        let path = base.join(format!(
             "netweevil-{tag}-{}-{}",
-            std::process::id(),
+            if cfg!(target_family = "wasm") {
+                0
+            } else {
+                std::process::id()
+            },
             COUNTER.fetch_add(1, Ordering::Relaxed)
         ));
         let _ = std::fs::remove_dir_all(&path);

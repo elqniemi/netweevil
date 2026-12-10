@@ -1,8 +1,8 @@
-import { useMemo, useState } from "react";
+import { Suspense, lazy, useMemo, useState } from "react";
 import type { ServiceInfo } from "../api/types";
 import { toCurl } from "../api/client";
 import { copyText } from "../geo/export";
-import { PALETTE, SLOT_COLORS, routeColor } from "../geo/features";
+import { PALETTE, markerInk, routeColor, slotColor } from "../geo/features";
 import { currentPlan, runTool } from "../state/run";
 import { selectedModes } from "../state/transitModes";
 import {
@@ -20,6 +20,7 @@ import {
   setPoints,
   setRoutes,
   setRouteEnd,
+  getState,
   setState,
   swapRoute,
   updatePoint,
@@ -29,13 +30,19 @@ import {
   type RouteInput,
   type ToolId,
 } from "../state/store";
-import { TOOL_BY_ID, fieldDefaults, type Field, type SlotDef, type ToolDef } from "../tools/registry";
-import { SimulationPanel } from "./SimulationPanel";
+import { TOOL_BY_ID, fieldDefaults, requestPath, type Field, type SlotDef, type ToolDef } from "../tools/registry";
+import { Icon } from "./icons";
 import { TrafficBadge, TrafficPanel } from "./TrafficPanel";
 import { formatClock, parseClock, stopLetter } from "../tools/clock";
-import { GtfsEditorPanel } from "./GtfsEditorPanel";
 import { IndoorSitePanel } from "./IndoorSitePanel";
 import { CellsPanel } from "./CellsPanel";
+import { EDITORS } from "../editors/defs";
+import { StructuredField } from "./StructuredField";
+import { VrpImport } from "./VrpImport";
+
+// Single-tool panels, loaded when their tool is first opened.
+const SimulationPanel = lazy(() => import("./SimulationPanel").then((m) => ({ default: m.SimulationPanel })));
+const GtfsEditorPanel = lazy(() => import("./GtfsEditorPanel").then((m) => ({ default: m.GtfsEditorPanel })));
 
 interface Props {
   service: ServiceInfo | null;
@@ -50,9 +57,8 @@ export function ToolPanel({ service }: Props) {
       <div className="tool-head">
         <div className="tool-title-row">
           <h1>{tool.label}</h1>
-          <code className="endpoint">{tool.method} {tool.path}</code>
-          <button type="button" className="icon-btn tool-collapse" onClick={() => setState({ settingsOpen: !open })} title={open ? "Minimise settings" : "Show settings"} aria-label={open ? "Minimise settings" : "Show settings"}>
-            {open ? "–" : "+"}
+          <button type="button" className="icon-btn tool-collapse" onClick={() => setState({ settingsOpen: !open })} title={open ? "Hide settings" : "Show settings"} aria-label={open ? "Hide settings" : "Show settings"} aria-expanded={open}>
+            <Icon name={open ? "chevron-up" : "chevron-down"} />
           </button>
         </div>
         {open && <p className="tool-desc">{tool.description}</p>}
@@ -69,7 +75,15 @@ export function ToolPanel({ service }: Props) {
         </>
       )}
       {tool.id === "traffic" && <TrafficPanel service={service} open={open} />}
-      {tool.input === "cells" ? (open ? <CellsPanel /> : null) : tool.input === "editor" ? (open ? <GtfsEditorPanel service={service} /> : null) : tool.id === "simulation" ? (open ? <SimulationPanel service={service} /> : null) : <RunBar tool={tool} service={service} />}
+      {tool.input === "cells" ? (
+        open ? <CellsPanel /> : null
+      ) : tool.input === "editor" || tool.id === "simulation" ? (
+        open ? (
+          <Suspense fallback={<p className="muted">Loading…</p>}>{tool.input === "editor" ? <GtfsEditorPanel service={service} /> : <SimulationPanel service={service} />}</Suspense>
+        ) : null
+      ) : (
+        <RunBar tool={tool} service={service} />
+      )}
     </section>
   );
 }
@@ -98,7 +112,7 @@ function ProfilePicker({ tool, service }: { tool: ToolDef; service: ServiceInfo 
                 {p.profile_id} ({p.mode})
               </option>
             ))}
-            {!service && <option value="">loading…</option>}
+            {!service && <option value="">Loading…</option>}
           </select>
           <small className="muted">{service?.loaded_profiles.find((p) => p.profile_id === active)?.label}</small>
           <WalkingProfileHint profile={active} service={service} />
@@ -113,15 +127,15 @@ function ProfilePicker({ tool, service }: { tool: ToolDef; service: ServiceInfo 
                 {f.feed_id}
               </option>
             ))}
-            {service && service.loaded_transit_feeds.length === 0 && <option value="">no feed loaded</option>}
+            {service && service.loaded_transit_feeds.length === 0 && <option value="">No feed loaded</option>}
           </select>
         </label>
       )}
       {showEngine && (
         <label className="field">
-          <span>Engine</span>
+          <span>Turn restrictions</span>
           <select value={engineMode} onChange={(e) => setFormValue(tool.id, "engine_mode", e.target.value)}>
-            <option value="auto">auto (all restrictions)</option>
+            <option value="auto">all restrictions</option>
             <option value="ignore_multi_edge_restrictions">ignore multi-edge restrictions</option>
           </select>
         </label>
@@ -159,17 +173,21 @@ function RoutesEditor({ tool }: { tool: ToolDef }) {
   const routes = useStore((s) => s.routes);
   const activeRoute = useStore((s) => s.activeRoute);
   const activeEnd = useStore((s) => s.activeEnd);
-  const viewport = useStore((s) => s.viewport.bbox);
+  // Only whether a view exists: the bounds are read on click, so a map move does not render the list again.
+  const hasViewport = useStore((s) => s.viewport.bbox !== null);
   const [count, setCount] = useState(10);
   const [pasteOpen, setPasteOpen] = useState(false);
   const [pasteText, setPasteText] = useState("");
   const view3d = useStore((s) => s.mapStyle.view3d);
+  // Swatches use the map's colours, which follow the basemap tone.
+  useStore((s) => s.mapTone);
   const multi = routes.length > 1;
   const active = routes[Math.min(activeRoute, routes.length - 1)];
   const showAltitude = view3d || [active?.origin?.z, active?.destination?.z].some((z) => typeof z === "number" && Number.isFinite(z));
   const placed = routes.filter((r) => r.origin && r.destination).length;
 
   const scatter = () => {
+    const viewport = getState().viewport.bbox;
     if (!viewport) return;
     const [w, s, e, n] = viewport;
     const padX = (e - w) * 0.1;
@@ -218,8 +236,8 @@ function RoutesEditor({ tool }: { tool: ToolDef }) {
     <div className="points routes">
       <div className="points-head">
         <span className="section-title">{multi ? `${routes.length} routes` : "Start and end"}</span>
-        <button type="button" className="btn btn-ghost btn-small" onClick={() => addRoute()} title="Add another route">
-          + Add
+        <button type="button" className="btn btn-ghost btn-small" onClick={() => addRoute()}>
+          Add route
         </button>
         {(placed > 0 || multi) && (
           <button type="button" className="btn btn-ghost btn-small" onClick={clearRoutes}>
@@ -233,16 +251,16 @@ function RoutesEditor({ tool }: { tool: ToolDef }) {
           const color = multi ? routeColor(index) : PALETTE.crimson;
           return (
             <li key={route.id} className={`route-row${isActive ? " is-active" : ""}`}>
-              <button type="button" className="route-swatch" style={{ background: color }} onClick={() => setActiveRoute(index)} title="Make this the active route">
+              <button type="button" className="route-swatch" style={{ background: color, color: markerInk() }} onClick={() => setActiveRoute(index)} title="Make this the active route" aria-label={`Route ${index + 1}`} aria-pressed={isActive}>
                 {multi ? index + 1 : ""}
               </button>
               <EndButton label="A" point={route.origin} active={isActive && activeEnd === "origin"} onClick={() => setActiveRoute(index, "origin")} />
               <EndButton label="B" point={route.destination} active={isActive && activeEnd === "destination"} onClick={() => setActiveRoute(index, "destination")} />
-              <button type="button" className="icon-btn" onClick={() => swapRoute(index)} title="Swap start and end" disabled={!route.origin && !route.destination}>
-                ⇄
+              <button type="button" className="icon-btn" onClick={() => swapRoute(index)} title="Swap start and end" aria-label="Swap start and end" disabled={!route.origin && !route.destination}>
+                <Icon name="swap" />
               </button>
               <button type="button" className="icon-btn" onClick={() => removeRoute(index)} aria-label="Remove route" title="Remove route">
-                ×
+                <Icon name="close" />
               </button>
             </li>
           );
@@ -266,8 +284,8 @@ function RoutesEditor({ tool }: { tool: ToolDef }) {
                 <option value="break">break</option>
                 <option value="through">through</option>
               </select>
-              <button type="button" className="icon-btn" onClick={() => removeVia(activeRoute, v)} aria-label="Remove via">
-                ×
+              <button type="button" className="icon-btn" onClick={() => removeVia(activeRoute, v)} aria-label="Remove via" title="Remove via">
+                <Icon name="close" />
               </button>
             </li>
           ))}
@@ -276,7 +294,7 @@ function RoutesEditor({ tool }: { tool: ToolDef }) {
       <div className="slot-body">
         <div className="slot-actions">
           <input type="number" min={1} max={2000} value={count} onChange={(e) => setCount(Number(e.target.value))} aria-label="Random route count" />
-          <button type="button" className="btn btn-small" onClick={scatter} disabled={!viewport}>
+          <button type="button" className="btn btn-small" onClick={scatter} disabled={!hasViewport}>
             Scatter routes in view
           </button>
           <button type="button" className="btn btn-ghost btn-small" onClick={() => setPasteOpen((v) => !v)}>
@@ -300,7 +318,7 @@ function EndButton({ label, point, active, onClick }: { label: string; point: In
   return (
     <button type="button" className={`route-end${active ? " is-target" : ""}${point ? "" : " is-empty"}`} onClick={onClick} title={point ? `Next click moves ${label}` : `Next click places ${label}`}>
       <span className="route-end-label">{label}</span>
-      <span className="route-end-coord">{point ? coord(point) : "click map"}</span>
+      <span className="route-end-coord">{point ? coord(point) : "Click the map"}</span>
     </button>
   );
 }
@@ -310,13 +328,14 @@ function EndButton({ label, point, active, onClick }: { label: string; point: In
 function PointsEditor({ tool }: { tool: ToolDef }) {
   const points = useStore((s) => s.points);
   const activeSlot = useStore((s) => s.activeSlot[tool.id]) ?? tool.slots[0]?.id;
-  const viewport = useStore((s) => s.viewport.bbox);
+  // Only whether a view exists: the bounds are read on click, so a map move does not render the list again.
+  const hasViewport = useStore((s) => s.viewport.bbox !== null);
   if (!tool.slots.length) return null;
   const total = tool.slots.reduce((n, slot) => n + (points[slot.id]?.length ?? 0), 0);
   return (
     <div className="points">
       <div className="points-head">
-        <span className="section-title">Map points</span>
+        <span className="section-title">Points</span>
         {total > 0 && (
           <button type="button" className="btn btn-ghost btn-small" onClick={() => clearSlots(tool.slots.map((s) => s.id))}>
             Clear
@@ -324,20 +343,22 @@ function PointsEditor({ tool }: { tool: ToolDef }) {
         )}
       </div>
       {tool.slots.map((slot) => (
-        <SlotRow key={slot.id} tool={tool} slot={slot} points={points[slot.id] ?? []} active={activeSlot === slot.id} viewport={viewport} />
+        <SlotRow key={slot.id} tool={tool} slot={slot} points={points[slot.id] ?? []} active={activeSlot === slot.id} hasViewport={hasViewport} />
       ))}
     </div>
   );
 }
 
-function SlotRow({ tool, slot, points, active, viewport }: { tool: ToolDef; slot: SlotDef; points: InputPoint[]; active: boolean; viewport: [number, number, number, number] | null }) {
+function SlotRow({ tool, slot, points, active, hasViewport }: { tool: ToolDef; slot: SlotDef; points: InputPoint[]; active: boolean; hasViewport: boolean }) {
   const [randomCount, setRandomCount] = useState(slot.max === 1 ? 1 : 20);
   const [pasteOpen, setPasteOpen] = useState(false);
   const [pasteText, setPasteText] = useState("");
-  const color = SLOT_COLORS[slot.id] ?? "#7B3FB8";
+  useStore((s) => s.mapTone);
+  const color = slotColor(slot.id);
   const multi = slot.max !== 1;
 
   const scatter = () => {
+    const viewport = getState().viewport.bbox;
     if (!viewport) return;
     const [w, s, e, n] = viewport;
     // Keep away from the edges so snapping has network nearby.
@@ -377,7 +398,7 @@ function SlotRow({ tool, slot, points, active, viewport }: { tool: ToolDef; slot
 
   return (
     <div className={`slot${active ? " is-active" : ""}`}>
-      <button type="button" className="slot-head" onClick={() => setState((prev) => ({ activeSlot: { ...prev.activeSlot, [tool.id]: slot.id } }))} title="Map clicks add to this slot">
+      <button type="button" className="slot-head" onClick={() => setState((prev) => ({ activeSlot: { ...prev.activeSlot, [tool.id]: slot.id } }))} title="Map clicks add points here" aria-pressed={active}>
         <span className="slot-swatch" style={{ background: color }} />
         <span className="slot-label">{slot.label}</span>
         <span className="slot-count">{points.length}</span>
@@ -387,7 +408,7 @@ function SlotRow({ tool, slot, points, active, viewport }: { tool: ToolDef; slot
           {slot.hint && <div className="muted">{slot.hint}</div>}
           <div className="slot-actions">
             {multi && <input type="number" min={1} max={5000} value={randomCount} onChange={(e) => setRandomCount(Number(e.target.value))} aria-label="Random point count" />}
-            <button type="button" className="btn btn-small" onClick={scatter} disabled={!viewport}>
+            <button type="button" className="btn btn-small" onClick={scatter} disabled={!hasViewport}>
               {multi ? "Scatter in view" : "Random in view"}
             </button>
             <button type="button" className="btn btn-ghost btn-small" onClick={() => setPasteOpen((v) => !v)}>
@@ -414,8 +435,8 @@ function SlotRow({ tool, slot, points, active, viewport }: { tool: ToolDef; slot
                   {slot.weighted && (
                     <input type="number" className="point-weight" step={0.5} min={0} value={p.weight ?? 1} onChange={(e) => updatePoint(slot.id, index, { weight: Number(e.target.value) })} aria-label="Weight" title="Demand weight" />
                   )}
-                  <button type="button" className="icon-btn" onClick={() => removePoint(slot.id, index)} aria-label="Remove point">
-                    ×
+                  <button type="button" className="icon-btn" onClick={() => removePoint(slot.id, index)} aria-label="Remove point" title="Remove point">
+                    <Icon name="close" />
                   </button>
                   {slot.timed && <StopTiming slot={slot.id} index={index} point={p} />}
                   {slot.ways && (
@@ -573,6 +594,15 @@ function FieldControl({ tool, field, value, service }: { tool: ToolId; field: Fi
       </label>
     );
   }
+  if (field.type === "json" && field.editor) {
+    // Tables need more room than the side panel has, so these forms can be widened over the map.
+    const wide = field.editor === "vrp" || field.editor === "siting" || field.editor === "cost_model" || field.editor === "overlays";
+    return (
+      <StructuredField def={EDITORS[field.editor]} label={field.label} hint={field.hint} value={value} onChange={set} scope={`${tool}.${field.key}`} wide={wide}>
+        {field.editor === "vrp" ? <VrpImport /> : null}
+      </StructuredField>
+    );
+  }
   if (field.type === "json") {
     return (
       <label className="field field-wide">
@@ -600,26 +630,34 @@ function FieldControl({ tool, field, value, service }: { tool: ToolId; field: Fi
 
 // --- Request preview and run ---
 
+/** "Network explorer" becomes "network explorer"; an acronym such as "OD pairs" keeps its capitals. */
+function lowerFirst(label: string): string {
+  const first = label.split(" ")[0];
+  return first.length > 1 && first === first.toUpperCase() ? label : label.charAt(0).toLowerCase() + label.slice(1);
+}
+
 function RunBar({ tool, service }: { tool: ToolDef; service: ServiceInfo | null }) {
   const running = useStore((s) => s.running);
   const format = useStore((s) => s.format);
   const live = useStore((s) => s.live);
   const apiBase = useStore((s) => s.apiBase);
   const raw = useStore((s) => s.raw[tool.id] ?? null);
+  // Before the first run the results area says what is missing; after it, the hint sits under the button.
+  const hasResult = useStore((s) => s.result !== null);
   // Re-derive the preview when points, routes or form values change.
   useStore((s) => s.points);
   useStore((s) => s.routes);
   useStore((s) => s.form[tool.id]);
   useStore((s) => s.profileId);
   useStore((s) => s.feedId);
-  useStore((s) => s.viewport);
+  // Only the tools that send the map view need to follow it.
+  useStore((s) => (tool.input === "viewport" ? s.viewport : null));
   const [showJson, setShowJson] = useState(false);
   const [copied, setCopied] = useState<string | null>(null);
   const plan = currentPlan(tool.id, service);
   const first = plan.requests[0]?.body ?? null;
   const previewText = raw ?? (first ? JSON.stringify(first, null, 2) : "");
   const count = plan.requests.length;
-  const liveOn = live && !!tool.live;
 
   const run = () => {
     void runTool(tool.id, { fit: true });
@@ -634,71 +672,77 @@ function RunBar({ tool, service }: { tool: ToolDef; service: ServiceInfo | null 
   };
 
   return (
-    <div className="run-bar">
-      <div className="run-row">
-        <button type="button" className="btn btn-primary" onClick={run} disabled={running || !!plan.error}>
-          {running ? "Running…" : count > 1 ? `Run ${count} routes` : (tool.runLabel ?? `Run ${tool.label.toLowerCase()}`)}
-        </button>
-        {tool.live && (
-          <label className={`live-toggle${liveOn ? " is-on" : ""}`} title="Re-run automatically while markers are dragged or options change">
-            <input type="checkbox" checked={live} onChange={(e) => setState({ live: e.target.checked })} />
-            <span className="live-dot" />
-            Live
-          </label>
-        )}
-        {tool.supportsGeojson && (
-          <div className="segmented" role="group" aria-label="Response format">
-            <button type="button" className={format === "json" ? "is-active" : ""} onClick={() => setState({ format: "json" })}>
-              JSON
-            </button>
-            <button type="button" className={format === "geojson" ? "is-active" : ""} onClick={() => setState({ format: "geojson" })}>
-              GeoJSON
-            </button>
+    <>
+      <details className="request-group" open={showJson} onToggle={(e) => {
+          const group = e.currentTarget;
+          setShowJson(group.open);
+          // The group is the last one in the form: bring the opened editor above the run bar.
+          if (group.open) requestAnimationFrame(() => group.scrollIntoView({ block: "nearest" }));
+        }}
+      >
+        <summary title="The request that Run sends, and the response format">Request</summary>
+        {showJson && (
+          <div className="json-editor">
+            <div className="json-editor-head">
+              <code className="endpoint">{tool.method} {requestPath(tool, format)}</code>
+              {tool.supportsGeojson && (
+                <div className="segmented" role="group" aria-label="Response format">
+                  <button type="button" className={format === "json" ? "is-active" : ""} onClick={() => setState({ format: "json" })}>
+                    JSON
+                  </button>
+                  <button type="button" className={format === "geojson" ? "is-active" : ""} onClick={() => setState({ format: "geojson" })}>
+                    GeoJSON
+                  </button>
+                </div>
+              )}
+            </div>
+            <textarea
+              value={previewText}
+              spellCheck={false}
+              onChange={(e) => setState((prev) => ({ raw: { ...prev.raw, [tool.id]: e.target.value } }))}
+              rows={12}
+              aria-label="Request JSON"
+            />
+            <div className="json-editor-actions">
+              <span className="muted">{count > 1 ? `First of ${count} requests` : ""}</span>
+              <span className="spacer" />
+              <button type="button" className="btn btn-ghost btn-small" onClick={() => copy("json")}>
+                {copied === "json" ? "Copied" : "Copy JSON"}
+              </button>
+              <button type="button" className="btn btn-ghost btn-small" onClick={() => copy("curl")}>
+                {copied === "curl" ? "Copied" : "Copy curl"}
+              </button>
+              <button
+                type="button"
+                className="btn btn-ghost btn-small"
+                onClick={() => {
+                  resetForm(tool.id);
+                }}
+              >
+                Reset
+              </button>
+            </div>
           </div>
         )}
-        <button type="button" className={`btn btn-ghost btn-small${showJson ? " is-active" : ""}`} onClick={() => setShowJson((v) => !v)}>
-          Request
-        </button>
-      </div>
-      {raw !== null && <div className="request-override-notice" role="status">
-        <span>Custom request JSON is active. Form changes will not change the submitted request.</span>
-        <button type="button" className="btn btn-small" onClick={() => setState((prev) => ({ raw: { ...prev.raw, [tool.id]: null } }))}>Use form</button>
-      </div>}
-      {plan.error && <div className="hint-text">{plan.error}</div>}
-      {showJson && (
-        <div className="json-editor">
-          <textarea
-            value={previewText}
-            spellCheck={false}
-            onChange={(e) => setState((prev) => ({ raw: { ...prev.raw, [tool.id]: e.target.value } }))}
-            rows={12}
-            aria-label="Request JSON"
-          />
-          <div className="json-editor-actions">
-            {raw !== null ? (
-              <span className="pill pill-warn">edited by hand</span>
-            ) : (
-              <span className="muted">{count > 1 ? `first of ${count} requests` : ""}</span>
-            )}
-            <span className="spacer" />
-            <button type="button" className="btn btn-ghost btn-small" onClick={() => copy("json")}>
-              {copied === "json" ? "Copied" : "Copy JSON"}
-            </button>
-            <button type="button" className="btn btn-ghost btn-small" onClick={() => copy("curl")}>
-              {copied === "curl" ? "Copied" : "Copy curl"}
-            </button>
-            <button
-              type="button"
-              className="btn btn-ghost btn-small"
-              onClick={() => {
-                resetForm(tool.id);
-              }}
-            >
-              Reset
-            </button>
-          </div>
+      </details>
+      <div className="run-bar">
+        <div className="run-row">
+          <button type="button" className="btn btn-primary" onClick={run} disabled={running || !!plan.error}>
+            {running ? "Running…" : count > 1 ? `Run ${count} routes` : (tool.runLabel ?? `Run ${lowerFirst(tool.label)}`)}
+          </button>
+          {tool.live && (
+            <label className="field-check live-toggle" title="Run again whenever a marker moves or an option changes">
+              <input type="checkbox" checked={live} onChange={(e) => setState({ live: e.target.checked })} />
+              <span>Run on change</span>
+            </label>
+          )}
         </div>
-      )}
-    </div>
+        {raw !== null && <div className="request-override-notice" role="status">
+          <span>The request JSON was edited, so form changes are ignored.</span>
+          <button type="button" className="btn btn-small" onClick={() => setState((prev) => ({ raw: { ...prev.raw, [tool.id]: null } }))}>Use the form</button>
+        </div>}
+        {plan.error && (hasResult || plan.raw) && <div className="hint-text">{plan.error}</div>}
+      </div>
+    </>
   );
 }

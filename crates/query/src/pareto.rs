@@ -174,18 +174,16 @@ pub(crate) fn execute_component_route_with_graph(
         &search_snap,
         false,
     )?;
+    // The frontier belongs to the snap candidates of the plain route: the
+    // first attachment with a route, in each of its orientations.
     let mut paths = Vec::new();
-    for origin in &origin_candidates {
-        for destination in &destination_candidates {
-            let Some(hop_info) = hop_info_for_pair(
-                origin,
-                destination,
-                request.snap.max_distance_m,
-                &request.connectivity,
-            ) else {
-                continue;
-            };
-            for (edge_indexes, generalized_cost, component_values) in component_paths_for_pair(
+    visit_attachment_pairs(
+        &origin_candidates,
+        &destination_candidates,
+        request.snap.max_distance_m,
+        &request.connectivity,
+        |origin, destination, hop_info| {
+            let pair_paths = component_paths_for_pair(
                 topology,
                 metrics,
                 routing_graph,
@@ -195,7 +193,9 @@ pub(crate) fn execute_component_route_with_graph(
                 &dominance_dimensions,
                 pareto_index,
                 max_labels,
-            )? {
+            )?;
+            let routable = !pair_paths.is_empty();
+            for (edge_indexes, generalized_cost, component_values) in pair_paths {
                 paths.push(ComponentPath {
                     origin: origin.clone(),
                     destination: destination.clone(),
@@ -205,8 +205,9 @@ pub(crate) fn execute_component_route_with_graph(
                     component_values,
                 });
             }
-        }
-    }
+            Ok(routable)
+        },
+    )?;
     retain_global_frontier(&mut paths, pareto_index);
     if paths.is_empty() {
         return Err(anyhow::Error::new(no_route_failure(
@@ -452,6 +453,9 @@ fn temporal_component_paths_between_candidates(
     let mut paths = Vec::new();
     for origin in origin_candidates {
         for destination in destination_candidates {
+            if same_edge_reverse_pair(origin, destination) {
+                continue;
+            }
             let Some(hop_info) = hop_info_for_pair(
                 origin,
                 destination,
@@ -577,7 +581,7 @@ fn temporal_component_paths_for_pair(
     };
     for (edge_index, full_fraction) in seeds {
         let target_fraction = destination_fraction_for_edge(topology, destination, edge_index);
-        let fraction = target_fraction.unwrap_or(full_fraction);
+        let fraction = crate::temporal::seed_fraction(target_fraction, full_fraction);
         let Some(cost) = crate::temporal::evaluate_edge_at(
             topology, metrics, context, edge_index, departure, fraction,
         ) else {
@@ -808,7 +812,7 @@ fn component_paths_for_pair(
     };
     for (edge_index, ordinary_fraction) in seeds {
         let target_fraction = destination_fraction_for_edge(topology, destination, edge_index);
-        let fraction = target_fraction.unwrap_or(ordinary_fraction);
+        let fraction = crate::temporal::seed_fraction(target_fraction, ordinary_fraction);
         let component_values = edge_component_vector(metrics, edge_index, fraction);
         if !within_constraints(&component_values, constraints) {
             continue;
@@ -1293,6 +1297,7 @@ fn build_component_route_result(
         alternatives,
         regions: None,
         elevation: None,
+        approximation: None,
     })
 }
 
@@ -1407,6 +1412,7 @@ fn build_temporal_component_route_result(
         alternatives,
         regions: None,
         elevation: None,
+        approximation: None,
     })
 }
 

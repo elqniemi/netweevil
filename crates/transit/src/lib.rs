@@ -6,25 +6,44 @@
 //! [`StreetTimeEstimator`] for real network times.
 
 mod backward;
+mod bounds;
+mod clip;
 pub mod editor;
+mod fare_engine;
+mod fare_import;
+mod fare_model;
+mod fare_search;
 mod fusion;
 mod gtfs;
 mod legs;
 mod model;
+mod region;
 mod router;
 mod runtime;
 mod service_area;
 mod stop_context;
+mod stop_costs;
 mod timetable_pack;
 mod timetable_time;
 mod transfer_pack;
 mod transfer_rules;
 
+pub use clip::{
+    DEFAULT_CLIP_BUFFER_M, DEFAULT_CLIP_OUTSIDE_STOPS, GtfsClipOptions, GtfsClipReport,
+    GtfsClipTable, GtfsTripPolicy, clip_gtfs, import_gtfs_clipped,
+};
 pub use editor::{
     GTFS_SCENARIO_SCHEMA_VERSION, GtfsScenario, ScenarioAgency, ScenarioBuildOptions,
     ScenarioHeadwayWindow, ScenarioLine, ScenarioLineStop, ScenarioService, ScenarioStop,
     ScenarioSummary, TransitPatternStop, TransitRoutePattern, build_scenario_bundle,
     route_patterns, write_gtfs_zip,
+};
+pub use fare_model::{
+    FARE_NONE, TransitFareAttribute, TransitFareComponent, TransitFareComponentKind,
+    TransitFareLegRule, TransitFareModel, TransitFareObjective, TransitFareOptimization,
+    TransitFareOptions, TransitFareProduct, TransitFareRule, TransitFareSource,
+    TransitFareTimeframe, TransitFareTransferPolicy, TransitFareTransferRule, TransitFares,
+    TransitFaresV1, TransitFaresV2, TransitJourneyFare, TransitStreetCost, TransitZoneFare,
 };
 pub use fusion::{
     apply_transit_stop_bindings, build_packed_transit_transfer_table, build_transit_transfer_table,
@@ -48,10 +67,12 @@ pub use model::{
     TransitTrip, TransitWalkingGeometry, load_transit_request,
 };
 pub use model::{TransitCatchmentMode, TransitIsochroneFeature};
+pub use region::GtfsRegion;
 pub use router::{PreparedTransitRouter, execute_transit_route};
 pub use runtime::StreetTimeEstimator;
 pub use service_area::execute_transit_service_area;
 pub use stop_context::{GtfsStopContext, read_gtfs_stop_context};
+pub use stop_costs::{TransitStopCost, TransitStopCostRequest, TransitStopCosts};
 pub use transfer_pack::{PackedTransitTransferTable, write_packed_transit_transfer_table};
 
 #[cfg(test)]

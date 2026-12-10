@@ -35,7 +35,7 @@ transit catchments, see [Transit](transit.md#transit-service-areas).
 | --- | --- | --- |
 | `analysis_id` | required | Identifier of the result. Must not be empty |
 | `origins[]` | required | One or more `{id, lon, lat, z?}` points |
-| `thresholds[]` | required | `{id?, limit, metric}`. `metric` is `travel_time_s` or `distance_m`. `limit` must be above zero |
+| `thresholds[]` | required | `{id?, limit, metric}`. `metric` is `travel_time_s` or `distance_m`. With a `cost_model` it can be `money` or `generalized_cost`. See [Cost models](cost-models.md#service-areas-by-money-or-generalized-cost). `limit` must be above zero |
 | `snap`, `connectivity` | defaults | As for a route. See [Routing](routing.md#route-request-fields) |
 | `fallback` | strict | Must stay at the default value |
 | `output_mode` | `both` | `network`, `polygon` or `both` |

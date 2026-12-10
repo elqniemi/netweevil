@@ -28,9 +28,14 @@ export type ToolId =
   | "traffic"
   | "indoor_route"
   | "door_to_door"
+  | "vrp"
+  | "location_allocation"
   | "cells";
 
-export type Basemap = "positron" | "dark" | "osm";
+/** "auto" follows the colour theme: the light basemap in light, the dark one in dark. */
+export type Basemap = "auto" | "positron" | "dark" | "osm";
+/** Colour theme of the console; "system" follows the operating system. */
+export type ThemeChoice = "system" | "light" | "dark";
 export type ResponseFormat = "json" | "geojson";
 
 /** A map-placed input point. `kind` is used by waypoint vias (break/through). */
@@ -145,6 +150,15 @@ export const DEFAULT_MAP_STYLE: MapStyle = {
   networkTiles: false,
 };
 
+/** Progress of a request that runs as a job on the server. */
+export interface JobProgressState {
+  label: string;
+  stage: string;
+  message: string;
+  /** 0..100 when the job reports a share, else null. */
+  percent: number | null;
+}
+
 export interface ResultRecord {
   tool: ToolId;
   path: string;
@@ -228,6 +242,11 @@ export interface AppState {
   feedId: string | null;
   format: ResponseFormat;
   basemap: Basemap;
+  theme: ThemeChoice;
+  /** Whether the basemap in use is light or dark; map data colours follow it. Derived, not saved. */
+  mapTone: "light" | "dark";
+  /** Sidebar width in px, set by dragging its edge. */
+  sidebarWidth: number;
   /** Re-run route tools automatically when their inputs change. */
   live: boolean;
   mapStyle: MapStyle;
@@ -258,7 +277,11 @@ export interface AppState {
   terrainRefreshRequest: number;
   /** Run selected in the results panel (highlighted on the map). */
   selectedRun: number | null;
+  /** Part of a single result selected in its table: a vehicle route or a chosen site. */
+  selectedPart: number | null;
   running: boolean;
+  /** The job of the running request, when it runs as one. */
+  jobProgress: JobProgressState | null;
   timings: Timing[];
   hudOpen: boolean;
   resultsTab: "summary" | "steps" | "table" | "json";
@@ -276,6 +299,7 @@ export interface AppState {
   /** Bumps whenever the map should fit to the current result (or one run). */
   fitRequest: number;
   fitRun: number | null;
+  fitPart: number | null;
   simulation: {
     selectedId: string | null;
     frameIndex: number;
@@ -303,7 +327,10 @@ const initialState: AppState = {
   profileId: null,
   feedId: null,
   format: "json",
-  basemap: "positron",
+  basemap: "auto",
+  theme: savedTheme(undefined),
+  mapTone: "light",
+  sidebarWidth: 384,
   live: true,
   mapStyle: DEFAULT_MAP_STYLE,
   compareProfiles: [],
@@ -326,7 +353,9 @@ const initialState: AppState = {
   terrainError: null,
   terrainRefreshRequest: 0,
   selectedRun: null,
+  selectedPart: null,
   running: false,
+  jobProgress: null,
   timings: [],
   hudOpen: false,
   resultsTab: "summary",
@@ -339,6 +368,7 @@ const initialState: AppState = {
   viewport: { bbox: null, zoom: null },
   fitRequest: 0,
   fitRun: null,
+  fitPart: null,
   simulation: {
     selectedId: null,
     frameIndex: 0,
@@ -384,20 +414,43 @@ export function useStore<T>(selector: (s: AppState) => T): T {
 
 // --- Persistence of the lightweight parts (points, routes, forms, settings). ---
 
+/**
+ * The theme choice. The copy under "netweevil-theme" is written at once when
+ * the choice changes, so it is newer than the debounced state when the page
+ * reloads straight after a change.
+ */
+function savedTheme(persisted: unknown): ThemeChoice {
+  const valid = (v: unknown): v is ThemeChoice => v === "system" || v === "light" || v === "dark";
+  try {
+    const direct = localStorage.getItem("netweevil-theme");
+    if (valid(direct)) return direct;
+  } catch {
+    // Fall through to the persisted state.
+  }
+  return valid(persisted) ? persisted : "system";
+}
+
 function schedulePersist() {
   if (persistTimer !== null) return;
   persistTimer = window.setTimeout(() => {
     persistTimer = null;
     try {
-      const { apiBase, tool, profileId, feedId, format, basemap, live, mapStyle, compareProfiles, points, activeSlot, routes, activeRoute, activeEnd, form, raw, hudOpen, sidebarOpen, settingsOpen } = state;
+      const { apiBase, tool, profileId, feedId, format, basemap, theme, sidebarWidth, live, mapStyle, compareProfiles, points, activeSlot, routes, activeRoute, activeEnd, form, raw, hudOpen, sidebarOpen, settingsOpen } = state;
       localStorage.setItem(
         PERSIST_KEY,
-        JSON.stringify({ apiBase, tool, profileId, feedId, format, basemap, live, mapStyle, compareProfiles, points, activeSlot, routes, activeRoute, activeEnd, form, raw, hudOpen, sidebarOpen, settingsOpen, editorScenarioId: state.editor.scenarioId, cells: persistedCells(state.cells) }),
+        JSON.stringify({ apiBase, tool, profileId, feedId, format, basemap, theme, sidebarWidth, live, mapStyle, compareProfiles, points, activeSlot, routes, activeRoute, activeEnd, form, raw, hudOpen, sidebarOpen, settingsOpen, editorScenarioId: state.editor.scenarioId, cells: persistedCells(state.cells) }),
       );
     } catch {
       // Storage may be unavailable; the console still works without it.
     }
   }, 250);
+}
+
+export const SIDEBAR_WIDTH = { min: 320, max: 720, default: 384 };
+
+export function clampSidebarWidth(value: unknown): number {
+  const width = typeof value === "number" && Number.isFinite(value) ? value : SIDEBAR_WIDTH.default;
+  return Math.round(Math.max(SIDEBAR_WIDTH.min, Math.min(SIDEBAR_WIDTH.max, width)));
 }
 
 /** The Cells settings kept across reloads; overlays and the paint toggle are not. */
@@ -422,6 +475,9 @@ function loadPersisted(base: AppState): AppState {
         mapStyle: { ...DEFAULT_MAP_STYLE, ...(parsed.mapStyle ?? {}) },
         compareProfiles: Array.isArray(parsed.compareProfiles) ? parsed.compareProfiles : [],
         cells: { ...DEFAULT_CELLS, ...persistedCells({ ...DEFAULT_CELLS, ...(cells ?? {}) }) },
+        theme: savedTheme(parsed.theme),
+        sidebarWidth: clampSidebarWidth(parsed.sidebarWidth),
+        mapTone: base.mapTone,
         flyRequest: null,
         service: null,
         result: null,
@@ -652,6 +708,7 @@ export function clearMap() {
   setState((prev) => ({
     result: null,
     selectedRun: null,
+    selectedPart: null,
     hoverInfo: null,
     profileHover: null,
     simulation: { ...prev.simulation, agentFeatures: null, edgeFeatures: null, playing: false },
@@ -694,11 +751,10 @@ export function pushTiming(timing: Timing) {
   setState((prev) => ({ timings: [...prev.timings.slice(-499), timing] }));
 }
 
-/** Asks the map to fit the whole result, or one run of it. */
-export function requestFit(run: number | null = null) {
-  setState((prev) => ({ fitRequest: prev.fitRequest + 1, fitRun: run }));
+/** Asks the map to fit the whole result, one run of it, or one part of a single result. */
+export function requestFit(run: number | null = null, part: number | null = null) {
+  setState((prev) => ({ fitRequest: prev.fitRequest + 1, fitRun: run, fitPart: part }));
 }
-
 
 // --- GTFS editor helpers ---
 

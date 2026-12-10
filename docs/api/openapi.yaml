@@ -73,6 +73,8 @@ tags:
     description: Origin-destination pairs and many-to-many matrices.
   - name: Service areas and accessibility
     description: Areas that a point can reach, and counts of reachable destinations.
+  - name: Vehicle routing
+    description: Routes for a fleet of vehicles that serve jobs and shipments.
   - name: Network analysis
     description: Edge betweenness and scenario batches that compare network changes.
   - name: Transit
@@ -93,6 +95,8 @@ tags:
     description: GTFS scenarios that add lines and stops to a feed or make a new feed.
   - name: Indoor
     description: Indoor sites, indoor routes and door-to-door routes.
+  - name: Arrow tables
+    description: Bulk results as Arrow IPC streams, Parquet or CSV.
 
 paths:
   /healthz:
@@ -229,6 +233,38 @@ paths:
               schema:
                 type: string
 
+  /llms.txt:
+    get:
+      tags: [Documentation]
+      operationId: getLlmsTxt
+      summary: Get the documentation index for language models
+      description: |
+        Sends an index of the documentation as Markdown: a summary and one
+        link for each page. The format is the `llms.txt` convention.
+      responses:
+        '200':
+          description: The index.
+          content:
+            text/markdown:
+              schema:
+                type: string
+
+  /llms-full.txt:
+    get:
+      tags: [Documentation]
+      operationId: getLlmsFullTxt
+      summary: Get all documentation pages in one file
+      description: |
+        Sends every documentation page in one Markdown file. The file is
+        large. Use `/llms.txt` when you need only the list of pages.
+      responses:
+        '200':
+          description: The documentation.
+          content:
+            text/markdown:
+              schema:
+                type: string
+
   /v1/route:
     post:
       tags: [Routing]
@@ -351,6 +387,127 @@ paths:
         '503':
           $ref: '#/components/responses/SetupMode'
 
+  /v1/route/barebones:
+    post:
+      tags: [Routing]
+      operationId: routeBarebones
+      summary: Calculate a route with totals only
+      description: |
+        Calculates the same static route as `POST /v1/route` and returns only
+        the status, the travel time, the distance, the generalized cost and,
+        on request, an encoded polyline. The values equal
+        `summary.total_travel_time_s`, `summary.total_distance_m` and
+        `summary.total_generalized_cost` of `POST /v1/route` for the same
+        points and snap distance.
+
+        The service skips the path analysis, the node and edge paths, segment
+        rows, breakdowns, annotations, diagnostics and the snapped point
+        records. The response has no `{service, result}` envelope and no
+        GeoJSON form.
+
+        An unreachable pair gives `status: no_route`, and a point without a
+        routable edge within `snap_max_distance_m` gives `status: no_snap`,
+        both with HTTP 200. `POST /v1/route` answers these cases with HTTP 400.
+
+        Only static routes are supported. Unknown request fields (for example
+        `departure_time`, `avoid` or `alternatives`) give HTTP 422.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/BarebonesRouteExecutionRequest'
+            examples:
+              summary:
+                summary: Totals only
+                value:
+                  request:
+                    origin: [6.5665, 53.2194]
+                    destination: [6.5303, 53.2410]
+              polyline:
+                summary: Totals and a 6-digit polyline
+                value:
+                  profile_id: car_research_v1
+                  request:
+                    origin: [6.5665, 53.2194]
+                    destination: [6.5303, 53.2410]
+                    snap_max_distance_m: 250.0
+                    geometry: polyline6
+      responses:
+        '200':
+          description: The route totals, or a status without values.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BarebonesRoute'
+              examples:
+                ok:
+                  value: {status: ok, travel_time_s: 497.7275587426721, distance_m: 5357, generalized_cost: 468.50584445695773}
+                no_route:
+                  value: {status: no_route}
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '415':
+          $ref: '#/components/responses/UnsupportedMediaType'
+        '422':
+          $ref: '#/components/responses/UnprocessableBody'
+        '500':
+          $ref: '#/components/responses/InternalError'
+        '503':
+          $ref: '#/components/responses/SetupMode'
+  /v1/route/barebones/batch:
+    post:
+      tags: [Routing]
+      operationId: routeBarebonesBatch
+      summary: Calculate many routes with totals only
+      description: |
+        Calculates one barebones route for each
+        `[origin_lon, origin_lat, destination_lon, destination_lat]` pair, in
+        parallel, and returns flat arrays in pair order. Entry `i` of each
+        array belongs to pair `i`. Values are `null` unless the status is
+        `ok`. Each entry equals the answer of `POST /v1/route/barebones` for
+        that pair. Equal coordinates are snapped once.
+
+        One invalid coordinate rejects the whole batch with HTTP 400. The
+        request body limit of the service applies (2 MB, about 30 000 pairs).
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/BarebonesBatchExecutionRequest'
+            example:
+              request:
+                pairs:
+                  - [6.5665, 53.2194, 6.5303, 53.2410]
+                  - [6.5665, 53.2194, 6.5641, 53.2108]
+                geometry: none
+      responses:
+        '200':
+          description: Flat arrays in pair order.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BarebonesBatchResult'
+              example:
+                status: [ok, no_route]
+                travel_time_s: [497.7275587426721, null]
+                distance_m: [5357, null]
+                generalized_cost: [468.50584445695773, null]
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '415':
+          $ref: '#/components/responses/UnsupportedMediaType'
+        '422':
+          $ref: '#/components/responses/UnprocessableBody'
+        '500':
+          $ref: '#/components/responses/InternalError'
+        '503':
+          $ref: '#/components/responses/SetupMode'
   /v1/directions:
     post:
       tags: [Routing]
@@ -477,6 +634,10 @@ paths:
 
         Small problems get an exact solution. Large problems use a local
         search. The `result.optimization` object shows the method.
+
+        With a `cost_model`, the order minimizes the objective of the model.
+        Each leg reports `money`, and the result has `money_start_fee` and
+        `total_money`.
       parameters:
         - $ref: '#/components/parameters/Format'
       requestBody:
@@ -530,6 +691,237 @@ paths:
         '503':
           $ref: '#/components/responses/SetupMode'
 
+  /v1/location-allocation:
+    post:
+      tags: [Service areas and accessibility]
+      operationId: locationAllocation
+      summary: Choose facility sites for a demand surface
+      description: |
+        Chooses sites from a set of candidates so that weighted demand is
+        served well over one or more travel modes. The problem can be a
+        p-median, a coverage problem (maximal coverage, set covering), a
+        p-center, a facility location problem with fixed costs, an attendance
+        problem or a market share problem. Sites can have capacities.
+
+        The service builds one sparse cost layer for each mode. A layer has
+        every demand and candidate pair within the mode's cutoff. A street
+        mode uses a loaded profile and gives the same times and distances as
+        `/v1/matrix`. A transit mode uses a loaded feed: one stop-level search
+        for each candidate site, and a straight-line walk (or the configured
+        access mode) at the demand end. Only journeys that board a vehicle
+        count for a transit mode.
+
+        `direction` sets who travels. With `to_facility`, demand travels to
+        the site and a transit `datetime` is the latest arrival. With
+        `from_facility`, the site serves the demand and `datetime` is the
+        departure.
+
+        `combine` sets how the modes make one impedance for each pair, and
+        which population segments can use which mode. `scenarios` solve the
+        same layers again with other weights or another problem.
+
+        Set `async` to run the request as a job. The response then has a
+        `job_id`, and `GET /v1/workspace/jobs/{job_id}` has the same response
+        body in its `result` when the job is done.
+      parameters:
+        - name: format
+          in: query
+          description: |
+            Response format. `geojson` gives a GeoJSON `FeatureCollection`
+            with the content type `application/geo+json`. `csv` gives one
+            table with the content type `text/csv`; it cannot be used with
+            `async`. The value ignores case. Other values, or no value, give
+            the JSON envelope.
+          schema:
+            type: string
+            enum: [json, geojson, csv]
+            default: json
+        - name: table
+          in: query
+          description: |
+            One table of the solution, for `format=geojson` or `format=csv`:
+            `sites` (the chosen sites with their load), `allocation` (one
+            row for each allocated demand point; a line in GeoJSON),
+            `demand` (each demand point with its weight and service) or
+            `candidates` (each candidate site and if it was chosen). Without
+            `table`, GeoJSON has the chosen sites and the allocation lines
+            in one collection, and CSV has the allocation.
+          schema:
+            type: string
+            enum: [sites, allocation, demand, candidates]
+        - name: scenario
+          in: query
+          description: The scenario of the GeoJSON or CSV response and of the stored layer. Without it, the base problem.
+          schema: {type: string}
+        - name: max_lines
+          in: query
+          description: The largest number of allocation lines in a GeoJSON response. The lines with the largest weight are kept.
+          schema: {type: integer, minimum: 0, default: 50000}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/LocationAllocationExecutionRequest'
+            example:
+              request:
+                analysis_id: clinics
+                demand: {type: layer, layer_id: population, column: population}
+                candidates: {type: h3, resolution: 8}
+                modes:
+                  - {type: street, name: walk, profile_id: pedestrian_north_nl_2026_05, cutoff_s: 1200}
+                  - {type: street, name: car, profile_id: car_north_nl_2026_05, cutoff_s: 1200}
+                problem:
+                  objective:
+                    type: maximize_coverage
+                    coverage:
+                      type: modes
+                      thresholds:
+                        - {mode: walk, max_time_s: 600}
+                        - {mode: car, max_time_s: 900}
+                  facilities: 5
+                  require_coverage:
+                    - type: modes
+                      thresholds: [{mode: car, max_time_s: 1200}]
+      responses:
+        '200':
+          description: |
+            The chosen sites and the allocation. With `async`, the id of the
+            job. The GeoJSON variant has one `Point` feature for each chosen
+            site (property `kind: facility`) and one `LineString` feature for
+            each allocated demand point (property `kind: allocation`), up to
+            `max_lines` lines.
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - $ref: '#/components/schemas/LocationAllocationResponse'
+                  - $ref: '#/components/schemas/JobStarted'
+            application/geo+json:
+              schema:
+                $ref: '#/components/schemas/GeoJsonFeatureCollection'
+            text/csv:
+              schema:
+                type: string
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '415':
+          $ref: '#/components/responses/UnsupportedMediaType'
+        '422':
+          $ref: '#/components/responses/UnprocessableBody'
+        '503':
+          $ref: '#/components/responses/SetupMode'
+
+  /v1/vrp:
+    post:
+      tags: [Vehicle routing]
+      operationId: planVehicleRoutes
+      summary: Plan routes for a fleet of vehicles
+      description: |
+        Assigns jobs and shipments to vehicles and orders the stops of each
+        route. The problem can have capacities in several dimensions, time
+        windows, service times, skills, breaks, shift and duration limits,
+        pickup and delivery pairs, optional jobs with prizes, alternative job
+        positions, several depots, open routes, reloads at depots and a mixed
+        fleet.
+
+        The service builds one set of travel time, distance and money
+        matrices for each street profile and cost model the fleet uses. The
+        values are those of `/v1/matrix` with the same profile and cost
+        model. `objective.minimize` sets what a leg costs: `time`, `distance`,
+        `money`, `generalized` (time plus money) or `cost` (the routing
+        objective of the profile or cost model). Routes report distance,
+        duration and money under every objective.
+
+        With `departure_time`, travel times are those of the traffic at that
+        instant, when the workspace has traffic for the profile. The same
+        travel times apply to the whole plan unless `traffic_slices_s` adds
+        later instants.
+
+        The body is `{"request": ...}` with a NetWeevil problem, or
+        `{"vroom": ...}` with a VROOM problem. A body that is a VROOM problem
+        itself (top-level `vehicles` with numeric ids) is also accepted; the
+        response is then a VROOM solution unless `format` says otherwise.
+
+        Set `async` to run the request as a job. The response then has a
+        `job_id`, and `GET /v1/workspace/jobs/{job_id}` has the response body
+        in its `result` when the job is done. For the `csv` and `sol` formats
+        the job result is `{format, content_type, text}`.
+      parameters:
+        - name: format
+          in: query
+          description: |
+            Response format. `json` is the full result. `vroom` is a VROOM
+            solution. `geojson` is a `FeatureCollection` of routes, stops and
+            unassigned jobs. `csv` is one row for each stop. `sol` is a
+            CVRPLIB solution. The value ignores case.
+          schema:
+            type: string
+            enum: [json, vroom, geojson, csv, sol]
+            default: json
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              oneOf:
+                - $ref: '#/components/schemas/VrpExecutionRequest'
+                - $ref: '#/components/schemas/VroomProblem'
+            example:
+              request:
+                analysis_id: morning-round
+                fleet:
+                  depots:
+                    - {id: hub, lon: 6.5665, lat: 53.2194}
+                  vehicle_types:
+                    - type_id: van
+                      depot: hub
+                      count: 3
+                      capacity: [40]
+                      shift: {earliest_s: 28800, latest_s: 61200}
+                jobs:
+                  - {id: order-1, lon: 6.5362, lat: 53.2405, delivery: [4], service_s: 120}
+                  - id: order-2
+                    lon: 6.5760
+                    lat: 53.2101
+                    delivery: [2]
+                    service_s: 120
+                    time_windows: [{earliest_s: 32400, latest_s: 36000}]
+                objective: {minimize: time}
+                options: {time_limit_s: 5}
+                output: {geometry: true}
+      responses:
+        '200':
+          description: |
+            The plan in the requested format. With `async`, the id of the
+            job.
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - $ref: '#/components/schemas/VrpResponse'
+                  - $ref: '#/components/schemas/VroomSolution'
+                  - $ref: '#/components/schemas/JobStarted'
+            application/geo+json:
+              schema:
+                $ref: '#/components/schemas/GeoJsonFeatureCollection'
+            text/csv:
+              schema:
+                type: string
+                description: 'One row for each stop, with the header `route,vehicle,vehicle_type,sequence,type,id,x,y,arrival_s,start_s,departure_s,waiting_s,service_s,distance_m,travel_time_s,money,load`. Unassigned jobs follow with the type `unassigned:<reason>`.'
+            text/plain:
+              schema:
+                type: string
+                description: 'A CVRPLIB solution: one `Route #n: ...` line for each route and a `Cost` line. With one depot a job has its position in `jobs` counted from 1. With more depots the depots are numbered first. Shipment pickups and deliveries follow the jobs.'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '415':
+          $ref: '#/components/responses/UnsupportedMediaType'
+        '422':
+          $ref: '#/components/responses/UnprocessableBody'
+        '503':
+          $ref: '#/components/responses/SetupMode'
+
   /v1/match:
     post:
       tags: [Routing]
@@ -539,6 +931,9 @@ paths:
         Matches a sequence of GPS observations to the most probable path on
         the network. The service uses a hidden Markov model with legal network
         distances.
+
+        With a `cost_model`, each matching reports the money of its path in
+        `components`. The model does not change the match.
 
         The result can have more than one matching. A gap starts a new
         matching. A gap occurs when an observation has no candidates, when
@@ -795,6 +1190,9 @@ paths:
       description: |
         Calculates the network and the polygons that the origins can reach
         within each threshold. A threshold is a time or a distance limit.
+        With a `cost_model`, a threshold can also limit `money` or
+        `generalized_cost`. A `cost_model` with time or distance thresholds
+        is rejected with status 400.
 
         With `direction: inbound`, the area contains the positions that can
         reach the origins. The `output_mode`, `band_mode`, `boundary_mode`
@@ -908,6 +1306,9 @@ paths:
         For each origin and each destination category, finds the nearest
         destination. It also counts the destinations within each time
         threshold. This operation sends JSON only.
+
+        With `impedance` set to `money` or `generalized_cost`, the
+        thresholds limit money or generalized cost in place of time.
       requestBody:
         required: true
         content:
@@ -1611,6 +2012,56 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/H3AggregateResponse'
+            application/geo+json:
+              schema:
+                $ref: '#/components/schemas/GeoJsonFeatureCollection'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '415':
+          $ref: '#/components/responses/UnsupportedMediaType'
+        '422':
+          $ref: '#/components/responses/UnprocessableBody'
+
+  /v1/demand/distribute:
+    post:
+      tags: [H3 cells]
+      operationId: demandDistribute
+      summary: Distribute point or polygon values onto points or H3 cells
+      description: |
+        Moves the values of GeoJSON points and polygons, such as census
+        population polygons, onto H3 cells by area share, or onto target
+        points such as buildings in proportion to their weights
+        (dasymetric). A polygon without a target inside keeps its value at
+        its centroid, so the distributed total equals the source total.
+        Empty and negative values are skipped. `store_layer` writes the cells
+        as a column of a stored cell layer. This operation works in setup
+        mode. See the demand data guide.
+      parameters:
+        - $ref: '#/components/parameters/Format'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/DemandDistributeRequest'
+            example:
+              features:
+                type: FeatureCollection
+                features:
+                  - type: Feature
+                    properties: {code: BU01, population: 1200}
+                    geometry:
+                      type: Polygon
+                      coordinates: [[[6.55, 53.20], [6.57, 53.20], [6.57, 53.21], [6.55, 53.21], [6.55, 53.20]]]
+              value: population
+              resolution: 9
+      responses:
+        '200':
+          description: The points or cells with the totals.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DemandDistributeResponse'
             application/geo+json:
               schema:
                 $ref: '#/components/schemas/GeoJsonFeatureCollection'
@@ -2485,6 +2936,230 @@ paths:
         '500':
           $ref: '#/components/responses/InternalError'
 
+  /v1/simulation/{simulation_id}/links:
+    get:
+      tags: [Simulation]
+      operationId: getSimulationLinks
+      summary: Get link results of a queue run
+      description: |
+        Sends the link results of a finished run. The run must use
+        `time.engine: queue` and `output.link_intervals: true`. A link is the
+        chain of directed edges between two junctions. With `format=geojson`,
+        each link is one line with its totals and its slowest interval. With
+        `format=csv`, each row is one link in one interval with flow, density,
+        speed, queue and travel time.
+      parameters:
+        - $ref: '#/components/parameters/SimulationIdPath'
+        - name: format
+          in: query
+          description: '`geojson` or `csv`.'
+          schema:
+            type: string
+            enum: [geojson, csv]
+            default: geojson
+      responses:
+        '200':
+          description: The link results.
+          content:
+            application/geo+json:
+              schema:
+                $ref: '#/components/schemas/GeoJsonFeatureCollection'
+            text/csv:
+              schema:
+                type: string
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /v1/simulation/{simulation_id}/export:
+    get:
+      tags: [Simulation]
+      operationId: exportSimulation
+      summary: Export a finished run for MATSim, SUMO or as a table
+      description: |
+        Sends a finished run in the format of another tool. Link and edge ids
+        in the files are the directed edge ids of the dataset. All formats
+        but the network formats and `sumo-fcd` need
+        `output.store_trajectories: true`. `traffic` sends a JSON object with
+        a traffic source `document` and its `assignments_csv`; time 0 of the
+        run is midnight.
+      parameters:
+        - $ref: '#/components/parameters/SimulationIdPath'
+        - name: format
+          in: query
+          required: true
+          schema:
+            type: string
+            enum: [matsim-network, matsim-plans, matsim-events, sumo-nodes, sumo-edges, sumo-routes, sumo-trips, sumo-edge-data, sumo-fcd, trajectories-csv, trips-csv, counts-csv, traffic]
+        - name: crs
+          in: query
+          description: Coordinates of the MATSim network and plans. `utm` is the UTM zone of the dataset. An EPSG code names a UTM zone or `EPSG:4326`.
+          schema:
+            type: string
+            default: utm
+        - name: interval_s
+          in: query
+          description: Interval of `counts-csv`, `sumo-edge-data` and the `traffic` buckets, in seconds.
+          schema:
+            type: number
+            default: 900
+        - name: timezone
+          in: query
+          description: IANA time zone of the `traffic` document.
+          schema:
+            type: string
+            default: UTC
+      responses:
+        '200':
+          description: The export.
+          content:
+            application/xml:
+              schema:
+                type: string
+            text/csv:
+              schema:
+                type: string
+            application/json:
+              schema:
+                type: object
+                required: [document, assignments_csv, features]
+                properties:
+                  document:
+                    type: object
+                    additionalProperties: true
+                  assignments_csv: {type: string}
+                  features: {type: integer}
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /v1/simulation/{simulation_id}/compare/{other_id}:
+    get:
+      tags: [Simulation]
+      operationId: compareSimulations
+      summary: Compare two finished runs
+      description: |
+        Sends the deltas of the run `other_id` against the run
+        `simulation_id` as the base: totals, fleets, and the edges with the
+        largest change in traversals. With `format=geojson`, the service
+        sends the listed edges as lines.
+      parameters:
+        - $ref: '#/components/parameters/SimulationIdPath'
+        - name: other_id
+          in: path
+          required: true
+          description: Id of the run to compare with the base.
+          schema:
+            type: string
+        - name: edges
+          in: query
+          description: Maximum number of edges in the list. 0 leaves the list out.
+          schema:
+            type: integer
+            minimum: 0
+            default: 200
+        - name: format
+          in: query
+          description: '`json` or `geojson`.'
+          schema:
+            type: string
+            enum: [json, geojson]
+            default: json
+      responses:
+        '200':
+          description: The comparison.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SimulationComparison'
+            application/geo+json:
+              schema:
+                $ref: '#/components/schemas/GeoJsonFeatureCollection'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /v1/simulation/{simulation_id}/counts:
+    post:
+      tags: [Simulation]
+      operationId: compareSimulationCounts
+      summary: Compare a finished run with observed link counts
+      description: |
+        Counts the vehicles that entered each listed edge in each period and
+        compares them with the observed counts. The response has the GEH
+        statistic of each count, the RMSE, and the demand multiplier that
+        makes the totals equal. The run needs `output.store_trajectories: true`.
+      parameters:
+        - $ref: '#/components/parameters/SimulationIdPath'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [counts]
+              properties:
+                counts:
+                  type: array
+                  items:
+                    type: object
+                    required: [edge, start_s, end_s, count]
+                    properties:
+                      edge:
+                        type: integer
+                        description: Directed edge id.
+                      start_s: {type: number}
+                      end_s: {type: number}
+                      count: {type: number}
+            example:
+              counts:
+                - {edge: 120044, start_s: 25200, end_s: 28800, count: 812}
+      responses:
+        '200':
+          description: The comparison with the counts.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [rows, observed_total, simulated_total, rmse, rmse_pct, mean_geh, geh_below_5_share, suggested_scale]
+                properties:
+                  rows:
+                    type: array
+                    items:
+                      type: object
+                      required: [edge, start_s, end_s, observed, simulated, geh]
+                      properties:
+                        edge: {type: integer}
+                        start_s: {type: number}
+                        end_s: {type: number}
+                        observed: {type: number}
+                        simulated: {type: number}
+                        geh: {type: number}
+                  observed_total: {type: number}
+                  simulated_total: {type: number}
+                  rmse: {type: number}
+                  rmse_pct: {type: number}
+                  mean_geh: {type: number}
+                  geh_below_5_share: {type: number}
+                  suggested_scale:
+                    type: number
+                    description: Observed total over simulated total.
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
   /v1/workspace:
     get:
       tags: [Workspace]
@@ -2808,7 +3483,10 @@ paths:
       description: |
         Starts a background job that imports a GTFS zip file or directory.
         The service window starts at `service_start` and has `service_days`
-        days.
+        days. `clip` keeps a part of the feed: the trips that call in a
+        region, or the trips of some agencies, route types or routes. The
+        job `result` then has a `clip` report with the rows read and kept of
+        each GTFS file.
       requestBody:
         required: true
         content:
@@ -3350,9 +4028,319 @@ paths:
           $ref: '#/components/responses/UnprocessableBody'
         '503':
           $ref: '#/components/responses/SetupMode'
+  /v1/arrow/matrix:
+    post:
+      tags: [Arrow tables]
+      operationId: arrowMatrix
+      summary: Calculate a travel cost matrix as an Arrow table
+      description: |
+        Calculates travel time, distance and generalized cost between every
+        origin and destination, and returns the values as an Arrow IPC
+        stream instead of JSON. The paths are the ones `POST /v1/matrix`
+        finds for the same points with `ignore_unreachable` connectivity;
+        the totals are equal up to floating-point summation order. A pair
+        without a path is `inf`.
+
+        The default `dense` layout has one row per origin: `origin_index`
+        and, for each metric, a fixed-size list of one float64 per
+        destination. The `long` layout has one row per pair with
+        `origin_index`, `destination_index` and one float64 column per
+        metric. `format=parquet` and `format=csv` return the long layout as
+        a file.
+
+        The matrix is computed in blocks of origin rows and each block is
+        sent as one record batch when it is ready. Closing the connection
+        stops the computation before the next block. A reader that falls
+        behind holds the computation back. `block_size` sets the cells per
+        block (default 16,000,000); small blocks take longer in total,
+        because every block repeats the destination side of the search.
+        There is no cell limit.
+
+        The schema metadata gives `netweevil:origin_count`,
+        `netweevil:destination_count`, `netweevil:dataset_id` and
+        `netweevil:profile_id`.
+      parameters:
+        - $ref: '#/components/parameters/TableFormat'
+        - name: layout
+          in: query
+          description: Table layout. Arrow streams default to `dense`, Parquet and CSV to `long`.
+          schema: {type: string, enum: [dense, long]}
+        - $ref: '#/components/parameters/TableBlockSize'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/MatrixTableExecutionRequest'
+            example:
+              request:
+                origins: [[6.5665, 53.2194], [6.5303, 53.2410]]
+                destinations: [[6.5641, 53.2108], [6.5912, 53.2003]]
+                metrics: [travel_time_s, distance_m]
+      responses:
+        '200':
+          description: The matrix as an Arrow IPC stream, a Parquet file or CSV text.
+          content:
+            application/vnd.apache.arrow.stream:
+              schema: {type: string, format: binary}
+            application/vnd.apache.parquet:
+              schema: {type: string, format: binary}
+            text/csv:
+              schema: {type: string}
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '503':
+          $ref: '#/components/responses/SetupMode'
+  /v1/arrow/routes:
+    post:
+      tags: [Arrow tables]
+      operationId: arrowRoutes
+      summary: Calculate many routes as an Arrow table
+      description: |
+        Calculates the barebones routes of `POST /v1/route/barebones/batch`
+        and returns one row per pair, in pair order, with the columns
+        `status` (dictionary: `ok`, `no_route`, `no_snap`), `travel_time_s`,
+        `distance_m`, `generalized_cost` and, when requested, `geometry`.
+        Values are null unless the status is `ok`, and equal the values of
+        the JSON endpoint.
+
+        The request is either the JSON body of the JSON endpoint, or an
+        Arrow IPC stream (`Content-Type:
+        application/vnd.apache.arrow.stream`) with the float64 columns
+        `origin_lon`, `origin_lat`, `destination_lon` and `destination_lat`.
+        With an Arrow body the options come from the query string. The
+        body may be up to 1 GB.
+
+        `geometry=wkb` returns WKB LineStrings tagged as GeoArrow
+        `geoarrow.wkb` (longitude, latitude), decoded from the 6-digit
+        polyline.
+
+        The pairs are routed in blocks (`block_size` pairs, default 32,768)
+        and each block is sent as one record batch. Closing the connection
+        stops the work before the next block.
+      parameters:
+        - $ref: '#/components/parameters/TableFormat'
+        - name: geometry
+          in: query
+          description: Geometry column. Replaces the `geometry` of a JSON body.
+          schema: {type: string, enum: [none, polyline5, polyline6, wkb]}
+        - $ref: '#/components/parameters/TableBlockSize'
+        - name: profile_id
+          in: query
+          description: Profile of a request with an Arrow body.
+          schema: {type: string}
+        - name: engine_mode
+          in: query
+          description: Engine of a request with an Arrow body.
+          schema:
+            $ref: '#/components/schemas/EngineMode'
+        - name: snap_max_distance_m
+          in: query
+          description: Snap distance of a request with an Arrow body. Default 500.
+          schema: {type: number, minimum: 0}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/BarebonesBatchExecutionRequest'
+            example:
+              request:
+                pairs:
+                  - [6.5665, 53.2194, 6.5303, 53.2410]
+                  - [6.5665, 53.2194, 6.5641, 53.2108]
+          application/vnd.apache.arrow.stream:
+            schema: {type: string, format: binary}
+      responses:
+        '200':
+          description: The routes as an Arrow IPC stream, a Parquet file or CSV text.
+          content:
+            application/vnd.apache.arrow.stream:
+              schema: {type: string, format: binary}
+            application/vnd.apache.parquet:
+              schema: {type: string, format: binary}
+            text/csv:
+              schema: {type: string}
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '503':
+          $ref: '#/components/responses/SetupMode'
+  /v1/arrow/od:
+    post:
+      tags: [Arrow tables]
+      operationId: arrowOd
+      summary: Calculate origin-destination pairs as an Arrow table
+      description: |
+        Runs the analysis of `POST /v1/od` for the same request body and
+        returns one row per pair: `pair_id`, `origin_id`, `destination_id`,
+        `status`, `outcome`, `fallback_used`, `total_travel_time_s`,
+        `total_distance_m`, `total_generalized_cost`, the snap distances,
+        `violation_count` and `error`. With `returns.geometry` the table has
+        a `geometry` column of WKB LineString Z (longitude, latitude,
+        elevation), tagged as GeoArrow `geoarrow.wkb`.
+
+        Components, diagnostics and alternatives are not in the table; use
+        the JSON endpoint for them. Requests that are answered with traffic
+        speeds (a departure time on a profile with traffic) are refused.
+      parameters:
+        - $ref: '#/components/parameters/TableFormat'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/OdExecutionRequest'
+      responses:
+        '200':
+          description: The OD pairs as an Arrow IPC stream, a Parquet file or CSV text.
+          content:
+            application/vnd.apache.arrow.stream:
+              schema: {type: string, format: binary}
+            application/vnd.apache.parquet:
+              schema: {type: string, format: binary}
+            text/csv:
+              schema: {type: string}
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '503':
+          $ref: '#/components/responses/SetupMode'
+  /v1/arrow/service-area:
+    post:
+      tags: [Arrow tables]
+      operationId: arrowServiceArea
+      summary: Calculate service areas as an Arrow table
+      description: |
+        Runs the analysis of `POST /v1/service-area` for the same request
+        body and returns one row per feature: `origin_id`, `threshold_id`,
+        `threshold_limit`, `threshold_metric`, `band_start_limit`,
+        `geometry_type`, `fallback_used`, `reachable_network_length_m`,
+        `reachable_edge_count`, `edge_id`, `start_cost`, `end_cost` and
+        `geometry` as WKB tagged as GeoArrow `geoarrow.wkb`. The geometry
+        equals the GeoJSON geometry of the JSON endpoint.
+
+        `format=parquet` returns GeoParquet. Requests that are answered
+        with traffic speeds are refused.
+      parameters:
+        - $ref: '#/components/parameters/TableFormat'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ServiceAreaExecutionRequest'
+      responses:
+        '200':
+          description: The features as an Arrow IPC stream, a GeoParquet file or CSV text.
+          content:
+            application/vnd.apache.arrow.stream:
+              schema: {type: string, format: binary}
+            application/vnd.apache.parquet:
+              schema: {type: string, format: binary}
+            text/csv:
+              schema: {type: string}
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '503':
+          $ref: '#/components/responses/SetupMode'
+  /v1/arrow/accessibility:
+    post:
+      tags: [Arrow tables]
+      operationId: arrowAccessibility
+      summary: Calculate accessibility as an Arrow table
+      description: |
+        Runs the analysis of `POST /v1/accessibility` for the same request
+        body and returns one row per origin and category: `origin_id`,
+        `category_id`, `status`, `destination_count`,
+        `snapped_destination_count`, `nearest_destination_id`,
+        `nearest_travel_time_s`, `origin_snap_distance_m`, `error`, and one
+        `count_within_<threshold>_s` column per threshold.
+      parameters:
+        - $ref: '#/components/parameters/TableFormat'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/AccessibilityExecutionRequest'
+      responses:
+        '200':
+          description: The rows as an Arrow IPC stream, a Parquet file or CSV text.
+          content:
+            application/vnd.apache.arrow.stream:
+              schema: {type: string, format: binary}
+            application/vnd.apache.parquet:
+              schema: {type: string, format: binary}
+            text/csv:
+              schema: {type: string}
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '503':
+          $ref: '#/components/responses/SetupMode'
+  /v1/arrow/snap:
+    post:
+      tags: [Arrow tables]
+      operationId: arrowSnap
+      summary: Snap many points as an Arrow table
+      description: |
+        Snaps `[lon, lat]` points to the network of a profile, as a route
+        from them (`direction: origin`) or to them (`destination`) would.
+        Returns one row per point, in order: `snapped`, `snapped_lon`,
+        `snapped_lat`, `snap_distance_m`, `node_id`, `edge_id`,
+        `edge_fraction` and `component_id` of the first snap candidate. A
+        point with nothing routable within `snap_max_distance_m` has
+        `snapped = false` and nulls. `POST /v1/locate` gives every candidate
+        and the edge attributes.
+      parameters:
+        - $ref: '#/components/parameters/TableFormat'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SnapTableExecutionRequest'
+            example:
+              request:
+                points: [[6.5665, 53.2194], [6.5303, 53.2410]]
+                snap_max_distance_m: 250
+      responses:
+        '200':
+          description: The snapped points as an Arrow IPC stream, a Parquet file or CSV text.
+          content:
+            application/vnd.apache.arrow.stream:
+              schema: {type: string, format: binary}
+            application/vnd.apache.parquet:
+              schema: {type: string, format: binary}
+            text/csv:
+              schema: {type: string}
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '503':
+          $ref: '#/components/responses/SetupMode'
 
 components:
   parameters:
+    TableFormat:
+      name: format
+      in: query
+      description: Encoding of the table. Default `arrow`, an Arrow IPC stream.
+      schema: {type: string, enum: [arrow, parquet, csv]}
+    TableBlockSize:
+      name: block_size
+      in: query
+      description: Cells (matrix) or pairs (routes) per record batch.
+      schema: {type: integer, minimum: 1}
     Format:
       name: format
       in: query
@@ -4108,6 +5096,191 @@ components:
             data, all values act as `off`.
           enum: [auto, historical, time_dependent, 'off']
           default: auto
+        approximation:
+          description: |
+            Permission to return a time-dependent route that is not the
+            optimum. Absent by default: all results are exact.
+          oneOf:
+            - $ref: '#/components/schemas/ApproximationOptions'
+            - type: 'null'
+    ApproximationOptions:
+      type: object
+      additionalProperties: false
+      required: [epsilon]
+      description: |
+        Bounded-suboptimal routing. The generalized cost of the route is at
+        most `(1 + epsilon)` times the optimal cost. It applies to
+        time-dependent route searches with `departure_time`: routes, and
+        the pairs and cells of time-dependent OD and matrix requests. All
+        other requests stay exact. `RouteResult.approximation` says whether
+        the bound was used.
+      properties:
+        epsilon:
+          type: number
+          minimum: 0
+          maximum: 1
+          description: |
+            Largest accepted relative excess cost. `0` keeps the optimal cost
+            and uses the goal-directed search.
+          example: 0.05
+    RouteApproximation:
+      type: object
+      required: [applied, epsilon, method]
+      description: |
+        How the `approximation` option of the request was used for this
+        route. Present only when the request set `approximation`.
+      properties:
+        applied:
+          type: boolean
+          description: |
+            True when the bounded-suboptimal search calculated the route.
+            False when the route is exact; `reason` then says why.
+        epsilon:
+          type: number
+          description: The requested `epsilon`.
+        max_cost_ratio:
+          type: number
+          description: |
+            Guaranteed upper bound on the ratio of the route cost to the
+            optimal cost: `1 + epsilon` when `applied` is true, `1` when the
+            route is exact. Absent when the route has no such bound: traffic
+            mode `auto` answers with the traffic speeds at the departure
+            time (`method: traffic_departure_bucket`).
+        method:
+          type: string
+          description: The search that calculated the route.
+          example: time_dependent_weighted_astar_ch_potentials
+        reason:
+          type: string
+          description: Present when `applied` is false.
+        cost_model:
+          oneOf:
+            - $ref: '#/components/schemas/CostModel'
+            - type: 'null'
+    CostModel:
+      type: object
+      additionalProperties: false
+      description: |
+        Money and zone weights of a street request. Route, directions,
+        route batch, OD, matrix, betweenness, dispatch, waypoint, trip and
+        trace matching requests accept a model. A service area accepts it
+        with `money` or `generalized_cost` thresholds and rejects it with
+        `travel_time_s` or `distance_m` thresholds. Accessibility accepts it
+        with `impedance` `money` or `generalized_cost` and rejects it with
+        `travel_time`. A service area sequence rejects it. Results report
+        money in the `money` component.
+        `total_generalized_cost` is the optimized objective. The hierarchy
+        customized for a model is cached per profile, so repeated requests
+        with one model stay fast. In a timed request, the zone money per
+        minute uses the static travel times of the profile.
+      properties:
+        optimize:
+          type: string
+          description: |
+            `fastest` keeps the generalized cost of the profile. `cheapest`
+            minimizes money. `generalized` minimizes the generalized cost
+            at `value_of_time_per_hour` plus money.
+          enum: [fastest, cheapest, generalized]
+          default: fastest
+        currency:
+          type: string
+          description: Label of the money unit, for example `EUR`. It is not interpreted.
+        start_fee: {type: number, default: 0, description: Money due once per trip.}
+        per_km: {type: number, default: 0}
+        per_minute:
+          type: number
+          default: 0
+          description: Money per minute of travel time. Turn and signal delays count.
+        toll_per_km:
+          type: number
+          default: 0
+          description: Money per kilometre on toll edges, added to `per_km`.
+        value_of_time_per_hour:
+          type: number
+          description: Money that one hour of generalized cost is worth. The `generalized` objective requires it.
+        zones:
+          type: array
+          items:
+            $ref: '#/components/schemas/CostZone'
+        breakdown:
+          type: boolean
+          default: false
+          description: |
+            Report the parts of the money in the components
+            `money_distance`, `money_time`, `money_toll`, `money_zone.<id>`
+            and `money_start_fee`. The parts sum to `money`.
+    CostZone:
+      type: object
+      additionalProperties: false
+      required: [id]
+      description: |
+        An area with its own weights and charges. Exactly one of `polygon`,
+        `cells`, `layer` and `surge` gives the area. An edge is in the zone
+        when its midpoint is. Overlapping zones multiply their factors and
+        add their charges.
+      properties:
+        id: {type: string}
+        polygon:
+          type: array
+          description: GeoJSON polygon coordinates. The first ring is the outer ring. Other rings are holes.
+          items:
+            type: array
+            items:
+              type: array
+              minItems: 2
+              maxItems: 2
+              items: {type: number}
+        cells:
+          type: array
+          description: |
+            H3 cells of one or more resolutions. A position belongs to the
+            finest cell that covers it. With `value_as`, the weight of a
+            cell is the value of that field.
+          items:
+            $ref: '#/components/schemas/WeightedCell'
+        layer:
+          type: object
+          additionalProperties: false
+          required: [layer_id]
+          description: A stored cell layer. The server reads it when the request arrives.
+          properties:
+            layer_id: {type: string}
+            column:
+              type: string
+              description: Column with the value of each cell. It requires `value_as`. Without a column, all cells of the layer are in the zone.
+        surge:
+          type: object
+          additionalProperties: false
+          description: A surge balance. The multiplier of each cell is its value.
+          properties:
+            demand:
+              type: array
+              items:
+                $ref: '#/components/schemas/WeightedCell'
+            supply:
+              type: array
+              items:
+                $ref: '#/components/schemas/WeightedCell'
+            config:
+              $ref: '#/components/schemas/SurgeConfig'
+        value_as:
+          type: string
+          description: The field that the values of the cells replace. The default for a surge zone is `fare_factor`.
+          enum: [cost_factor, fare_factor, per_km, per_minute, entry_charge]
+        cost_factor:
+          type: number
+          default: 1
+          description: Multiplies the routing objective of the edges in the zone. Reported time and money do not change.
+        fare_factor:
+          type: number
+          default: 1
+          description: Multiplies the `per_km` and `per_minute` money of the model in the zone, and the `start_fee` of an origin in the zone.
+        per_km: {type: number, default: 0, description: Money per kilometre in the zone, added to the rate of the model.}
+        per_minute: {type: number, default: 0, description: Money per minute in the zone, added to the rate of the model.}
+        entry_charge:
+          type: number
+          default: 0
+          description: Money for each crossing into the zone. A trip that starts in the zone pays none.
     ComponentConstraint:
       type: object
       required: [component, max_value]
@@ -4354,6 +5527,121 @@ components:
             alternatives:
               $ref: '#/components/schemas/AlternativeRouteOptions'
         - $ref: '#/components/schemas/TemporalRequestOptions'
+    BarebonesRouteExecutionRequest:
+      type: object
+      required: [request]
+      properties:
+        profile_id:
+          $ref: '#/components/schemas/ProfileId'
+        engine_mode:
+          $ref: '#/components/schemas/EngineMode'
+        request:
+          $ref: '#/components/schemas/BarebonesRouteRequest'
+    BarebonesRouteRequest:
+      type: object
+      additionalProperties: false
+      required: [origin, destination]
+      properties:
+        origin:
+          $ref: '#/components/schemas/LonLat'
+        destination:
+          $ref: '#/components/schemas/LonLat'
+        snap_max_distance_m:
+          type: number
+          minimum: 0
+          default: 500
+          description: Largest distance from a point to its network position, as `snap.max_distance_m` of a route request.
+        geometry:
+          $ref: '#/components/schemas/BarebonesGeometry'
+    BarebonesBatchExecutionRequest:
+      type: object
+      required: [request]
+      properties:
+        profile_id:
+          $ref: '#/components/schemas/ProfileId'
+        engine_mode:
+          $ref: '#/components/schemas/EngineMode'
+        request:
+          $ref: '#/components/schemas/BarebonesBatchRequest'
+    BarebonesBatchRequest:
+      type: object
+      additionalProperties: false
+      required: [pairs]
+      properties:
+        pairs:
+          type: array
+          description: '`[origin_lon, origin_lat, destination_lon, destination_lat]` per route.'
+          items:
+            type: array
+            items: {type: number}
+            minItems: 4
+            maxItems: 4
+        snap_max_distance_m:
+          type: number
+          minimum: 0
+          default: 500
+        geometry:
+          $ref: '#/components/schemas/BarebonesGeometry'
+    LonLat:
+      type: array
+      description: '`[lon, lat]` in WGS84 degrees.'
+      items: {type: number}
+      minItems: 2
+      maxItems: 2
+    BarebonesGeometry:
+      type: string
+      enum: [none, polyline5, polyline6]
+      default: none
+      description: |
+        `polyline5` and `polyline6` add the route geometry of `POST /v1/route`
+        as an encoded polyline (latitude first) with 5 or 6 decimal places.
+        Elevation is not included.
+    BarebonesStatus:
+      type: string
+      enum: [ok, no_route, no_snap]
+      description: |
+        `no_route`: both points snapped, but no legal route connects them.
+        `no_snap`: a point has no routable edge or node within
+        `snap_max_distance_m`.
+    BarebonesRoute:
+      type: object
+      required: [status]
+      properties:
+        status:
+          $ref: '#/components/schemas/BarebonesStatus'
+        travel_time_s:
+          type: number
+          description: 'Equals `summary.total_travel_time_s` of `POST /v1/route`. Only with `status: ok`.'
+        distance_m:
+          type: integer
+          description: 'Equals `summary.total_distance_m`. Only with `status: ok`.'
+        generalized_cost:
+          type: number
+          description: 'The optimized cost. Equals `summary.total_generalized_cost`. Only with `status: ok`.'
+        geometry:
+          type: string
+          description: 'Encoded polyline. Only with `status: ok` and a requested geometry.'
+    BarebonesBatchResult:
+      type: object
+      required: [status, travel_time_s, distance_m, generalized_cost]
+      properties:
+        status:
+          type: array
+          items:
+            $ref: '#/components/schemas/BarebonesStatus'
+        travel_time_s:
+          type: array
+          items: {type: [number, 'null']}
+        distance_m:
+          type: array
+          items: {type: [integer, 'null']}
+        generalized_cost:
+          type: array
+          items: {type: [number, 'null']}
+        geometry:
+          type: array
+          description: Only when geometry was requested.
+          items: {type: [string, 'null']}
     RouteExecutionRequest:
       type: object
       required: [request]
@@ -4679,6 +5967,8 @@ components:
           $ref: '#/components/schemas/RouteRegions'
         elevation:
           $ref: '#/components/schemas/RouteElevationProfile'
+        approximation:
+          $ref: '#/components/schemas/RouteApproximation'
     RouteResponse:
       type: object
       required: [service, result]
@@ -4967,6 +6257,12 @@ components:
         total_distance_m: {type: integer}
         total_travel_time_s: {type: number}
         total_generalized_cost: {type: number}
+        money_start_fee:
+          type: number
+          description: Start fee of the route. Present with a `cost_model`.
+        total_money:
+          type: number
+          description: Start fee plus the `money` of the legs. Present with a `cost_model`. The legs report `money` without the start fee.
         optimization_method:
           type: string
           enum: [input_order, held_karp_exact, iterated_local_search]
@@ -5050,6 +6346,11 @@ components:
           $ref: '#/components/schemas/TripOptimizerOptions'
         vehicle:
           $ref: '#/components/schemas/VehicleParams'
+        cost_model:
+          description: The stop order minimizes the objective of the model. The legs report `money`.
+          oneOf:
+            - $ref: '#/components/schemas/CostModel'
+            - type: 'null'
     TripExecutionRequest:
       type: object
       required: [request]
@@ -5121,6 +6422,12 @@ components:
         late_stops:
           type: array
           items: {type: integer}
+        money_start_fee:
+          type: number
+          description: Start fee, due once at the first stop. Present with a `cost_model`.
+        total_money:
+          type: number
+          description: Start fee plus the `money` of the legs. Present with a `cost_model`. Service and waiting time cost no money.
         optimization:
           $ref: '#/components/schemas/TripOptimization'
     TripResponse:
@@ -5207,6 +6514,10 @@ components:
         confidence:
           type: number
           description: Model fit. It is not a probability.
+        components:
+          type: object
+          additionalProperties: {type: number}
+          description: Cost components of the matched path, with `money`. Present with a `cost_model`. The model does not change the match.
     TraceGap:
       type: object
       required: [before_observation, reason]
@@ -5244,6 +6555,1319 @@ components:
           $ref: '#/components/schemas/ExecutionContext'
         result:
           $ref: '#/components/schemas/TraceMatchResult'
+    VrpExecutionRequest:
+      type: object
+      description: Give one of `request` and `vroom`.
+      additionalProperties: false
+      properties:
+        request:
+          $ref: '#/components/schemas/VrpRequest'
+        vroom:
+          $ref: '#/components/schemas/VroomProblem'
+        options:
+          allOf:
+            - $ref: '#/components/schemas/VrpSolveOptions'
+          description: Search controls of a `vroom` problem. A `request` has its own.
+        output:
+          allOf:
+            - $ref: '#/components/schemas/VrpOutputOptions'
+          description: Output options of a `vroom` problem.
+        departure_time:
+          type: string
+          format: date-time
+          description: Departure time of a `vroom` problem.
+        snap_max_distance_m:
+          type: number
+          exclusiveMinimum: 0
+          description: Snap distance of a `vroom` problem.
+        store_layer:
+          type: string
+          description: Store the plan as a cell layer with this id. The request must take jobs from `job_layers`. The layer has the columns `amount`, `served`, `unserved`, `route` (the route number from 1), `sequence` and `arrival_s`.
+        replace_layer:
+          type: boolean
+          default: false
+          description: Replace `store_layer` when it exists.
+        async:
+          type: boolean
+          default: false
+          description: Run the request as a job and return the job id.
+        exports:
+          type: array
+          description: Other formats of the same plan. The JSON response then has an `exports` object with one member for each name. `geojson` and `vroom` are objects, `csv` and `sol` are text. It cannot be used with `format` other than `json`.
+          items:
+            type: string
+            enum: [geojson, csv, vroom, sol]
+    VrpRequest:
+      type: object
+      required: [fleet]
+      additionalProperties: false
+      properties:
+        analysis_id: {type: string}
+        fleet:
+          $ref: '#/components/schemas/VrpFleet'
+        jobs:
+          type: array
+          items:
+            $ref: '#/components/schemas/VrpJob'
+        shipments:
+          type: array
+          items:
+            $ref: '#/components/schemas/VrpShipment'
+        job_layers:
+          type: array
+          description: Stored H3 cell layers whose cells become jobs at the cell centres.
+          items:
+            $ref: '#/components/schemas/VrpJobLayer'
+        objective:
+          $ref: '#/components/schemas/VrpObjective'
+        departure_time:
+          type: string
+          format: date-time
+          description: The instant that is second 0 of the plan. Travel times are those of the traffic at this instant when the workspace has traffic for the profile.
+        traffic_slices_s:
+          type: array
+          description: Seconds after `departure_time` at which travel times are read again. Each instant that falls in another traffic period adds one duration matrix. Needs `departure_time`.
+          items: {type: number, exclusiveMinimum: 0}
+        snap_max_distance_m:
+          type: number
+          exclusiveMinimum: 0
+          description: The largest distance from a position to the network. A job farther away is unassigned with the reason `unreachable`.
+        options:
+          $ref: '#/components/schemas/VrpSolveOptions'
+        initial_solution:
+          type: array
+          description: Routes to start the search from.
+          items:
+            type: object
+            required: [vehicle, stops]
+            additionalProperties: false
+            properties:
+              vehicle: {type: string, description: A vehicle id or a vehicle type id.}
+              stops:
+                type: array
+                description: Job and shipment ids in order. A shipment id appears twice, for its pickup and its delivery.
+                items: {type: string}
+        output:
+          $ref: '#/components/schemas/VrpOutputOptions'
+    VrpFleet:
+      type: object
+      description: The depots, vehicle types and vehicles. The same object can be kept in a file and given to `netweevil analyze vrp --fleet` and `netweevil h3 dispatch --fleet`.
+      required: [vehicle_types]
+      additionalProperties: false
+      properties:
+        depots:
+          type: array
+          items:
+            type: object
+            required: [id, lon, lat]
+            additionalProperties: false
+            properties:
+              id: {type: string}
+              lon: {type: number, minimum: -180, maximum: 180}
+              lat: {type: number, minimum: -90, maximum: 90}
+              time_window:
+                $ref: '#/components/schemas/VrpWindow'
+              service_s: {type: number, minimum: 0, default: 0, description: Time of one reload at this depot.}
+        vehicle_types:
+          type: array
+          minItems: 1
+          items:
+            $ref: '#/components/schemas/VrpVehicleType'
+        vehicles:
+          type: array
+          description: Vehicles at their positions. Each one starts where it stands. `vehicle_type` names a vehicle type; without it the vehicle is of the first type. The shape is that of the vehicles of `/v1/h3/dispatch`.
+          items:
+            type: object
+            required: [id, lon, lat]
+            additionalProperties: false
+            properties:
+              id: {type: string}
+              lon: {type: number, minimum: -180, maximum: 180}
+              lat: {type: number, minimum: -90, maximum: 90}
+              vehicle_type: {type: string}
+    VrpWindow:
+      type: object
+      description: Seconds after `departure_time`, or after any zero the request keeps to.
+      additionalProperties: false
+      properties:
+        earliest_s: {type: number, default: 0}
+        latest_s: {type: number, description: Without it the window has no end.}
+    VrpVehicleType:
+      type: object
+      required: [type_id]
+      additionalProperties: false
+      properties:
+        type_id: {type: string, description: The name of the type. A simulation fleet can use the same names.}
+        count: {type: integer, minimum: 0, description: 'Vehicles of the type that start at `depot`. Default 1 when the fleet lists no vehicles of the type, else 0.'}
+        profile_id: {type: string, description: The street profile. Default the default profile of the workspace.}
+        cost_model:
+          allOf:
+            - $ref: '#/components/schemas/CostModel'
+          description: Routes the legs under this cost model and gives each route its money.
+        depot: {type: string, description: The depot where the counted vehicles start and end.}
+        end_depot: {type: string, description: Another depot to end at.}
+        open_end: {type: boolean, default: false, description: The route ends at its last stop.}
+        capacity:
+          type: array
+          description: One value for each load dimension. Empty for no limit.
+          items: {type: number, minimum: 0}
+        fixed_cost: {type: number, minimum: 0, default: 0, description: Cost of using one vehicle, in the unit of the objective.}
+        cost_per_hour: {type: number, minimum: 0, default: 0, description: Cost of one hour of route duration, in the unit of the objective.}
+        shift:
+          $ref: '#/components/schemas/VrpWindow'
+        latest_start_s: {type: number}
+        max_duration_s: {type: number, exclusiveMinimum: 0}
+        max_overtime_s: {type: number, minimum: 0, default: 0, description: Time allowed after the end of the shift.}
+        overtime_cost_per_hour: {type: number, minimum: 0, default: 0}
+        max_distance_m: {type: number, exclusiveMinimum: 0, description: 'Needs `objective.minimize: distance`.'}
+        max_stops: {type: integer, minimum: 1}
+        skills:
+          type: array
+          items: {type: string}
+        breaks:
+          type: array
+          items:
+            type: object
+            required: [earliest_s, latest_s, duration_s]
+            additionalProperties: false
+            properties:
+              earliest_s: {type: number}
+              latest_s: {type: number}
+              duration_s: {type: number, minimum: 0}
+        reload_depots:
+          type: array
+          description: Depots where a vehicle of the type can reload and start another trip.
+          items: {type: string}
+        max_reloads: {type: integer, minimum: 0}
+        initial_load:
+          type: array
+          items: {type: number, minimum: 0}
+    VrpJob:
+      type: object
+      required: [id, lon, lat]
+      additionalProperties: false
+      properties:
+        id: {type: string}
+        lon: {type: number, minimum: -180, maximum: 180}
+        lat: {type: number, minimum: -90, maximum: 90}
+        delivery:
+          type: array
+          description: Amounts brought from the depot, one for each load dimension.
+          items: {type: number, minimum: 0}
+        pickup:
+          type: array
+          description: Amounts taken back to the depot.
+          items: {type: number, minimum: 0}
+        service_s: {type: number, minimum: 0, default: 0}
+        time_windows:
+          type: array
+          items:
+            $ref: '#/components/schemas/VrpWindow'
+        release_s: {type: number, minimum: 0, default: 0, description: The vehicle that serves the job leaves the depot no earlier than this.}
+        required: {type: boolean, default: true}
+        prize: {type: number, minimum: 0, default: 0, description: What serving a job that is not required is worth, in the unit of the objective.}
+        group: {type: string, description: Exactly one job of the jobs with the same group is served.}
+        skills:
+          type: array
+          items: {type: string}
+        vehicle_types:
+          type: array
+          description: The vehicle types that can serve the job. Without it, all.
+          items: {type: string}
+        soft_latest_s: {type: number, description: Service that starts after this costs `lateness_cost` for each second.}
+        lateness_cost: {type: number, minimum: 0, default: 0}
+    VrpShipment:
+      type: object
+      required: [id, pickup, delivery]
+      additionalProperties: false
+      properties:
+        id: {type: string}
+        pickup:
+          $ref: '#/components/schemas/VrpShipmentEnd'
+        delivery:
+          $ref: '#/components/schemas/VrpShipmentEnd'
+        amount:
+          type: array
+          items: {type: number, minimum: 0}
+        required: {type: boolean, default: true}
+        prize: {type: number, minimum: 0, default: 0}
+        skills:
+          type: array
+          items: {type: string}
+        vehicle_types:
+          type: array
+          items: {type: string}
+    VrpShipmentEnd:
+      type: object
+      required: [lon, lat]
+      additionalProperties: false
+      properties:
+        lon: {type: number, minimum: -180, maximum: 180}
+        lat: {type: number, minimum: -90, maximum: 90}
+        service_s: {type: number, minimum: 0, default: 0}
+        time_windows:
+          type: array
+          items:
+            $ref: '#/components/schemas/VrpWindow'
+    VrpJobLayer:
+      type: object
+      required: [layer_id]
+      additionalProperties: false
+      properties:
+        layer_id: {type: string}
+        column: {type: string, description: The column with the amount to deliver. Without it each cell is one job with no amount.}
+        pickup_column: {type: string, description: The column with the amount to pick up.}
+        dimension: {type: integer, minimum: 0, default: 0, description: The load dimension of the amounts.}
+        max_amount: {type: number, exclusiveMinimum: 0, description: 'A cell with more than this becomes several jobs with the ids `<cell>#1`, `<cell>#2` and so on.'}
+        service_s: {type: number, minimum: 0, default: 0}
+        service_s_per_unit: {type: number, minimum: 0, default: 0}
+        time_windows:
+          type: array
+          items:
+            $ref: '#/components/schemas/VrpWindow'
+        required: {type: boolean, default: true}
+        prize_per_unit: {type: number, minimum: 0, default: 0}
+        skills:
+          type: array
+          items: {type: string}
+        id_prefix: {type: string, default: '', description: Goes before the cell index in the job id.}
+    VrpObjective:
+      type: object
+      additionalProperties: false
+      properties:
+        minimize:
+          type: string
+          enum: [time, distance, money, generalized, cost]
+          default: time
+          description: |
+            What a leg costs. `time` is seconds of travel time. `distance` is
+            metres. `money` is the money of the cost model. `generalized` is
+            seconds of travel time plus the money at the value of time.
+            `cost` is the routing objective of the profile or cost model.
+            `money` and `generalized` need a `cost_model` on every vehicle
+            type.
+        value_of_time_per_hour: {type: number, exclusiveMinimum: 0, description: For `generalized`. Default the value of the cost model.}
+        makespan_cost: {type: number, minimum: 0, default: 0, description: Cost for each second of the longest route.}
+    VrpSolveOptions:
+      type: object
+      description: The search stops at the first limit it reaches. Without a limit it runs for a default number of iterations.
+      additionalProperties: false
+      properties:
+        seed: {type: integer, minimum: 0, default: 0}
+        threads: {type: integer, minimum: 1, description: Default the processors of the machine, at most 16.}
+        time_limit_s: {type: number, exclusiveMinimum: 0}
+        max_iterations: {type: integer, minimum: 1, description: Iterations for each thread.}
+        max_iterations_without_improvement: {type: integer, minimum: 1}
+        neighbours: {type: integer, minimum: 1, description: Size of the neighbourhood of each stop.}
+        target_cost: {type: number}
+        initial_routes:
+          type: array
+          description: Start routes by index. Use `initial_solution` of the request instead.
+          items: {type: object, additionalProperties: true}
+    VrpOutputOptions:
+      type: object
+      additionalProperties: false
+      properties:
+        geometry: {type: boolean, default: false, description: 'Route every leg again and give each route a `geometry`.'}
+        max_geometry_legs: {type: integer, minimum: 0, default: 20000, description: Beyond this number of legs the geometry is left out with a warning.}
+    VrpResponse:
+      type: object
+      required: [dataset_id, result]
+      properties:
+        dataset_id: {type: string}
+        result:
+          $ref: '#/components/schemas/VrpResult'
+        stored_layer:
+          $ref: '#/components/schemas/CellLayerSummary'
+    VrpResult:
+      type: object
+      required: [objective, locations, jobs, shipments, vehicles, feasible, summary, routes, unassigned, stats, matrices, warnings, timings]
+      properties:
+        analysis_id: {type: string}
+        objective:
+          type: object
+          required: [minimize, unit]
+          properties:
+            minimize: {type: string, enum: [time, distance, money, generalized, cost]}
+            unit: {type: string, description: 'The unit of every `cost`, of `fixed_cost` and of prizes.'}
+        departure_time: {type: string}
+        locations: {type: integer, description: Distinct positions of the problem.}
+        jobs: {type: integer}
+        shipments: {type: integer}
+        vehicles: {type: integer}
+        feasible: {type: boolean, description: False when a required job or shipment is unassigned.}
+        summary:
+          type: object
+          required: [routes, unassigned, distance_m, duration_s, travel_time_s, service_s, waiting_s, overtime_s, makespan_s, delivery, pickup, cost]
+          properties:
+            routes: {type: integer}
+            unassigned: {type: integer}
+            distance_m: {type: number}
+            duration_s: {type: number}
+            travel_time_s: {type: number}
+            service_s: {type: number}
+            waiting_s: {type: number}
+            overtime_s: {type: number}
+            makespan_s: {type: number, description: Duration of the longest route.}
+            delivery: {type: array, items: {type: number}}
+            pickup: {type: array, items: {type: number}}
+            money: {type: number, description: Present when a route has money.}
+            cost: {type: number, description: What the search minimized.}
+        routes:
+          type: array
+          items:
+            $ref: '#/components/schemas/VrpRoute'
+        unassigned:
+          type: array
+          items:
+            type: object
+            required: [type, id, index, reason]
+            properties:
+              type: {type: string, enum: [job, shipment]}
+              id: {type: string}
+              index: {type: integer}
+              location:
+                type: array
+                items: {type: number}
+                minItems: 2
+                maxItems: 2
+              reason:
+                type: string
+                enum: [no_compatible_vehicle, not_profitable, group_alternative, group_unserved, capacity, time, distance, unreachable]
+        stats:
+          type: object
+          required: [iterations, elapsed_s, best_found_at_s, best_found_at_iteration, threads, rounds, stop_reason, deterministic, simulated_moves]
+          properties:
+            iterations: {type: integer}
+            elapsed_s: {type: number}
+            best_found_at_s: {type: number}
+            best_found_at_iteration: {type: integer}
+            threads: {type: integer}
+            rounds: {type: integer}
+            stop_reason: {type: string, enum: [time_limit, max_iterations, no_improvement, target_cost, cancelled]}
+            deterministic: {type: boolean, description: True when the same request gives the same plan. A time limit makes it false.}
+            simulated_moves: {type: boolean}
+        matrices:
+          type: array
+          description: One entry for each street profile and cost model.
+          items:
+            type: object
+            required: [profile_id, cost_model, locations, unreachable_locations, time_slices, build_ms]
+            properties:
+              profile_id: {type: string}
+              cost_model: {type: boolean}
+              traffic: {type: string, description: The traffic set of the travel times. Absent without traffic.}
+              locations: {type: integer}
+              unreachable_locations: {type: integer}
+              time_slices: {type: integer}
+              build_ms: {type: number}
+        warnings:
+          type: array
+          items: {type: string}
+        timings:
+          type: object
+          required: [resolve_ms, matrices_ms, solve_ms, geometry_ms, total_ms]
+          properties:
+            resolve_ms: {type: number}
+            matrices_ms: {type: number}
+            solve_ms: {type: number}
+            geometry_ms: {type: number}
+            total_ms: {type: number}
+    VrpRoute:
+      type: object
+      required: [vehicle, vehicle_type, vehicle_type_index, vehicle_index, profile, stops, distance_m, duration_s, travel_time_s, service_s, waiting_s, overtime_s, start_s, end_s, trips, stop_count, delivery, pickup, cost]
+      properties:
+        vehicle: {type: string, description: 'The vehicle id. Counted vehicles of a type are `<type_id>-1`, `<type_id>-2` and so on, or `<type_id>` when the count is 1.'}
+        vehicle_type: {type: string}
+        vehicle_type_index: {type: integer}
+        vehicle_index: {type: integer}
+        profile: {type: string}
+        stops:
+          type: array
+          items:
+            $ref: '#/components/schemas/VrpStop'
+        distance_m: {type: number}
+        duration_s: {type: number, description: 'Driving, service, waiting and breaks.'}
+        travel_time_s: {type: number}
+        service_s: {type: number}
+        waiting_s: {type: number}
+        overtime_s: {type: number}
+        start_s: {type: number}
+        end_s: {type: number}
+        trips: {type: integer, description: More than 1 when the vehicle reloads.}
+        stop_count: {type: integer}
+        delivery: {type: array, items: {type: number}}
+        pickup: {type: array, items: {type: number}}
+        money: {type: number, description: 'With a cost model: the money of the legs and the start fee once.'}
+        cost: {type: number, description: What the search minimized for this route.}
+        geometry:
+          type: array
+          description: '`[lon, lat]` positions along the streets, with `output.geometry`.'
+          items:
+            type: array
+            items: {type: number}
+            minItems: 2
+            maxItems: 2
+    VrpStop:
+      type: object
+      required: [type, id, arrival_s, start_s, departure_s, waiting_s, service_s, load, distance_m, travel_time_s]
+      properties:
+        type: {type: string, enum: [start, job, pickup, delivery, reload, break, end]}
+        id: {type: string, description: The id of the job, shipment or depot. Empty for a break and for the end of an open route.}
+        job: {type: integer}
+        shipment: {type: integer}
+        depot: {type: integer}
+        location_index: {type: integer}
+        location:
+          type: array
+          description: '`[lon, lat]`.'
+          items: {type: number}
+          minItems: 2
+          maxItems: 2
+        arrival_s: {type: number}
+        start_s: {type: number, description: Start of service, after any waiting.}
+        departure_s: {type: number}
+        waiting_s: {type: number}
+        service_s: {type: number}
+        load:
+          type: array
+          description: The load on board when the vehicle leaves.
+          items: {type: number}
+        distance_m: {type: number, description: Distance of the route up to this stop.}
+        travel_time_s: {type: number, description: Driving time of the route up to this stop.}
+        money: {type: number, description: Money of the route up to this stop.}
+    VroomProblem:
+      type: object
+      description: |
+        A problem in the input format of VROOM. Supported: `jobs`,
+        `shipments`, `vehicles` with `start`, `end`, `capacity`, `skills`,
+        `time_window`, `breaks`, `max_tasks`, `speed_factor`, `costs` and
+        `profile`, job `priority`, and custom `matrices`. A `profile` names a
+        loaded street profile; a name that is not loaded uses the default
+        profile with a warning. Not applied: `max_travel_time`, `steps`,
+        `max_load` on breaks, and `max_distance` when the cost is travel
+        time. The `warnings` of the result name each member of the problem
+        that was not applied. `setup` is added to the service time of every
+        job.
+      required: [vehicles]
+      additionalProperties: true
+      properties:
+        vehicles:
+          type: array
+          minItems: 1
+          items:
+            type: object
+            required: [id]
+            additionalProperties: true
+            properties:
+              id: {type: integer}
+              profile: {type: string}
+              start: {type: array, items: {type: number}, minItems: 2, maxItems: 2}
+              end: {type: array, items: {type: number}, minItems: 2, maxItems: 2}
+              capacity: {type: array, items: {type: integer}}
+        jobs:
+          type: array
+          items:
+            type: object
+            required: [id]
+            additionalProperties: true
+            properties:
+              id: {type: integer}
+              location: {type: array, items: {type: number}, minItems: 2, maxItems: 2}
+        shipments:
+          type: array
+          items: {type: object, additionalProperties: true}
+        matrices:
+          type: object
+          additionalProperties: true
+        options:
+          type: object
+          description: '`g: true` asks for route geometry, as the `-g` flag of VROOM does.'
+          additionalProperties: true
+    VroomSolution:
+      type: object
+      description: A solution in the output format of VROOM.
+      required: [code, summary, unassigned, routes]
+      properties:
+        code: {type: integer, description: 0 for a solution.}
+        summary:
+          type: object
+          additionalProperties: true
+        unassigned:
+          type: array
+          items: {type: object, additionalProperties: true}
+        routes:
+          type: array
+          items:
+            type: object
+            description: 'With geometry, `geometry` is an encoded polyline of precision 5.'
+            additionalProperties: true
+    LocationAllocationExecutionRequest:
+      type: object
+      required: [request]
+      properties:
+        request:
+          $ref: '#/components/schemas/LocationAllocationRequest'
+        store_layer:
+          type: string
+          description: Store the allocation as a cell layer with this id. The demand must come from cells. The layer has the columns `weight`, `served`, `impedance`, `time_s` and `facility` (the candidate index).
+        replace_layer:
+          type: boolean
+          default: false
+          description: Replace `store_layer` when it exists.
+        async:
+          type: boolean
+          default: false
+          description: Run the request as a job and return the job id.
+        exports:
+          type: array
+          description: Tables of the same solution. The JSON response then has an `exports` list in the same order. Each entry has `format`, `table` and `scenario` as requested, and `content` (an object for GeoJSON, text for CSV). It cannot be used with the `format` query.
+          items:
+            type: object
+            additionalProperties: false
+            required: [format]
+            properties:
+              format:
+                type: string
+                enum: [geojson, csv]
+              table:
+                type: string
+                description: One table, as the `table` query. Without it, GeoJSON has the chosen sites and the allocation lines, and CSV has the allocation.
+              scenario:
+                type: string
+              max_lines:
+                type: integer
+                minimum: 0
+                description: Most allocation lines in the GeoJSON.
+    LocationAllocationRequest:
+      type: object
+      required: [demand, candidates, modes, problem]
+      properties:
+        analysis_id: {type: string}
+        demand:
+          description: The demand surface.
+          oneOf:
+            - type: object
+              required: [type, points]
+              properties:
+                type: {const: points}
+                points:
+                  type: array
+                  items:
+                    type: object
+                    required: [lon, lat]
+                    properties:
+                      id: {type: string, description: 'Default: the index of the point.'}
+                      lon: {type: number}
+                      lat: {type: number}
+                      weight: {type: number, default: 1}
+                      segment: {type: string, description: 'The population segment of the point. `combine` can keep a segment from a mode.'}
+                      mode_shares:
+                        type: object
+                        additionalProperties: {type: number}
+                        description: The share of the point's weight for each mode, for a fixed-shares combination.
+                      fields:
+                        type: object
+                        additionalProperties: {type: number}
+                        description: Other weights of the point. A scenario selects one with `weight_field`.
+            - type: object
+              required: [type, layer_id]
+              properties:
+                type: {const: layer}
+                layer_id: {type: string, description: 'A stored cell layer. Each cell with a positive weight is a demand point at the cell center.'}
+                column: {type: string, description: 'The weight column. Use this or `segments`.'}
+                fields: {type: array, items: {type: string}, description: 'Columns to carry as weight fields.'}
+                segments:
+                  type: array
+                  description: One demand point for each cell and segment, with the weight from the segment's column.
+                  items:
+                    type: object
+                    required: [segment, column]
+                    properties:
+                      segment: {type: string}
+                      column: {type: string}
+            - type: object
+              required: [type, geojson]
+              properties:
+                type: {const: geojson}
+                geojson:
+                  $ref: '#/components/schemas/GeoJsonFeatureCollection'
+                columns:
+                  $ref: '#/components/schemas/LocationAllocationPointColumns'
+              description: 'Point features. The properties `id`, `weight` and `segment` are read; each other numeric property becomes a weight field.'
+            - type: object
+              required: [type, csv]
+              properties:
+                type: {const: csv}
+                csv: {type: string, description: 'The text of a CSV table with a header row. Positions come from a longitude and a latitude column, or from a `wkt`, `geometry` or `geom` column of WKT points.'}
+                columns:
+                  $ref: '#/components/schemas/LocationAllocationPointColumns'
+        candidates:
+          description: The candidate sites.
+          oneOf:
+            - type: object
+              required: [type, points]
+              properties:
+                type: {const: points}
+                points:
+                  type: array
+                  items:
+                    $ref: '#/components/schemas/LocationAllocationSite'
+            - type: object
+              required: [type, layer_id]
+              properties:
+                type: {const: layer}
+                layer_id: {type: string}
+                column: {type: string, description: 'Only cells with a positive value in this column are candidates. Without it, all cells.'}
+                capacity_column: {type: string}
+                fixed_cost_column: {type: string}
+                attractiveness_column: {type: string}
+            - type: object
+              required: [type, geojson]
+              properties:
+                type: {const: geojson}
+                geojson:
+                  $ref: '#/components/schemas/GeoJsonFeatureCollection'
+                columns:
+                  $ref: '#/components/schemas/LocationAllocationPointColumns'
+              description: 'Point features with the optional properties `id`, `role`, `capacity`, `fixed_cost` and `attractiveness`.'
+            - type: object
+              required: [type, csv]
+              properties:
+                type: {const: csv}
+                csv: {type: string, description: 'The text of a CSV table with a header row. Positions come from a longitude and a latitude column, or from a `wkt`, `geometry` or `geom` column of WKT points.'}
+                columns:
+                  $ref: '#/components/schemas/LocationAllocationPointColumns'
+            - type: object
+              required: [type]
+              properties:
+                type: {const: demand, description: 'Each demand location is a candidate.'}
+            - type: object
+              required: [type, spacing_m]
+              properties:
+                type: {const: grid}
+                spacing_m: {type: number, exclusiveMinimum: 0}
+                bbox: {type: array, items: {type: number}, minItems: 4, maxItems: 4, description: '`[west, south, east, north]`. Without `bbox` and `polygon`, the bounds of the demand.'}
+                polygon: {type: array, items: {type: array, items: {type: number}, minItems: 2, maxItems: 2}, description: 'One ring of `[lon, lat]` positions. Only points in the ring are candidates.'}
+            - type: object
+              required: [type, resolution]
+              properties:
+                type: {const: h3}
+                resolution: {type: integer, minimum: 0, maximum: 15}
+                bbox: {type: array, items: {type: number}, minItems: 4, maxItems: 4}
+                polygon: {type: array, items: {type: array, items: {type: number}, minItems: 2, maxItems: 2}}
+        sites:
+          type: array
+          description: 'Sites added to the candidates, such as open facilities (`role: required`) and competitors (`role: competitor`).'
+          items:
+            $ref: '#/components/schemas/LocationAllocationSite'
+        modes:
+          type: array
+          minItems: 1
+          maxItems: 8
+          items:
+            oneOf:
+              - type: object
+                required: [type, name]
+                properties:
+                  type: {const: street}
+                  name: {type: string}
+                  profile_id: {type: string, description: 'A loaded profile. Without it, the default profile.'}
+                  cost_model:
+                    $ref: '#/components/schemas/CostModel'
+                  cutoff_s: {type: number, description: 'Pairs with a longer travel time are not in the layer. Default: the cutoff of the mode in `combine`, else 1800.'}
+                  max_distance_m: {type: number}
+                  impedance:
+                    type: string
+                    enum: [time, cost, money, generalized]
+                    default: time
+                    description: The value that the solver uses for the pair. `cost` is the cost that the profile or the cost model optimizes. `money` and `generalized` need a `cost_model`.
+                  value_of_time_per_hour: {type: number, description: 'Money for one hour, for `generalized`.'}
+              - type: object
+                required: [type, name, feed_id, datetime]
+                properties:
+                  type: {const: transit}
+                  name: {type: string}
+                  feed_id: {type: string}
+                  datetime: {type: string, description: 'The latest arrival (`to_facility`) or the departure (`from_facility`).'}
+                  search_window_s: {type: integer}
+                  window:
+                    type: object
+                    required: [step_s, count]
+                    description: Solve `count` times, `step_s` apart, and keep the best or the mean time of each pair. `mean` keeps only pairs that connect in each sample.
+                    properties:
+                      step_s: {type: integer}
+                      count: {type: integer, minimum: 1, maximum: 24}
+                      aggregate: {type: string, enum: [best, mean], default: best}
+                  modes:
+                    $ref: '#/components/schemas/TransitModeOptions'
+                  cutoff_s: {type: number}
+                  impedance: {type: string, enum: [time, money, generalized], default: time}
+                  fare:
+                    type: object
+                    additionalProperties: false
+                    description: A reduced fare for each journey that boards a vehicle. `flat` once plus `per_boarding` for each boarding. Use this or `fares`.
+                    properties:
+                      flat: {type: number, default: 0}
+                      per_boarding: {type: number, default: 0}
+                  fares:
+                    allOf:
+                      - $ref: '#/components/schemas/TransitFareOptions'
+                    description: Price each journey with the fare rules of the feed or with a fare model, as `/v1/transit/route` does. The fare of a pair is the fare of its fastest journey. `optimize` and `street` are refused. Use this or `fare`.
+                  value_of_time_per_hour: {type: number}
+        direction:
+          type: string
+          enum: [to_facility, from_facility]
+          default: to_facility
+        combine:
+          $ref: '#/components/schemas/LocationAllocationCombine'
+        problem:
+          $ref: '#/components/schemas/LocationAllocationProblem'
+        scenarios:
+          type: array
+          items:
+            type: object
+            required: [name]
+            properties:
+              name: {type: string}
+              weight_field: {type: string, description: 'Use this demand field as the weight.'}
+              weights: {type: array, items: {type: number}, description: 'One weight for each demand point.'}
+              problem:
+                $ref: '#/components/schemas/LocationAllocationProblem'
+        options:
+          $ref: '#/components/schemas/LocationAllocationSolveOptions'
+        snap_max_distance_m: {type: number}
+        output:
+          type: object
+          properties:
+            allocation: {type: boolean, default: true}
+            max_allocation_rows: {type: integer, default: 250000, description: 'A longer allocation is not in the response. The response then has a warning.'}
+            demand_points: {type: boolean, default: false, description: 'Include the id and position of each demand point.'}
+    LocationAllocationSite:
+      type: object
+      required: [lon, lat]
+      properties:
+        id: {type: string, description: 'Default: the index of the site.'}
+        lon: {type: number}
+        lat: {type: number}
+        capacity: {type: number}
+        fixed_cost: {type: number}
+        attractiveness: {type: number}
+        role: {type: string, enum: [candidate, required, competitor], default: candidate}
+    LocationAllocationProblem:
+      type: object
+      additionalProperties: false
+      required: [objective]
+      properties:
+        objective:
+          $ref: '#/components/schemas/LocationAllocationObjective'
+        facilities:
+          type: integer
+          minimum: 0
+          description: The number of sites in the solution. This includes required sites. It is necessary, but not with a `budget` and not for `minimize_facilities`. For `minimize_cost` and `minimize_facilities` it is an upper limit.
+        budget: {type: number, description: 'A limit on the sum of `fixed_cost` of the chosen sites. Required sites cost nothing.'}
+        capacitated:
+          type: boolean
+          default: false
+          description: Obey the `capacity` of each site. A demand point can then be split between sites, or stay unserved. For `minimize_impedance`, `minimize_cost`, `maximize_coverage` without `levels` and `maximize_attendance`. Not with `equity`.
+        require_coverage:
+          type: array
+          description: Coverage rules that each demand point must meet. For `minimize_impedance`, `minimize_cost`, `maximize_coverage` without `levels` and `maximize_attendance`. Not with `capacitated` or `equity`.
+          items:
+            $ref: '#/components/schemas/LocationAllocationCoverageRule'
+        equity:
+          $ref: '#/components/schemas/LocationAllocationEquity'
+        curve:
+          type: object
+          additionalProperties: false
+          required: [min, max]
+          description: Also solve each facility count from `min` to `max` and report the trade-off in `solution.curve`.
+          properties:
+            min: {type: integer, minimum: 0}
+            max: {type: integer, minimum: 0}
+    LocationAllocationObjective:
+      description: The objective and its parameters. `type` selects the problem.
+      oneOf:
+        - type: object
+          additionalProperties: false
+          required: [type]
+          description: 'p-median. Minimize the weighted impedance from each demand point to its nearest chosen site.'
+          properties:
+            type: {const: minimize_impedance}
+            transform:
+              $ref: '#/components/schemas/LocationAllocationImpedanceTransform'
+            unserved_impedance: {type: number, description: 'The impedance of demand that no chosen site reaches. Default: two times the largest impedance in the layers.'}
+        - type: object
+          additionalProperties: false
+          required: [type, coverage]
+          description: Maximal coverage. Maximize the demand weight that the chosen sites cover.
+          properties:
+            type: {const: maximize_coverage}
+            coverage:
+              $ref: '#/components/schemas/LocationAllocationCoverageRule'
+            levels:
+              type: array
+              items: {type: number}
+              description: 'Backup coverage. Item `k` is the credit for covering site number `k + 1`. `[0, 1]` counts demand that two sites cover. Default: `[1]`.'
+        - type: object
+          additionalProperties: false
+          required: [type, decay]
+          description: Maximize attendance. The weight of a demand point decreases with the impedance to its nearest chosen site.
+          properties:
+            type: {const: maximize_attendance}
+            decay:
+              $ref: '#/components/schemas/LocationAllocationDecay'
+        - type: object
+          additionalProperties: false
+          required: [type]
+          description: p-center. Minimize the largest impedance from a demand point to its nearest chosen site.
+          properties:
+            type: {const: minimize_max_impedance}
+            weighted: {type: boolean, default: false, description: 'Multiply the impedance of each point by its weight.'}
+        - type: object
+          additionalProperties: false
+          required: [type, decay]
+          description: 'Market share (Huff model). Demand divides between chosen sites and competitors in proportion to `attractiveness` times the decay of the impedance. Maximize the weight that the chosen sites capture.'
+          properties:
+            type: {const: maximize_market_share}
+            decay:
+              $ref: '#/components/schemas/LocationAllocationDecay'
+            outside_utility: {type: number, default: 0, description: 'The utility of no visit. It is added to each denominator.'}
+        - type: object
+          additionalProperties: false
+          required: [type]
+          description: 'Facility location with fixed costs. Minimize the sum of `fixed_cost` of the chosen sites plus `impedance_cost` for each unit of weighted impedance. Use `capacitated` on the problem for the capacitated variant.'
+          properties:
+            type: {const: minimize_cost}
+            impedance_cost: {type: number, default: 1}
+            transform:
+              $ref: '#/components/schemas/LocationAllocationImpedanceTransform'
+            unserved_impedance: {type: number}
+        - type: object
+          additionalProperties: false
+          required: [type, target]
+          description: Set covering and related problems. Find the smallest number of sites that reach a target.
+          properties:
+            type: {const: minimize_facilities}
+            target:
+              oneOf:
+                - type: object
+                  additionalProperties: false
+                  required: [type, coverage]
+                  properties:
+                    type: {const: coverage}
+                    coverage:
+                      $ref: '#/components/schemas/LocationAllocationCoverageRule'
+                    share: {type: number, minimum: 0, maximum: 1, default: 1, description: 'The part of the demand weight to cover. 1 is the set covering problem.'}
+                - type: object
+                  additionalProperties: false
+                  required: [type, max]
+                  properties:
+                    type: {const: mean_impedance}
+                    max: {type: number, description: 'The largest weighted mean impedance.'}
+                    unserved_impedance: {type: number}
+                - type: object
+                  additionalProperties: false
+                  required: [type, share, decay]
+                  properties:
+                    type: {const: market_share}
+                    share: {type: number, minimum: 0, maximum: 1}
+                    decay:
+                      $ref: '#/components/schemas/LocationAllocationDecay'
+                    outside_utility: {type: number, default: 0}
+    LocationAllocationCoverageRule:
+      description: The condition for a site to cover a demand point.
+      oneOf:
+        - type: object
+          additionalProperties: false
+          required: [type, max]
+          properties:
+            type: {const: impedance}
+            max: {type: number, description: 'The largest combined impedance.'}
+        - type: object
+          additionalProperties: false
+          required: [type, thresholds]
+          description: Limits on the travel time and distance of each mode. A mode that the segment of the point cannot use is ignored.
+          properties:
+            type: {const: modes}
+            require:
+              description: 'The number of listed modes that must be within their limit. Default: `{type: any}`.'
+              oneOf:
+                - type: object
+                  additionalProperties: false
+                  required: [type]
+                  properties:
+                    type: {enum: [any, all]}
+                - type: object
+                  additionalProperties: false
+                  required: [type, count]
+                  properties:
+                    type: {const: at_least}
+                    count: {type: integer, minimum: 1}
+            thresholds:
+              type: array
+              items:
+                type: object
+                additionalProperties: false
+                required: [mode]
+                properties:
+                  mode: {type: string, description: 'The `name` of a mode.'}
+                  max_time_s: {type: number}
+                  max_distance_m: {type: number}
+    LocationAllocationImpedanceTransform:
+      description: 'The cost of an impedance. Default: `{type: linear}`.'
+      oneOf:
+        - type: object
+          additionalProperties: false
+          required: [type]
+          properties:
+            type: {const: linear}
+        - type: object
+          additionalProperties: false
+          required: [type, exponent]
+          properties:
+            type: {const: power}
+            exponent: {type: number, description: 'The cost is the impedance to this power.'}
+        - type: object
+          additionalProperties: false
+          required: [type, rate]
+          properties:
+            type: {const: exponential}
+            rate: {type: number, description: 'The cost is `exp(rate * impedance)`.'}
+    LocationAllocationDecay:
+      description: The willingness to travel. It is 1 at impedance 0 and decreases to 0. Beyond a `cutoff` it is 0.
+      oneOf:
+        - type: object
+          additionalProperties: false
+          required: [type, cutoff]
+          properties:
+            type: {const: linear}
+            cutoff: {type: number, description: 'The value is `1 - impedance / cutoff`.'}
+        - type: object
+          additionalProperties: false
+          required: [type, rate]
+          properties:
+            type: {const: exponential}
+            rate: {type: number, description: 'The value is `exp(-rate * impedance)`.'}
+            cutoff: {type: number}
+        - type: object
+          additionalProperties: false
+          required: [type, exponent]
+          properties:
+            type: {const: power}
+            exponent: {type: number, description: 'The value is `(impedance / min_impedance) ^ -exponent`.'}
+            min_impedance: {type: number, default: 1, description: 'Below this impedance the value is 1.'}
+            cutoff: {type: number}
+        - type: object
+          additionalProperties: false
+          required: [type, sigma]
+          properties:
+            type: {const: gaussian}
+            sigma: {type: number, description: 'The value is `exp(-(impedance / sigma)^2 / 2)`.'}
+            cutoff: {type: number}
+        - type: object
+          additionalProperties: false
+          required: [type, cutoff]
+          properties:
+            type: {const: step}
+            cutoff: {type: number, description: 'The value is 1 up to the cutoff.'}
+    LocationAllocationEquity:
+      type: object
+      additionalProperties: false
+      description: 'Optimize for the worst group. The solver minimizes `(1 - blend) * overall mean + blend * mean of the worst group` of the objective for each unit of weight.'
+      properties:
+        groups:
+          type: string
+          enum: [segment, mode]
+          default: segment
+          description: '`segment` compares the demand segments. `mode` compares the mode classes of a `shares` combination.'
+        blend: {type: number, minimum: 0, maximum: 1, default: 1, description: '1 optimizes only the worst group. 0 is the objective without equity.'}
+    LocationAllocationCombine:
+      type: object
+      additionalProperties: false
+      description: How the mode layers make one impedance for each demand point and candidate.
+      properties:
+        rule:
+          description: 'Default: `{type: best}`.'
+          oneOf:
+            - type: object
+              additionalProperties: false
+              required: [type]
+              description: Each demand point uses its mode with the lowest generalized cost.
+              properties:
+                type: {const: best}
+            - type: object
+              additionalProperties: false
+              required: [type]
+              description: Fixed mode shares. Each demand point is divided into one class for each mode. A class travels only by its mode and gets its own site. Shares of modes that a segment cannot use are removed and the remaining shares are scaled to 1.
+              properties:
+                type: {const: shares}
+                shares:
+                  type: object
+                  additionalProperties: {type: number}
+                  description: The share of each mode, by mode name.
+                segment_shares:
+                  type: object
+                  additionalProperties:
+                    type: object
+                    additionalProperties: {type: number}
+                  description: The shares for a segment, by segment name and mode name. They replace `shares` for that segment.
+            - type: object
+              additionalProperties: false
+              required: [type, scale]
+              description: 'The logsum of a multinomial logit model: `-ln(sum(exp(-scale * cost))) / scale`, not less than 0. More usable modes give a lower impedance.'
+              properties:
+                type: {const: logsum}
+                scale: {type: number, exclusiveMinimum: 0, description: 'The sensitivity for each unit of generalized cost.'}
+        modes:
+          type: array
+          description: Options for a mode. A mode that is not in the list uses the defaults.
+          items:
+            type: object
+            additionalProperties: false
+            required: [mode]
+            description: 'The generalized cost of a pair is `time_weight * impedance + distance_weight * distance_m + penalty_s`.'
+            properties:
+              mode: {type: string, description: 'The `name` of a mode.'}
+              time_weight: {type: number, default: 1}
+              distance_weight: {type: number, default: 0, description: 'Generalized seconds for each metre. The layer must have distances (street modes).'}
+              penalty_s: {type: number, default: 0, description: 'A constant for each trip, such as parking time.'}
+              cutoff_s: {type: number, description: 'Pairs with a longer impedance cannot use the mode.'}
+              max_distance_m: {type: number, description: 'Pairs with a longer distance cannot use the mode.'}
+              segments: {type: array, items: {type: string}, description: 'Only these segments can use the mode. Without it, all segments.'}
+              excluded_segments: {type: array, items: {type: string}, description: 'These segments cannot use the mode.'}
+    LocationAllocationSolveOptions:
+      type: object
+      additionalProperties: false
+      properties:
+        seed: {type: integer, minimum: 0, default: 0, description: 'The seed of the random restarts. The same seed gives the same result for any number of threads.'}
+        restarts: {type: integer, minimum: 0, description: 'Random restarts after the first local optimum. Default: a number that depends on the problem size.'}
+        bounds: {type: boolean, default: true, description: 'Compute a bound on the optimum and report the gap.'}
+        bound_iterations: {type: integer, minimum: 0}
+        exact: {type: boolean, default: true, description: 'Solve small problems to a proven optimum.'}
+        exact_node_limit: {type: integer, minimum: 0}
+        threads: {type: integer, minimum: 1}
+        include_allocation: {type: boolean, default: true}
+        coverage_breaks: {type: array, items: {type: number}, description: 'The impedances of `summary.coverage_curve`. Default: ten equal steps up to the largest served impedance.'}
+    LocationAllocationSolution:
+      type: object
+      required: [status, objective, chosen, facilities, summary, allocation, curve, search]
+      properties:
+        status:
+          type: string
+          enum: [optimal, feasible, infeasible]
+          description: '`optimal` is a proven optimum. `feasible` is a local optimum; `objective.gap` is the largest possible distance from the optimum. `infeasible` means that a required coverage or a target cannot be met; the result is the best attempt.'
+        objective:
+          type: object
+          required: [name, sense, value, bound, gap]
+          properties:
+            name: {type: string, description: 'What `value` measures, for example `weighted_impedance`.'}
+            sense: {type: string, enum: [minimize, maximize]}
+            value: {type: number}
+            bound: {type: [number, 'null'], description: 'A proven limit on the optimum.'}
+            gap: {type: [number, 'null'], description: 'The relative difference between `value` and `bound`. 0 is optimal.'}
+        chosen:
+          type: array
+          items: {type: integer}
+          description: The indexes of the chosen candidates in ascending order. Required sites are included.
+        facilities:
+          type: array
+          items:
+            type: object
+            required: [candidate, id, required, weight, demand_count, capacity, utilization, mean_impedance, max_impedance, mode_weight]
+            properties:
+              candidate: {type: integer}
+              id: {type: [string, 'null']}
+              required: {type: boolean}
+              weight: {type: number, description: 'The demand weight allocated to the site.'}
+              demand_count: {type: integer, description: 'The number of allocation rows of the site.'}
+              capacity: {type: [number, 'null']}
+              utilization: {type: [number, 'null'], description: '`weight / capacity`.'}
+              mean_impedance: {type: [number, 'null']}
+              max_impedance: {type: [number, 'null']}
+              mode_weight: {type: array, items: {type: number}, description: 'The allocated weight for each mode, in the order of `mode_names`.'}
+        summary:
+          type: object
+          required: [total_weight, served_weight, unserved_weight, unreachable_weight, covered_weight, captured_weight, mean_impedance, max_impedance, percentiles, coverage_curve, mode_split, segments, gini, required_coverage_violations]
+          properties:
+            total_weight: {type: number}
+            served_weight: {type: number}
+            unserved_weight: {type: number, description: 'Weight that no chosen site reaches or has capacity for.'}
+            unreachable_weight: {type: number, description: 'Weight that no candidate reaches in the layers.'}
+            covered_weight: {type: [number, 'null']}
+            captured_weight: {type: [number, 'null']}
+            mean_impedance: {type: [number, 'null']}
+            max_impedance: {type: [number, 'null']}
+            percentiles:
+              type: array
+              items:
+                type: object
+                required: [percentile, impedance]
+                properties:
+                  percentile: {type: number}
+                  impedance: {type: number}
+            coverage_curve:
+              type: array
+              description: The share of the total weight served within each impedance.
+              items:
+                type: object
+                required: [impedance, share]
+                properties:
+                  impedance: {type: number}
+                  share: {type: number}
+            mode_split:
+              type: array
+              items:
+                type: object
+                required: [mode, weight, share, mean_time_s]
+                properties:
+                  mode: {type: string}
+                  weight: {type: number}
+                  share: {type: number}
+                  mean_time_s: {type: [number, 'null']}
+            segments:
+              type: array
+              items:
+                type: object
+                required: [segment, weight, served_weight, covered_weight, mean_impedance, max_impedance]
+                properties:
+                  segment: {type: [string, 'null']}
+                  weight: {type: number}
+                  served_weight: {type: number}
+                  covered_weight: {type: [number, 'null']}
+                  mean_impedance: {type: [number, 'null']}
+                  max_impedance: {type: [number, 'null']}
+            gini: {type: [number, 'null'], description: 'The Gini coefficient of the impedance over the served weight.'}
+            required_coverage_violations: {type: array, items: {type: number}, description: 'The demand weight that does not meet each `require_coverage` rule.'}
+        allocation:
+          type: array
+          description: One row for each demand point. With fixed shares, one row for each mode class. With capacities, one row for each part. Empty when not requested or too long.
+          items:
+            type: object
+            required: [demand, facility, mode, weight, impedance, time_s, distance_m]
+            properties:
+              demand: {type: integer, description: 'The index of the demand point.'}
+              facility: {type: [integer, 'null'], description: 'The candidate index of the site. `null` is unserved.'}
+              mode: {type: [integer, 'null'], description: 'An index into `mode_names`.'}
+              weight: {type: number}
+              impedance: {type: [number, 'null'], description: 'The combined impedance to the site.'}
+              time_s: {type: [number, 'null'], description: 'The impedance of `mode`.'}
+              distance_m: {type: [number, 'null']}
+              covered: {type: boolean, description: 'For coverage objectives.'}
+              captured: {type: number, description: 'The captured part of the weight, for market share objectives.'}
+        curve:
+          type: array
+          description: The trade-off for each facility count of `problem.curve`.
+          items:
+            type: object
+            required: [facilities, objective, bound, gap, chosen]
+            properties:
+              facilities: {type: integer}
+              objective: {type: number}
+              bound: {type: [number, 'null']}
+              gap: {type: [number, 'null']}
+              chosen: {type: array, items: {type: integer}}
+        search:
+          type: object
+          required: [starts, moves, bound_iterations, exact_nodes, solve_ms]
+          properties:
+            starts: {type: integer}
+            moves: {type: integer}
+            bound_iterations: {type: integer}
+            exact_nodes: {type: integer}
+            solve_ms: {type: number}
+    LocationAllocationPointColumns:
+      type: object
+      additionalProperties: false
+      description: 'The names of the columns (CSV) or properties (GeoJSON) that hold the attributes of a point. A name that is not given uses its default: `id`, `weight`, `segment`, `capacity`, `fixed_cost`, `attractiveness` and `role`.'
+      properties:
+        id: {type: string}
+        lon: {type: string, description: 'CSV only. Default: the first of `lon`, `lng`, `longitude`, `x`.'}
+        lat: {type: string, description: 'CSV only. Default: the first of `lat`, `latitude`, `y`.'}
+        weight: {type: string, description: 'The demand weight. When the name is given, each point must have a value.'}
+        segment: {type: string}
+        capacity: {type: string}
+        fixed_cost: {type: string}
+        attractiveness: {type: string}
+        role: {type: string}
+    LocationAllocationResponse:
+      type: object
+      required: [dataset_id, result]
+      properties:
+        dataset_id: {type: string}
+        stored_layer:
+          $ref: '#/components/schemas/CellLayerSummary'
+        result:
+          type: object
+          required: [direction, demand_count, candidate_count, mode_names, modes, sites, solution, timings]
+          properties:
+            analysis_id: {type: string}
+            direction: {type: string}
+            demand_count: {type: integer}
+            candidate_count: {type: integer}
+            mode_names: {type: array, items: {type: string}}
+            modes:
+              type: array
+              description: How each cost layer was built.
+              items:
+                type: object
+                properties:
+                  name: {type: string}
+                  network: {type: string, enum: [street, transit]}
+                  profile_id: {type: string}
+                  feed_id: {type: string}
+                  impedance: {type: string}
+                  cutoff_s: {type: number}
+                  pairs: {type: integer, description: 'The demand and candidate pairs within the cutoff.'}
+                  unsnapped_demand: {type: integer}
+                  unsnapped_candidates: {type: integer}
+                  search_bound: {type: number, description: 'Street mode with a cutoff. The bound on the objective of the main search.'}
+                  candidate_pairs: {type: integer, description: 'Street mode with a cutoff. The pairs that the travel-time pass could not rule out.'}
+                  candidate_ms: {type: number}
+                  explicit_pairs: {type: integer, description: 'The pairs that were routed one at a time.'}
+                  irregular_demand: {type: integer}
+                  irregular_candidates: {type: integer}
+                  snap_ms: {type: number}
+                  index_ms: {type: number}
+                  scan_ms: {type: number}
+                  explicit_ms: {type: number}
+                  stop_rows: {type: integer, description: 'Transit mode. The site and stop pairs of the stop-level searches.'}
+                  fare_source: {type: string, enum: [auto, gtfs_v1, gtfs_v2, custom], description: 'Transit mode with `fares`. The rules that priced the journeys.'}
+                  fare_currency: {type: string}
+                  unpriced_stop_rows: {type: integer, description: 'Transit mode with `fares`. The site and stop pairs that the rules could not price. Their fare is 0.'}
+                  build_ms: {type: number}
+                additionalProperties: true
+            sites:
+              type: array
+              description: The chosen sites.
+              items:
+                type: object
+                required: [candidate, id, lon, lat]
+                properties:
+                  candidate: {type: integer}
+                  id: {type: string}
+                  lon: {type: number}
+                  lat: {type: number}
+                additionalProperties: true
+            solution:
+              $ref: '#/components/schemas/LocationAllocationSolution'
+            scenarios:
+              type: array
+              items:
+                type: object
+                required: [name, sites, solution]
+                properties:
+                  name: {type: string}
+                  sites: {type: array, items: {type: object, additionalProperties: true}}
+                  solution:
+                    $ref: '#/components/schemas/LocationAllocationSolution'
+            demand:
+              type: array
+              items: {type: object, additionalProperties: true}
+            warnings: {type: array, items: {type: string}}
+            timings:
+              type: object
+              additionalProperties: {type: number}
     LocateRequest:
       type: object
       additionalProperties: false
@@ -5352,7 +7976,18 @@ components:
             $ref: '#/components/schemas/LocatedPoint'
     ServiceAreaThresholdMetric:
       type: string
-      enum: [distance_m, travel_time_s]
+      description: |
+        What the limit of a threshold bounds. `money` is the money of the
+        path under the `cost_model` of the request, without the start fee.
+        `generalized_cost` is the objective of the `cost_model`, or the
+        generalized cost of the profile without a model. A request with a
+        `money` or `generalized_cost` threshold must be static (no
+        `departure_time`, `arrive_by`, scenario or overlay), and all its
+        thresholds must have the same metric. `generalized_cost` is not
+        available for a profile with `destination_only_penalty_s`. Service
+        area sequences and expansion accept `distance_m` and
+        `travel_time_s` only.
+      enum: [distance_m, travel_time_s, money, generalized_cost]
     ServiceAreaDirection:
       type: string
       description: '`outbound` covers what the origins reach. `inbound` covers the positions that reach the origins.'
@@ -5950,8 +8585,25 @@ components:
                 $ref: '#/components/schemas/PointSetDocument'
         thresholds_s:
           type: array
+          description: Limits in the unit of `impedance`.
           items: {type: number}
-        max_travel_time_s: {type: number}
+        max_travel_time_s:
+          type: number
+          description: Search limit in the unit of `impedance`.
+        impedance:
+          $ref: '#/components/schemas/AccessibilityImpedance'
+    AccessibilityImpedance:
+      type: string
+      default: travel_time
+      description: |
+        What `thresholds_s`, `max_travel_time_s` and
+        `nearest_travel_time_s` measure. `money` is the money under the
+        `cost_model` of the origin point set, without the start fee.
+        `generalized_cost` is the objective of the `cost_model`, or the
+        generalized cost of the profile without a model. `money` and
+        `generalized_cost` requests must be static. A `cost_model` with
+        `travel_time` is rejected.
+      enum: [travel_time, money, generalized_cost]
     AccessibilityExecutionRequest:
       type: object
       required: [request]
@@ -6004,6 +8656,10 @@ components:
         thresholds_s:
           type: array
           items: {type: number}
+        impedance:
+          description: Present when it is not `travel_time`.
+          allOf:
+            - $ref: '#/components/schemas/AccessibilityImpedance'
         row_count: {type: integer}
         succeeded_count: {type: integer}
         failed_count: {type: integer}
@@ -6489,6 +9145,168 @@ components:
           $ref: '#/components/schemas/TransitReturnOptions'
         alternatives:
           $ref: '#/components/schemas/TransitAlternativeOptions'
+        fares:
+          $ref: '#/components/schemas/TransitFareOptions'
+    TransitFareOptions:
+      type: object
+      description: >-
+        Fares of the journeys. When present, every returned journey has
+        `summary.fare`; the journeys themselves do not change. With `optimize`
+        the search also weighs cost against arrival time.
+      properties:
+        source:
+          type: string
+          enum: [auto, gtfs_v1, gtfs_v2, custom]
+          default: auto
+          description: '`auto` uses `model` when present, else the GTFS Fares V2 of the feed, else its Fares V1.'
+        model:
+          $ref: '#/components/schemas/TransitFareModel'
+        fare_media_id:
+          type: [string, 'null']
+          description: Fares V2. Price with products of this fare medium only. Products without a medium always count.
+        rider_category_id:
+          type: [string, 'null']
+          description: Fares V2. Price with products of this rider category. The default is the default category of the feed.
+        cap:
+          type: [number, 'null']
+          description: Highest transit fare of one journey, such as a daily cap.
+        street:
+          type: object
+          description: Cost of access and egress legs, by street mode (`walk`, `bicycle`, `car`).
+          additionalProperties:
+            $ref: '#/components/schemas/TransitStreetCost'
+        optimize:
+          $ref: '#/components/schemas/TransitFareOptimization'
+    TransitStreetCost:
+      type: object
+      description: 'Cost of one access or egress leg: `flat + per_km * km + per_min * minutes`.'
+      properties:
+        flat: {type: number, default: 0, description: 'Charged once per leg, such as parking.'}
+        per_km: {type: number, default: 0}
+        per_min: {type: number, default: 0}
+    TransitFareModel:
+      type: object
+      required: [currency]
+      description: >-
+        A fare model sent with the request. The fare of one ride is the first
+        match of `by_route`, `by_agency`, `by_mode` and `boarding_fare`. A
+        matching `zone_fares` row replaces it. `per_km` times the distance of
+        the ride is added.
+      properties:
+        currency: {type: string}
+        boarding_fare: {type: number, default: 0}
+        by_mode:
+          type: object
+          description: Fare by transit mode, such as `bus` or `rail`.
+          additionalProperties: {type: number}
+        by_agency:
+          type: object
+          description: Fare by GTFS `agency_id`.
+          additionalProperties: {type: number}
+        by_route:
+          type: object
+          description: Fare by GTFS `route_id`.
+          additionalProperties: {type: number}
+        per_km:
+          type: number
+          default: 0
+          description: Added per kilometre along the stops of the ride.
+        zone_fares:
+          type: array
+          items:
+            type: object
+            required: [amount]
+            properties:
+              from_zone: {type: [string, 'null'], description: '`zone_id` of the boarding stop. Absent matches any zone.'}
+              to_zone: {type: [string, 'null'], description: '`zone_id` of the alighting stop. Absent matches any zone.'}
+              amount: {type: number}
+        transfer:
+          type: object
+          required: [window_s]
+          description: Rides boarded within `window_s` of the first boarding of a ticket continue that ticket.
+          properties:
+            window_s: {type: integer}
+            fare: {type: number, default: 0, description: Charged for each ride on an existing ticket.}
+            max_transfers: {type: [integer, 'null'], description: Rides a ticket covers after the first. Absent is unlimited.}
+            pay_difference:
+              type: boolean
+              default: false
+              description: Also charge what the ride costs more than the dearest ride on the ticket so far.
+    TransitFareOptimization:
+      type: object
+      description: >-
+        Cost-aware search. Depart-after requests only. It considers journeys
+        that board inside the search window and arrive at most
+        `max_extra_time_s` after the fastest journey.
+      properties:
+        objective:
+          type: string
+          enum: [pareto, fastest, cheapest, generalized_cost]
+          default: pareto
+          description: >-
+            `pareto` returns every journey that no other journey beats on
+            arrival time, cost and transfers together: the fastest as the
+            result, the others in `alternatives`. `fastest` returns the
+            earliest arrival, the cheapest way, inside `max_cost` when given.
+            `cheapest` returns the lowest cost. `generalized_cost` returns the
+            lowest cost plus `value_of_time` times the weighted travel time.
+        value_of_time:
+          type: [number, 'null']
+          description: Money per hour of travel time. `generalized_cost` needs it. A Pareto set uses it to pick the `balanced` journey.
+        walk_time_factor: {type: number, default: 1, description: Weight of street time against riding time in the generalized cost.}
+        wait_time_factor: {type: number, default: 1, description: Weight of waiting time against riding time in the generalized cost.}
+        transfer_penalty_s: {type: integer, default: 0, description: Travel time one transfer counts as in the generalized cost.}
+        max_cost: {type: [number, 'null'], description: Highest cost a journey may have, fare plus street costs.}
+        max_extra_time_s: {type: integer, default: 3600}
+        max_journeys: {type: integer, default: 8, description: Size limit of a Pareto set.}
+    TransitJourneyFare:
+      type: object
+      required: [currency, fare, total, complete, source, components]
+      properties:
+        currency: {type: string}
+        fare: {type: number, description: Transit fare after the cap.}
+        street_cost: {type: number, description: Cost of the access and egress legs. Absent when zero.}
+        total: {type: number, description: '`fare` plus `street_cost`.'}
+        complete:
+          type: boolean
+          description: False when a ride matched no fare rule. Such a ride counts as free.
+        source:
+          type: string
+          enum: [gtfs_v1, gtfs_v2, custom]
+        components:
+          type: array
+          items:
+            $ref: '#/components/schemas/TransitFareComponent'
+        generalized_cost:
+          type: number
+          description: '`total` plus the value of the weighted travel time. Present when the request gave `value_of_time`.'
+        roles:
+          type: array
+          description: Place of the journey in a Pareto set.
+          items:
+            type: string
+            enum: [fastest, cheapest, balanced, fewest_transfers]
+    TransitFareComponent:
+      type: object
+      required: [kind, amount, leg_indexes]
+      properties:
+        kind:
+          type: string
+          enum: [fare, transfer, unpriced, street, cap]
+          description: >-
+            `fare` is a ticket or fare product. `transfer` is a ride on an
+            earlier ticket. `unpriced` is a ride no fare rule matched.
+            `street` is an access or egress leg. `cap` is the reduction the
+            fare cap gives.
+        amount: {type: number}
+        leg_indexes:
+          type: array
+          description: Indexes into `legs` of the legs this line pays for.
+          items: {type: integer}
+        fare_id: {type: string, description: '`fare_id` of Fares V1 or `fare_product_id` of Fares V2.'}
+        name: {type: string}
+        leg_group_id: {type: string, description: Fares V2 leg group of the ride.}
+        transfer_from_leg_index: {type: integer, description: The leg whose ticket a `transfer` continues.}
     TransitRouteExecutionRequest:
       type: object
       required: [feed_id, request]
@@ -6562,6 +9380,8 @@ components:
         indoor_time_s:
           type: integer
           description: Time of the `indoor` legs. It is not part of `access_egress_time_s`.
+        fare:
+          $ref: '#/components/schemas/TransitJourneyFare'
     TransitStreetPath:
       type: object
       required: [travel_time_s, distance_m, edge_path, geometry, components]
@@ -7214,6 +10034,82 @@ components:
             type: integer
             minimum: 0
             maximum: 15
+    DemandDistributeRequest:
+      type: object
+      additionalProperties: false
+      required: [features]
+      properties:
+        features:
+          description: GeoJSON FeatureCollection of points, multipoints, polygons and multipolygons.
+          type: object
+        value:
+          type: string
+          description: Property with the value. Each feature has the value 1 without it.
+        crs:
+          type: string
+          description: CRS of the features, `EPSG:<code>` or a `+proj=` definition. WGS84 when absent.
+        targets:
+          type: object
+          description: GeoJSON FeatureCollection of WGS84 points (or polygons, at their centroid) that receive the polygon values.
+        target_weight:
+          type: string
+          description: Property of the targets with their weight. Equal shares without it.
+        resolution:
+          type: integer
+          minimum: 0
+          maximum: 15
+          description: Writes cells of this resolution instead of points.
+        measure:
+          type: string
+          enum: [value, area, share]
+          default: value
+          description: What a polygon adds to a cell. `value` splits the value by area share, `area` adds the overlap in square metres, `share` adds the covered share of the cell (at most 1).
+        store_layer:
+          type: object
+          additionalProperties: false
+          required: [layer_id]
+          properties:
+            layer_id: {type: string}
+            column:
+              type: string
+              description: Layer column. The value property, or `weight`, by default.
+    DemandDistributeResponse:
+      type: object
+      required: [report]
+      properties:
+        report:
+          type: object
+          required: [features, skipped, source_total, output_total, polygons_without_targets, targets_outside]
+          properties:
+            features: {type: integer}
+            skipped:
+              type: integer
+              description: Features without a value, with a negative value, or lines.
+            source_total: {type: number}
+            output_total: {type: number}
+            polygons_without_targets: {type: integer}
+            targets_outside: {type: integer}
+        points:
+          type: array
+          items:
+            type: object
+            required: [id, lon, lat, weight]
+            additionalProperties: true
+            properties:
+              id: {type: string}
+              lon: {type: number}
+              lat: {type: number}
+              weight: {type: number}
+        cells:
+          type: array
+          items:
+            type: object
+            required: [cell, resolution, weight]
+            properties:
+              cell:
+                $ref: '#/components/schemas/H3Cell'
+              resolution: {type: integer}
+              weight: {type: number}
     H3AggregateResponse:
       type: object
       required: [point_count, skipped_point_count, cells]
@@ -7567,6 +10463,15 @@ components:
                 $ref: '#/components/schemas/WeightedCell'
             config:
               $ref: '#/components/schemas/SurgeConfig'
+        cost_model:
+          description: |
+            Trips route under this model and the metered money of each trip
+            is its fare before the vehicle type factor, the minimum fare
+            and the surge multiplier. The rates of `pricing` must then be
+            zero.
+          oneOf:
+            - $ref: '#/components/schemas/CostModel'
+            - type: 'null'
         pricing:
           type: object
           additionalProperties: false
@@ -7838,6 +10743,43 @@ components:
             duration_s: {type: number, default: 3600}
             tick_s: {type: number, default: 1}
             stop_when_all_arrived: {type: boolean, default: true}
+            engine:
+              type: string
+              enum: [tick, queue]
+              default: tick
+              description: |
+                `tick` moves all active agents in fixed time steps. `queue`
+                processes events on link queues. It is faster, and link
+                results, emissions, fixed routes of trips, the warm-up and the
+                assignment need it.
+            warmup_s:
+              type: number
+              default: 0
+              description: Queue engine. Agents that depart before this time load the network but do not count in the results.
+        assignment:
+          type: object
+          description: |
+            Queue engine. Repeats the run. After each run, a share of the
+            agents takes the fastest route under the link times of that run.
+            The result reports the relative gap of each iteration.
+          properties:
+            max_iterations: {type: integer, default: 10}
+            target_gap:
+              type: number
+              default: 0.02
+              description: The iterations stop at or below this relative gap.
+            interval_s:
+              type: number
+              default: 900
+              description: Width of the link time intervals.
+            replan_share:
+              type: number
+              default: 0
+              description: Share of the agents that reconsider their route in each iteration. 0 uses 1/(iteration + 1).
+            switch_threshold:
+              type: number
+              default: 0.02
+              description: An agent changes route when the new route is faster by more than this share.
         fleets:
           type: array
           items:
@@ -7860,6 +10802,22 @@ components:
             signal_cycle_s: {type: number, default: 60}
             signal_green_share: {type: number, default: 0.55}
             reroute_budget_per_s: {type: integer, default: 80}
+            reroute_interval_s:
+              type: number
+              default: 300
+              description: Queue engine. Time between rerouting rounds.
+            stuck_time_s:
+              type: number
+              default: 120
+              description: Queue engine. A vehicle that waits this long for space ahead moves on. 0 turns the release off.
+            congestion_aware_departures:
+              type: boolean
+              default: false
+              description: Queue engine. Routes of new departures use the link times of the last rerouting round.
+            route_perturbation:
+              type: number
+              default: 0.3
+              description: Queue engine. Relative spread of the edge costs for agents on an alternative route.
         output:
           type: object
           properties:
@@ -7871,6 +10829,18 @@ components:
               type: string
               enum: [linear, trapezoidal]
               default: linear
+            store_frames:
+              type: boolean
+              default: true
+              description: Queue engine. False keeps no agent positions.
+            link_intervals:
+              type: boolean
+              default: false
+              description: Queue engine. Keep flow, density, queue and travel time of each link per `edge_stats_interval_s`.
+            emissions:
+              type: boolean
+              default: false
+              description: Queue engine. Estimate CO2 and fuel from the mean speed of each link traversal.
     EndpointDistribution:
       description: Where the simulation samples endpoints.
       oneOf:
@@ -7962,15 +10932,28 @@ components:
             kind: {const: poisson}
             start_s: {type: number}
             rate_per_s: {type: number}
+        - type: object
+          required: [kind, interval_s, weights]
+          description: Relative demand per interval, for example per hour of a day.
+          properties:
+            kind: {const: profile}
+            start_s: {type: number, default: 0}
+            interval_s: {type: number}
+            weights:
+              type: array
+              items: {type: number}
     FleetConfig:
       type: object
-      required: [fleet_id, profile_id, agent_count]
+      required: [fleet_id, profile_id]
       properties:
         fleet_id: {type: string}
         profile_id:
           type: string
           description: Loaded profile that routes and paces this fleet.
-        agent_count: {type: integer}
+        agent_count:
+          type: integer
+          default: 0
+          description: Agents with sampled endpoints. Explicit trips and OD matrix trips come on top.
         demand:
           type: object
           properties:
@@ -7989,6 +10972,47 @@ components:
                     $ref: '#/components/schemas/Coordinate2'
                   destination:
                     $ref: '#/components/schemas/Coordinate2'
+            trips:
+              type: array
+              description: Explicit trips, for example from MATSim plans or SUMO routes.
+              items:
+                type: object
+                required: [depart_s, origin, destination]
+                properties:
+                  id: {type: string}
+                  depart_s: {type: number}
+                  origin:
+                    $ref: '#/components/schemas/Coordinate2'
+                  destination:
+                    $ref: '#/components/schemas/Coordinate2'
+                  route:
+                    type: array
+                    description: Queue engine. Directed edge ids of a fixed route. Without it the engine routes the trip.
+                    items: {type: integer}
+            od_matrix:
+              type: object
+              description: Trips between scenario zones. The endpoints are uniform inside the zones.
+              required: [entries]
+              properties:
+                scale:
+                  type: number
+                  default: 1
+                  description: Multiplier on every `trips` value.
+                entries:
+                  type: array
+                  items:
+                    type: object
+                    required: [origin, destination, trips]
+                    properties:
+                      origin:
+                        type: string
+                        description: '`zone_id` of a scenario zone.'
+                      destination: {type: string}
+                      trips: {type: number}
+                      start_s:
+                        type: number
+                        description: Start of the departure period. Without a period, `departures` of the fleet applies.
+                      end_s: {type: number}
         departures:
           $ref: '#/components/schemas/DepartureConfig'
         behavior:
@@ -8238,6 +11262,103 @@ components:
                 additionalProperties: true
             edge_usage_count: {type: integer}
             trajectory_count: {type: integer}
+            network:
+              type: object
+              description: Queue engine. Totals of the run.
+              properties:
+                engine: {type: string}
+                links: {type: integer}
+                vehicle_km: {type: number}
+                vehicle_hours: {type: number}
+                delay_hours: {type: number}
+                mean_speed_kph: {type: number}
+                link_traversals: {type: integer}
+                events: {type: integer}
+                max_active: {type: integer}
+                stuck_releases: {type: integer}
+                stranded: {type: integer}
+            emissions:
+              type: object
+              description: Present with `output.emissions`.
+              properties:
+                model: {type: string}
+                co2_kg: {type: number}
+                fuel_l: {type: number}
+                fleets:
+                  type: array
+                  items:
+                    type: object
+                    additionalProperties: true
+            assignment:
+              type: object
+              description: Present with `assignment`.
+              properties:
+                converged: {type: boolean}
+                iterations:
+                  type: array
+                  items:
+                    type: object
+                    properties:
+                      iteration: {type: integer}
+                      agents: {type: integer}
+                      arrived: {type: integer}
+                      mean_travel_time_s: {type: number}
+                      replanned: {type: integer}
+                      switched: {type: integer}
+                      relative_gap: {type: number}
+                      wall_time_ms: {type: integer}
+            link_interval_count: {type: integer}
+    SimulationMetricDelta:
+      type: object
+      required: [name, unit, base, other, delta]
+      properties:
+        name: {type: string}
+        unit: {type: string}
+        base: {type: number}
+        other: {type: number}
+        delta:
+          type: number
+          description: '`other - base`.'
+        delta_pct:
+          type: number
+          description: The delta as a percentage of `base`. Absent when `base` is 0.
+    SimulationComparison:
+      type: object
+      required: [base_id, other_id, metrics, fleets, edges, edges_changed]
+      properties:
+        base_id: {type: string}
+        other_id: {type: string}
+        metrics:
+          type: array
+          items:
+            $ref: '#/components/schemas/SimulationMetricDelta'
+        fleets:
+          type: array
+          items:
+            type: object
+            required: [fleet_id, metrics]
+            properties:
+              fleet_id: {type: string}
+              metrics:
+                type: array
+                items:
+                  $ref: '#/components/schemas/SimulationMetricDelta'
+        edges:
+          type: array
+          description: Edges with a change in traversals, largest change first.
+          items:
+            type: object
+            required: [edge, base_traversals, other_traversals, delta_traversals, base_mean_time_s, other_mean_time_s]
+            properties:
+              edge: {type: integer}
+              base_traversals: {type: integer}
+              other_traversals: {type: integer}
+              delta_traversals: {type: integer}
+              base_mean_time_s: {type: number}
+              other_mean_time_s: {type: number}
+        edges_changed:
+          type: integer
+          description: Edges with a change, before the list was cut.
     SimulationFramesResponse:
       type: object
       required: [simulation_id, state, sim_time_s, frame_interval_s, frames_available, frames]
@@ -8402,6 +11523,9 @@ components:
               node_count: {type: [integer, 'null']}
               edge_count: {type: [integer, 'null']}
               has_acceleration: {type: boolean}
+              compaction:
+                $ref: '#/components/schemas/DatasetCompaction'
+                description: Present when the dataset was compacted.
               compiled_profile_ids:
                 type: array
                 items: {type: string}
@@ -8475,6 +11599,72 @@ components:
                 vertical_datum: {type: [string, 'null']}
             - type: 'null'
           description: DEM to sample for node heights and edge grades.
+        compaction:
+          oneOf:
+            - $ref: '#/components/schemas/CompactionRequest'
+            - type: 'null'
+          description: Removes shape nodes within a tolerance. Absent, the import keeps every source node.
+    CompactionRequest:
+      type: object
+      description: >-
+        Network compaction. The import leaves out the nodes inside a way whose
+        removal moves the geometry by at most `tolerance_m`. Junctions, turn
+        restrictions, edge lengths and durations stay.
+      properties:
+        mode:
+          type: string
+          enum: [tolerance, junction]
+          default: tolerance
+          description: >-
+            `tolerance` removes the shape nodes within `tolerance_m` and keeps
+            straight edges. `junction` removes every shape node: an edge runs
+            from junction to junction and keeps its shape as a polyline
+            simplified to `tolerance_m`.
+        enabled:
+          type: boolean
+          default: true
+          description: '`false` keeps every source node. In an update it restores the removed nodes.'
+        tolerance_m:
+          type: [number, 'null']
+          minimum: 0
+          maximum: 100
+          description: Largest distance in metres that the geometry between two kept nodes moves. The default is 1.
+    DatasetCompaction:
+      type: object
+      description: The compaction a dataset was built with.
+      required: [tolerance_m, source_node_count, source_edge_count, candidate_node_count, removed_node_count, removed_edge_count, crossing_kept_node_count, turn_kept_node_count, max_deviation_m]
+      properties:
+        tolerance_m: {type: number}
+        source_node_count:
+          type: integer
+          description: Topology nodes of the source before compaction.
+        source_edge_count:
+          type: integer
+          description: Directed edges of the source before compaction.
+        candidate_node_count:
+          type: integer
+          description: Nodes inside one way that no rule keeps.
+        removed_node_count: {type: integer}
+        removed_edge_count: {type: integer}
+        crossing_kept_node_count:
+          type: integer
+          description: Nodes kept because their removal changes which edges cross.
+        turn_kept_node_count:
+          type: integer
+          description: Nodes kept because their removal changes the class of a turn at a junction.
+        max_deviation_m:
+          type: number
+          description: Largest distance of a removed node from the edge that replaces it.
+        mode:
+          type: string
+          enum: [tolerance, junction]
+          description: Present when it is `junction`.
+        shape_point_count:
+          type: integer
+          description: Junction mode. Interior points of the edge polylines.
+        max_along_shift_m:
+          type: number
+          description: Junction mode. Largest distance in metres along an edge between the place of a removed node on the polyline and its place on the source segments.
     DatasetUpdateRequest:
       type: object
       properties:
@@ -8493,6 +11683,14 @@ components:
         max_fill_growth:
           type: [number, 'null']
           description: The default is 1.10.
+        compaction:
+          oneOf:
+            - $ref: '#/components/schemas/CompactionRequest'
+            - type: 'null'
+          description: >-
+            Rebuilds the dataset from its source snapshot at this compaction.
+            Give it alone, without `diffs` and `source`. An update with `diffs`
+            or `source` keeps the compaction of the dataset.
     ProfileTemplate:
       type: object
       required: [template_id, label, mode, description, yaml]
@@ -8541,6 +11739,69 @@ components:
         service_days:
           type: integer
           default: 7
+        clip:
+          $ref: '#/components/schemas/TransitClipRequest'
+    TransitClipRequest:
+      type: object
+      additionalProperties: false
+      description: |
+        Keeps a part of a GTFS feed. One of `dataset`, `bbox` and `polygon`
+        gives the region. Without a region, the filters apply to the whole
+        feed. The service window of the import is also a filter.
+      properties:
+        dataset:
+          type: string
+          description: |
+            Id of an imported street dataset. The region is the set of grid
+            cells that hold nodes of the dataset.
+        admin_area:
+          type: string
+          description: |
+            With `dataset`: only the nodes in this country or state. An ISO
+            code (`NL`, `NL-GR`) or a name. The dataset must have
+            administrative areas.
+        bbox:
+          type: array
+          items: {type: number}
+          minItems: 4
+          maxItems: 4
+          description: '`[west, south, east, north]` in degrees.'
+        polygon:
+          type: object
+          description: GeoJSON with `Polygon` or `MultiPolygon` geometry (a geometry, a feature or a feature collection).
+        buffer_m:
+          type: number
+          minimum: 0
+          maximum: 200000
+          default: 2000
+          description: Margin around the region in metres.
+        trips:
+          type: string
+          enum: [touching, inside, whole]
+          default: touching
+          description: |
+            The stop times kept of a trip that calls in the region.
+            `touching`: from the first call in the region to the last, with
+            the calls outside the region between them and `outside_stops`
+            calls on each side. `inside`: only the calls in the region.
+            `whole`: all calls.
+        outside_stops:
+          type: integer
+          minimum: 0
+          default: 1
+          description: Calls kept outside the region on each side of a `touching` trip.
+        agencies:
+          type: array
+          items: {type: string}
+          description: '`agency_id` values to keep. Empty keeps all.'
+        route_types:
+          type: array
+          items: {type: integer}
+          description: GTFS `route_type` values to keep. Empty keeps all.
+        routes:
+          type: array
+          items: {type: string}
+          description: '`route_id` values to keep. Empty keeps all.'
     ActivateRequest:
       type: object
       required: [dataset_id, default_profile]
@@ -9077,3 +12338,74 @@ components:
             profile_id: {type: string}
         result:
           $ref: '#/components/schemas/DoorToDoorResult'
+    MatrixTableExecutionRequest:
+      type: object
+      required: [request]
+      properties:
+        profile_id:
+          $ref: '#/components/schemas/ProfileId'
+        request:
+          $ref: '#/components/schemas/MatrixTableRequest'
+    MatrixTableRequest:
+      type: object
+      additionalProperties: false
+      required: [origins, destinations]
+      properties:
+        origins:
+          type: array
+          description: '`[lon, lat]` per origin.'
+          minItems: 1
+          items:
+            type: array
+            items: {type: number}
+            minItems: 2
+            maxItems: 2
+        destinations:
+          type: array
+          description: '`[lon, lat]` per destination.'
+          minItems: 1
+          items:
+            type: array
+            items: {type: number}
+            minItems: 2
+            maxItems: 2
+        snap_max_distance_m:
+          type: number
+          minimum: 0
+          default: 500
+        metrics:
+          type: array
+          description: Values to return. `money` needs a `cost_model`.
+          default: [travel_time_s, distance_m, generalized_cost]
+          items:
+            type: string
+            enum: [travel_time_s, distance_m, generalized_cost, money]
+        cost_model:
+          $ref: '#/components/schemas/CostModel'
+    SnapTableExecutionRequest:
+      type: object
+      required: [request]
+      properties:
+        profile_id:
+          $ref: '#/components/schemas/ProfileId'
+        request:
+          type: object
+          additionalProperties: false
+          required: [points]
+          properties:
+            points:
+              type: array
+              description: '`[lon, lat]` per point.'
+              items:
+                type: array
+                items: {type: number}
+                minItems: 2
+                maxItems: 2
+            snap_max_distance_m:
+              type: number
+              minimum: 0
+              default: 500
+            direction:
+              type: string
+              enum: [origin, destination]
+              default: origin

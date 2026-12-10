@@ -27,3 +27,13 @@ pub fn topology(nodes: &[(f64, f64)], edges: &[DirectedEdge]) -> TopologyBundle 
 pub fn metrics(costs: &[f64]) -> CompiledProfileBundle {
     fixtures::metrics(costs)
 }
+
+/// A prepared engine over `topology` and `metrics` with a contraction
+/// hierarchy built by the test preprocessor, so hierarchy-only code paths
+/// run on fixtures.
+pub fn accelerated_engine(
+    topology: TopologyBundle,
+    metrics: &CompiledProfileBundle,
+) -> crate::PreparedRoutingEngine {
+    fixtures::cch_engine(topology, metrics)
+}

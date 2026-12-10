@@ -29,6 +29,7 @@ from .compat import (
 from .connection import ConnectionMixin
 from .constants import SETTINGS_PREFIX
 from .map_points import MapPointsMixin
+from .planning_tab import PlanningTabMixin
 from .results import ResultsMixin
 from .route_tab import RouteTabMixin
 from .runs_tab import RunsTabMixin
@@ -50,6 +51,7 @@ class NetweevilDock(
     BatchTabMixin,
     ServiceAreaTabMixin,
     TripTabMixin,
+    PlanningTabMixin,
     RunsTabMixin,
     ResultsMixin,
     SimulationTabMixin,
@@ -110,6 +112,11 @@ class NetweevilDock(
         )
         self.tabs.addTab(self._wrap_tab_scroll(self._build_batch_tab()), "OD / Matrix")
         self.tabs.addTab(self._wrap_tab_scroll(self._build_trip_tab()), "Trip")
+        self.tabs.addTab(self._wrap_tab_scroll(self._build_vrp_tab()), "Vehicle Routing")
+        self.tabs.addTab(
+            self._wrap_tab_scroll(self._build_location_allocation_tab()),
+            "Location-Allocation",
+        )
         self.tabs.addTab(
             self._wrap_tab_scroll(self._build_simulation_tab()), "Simulation"
         )
@@ -341,6 +348,8 @@ class NetweevilDock(
             self.sim_status_timer.stop()
         if hasattr(self, "sim_playback_timer"):
             self.sim_playback_timer.stop()
+        if hasattr(self, "planning_job_timer"):
+            self.planning_job_timer.stop()
         for marker in [self.origin_marker, self.destination_marker]:
             if marker is not None:
                 marker.hide()

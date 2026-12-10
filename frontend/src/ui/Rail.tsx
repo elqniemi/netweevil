@@ -17,6 +17,7 @@ export function Rail() {
                 key={t.id}
                 type="button"
                 className={`rail-item${t.id === tool ? " is-active" : ""}`}
+                aria-current={t.id === tool ? "page" : undefined}
                 onClick={() => setState({ tool: t.id, hoverInfo: null })}
                 title={t.description}
               >
@@ -31,11 +32,10 @@ export function Rail() {
           type="button"
           className={`rail-setup${setupOpen ? " is-active" : ""}${!service ? " is-attention" : ""}`}
           onClick={() => setState({ setupOpen: !setupOpen })}
-          title="Add street networks, profiles and GTFS feeds; see where files are saved"
+          title="Street networks, routing profiles, transit feeds and where they are saved"
+          aria-pressed={setupOpen}
         >
-          <span className="rail-setup-icon" aria-hidden="true">⚙</span>
           Setup
-          {!service && <span className="rail-setup-dot" aria-label="Setup needed" />}
         </button>
       </div>
     </nav>

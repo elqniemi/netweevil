@@ -1,29 +1,41 @@
-import { useEffect } from "react";
+import { Suspense, lazy, useEffect, useRef, useState } from "react";
 import { MapView } from "./map/MapView";
-import { abortRun, runTool, startLiveRunner } from "./state/run";
+import { abortRun, restyleResult, runTool, startLiveRunner } from "./state/run";
 import { useService } from "./state/service";
-import { clearAll, getState, removeVia, setRouteEnd, setState, useStore } from "./state/store";
+import { SIDEBAR_WIDTH, clampSidebarWidth, clearAll, getState, removeVia, setRouteEnd, setState, useStore } from "./state/store";
+import { useThemeSync } from "./state/theme";
 import { TOOL_BY_ID } from "./tools/registry";
 import { Header } from "./ui/Header";
 import { Legend } from "./ui/Legend";
-import { PerfHud } from "./ui/PerfHud";
 import { MapTools } from "./ui/MapTools";
 import { Rail } from "./ui/Rail";
 import { ResultsPanel } from "./ui/ResultsPanel";
-import { SetupPanel } from "./ui/SetupPanel";
 import { ToolPanel } from "./ui/ToolPanel";
 import { useCellsOverlay } from "./ui/CellsPanel";
-import { fmtValue } from "./ui/format";
+import { fieldLabel, fmtValue } from "./ui/format";
+import { Icon } from "./ui/icons";
+import { PlacingBanner } from "./ui/StructuredField";
 import { transitTimeContext } from "./api/time";
 import { ApiError } from "./api/client";
 import { hongKongTransitDefaults, mergeTransitDefaults, TRANSIT_ANALYSIS_TOOLS } from "./state/transitDefaults";
+
+// Loaded when first shown, so they stay out of the first paint.
+const SetupPanel = lazy(() => import("./ui/SetupPanel").then((m) => ({ default: m.SetupPanel })));
+const PerfHud = lazy(() => import("./ui/PerfHud").then((m) => ({ default: m.PerfHud })));
 
 let autoOpenedSetup = false;
 
 export function App() {
   const service = useService();
-  const hover = useStore((s) => s.hoverInfo);
   const sidebarOpen = useStore((s) => s.sidebarOpen);
+  const sidebarWidth = useStore((s) => s.sidebarWidth);
+  const setupOpen = useStore((s) => s.setupOpen);
+  // Setup stays mounted after its first use, so its step and drafts survive closing it.
+  const setupUsed = useRef(false);
+  if (setupOpen) setupUsed.current = true;
+  const hasTimings = useStore((s) => s.timings.length > 0);
+  // Theme on the document; results are recoloured when the basemap tone changes.
+  useThemeSync(restyleResult);
   const cellsTool = useStore((s) => s.tool === "cells");
   const info = service.data ?? null;
   // The API answers 503 until a dataset is loaded: open Setup once, automatically.
@@ -74,6 +86,8 @@ export function App() {
         return;
       }
       if (typing || s.setupOpen) return;
+      // A focused button, link or table row handles its own Enter and Backspace.
+      if (target && target !== document.body && target.closest("button, a, summary, [tabindex], [role='menu']")) return;
       const input = TOOL_BY_ID[s.tool].input;
       if (input === "editor" || input === "cells") return;
       if (e.key === "Enter" && s.tool !== "simulation") {
@@ -102,11 +116,16 @@ export function App() {
       <Header service={info} error={service.error ? (service.error as Error).message : null} loading={service.isLoading} setupNeeded={setupNeeded} />
       <div className="body">
         <Rail />
-        <SetupPanel />
+        {setupUsed.current && (
+          <Suspense fallback={null}>
+            <SetupPanel />
+          </Suspense>
+        )}
         {sidebarOpen && (
-          <div className="sidebar">
+          <div className="sidebar" style={{ "--sidebar-w": `${sidebarWidth}px` } as React.CSSProperties}>
             <ToolPanel service={info} />
             {!cellsTool && <ResultsPanel />}
+            <SidebarResizer width={sidebarWidth} />
           </div>
         )}
         <main className="map-area">
@@ -118,12 +137,17 @@ export function App() {
             title={sidebarOpen ? "Hide panel" : "Show panel"}
             aria-label={sidebarOpen ? "Hide panel" : "Show panel"}
           >
-            {sidebarOpen ? "‹" : "›"}
+            <Icon name={sidebarOpen ? "chevron-left" : "chevron-right"} />
           </button>
-          {hover && <HoverCard x={hover.x} y={hover.y} props={hover.props} />}
+          <HoverCard />
           <MapTools />
+          <PlacingBanner />
           <Legend />
-          <PerfHud />
+          {hasTimings && (
+            <Suspense fallback={null}>
+              <PerfHud />
+            </Suspense>
+          )}
         </main>
       </div>
     </div>
@@ -133,7 +157,58 @@ export function App() {
 const HIDDEN_PROPS = new Set(["dataset_id", "feed_id", "agency_timezone", "time_origin_unix_s"]);
 const ELEVATION_PROPS = ["name", "station_code", "platform_numbers", "platform_code", "direction", "source_kind", "surface_note", "display_elevation", "horizontal_gap_m", "connection_note", "z_min_m", "z_max_m", "source_binding_z_m", "elevation_m", "from_z_m", "to_z_m", "elevation_known", "geometry_elevation_source", "structure", "pedestrian_kind", "level", "floor_id", "indoor_location"];
 
-function HoverCard({ x, y, props }: { x: number; y: number; props: Record<string, unknown> }) {
+/** Drag handle on the sidebar edge. Arrow keys move it by 16 px; double-click resets it. */
+function SidebarResizer({ width }: { width: number }) {
+  const [dragging, setDragging] = useState(false);
+  const start = useRef<{ x: number; width: number } | null>(null);
+  const set = (next: number) => setState({ sidebarWidth: clampSidebarWidth(next) });
+  return (
+    <div
+      className={`sidebar-resizer${dragging ? " is-dragging" : ""}`}
+      role="separator"
+      aria-orientation="vertical"
+      aria-label="Panel width"
+      aria-valuemin={SIDEBAR_WIDTH.min}
+      aria-valuemax={SIDEBAR_WIDTH.max}
+      aria-valuenow={width}
+      tabIndex={0}
+      title="Drag to resize the panel. Double-click to reset."
+      onPointerDown={(e) => {
+        if (e.button !== 0) return;
+        e.preventDefault();
+        e.currentTarget.setPointerCapture(e.pointerId);
+        start.current = { x: e.clientX, width };
+        setDragging(true);
+      }}
+      onPointerMove={(e) => {
+        if (start.current) set(start.current.width + e.clientX - start.current.x);
+      }}
+      onPointerUp={() => {
+        start.current = null;
+        setDragging(false);
+      }}
+      onPointerCancel={() => {
+        start.current = null;
+        setDragging(false);
+      }}
+      onDoubleClick={() => set(SIDEBAR_WIDTH.default)}
+      onKeyDown={(e) => {
+        if (e.key === "ArrowLeft") set(width - 16);
+        else if (e.key === "ArrowRight") set(width + 16);
+        else if (e.key === "Home") set(SIDEBAR_WIDTH.min);
+        else if (e.key === "End") set(SIDEBAR_WIDTH.max);
+        else return;
+        e.preventDefault();
+      }}
+    />
+  );
+}
+
+/** Attributes of the map feature under the pointer. Subscribes on its own, so pointer moves re-render only this card. */
+function HoverCard() {
+  const hover = useStore((s) => s.hoverInfo);
+  if (!hover) return null;
+  const { x, y, props } = hover;
   const entries = Object.entries(props)
     .filter(([k, v]) => !k.startsWith("_") && !HIDDEN_PROPS.has(k) && v !== null && v !== undefined && v !== "")
     .sort(([a], [b]) => (ELEVATION_PROPS.includes(a) ? ELEVATION_PROPS.indexOf(a) : 100) - (ELEVATION_PROPS.includes(b) ? ELEVATION_PROPS.indexOf(b) : 100))
@@ -153,7 +228,7 @@ function HoverCard({ x, y, props }: { x: number; y: number; props: Record<string
       <dl>
         {entries.map(([k, v]) => (
           <div key={k}>
-            <dt>{k.replace(/_/g, " ")}</dt>
+            <dt>{fieldLabel(k)}</dt>
             <dd>{fmtValue(k, v, transitTimeContext(props))}</dd>
           </div>
         ))}

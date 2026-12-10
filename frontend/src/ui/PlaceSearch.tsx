@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import type { ServiceInfo } from "../api/types";
 import { flyTo, getState, nextPointId, setRouteEnd, setState, useStore, type RouteEnd } from "../state/store";
 import { TOOL_BY_ID } from "../tools/registry";
+import { Icon } from "./icons";
 
 interface Place {
   label: string;
@@ -21,6 +22,8 @@ export function PlaceSearch({ service }: { service: ServiceInfo | null }) {
   const [results, setResults] = useState<Place[]>([]);
   const [open, setOpen] = useState(false);
   const [busy, setBusy] = useState(false);
+  // The last search finished and found nothing, or could not be sent.
+  const [note, setNote] = useState<string | null>(null);
   const tool = useStore((s) => s.tool);
   const routeTool = TOOL_BY_ID[tool].input === "routes";
   const timer = useRef<number | null>(null);
@@ -37,6 +40,7 @@ export function PlaceSearch({ service }: { service: ServiceInfo | null }) {
   useEffect(() => {
     if (timer.current) clearTimeout(timer.current);
     const q = query.trim();
+    setNote(null);
     if (q.length < 3) {
       setResults([]);
       return;
@@ -59,9 +63,12 @@ export function PlaceSearch({ service }: { service: ServiceInfo | null }) {
         const response = await fetch(`${NOMINATIM}?${params}`, { headers: { accept: "application/json" } });
         const data = (await response.json()) as { display_name: string; lon: string; lat: string }[];
         setResults(data.map((d) => ({ label: d.display_name, lon: Number(d.lon), lat: Number(d.lat) })));
+        setNote(data.length ? null : "No place with that name in the dataset area. Try another spelling or type lon, lat.");
         setOpen(true);
       } catch {
         setResults([]);
+        setNote("The place search could not be reached. Type lon, lat instead.");
+        setOpen(true);
       } finally {
         setBusy(false);
       }
@@ -83,18 +90,28 @@ export function PlaceSearch({ service }: { service: ServiceInfo | null }) {
 
   return (
     <div className="place-search" ref={boxRef}>
+      <Icon name="search" />
       <input
+        type="search"
         value={query}
         onChange={(e) => setQuery(e.target.value)}
-        onFocus={() => results.length && setOpen(true)}
+        onFocus={() => (results.length || note) && setOpen(true)}
         onKeyDown={(e) => {
           if (e.key === "Enter" && results[0]) go(results[0]);
-          if (e.key === "Escape") setOpen(false);
+          if (e.key === "Escape" && open) {
+            e.stopPropagation();
+            setOpen(false);
+          }
         }}
         placeholder="Search place or lon, lat"
         aria-label="Search place"
       />
-      {busy && <span className="place-busy" />}
+      {busy && <span className="place-busy" role="status" aria-label="Searching" />}
+      {open && results.length === 0 && note && (
+        <div className="place-results place-empty" role="status">
+          {note}
+        </div>
+      )}
       {open && results.length > 0 && (
         <ul className="place-results">
           {results.map((r, i) => (

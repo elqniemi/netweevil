@@ -38,13 +38,19 @@ pub(crate) fn lower_bound_weights(routing_graph: &RoutingGraph) -> Option<&Lower
     let acceleration = routing_graph.acceleration.as_ref()?;
     acceleration
         .lower_bounds
-        .get_or_init(|| build_lower_bound_weights(routing_graph, acceleration))
+        .get_or_init(|| build_lower_bound_weights(routing_graph, acceleration, |_| 0.0))
         .as_ref()
 }
 
-fn build_lower_bound_weights(
+/// Lower-bound weights of `acceleration`'s hierarchy for the transitions of
+/// `routing_graph`, which may be a different graph over the same edges (the
+/// time-dependent graph of the same metric). `edge_reduction` is the amount
+/// by which an edge can cost less than its cost in `routing_graph`; it is
+/// taken off every transition into the edge.
+pub(crate) fn build_lower_bound_weights(
     routing_graph: &RoutingGraph,
     acceleration: &AccelerationGraph,
+    edge_reduction: impl Fn(usize) -> f64,
 ) -> Option<LowerBoundWeights> {
     let source = acceleration.source.as_ref();
     let mut upward = vec![CCH_WEIGHT_INFINITY; source.upward_head.len()];
@@ -56,7 +62,7 @@ fn build_lower_bound_weights(
             if next == edge || !cost.is_finite() {
                 continue;
             }
-            let scaled = (cost.max(0.0) * CCH_WEIGHT_SCALE).floor();
+            let scaled = ((cost - edge_reduction(next)).max(0.0) * CCH_WEIGHT_SCALE).floor();
             if scaled >= f64::from(CCH_WEIGHT_OVERFLOW) {
                 return None;
             }
@@ -78,7 +84,7 @@ fn build_lower_bound_weights(
 }
 
 #[derive(Default)]
-struct AStarScratch {
+pub(crate) struct AStarScratch {
     backward: FxHashMap<u32, f64>,
     backward_heap: BinaryHeap<State>,
     potential: FxHashMap<u32, f64>,
@@ -89,6 +95,21 @@ struct AStarScratch {
 }
 
 static ASTAR_SCRATCH: ScratchPool<AStarScratch> = ScratchPool::new();
+
+/// Runs `search` with a cleared scratch whose potentials are the
+/// lower-bound distances to `destination_seeds`.
+pub(crate) fn with_destination_potentials<R>(
+    acceleration: &AccelerationGraph,
+    weights: &LowerBoundWeights,
+    destination_seeds: &[(usize, f64)],
+    search: impl FnOnce(&mut AStarScratch) -> R,
+) -> R {
+    ASTAR_SCRATCH.with(|scratch| {
+        scratch.clear();
+        scratch.search_backward(acceleration, weights, destination_seeds);
+        search(scratch)
+    })
+}
 
 impl AStarScratch {
     fn clear(&mut self) {
@@ -154,7 +175,7 @@ impl AStarScratch {
     }
 
     /// Lower bound on the remaining cost from `edge` to any destination seed.
-    fn potential(
+    pub(crate) fn potential(
         &mut self,
         acceleration: &AccelerationGraph,
         weights: &LowerBoundWeights,

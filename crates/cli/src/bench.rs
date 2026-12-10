@@ -34,7 +34,8 @@ use netweevil_persist::{
 };
 use netweevil_profile::{ReturnConfig, ReturnGeometry, load_profile};
 use netweevil_query::{
-    AlternativeRouteOptions, AnalysisOutcome, ConnectivityPolicy, FallbackPolicy, LabeledPoint,
+    AlternativeRouteOptions, AnalysisOutcome, BarebonesGeometry, BarebonesRouteRequest,
+    BarebonesStatus, ConnectivityPolicy, EngineMode, FallbackPolicy, LabeledPoint,
     PointSetDocument, PreparedRoutingEngine, RouteRequest, ServiceAreaBandMode,
     ServiceAreaBoundaryMode, ServiceAreaMultiOriginMode, ServiceAreaOutputMode,
     ServiceAreaPolygonOptions, ServiceAreaRequest, ServiceAreaReturnOptions, ServiceAreaThreshold,
@@ -80,6 +81,15 @@ pub(crate) enum BenchCommand {
     /// Measure bucket customization, live swaps and route latency with
     /// traffic.
     Traffic(traffic::BenchTrafficArgs),
+    /// Measure cost model preparation and route and matrix latency under
+    /// a cost model.
+    CostModel(cost_model::BenchCostModelArgs),
+    /// Measure a bulk workload against a running API through the JSON
+    /// endpoint and the Arrow endpoint, and compare the values they return.
+    Bulk(bulk::BenchBulkArgs),
+    /// Check that two engine paths give the same results on a dataset.
+    #[command(subcommand)]
+    Verify(verify::BenchVerifyCommand),
 }
 
 #[derive(Args, Debug)]
@@ -171,6 +181,11 @@ pub(crate) struct BenchRunArgs {
     /// Kind of request to measure.
     #[arg(long, value_enum, default_value_t = Workload::Route)]
     workload: Workload,
+    /// Run the route workloads on the barebones engine of
+    /// `POST /v1/route/barebones`; `route-geometry` asks for a 6-digit
+    /// polyline.
+    #[arg(long)]
+    barebones: bool,
     /// Only use the first N corpus rows.
     #[arg(long)]
     limit: Option<usize>,
@@ -210,6 +225,8 @@ impl ServiceAreaBenchOutput {
 pub(crate) enum HttpBackend {
     /// The NetWeevil HTTP API (`POST /v1/route`).
     Netweevil,
+    /// The NetWeevil barebones route (`POST /v1/route/barebones`).
+    NetweevilBarebones,
     /// An OSRM `route` service (`GET /route/v1/{profile}/...`).
     Osrm,
     /// A Valhalla route service (`POST /route`).
@@ -220,6 +237,7 @@ impl HttpBackend {
     fn as_str(self) -> &'static str {
         match self {
             Self::Netweevil => "netweevil",
+            Self::NetweevilBarebones => "netweevil-barebones",
             Self::Osrm => "osrm",
             Self::Valhalla => "valhalla",
         }
@@ -252,6 +270,10 @@ pub(crate) struct BenchHttpArgs {
     /// `profile_id` sent to the NetWeevil API; omitted means the server default.
     #[arg(long)]
     profile_id: Option<String>,
+    /// Ask the NetWeevil backends for geometry: `full` from `/v1/route`, a
+    /// 6-digit polyline from `/v1/route/barebones`.
+    #[arg(long)]
+    geometry: bool,
     /// OSRM profile path segment.
     #[arg(long, default_value = "driving")]
     osrm_profile: String,
@@ -1267,6 +1289,11 @@ enum Task {
         bucket: Bucket,
         request: RouteRequest,
     },
+    Barebones {
+        id: String,
+        bucket: Bucket,
+        request: BarebonesRouteRequest,
+    },
     Matrix {
         origins: PointSetDocument,
         destinations: PointSetDocument,
@@ -1294,6 +1321,22 @@ fn execute_task(engine: &PreparedRoutingEngine, task: &Task) -> (String, Option<
                     result.summary.total_distance_m as f64,
                 )
                 .with_generalized_cost(Some(result.summary.total_generalized_cost)),
+                Err(error) => Outcome::routing_failure(error.to_string()),
+            };
+            (id.clone(), Some(*bucket), outcome)
+        }
+        Task::Barebones {
+            id,
+            bucket,
+            request,
+        } => {
+            let outcome = match engine.execute_barebones_route(request, EngineMode::Auto) {
+                Ok(route) => barebones_outcome(
+                    route.status,
+                    route.travel_time_s,
+                    route.distance_m.map(|distance| distance as f64),
+                    route.generalized_cost,
+                ),
                 Err(error) => Outcome::routing_failure(error.to_string()),
             };
             (id.clone(), Some(*bucket), outcome)
@@ -1338,6 +1381,28 @@ fn execute_task(engine: &PreparedRoutingEngine, task: &Task) -> (String, Option<
 }
 
 fn build_tasks(rows: &[CorpusRow], args: &BenchRunArgs) -> Result<Vec<Task>> {
+    if args.barebones {
+        let geometry = match args.workload {
+            Workload::Route => BarebonesGeometry::None,
+            Workload::RouteGeometry => BarebonesGeometry::Polyline6,
+            Workload::Matrix | Workload::ServiceArea => {
+                bail!("--barebones applies to the route and route-geometry workloads only")
+            }
+        };
+        return Ok(rows
+            .iter()
+            .map(|row| Task::Barebones {
+                id: row.id.clone(),
+                bucket: row.bucket,
+                request: BarebonesRouteRequest {
+                    origin: [row.source_lon, row.source_lat],
+                    destination: [row.target_lon, row.target_lat],
+                    snap_max_distance_m: DEFAULT_SNAP_DISTANCE_M,
+                    geometry,
+                },
+            })
+            .collect());
+    }
     match args.workload {
         Workload::Route | Workload::RouteGeometry => {
             let geometry = if args.workload == Workload::RouteGeometry {
@@ -1391,6 +1456,65 @@ fn build_tasks(rows: &[CorpusRow], args: &BenchRunArgs) -> Result<Vec<Task>> {
 
 fn netweevil_route_url(base_url: &str) -> String {
     format!("{}/v1/route", base_url.trim_end_matches('/'))
+}
+
+fn netweevil_barebones_url(base_url: &str) -> String {
+    format!("{}/v1/route/barebones", base_url.trim_end_matches('/'))
+}
+
+fn netweevil_barebones_body(
+    row: &CorpusRow,
+    profile_id: Option<&str>,
+    geometry: bool,
+) -> serde_json::Value {
+    let mut body = serde_json::json!({
+        "request": {
+            "origin": [row.source_lon, row.source_lat],
+            "destination": [row.target_lon, row.target_lat],
+            "snap_max_distance_m": DEFAULT_SNAP_DISTANCE_M,
+            "geometry": if geometry { "polyline6" } else { "none" },
+        },
+    });
+    if let Some(profile_id) = profile_id {
+        body["profile_id"] = serde_json::Value::String(profile_id.to_string());
+    }
+    body
+}
+
+fn barebones_outcome(
+    status: BarebonesStatus,
+    duration_s: Option<f64>,
+    distance_m: Option<f64>,
+    generalized_cost: Option<f64>,
+) -> Outcome {
+    match (status, duration_s, distance_m) {
+        (BarebonesStatus::Ok, Some(duration_s), Some(distance_m)) => {
+            Outcome::ok(duration_s, distance_m).with_generalized_cost(generalized_cost)
+        }
+        (BarebonesStatus::Ok, _, _) => {
+            Outcome::routing_failure("barebones route has no travel time or distance")
+        }
+        (BarebonesStatus::NoRoute, _, _) => Outcome::routing_failure("unreachable"),
+        (BarebonesStatus::NoSnap, _, _) => Outcome::routing_failure("no snap"),
+    }
+}
+
+/// Read a `/v1/route/barebones` body into a benchmark outcome.
+fn parse_netweevil_barebones_route(body: &serde_json::Value) -> Outcome {
+    let Some(status) = body
+        .get("status")
+        .and_then(|status| serde_json::from_value::<BarebonesStatus>(status.clone()).ok())
+    else {
+        return Outcome::routing_failure("response has no barebones 'status'");
+    };
+    barebones_outcome(
+        status,
+        body.get("travel_time_s")
+            .and_then(serde_json::Value::as_f64),
+        body.get("distance_m").and_then(serde_json::Value::as_f64),
+        body.get("generalized_cost")
+            .and_then(serde_json::Value::as_f64),
+    )
 }
 
 fn osrm_route_url(base_url: &str, profile: &str, row: &CorpusRow) -> String {
@@ -1550,9 +1674,20 @@ fn execute_http(
     row: &CorpusRow,
 ) -> (String, Option<Bucket>, Outcome) {
     let response = match args.backend {
-        HttpBackend::Netweevil => agent
-            .post(netweevil_route_url(&args.url))
-            .send_json(netweevil_route_body(row, args.profile_id.as_deref())),
+        HttpBackend::Netweevil => {
+            let mut body = netweevil_route_body(row, args.profile_id.as_deref());
+            if args.geometry {
+                body["request"]["returns"]["geometry"] = "full".into();
+            }
+            agent.post(netweevil_route_url(&args.url)).send_json(body)
+        }
+        HttpBackend::NetweevilBarebones => agent
+            .post(netweevil_barebones_url(&args.url))
+            .send_json(netweevil_barebones_body(
+                row,
+                args.profile_id.as_deref(),
+                args.geometry,
+            )),
         HttpBackend::Osrm => agent
             .get(osrm_route_url(&args.url, &args.osrm_profile, row))
             .call(),
@@ -1581,6 +1716,7 @@ fn execute_http(
                     Err(error) => Outcome::status_failure(format!("decoding body: {error}")),
                     Ok(body) => match args.backend {
                         HttpBackend::Netweevil => parse_netweevil_route(&body),
+                        HttpBackend::NetweevilBarebones => parse_netweevil_barebones_route(&body),
                         HttpBackend::Osrm => parse_osrm_route(&body),
                         HttpBackend::Valhalla => parse_osrm_route(&body),
                     },
@@ -1779,14 +1915,15 @@ pub(crate) fn bench_run(paths: &WorkspacePaths, args: BenchRunArgs) -> Result<()
         dataset_id: Some(args.dataset.clone()),
         profile_id: Some(loaded.profile_id.clone()),
         engine: format!(
-            "{} ({}{})",
+            "{} ({}{}{})",
             args.engine.as_str(),
             effective.route_engine,
             if loaded.acceleration_used {
                 ""
             } else {
                 ", no acceleration bundle"
-            }
+            },
+            if args.barebones { ", barebones" } else { "" }
         ),
         settings: BenchSettings {
             corpus_path: args.corpus.display().to_string(),
@@ -1828,6 +1965,14 @@ pub(crate) fn bench_http(args: BenchHttpArgs) -> Result<()> {
     }
     if !args.url.starts_with("http://") {
         bail!("--url must be a plain http:// endpoint; this client is built without TLS");
+    }
+    if args.geometry
+        && !matches!(
+            args.backend,
+            HttpBackend::Netweevil | HttpBackend::NetweevilBarebones
+        )
+    {
+        bail!("--geometry applies to the netweevil backends only");
     }
     let mut rows = read_corpus(&args.corpus)?;
     let corpus_rows = rows.len();
@@ -1887,7 +2032,13 @@ pub(crate) fn bench_http(args: BenchHttpArgs) -> Result<()> {
             corpus_path: args.corpus.display().to_string(),
             selected_corpus: rows.clone(),
             corpus_rows,
-            workload: "route".to_string(),
+            workload: if args.geometry {
+                Workload::RouteGeometry
+            } else {
+                Workload::Route
+            }
+            .as_str()
+            .to_string(),
             concurrency: args.concurrency.max(1),
             warmup: args.warmup,
             iterations: args.iterations,
@@ -2145,6 +2296,15 @@ fn validate_comparison(baseline: &BenchSettings, candidate: &BenchSettings) -> R
 
 mod traffic;
 pub(crate) use traffic::bench_traffic;
+
+mod cost_model;
+pub(crate) use cost_model::bench_cost_model;
+
+mod bulk;
+pub(crate) use bulk::bench_bulk;
+mod verify;
+mod verify_junction;
+pub(crate) use verify::bench_verify;
 
 #[cfg(test)]
 mod tests;

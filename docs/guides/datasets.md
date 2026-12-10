@@ -110,6 +110,8 @@ does not download it again.
 | `--dem` | none | DEM to sample. See [Regions and elevation](regions-and-elevation.md#elevation) |
 | `--dem-crs` | none | DEM CRS |
 | `--dem-vertical-datum` | none | Vertical datum label |
+| `--compact[=MODE]` | off | Remove shape nodes. `tolerance` (the default mode) or `junction`. See [Compact a dataset](#compact-a-dataset) |
+| `--tolerance-m` | 1.0 | Tolerance of `--compact` in metres, from 0 to 100 |
 
 Each import assigns IANA time zones. Boundaries add driving sides, border
 crossings and regional profile rules. A DEM adds grades, elevation profiles
@@ -135,7 +137,9 @@ OSM imports also keep vehicle restrictions (see
 Imports write `.bin` bundles in the sectioned format (`NWSECB08`: lossless
 column encodings plus deflate, and raw arrays that the engine maps without
 copying). The reader rejects a bundle in another format with a message to
-re-import.
+re-import. Topology and acceleration bundles of earlier builds with this
+format still load; a new import writes the smaller layout that
+[Bundle format](../concepts/state-layout.md#bundle-format) describes.
 
 Each profile change compiles a new metric bundle. To remove old files:
 
@@ -262,6 +266,7 @@ The web console uses the workspace endpoints. All writes stay under
 | `mapping` | Upload name of a GeoPackage mapping |
 | `admin_boundaries` | Upload name of a boundaries file |
 | `dem` | `{source, crs?, vertical_datum?}`. `source` is an upload name |
+| `compaction` | `{mode?, tolerance_m?, enabled?}`. See [Compact a dataset](#compact-a-dataset) |
 
 !!! note
     All file fields are upload names in `.netweevil/uploads/`, never server
@@ -269,6 +274,386 @@ The web console uses the workspace endpoints. All writes stay under
 
 `DELETE /v1/workspace/datasets/{id}` removes a dataset.
 `DELETE /v1/workspace/uploads/{name}` removes an upload.
+
+## Compact a dataset
+
+A NetWeevil network has a node at every vertex of every source way, and an
+edge between each pair of consecutive vertices. Most of these nodes only
+give a road its shape. `--compact` leaves out the shape nodes whose removal
+moves the geometry by at most a tolerance. The edges on both sides of a
+removed node become one edge.
+
+The result is an ordinary dataset with fewer nodes and edges. The topology,
+the CCH and every compiled profile get smaller on disk and in the memory of
+`api serve`. No query code and no bundle format differs.
+
+=== "CLI"
+
+    ```bash
+    cargo run -p netweevil-cli -- dataset import \
+      datasets/groningen-latest.osm.pbf \
+      --name groningen_compact --compact --tolerance-m 1.0
+    ```
+
+    `dataset fetch --import` takes the same two flags. The import prints
+    what it removed. `dataset list` marks a compacted dataset.
+
+=== "HTTP"
+
+    Add `compaction` to the import request.
+    `examples/api/dataset_import_compact.json` is this request body:
+
+    ```json
+    {
+      "sources": ["groningen-latest.osm.pbf"],
+      "name": "groningen_compact",
+      "compaction": {"tolerance_m": 1.0}
+    }
+    ```
+
+    `GET /v1/workspace` reports `compaction` for a compacted dataset.
+
+The tolerance is a distance in metres from 0 to 100. The default is 1.0. A
+tolerance of 0 removes only the nodes that lie exactly on the line between
+their neighbours, which are few. The option works for OSM PBF, Overture and
+GeoPackage sources.
+
+### What stays the same
+
+Compaction keeps these nodes at their source position:
+
+- every node that more than one way uses, or one way uses twice (junctions);
+- the ends of every way;
+- traffic signals, motorway junctions and the via nodes of turn restrictions;
+- every node of a service road and of a ferry, because profiles charge
+  `preferences.service_penalty_s` and `ferry.boarding_cost_s` once for each
+  edge;
+- the node next to a junction when its removal changes the class of a turn
+  there (straight, left, right or U-turn), which the turn penalties read;
+- the nodes next to the junction of a turn restriction, where a route makes
+  the U-turn that gets it around the restriction;
+- both ends of a segment shorter than half a metre.
+
+These values also stay:
+
+- the connections between the kept nodes, the direction and the access of
+  every edge, and the turn restrictions;
+- the attributes of every edge (way id, name, class, speed limit, lanes,
+  surface, conditional tags), because a merged edge is inside one way;
+- the length of the network. A merged edge has the sum of the whole-metre
+  lengths of its segments, and the sums of their ascent, descent and
+  duration;
+- the distance, the travel time and the generalized cost of a route between
+  two kept nodes, for a profile without a slope model.
+
+### What changes
+
+- The node count, the edge count, and the node and edge ids.
+- The geometry between two kept nodes. It moves by at most the tolerance:
+  each removed node is within the tolerance of the edge that replaces it,
+  in three dimensions when the source has heights. Route geometries,
+  isochrone polygons and exports follow the simplified geometry.
+- Where two ways cross without a shared node (a bridge over a road), the
+  simplified edges cross in the same way as the source. A removal that
+  makes two edges cross that did not, or the reverse, is not done.
+- Snapping. A point snaps to the simplified geometry. Two bounds hold for
+  every point: the snap distance differs from that of the uncompacted
+  network by at most the tolerance, and the snapped position is within the
+  tolerance of the source geometry. The snapped position itself can move
+  further than the tolerance. Seen from a point far from a road, the
+  nearest place on an edge slides along the edge when the edge turns
+  slightly, and between two roads at nearly the same distance the nearer
+  one can change. Points within 25 m of the network moved by less than the
+  tolerance in the measurement below.
+- A route that starts or ends part-way along an edge. The share of the edge
+  it uses comes from the simplified geometry, so its cost changes by a
+  small amount.
+- A U-turn at a node in the middle of a way. The uncompacted network allows
+  a U-turn at every node. In a compacted network the route makes it at the
+  nearest kept node.
+- Grades and the slope model, in a dataset with a DEM or source heights. A
+  merged edge has the summed ascent and descent and the steepest grade of
+  its segments. A profile with a slope model computes the speed from these
+  totals, so travel times change. No test bounds this change.
+- `dataset audit` compares a GeoPackage dataset with its source files, and
+  reports the removed nodes of a compacted dataset as geometry drift.
+
+### Change the compaction of an OSM dataset
+
+An OSM import keeps the removed nodes in its
+[source snapshot](#source-snapshot). `dataset compact` rebuilds the dataset
+from the snapshot at another tolerance, without the extract:
+
+```bash
+cargo run -p netweevil-cli -- dataset compact \
+  --dataset groningen_compact --tolerance-m 5.0
+
+cargo run -p netweevil-cli -- dataset compact \
+  --dataset groningen_compact --restore
+```
+
+`--restore` rebuilds the dataset with every source node. Over HTTP, send
+`POST /v1/workspace/datasets/{id}/update` with only `compaction`
+(`{"compaction": {"tolerance_m": 5.0}}` or
+`{"compaction": {"enabled": false}}`). The rebuild orders the CCH again.
+Recompile the profiles afterwards.
+
+`dataset update` keeps the compaction of the dataset: it applies the changes
+to all source nodes and compacts the result at the recorded tolerance.
+Overture and GeoPackage datasets have no source snapshot. Import them again
+to change their compaction.
+
+### Junction mode
+
+`--compact=junction` removes every node that only gives a way its shape,
+at any distance from the line. An edge runs from one kept node to the
+next. The shape between them is a polyline, stored once for both
+directions of the edge and simplified to the tolerance. `--compact`
+without a value, and `--compact=tolerance`, are the mode described above.
+
+=== "CLI"
+
+    ```bash
+    cargo run -p netweevil-cli -- dataset import \
+      datasets/groningen-latest.osm.pbf \
+      --name groningen_junction --compact=junction --tolerance-m 1.0
+
+    cargo run -p netweevil-cli -- dataset compact \
+      --dataset groningen_junction --mode junction --tolerance-m 5.0
+    ```
+
+=== "HTTP"
+
+    `examples/api/dataset_import_junction.json` is this request body:
+
+    ```json
+    {
+      "sources": ["groningen-latest.osm.pbf"],
+      "name": "groningen_junction",
+      "compaction": {"mode": "junction", "tolerance_m": 1.0}
+    }
+    ```
+
+    `mode` is `tolerance` (the default) or `junction`. The update request
+    takes the same object.
+
+The node and edge counts do not depend on the tolerance. The tolerance sets
+only how many points the polylines hold. The nodes in the list under
+[What stays the same](#what-stays-the-same) stay nodes, with these
+differences:
+
+- The node next to a junction that decides a turn class becomes a polyline
+  point. The turn class reads the first and the last piece of the polyline.
+- The polyline keeps every source point within 30 m of each end of an
+  edge. Turn classes and guidance headings near a junction are those of the
+  uncompacted network.
+- The node where a way turns back on itself (a heading change of 160
+  degrees or more over 20 m, a hairpin) stays a node, so guidance gives its
+  instruction there.
+- A way from a node back to the same node keeps two inner nodes, and one of
+  two ways between the same two nodes keeps one. No edge runs from a node to
+  itself and no two edges of one direction join the same two nodes.
+
+What a junction dataset keeps:
+
+- Each edge has the sum of the whole-metre lengths, ascent, descent and
+  duration of the source segments it replaces, and the same access,
+  attributes and turn restrictions.
+- A route between two kept nodes has the cost of the uncompacted network,
+  within the rounding of the search (see
+  [Rounding error](../concepts/routing-engine.md#rounding-error)).
+- A point snaps onto the polyline. The snap distance differs from that of
+  the uncompacted network by at most the tolerance.
+- A position on an edge is a share of its length. Each polyline point
+  stores the share of the source length that lies before it, so a route
+  that starts or ends part-way along an edge is charged for the source
+  length up to the snapped place. Between two polyline points the place of
+  a removed node moves along the edge by at most the value the import
+  prints as "largest shift along an edge". It is at most the tolerance in
+  the datasets measured here.
+- Route geometries, isochrones, vector tiles, `/v1/network`, guidance,
+  annotations, avoid areas, betweenness, H3 summaries, transit access, the
+  simulation and the SUMO export read the polyline. No operation refuses a
+  junction dataset.
+
+What differs from the uncompacted network:
+
+- A route between coordinates differs in distance by at most
+  `2 * (2 * tolerance + largest shift) + 0.04` metres while both ends snap
+  to the same place of the same road. Between two roads at nearly the same
+  distance the nearer one can change, as in tolerance mode.
+- A U-turn in the middle of a way is made at the next kept node, which is
+  the next junction, way end or hairpin.
+- A service area in the default `overlap` boundary mode counts every edge
+  that crosses the limit as a whole. The edges are longer, so the polygon
+  is larger. Use `cut_at_boundary` for areas that match the uncompacted
+  network.
+- Cost-model zones and H3 edge counts place an edge at its middle. A long
+  edge that crosses a zone border is inside or outside as a whole.
+- A profile with a slope model computes one speed for the whole edge from
+  the summed ascent and descent, as in tolerance mode.
+- The height profile of a transit walk leg has one value for each edge.
+- The MATSim export writes links without geometry. Their lengths are exact.
+- Polyline points are stored as 1e-7 degrees, about 1 cm.
+- Guidance text can differ where the uncompacted network has an edge
+  shorter than 30 m between a junction and a shape node. Guidance treats
+  such an edge as part of the junction.
+
+`dataset update` keeps the mode and the tolerance of the dataset. The
+topology bundle of a junction dataset has the tag `topology_v3`. A build
+from before this mode cannot read it. Other datasets keep their format.
+
+#### Check a junction dataset
+
+`bench verify junction` compares a junction dataset with the uncompacted
+import of the same source. See
+[Verify a junction dataset](benchmarking.md#verify-a-junction-dataset).
+
+#### Measured on Groningen, junction mode
+
+One run for each value, with `examples/profiles/car_research_v3.yml`, on a
+machine that ran other work (load average 3 to 7). Differences of 10 to 20
+percent in the times are noise. The first two columns were measured with
+an earlier build of the same change.
+
+| | No compaction | Tolerance 1 m | Junction 1 m | Junction 5 m |
+| --- | --- | --- | --- | --- |
+| Nodes | 504,584 | 355,264 | 207,169 | 207,169 |
+| Directed edges | 1,040,431 | 755,695 | 473,011 | 473,011 |
+| CCH shortcuts | 5,225,305 | 4,459,709 | 3,635,752 | 3,635,752 |
+| Polyline points | 0 | 0 | 250,378 | 219,000 |
+| Topology bundle (MB) | 6.30 | 4.80 | 5.14 | 4.91 |
+| Acceleration bundle (MB) | 66.75 | 53.08 | 39.13 | 39.13 |
+| Metric bundle of the profile (MB) | 31.12 | 25.74 | 20.09 | 20.09 |
+| Source bundle (MB) | 2.24 | 3.07 | 3.72 | 3.72 |
+| Names bundle (MB) | 0.08 | 0.08 | 0.08 | 0.08 |
+| All bundles (MB) | 106.49 | 86.77 | 68.16 | 67.93 |
+| Resident memory of `api serve` after load (MB) | 258.4 | 198.2 | 147.6 | 147.1 |
+| Resident memory after 2,000 locates (MB) | 265.4 | 204.8 | 152.6 | 152.0 |
+| Import time (s) | 10.07 | 9.47 | 5.82 | 6.26 |
+| Peak memory of the import (MB) | 699 | 571 | 457 | 458 |
+| `/v1/locate`, mean of 2,000 points (ms) | 0.575 | 0.721 | 0.585 | 0.409 |
+| Route, mean of 2,000 (ms) | 0.46 | 0.41 | 0.34 | 0.31 |
+| Route with geometry, mean (ms) | 0.46 | 0.43 | 0.34 | 0.32 |
+| 200 x 200 matrix, mean of 5 (ms) | 250 | 219 | 186 | 186 |
+
+`bench verify junction` against the uncompacted dataset, 2,000 random
+junction pairs, 2,000 coordinate pairs within 30 m of junctions, 200
+guidance routes and 20 service areas of 300 s:
+
+| | Car, 1 m | Car, 5 m | Bicycle, 1 m | Pedestrian, 1 m |
+| --- | --- | --- | --- | --- |
+| Edges that are not the sum of their source segments | 0 | 0 | 0 | 0 |
+| Largest distance between polyline and source (m) | 1.000 | 5.000 | 1.000 | 1.000 |
+| Largest shift along an edge (m) | 1.000 | 4.738 | 1.000 | 1.000 |
+| Junction pairs routed on both | 1,956 | 1,956 | 1,934 | 1,937 |
+| Of them with another cost | 0 | 0 | 0 | 0 |
+| Largest cost difference between junctions | 0.0034 | 0.0034 | 0.228 | 5.34 |
+| Junction pairs routed on the junction dataset only | 5 | 5 | 5 | 4 |
+| Coordinate pairs routed on both | 1,954 | 1,979 | 1,927 | 1,941 |
+| Bound for coordinate routes (m) | 6.04 | 29.52 | 6.04 | 6.04 |
+| Coordinate routes beyond the bound | 0 | 0 | 0 | 0 |
+| Coordinate routes with an end on another road | 0 | 0 | 1 | 1 |
+| Guidance: same text / other text | 193 / 0 | 193 / 0 | 192 / 1 | 193 / 4 |
+| Service area, `cut_at_boundary`: mean / largest area difference (%) | 0.06 / 0.65 | 0.11 / 0.65 | 0.26 / 1.41 | 0.69 / 3.30 |
+| Service area, `overlap`: mean / largest area difference (%) | 8.4 / 32.4 | 8.3 / 32.1 | 17.4 / 106.9 | 22.3 / 77.7 |
+
+The car run at 5 m also read `examples/perf/groningen_routes.csv` (25
+routes). The profiles are `car_research_v3`,
+`bicycle_cycle_path_preferred_v1` and `pedestrian_research_v1`.
+
+- A cost counts as another cost when it differs by more than 0.01 plus
+  1/2048 for each edge of the two routes. The largest differences of the
+  bicycle and pedestrian runs are at junctions the profile cannot use: the
+  point snaps to the nearest usable edge, 65 and 47 such pairs. They are
+  held to the bound for coordinate routes. One of them snaps to another
+  road.
+- The pairs routed on the junction dataset only have an end whose eight
+  nearest snap candidates in the uncompacted network are all on a part
+  that the other end cannot reach. The junction dataset has fewer nodes,
+  so its candidates reach further. No pair routed on the uncompacted
+  dataset only.
+- Of the 2,000 routes of a corpus made on the uncompacted dataset, `bench
+  run` routes all at 1 m and all but 3 at 5 m. The 3 have an end that snaps
+  to another road.
+
+### Measured on Groningen
+
+The values are for the Geofabrik Groningen extract (504,584 nodes and
+1,040,431 directed edges without compaction).
+
+Sizes and memory, with `examples/profiles/car_research_v3.yml`. The column
+"Before" is the uncompacted dataset in the bundle layout of earlier builds:
+64-bit CCH offsets and stored adjacency tables (see
+[Bundle format](../concepts/state-layout.md#bundle-format)). The other
+columns use the current layout, which also makes a dataset without
+compaction smaller.
+
+| | Before | No compaction | 0 m | 1 m | 5 m |
+| --- | --- | --- | --- | --- | --- |
+| Nodes | 504,584 | 504,584 | 504,553 | 355,264 | 273,319 |
+| Directed edges | 1,040,431 | 1,040,431 | 1,040,372 | 755,695 | 598,470 |
+| CCH shortcuts | 5,225,305 | 5,225,305 | 5,224,529 | 4,459,709 | 4,023,886 |
+| Topology bundle (MB) | 26.30 | 6.30 | 6.30 | 4.80 | 3.95 |
+| Acceleration bundle (MB) | 79.23 | 66.75 | 66.74 | 53.08 | 45.44 |
+| Metric bundle of the profile (MB) | 31.12 | 31.12 | 31.12 | 25.74 | 22.69 |
+| Source bundle (MB) | 2.24 | 2.24 | 2.24 | 3.07 | 3.45 |
+| All bundles (MB) | 138.97 | 106.49 | 106.48 | 86.76 | 75.60 |
+| Resident memory of `api serve` after load (MB) | 271.5 | 260.4 | 261.2 | 202.1 | 169.7 |
+| Resident memory after 2,000 locates and 400 routes (MB) | 395.2 | 371.4 | 372.1 | 293.3 | 250.2 |
+
+Each memory value is one run on a machine that ran other work. In the
+current layout the adjacency tables are rebuilt at load and held as process
+memory, not as pages of the bundle file. Of the resident memory of the
+uncompacted dataset after load, 209 MB is process memory; it was 195 MB.
+
+Speed, with `examples/profiles/car_north_nl_2026_05.yml`. These values are
+from before the bundle layout changed and were not measured again. Times
+are medians of 3 imports and 5 benchmark runs, taken in turn on a machine
+that ran other work at the same time, so differences of 10 to 20 percent
+are noise.
+
+| | No compaction | 0 m | 1 m | 5 m |
+| --- | --- | --- | --- | --- |
+| Import time (s) | 31.9 | 26.6 | 22.3 | 23.0 |
+| Peak memory of the import (MB) | 706 | 659 | 595 | 516 |
+| Route, mean (ms) | 0.451 | 0.406 | 0.431 | 0.340 |
+| Route with geometry, mean (ms) | 0.398 | 0.422 | 0.349 | 0.326 |
+| 200 x 200 matrix (ms) | 591 | 621 | 578 | 487 |
+
+Snapping, for 2,000 random points in the bounding box of the province, of
+which 1,277 snap within 500 m (car profile, `/v1/locate`):
+
+| | 0 m | 1 m | 5 m |
+| --- | --- | --- | --- |
+| Points that snap in one dataset only | 0 | 0 | 0 |
+| Largest change of the snap distance (m) | 0.00 | 0.97 | 4.81 |
+| Snapped position within the tolerance | 1,277 | 1,190 | 1,185 |
+| The same, of the 225 points within 25 m of the network | 225 | 225 | 224 |
+| Movement of the snapped position, 95th percentile (m) | 0.00 | 1.53 | 6.68 |
+| Movement of the snapped position, largest (m) | 0.00 | 887 | 887 |
+
+The point that moves 887 m is 459 m from two roads on opposite sides.
+
+Route costs:
+
+- Between nodes that the 1 m and the 5 m build both keep, 869 routable
+  pairs of 2,000 random pairs have the same distance, travel time and
+  generalized cost as without compaction, at 1 m and at 5 m (exact engine,
+  measured before the layout change). The ignored test
+  `real_extract_routes_between_kept_nodes_do_not_change` in `crates/ingest`
+  repeats this for any extract.
+- 400 random coordinate pairs between the points above, 386 of them
+  routable without compaction. At 0 m all 386 have the same distance,
+  travel time and cost. At 1 m the median relative cost difference is
+  0.0003 percent, the 95th percentile 2.6 percent and the largest 8.7
+  percent. At 5 m these are 0.006, 4.6 and 43.7 percent. Three more pairs
+  are routable at 1 m and at 5 m.
+- The larger differences are not from the edge costs. In the cases that
+  were inspected, the route without compaction passes its destination,
+  makes a U-turn at the next shape node and comes back. With compaction the
+  next node is further away. Of 331 routes whose two ends snap to the same
+  place at 1 m, 43 differ by more than 1 cost unit.
 
 ## Update an OSM dataset
 

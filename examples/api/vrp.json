@@ -1,0 +1,365 @@
+{
+  "request": {
+    "analysis_id": "groningen-deliveries",
+    "fleet": {
+      "depots": [
+        {
+          "id": "depot-north",
+          "lon": 6.576,
+          "lat": 53.2405
+        },
+        {
+          "id": "depot-south",
+          "lon": 6.553,
+          "lat": 53.196
+        }
+      ],
+      "vehicle_types": [
+        {
+          "type_id": "van",
+          "depot": "depot-north",
+          "count": 2,
+          "capacity": [
+            20
+          ],
+          "shift": {
+            "earliest_s": 0,
+            "latest_s": 14400
+          },
+          "cost_model": {
+            "per_km": 0.35,
+            "per_minute": 0.45,
+            "start_fee": 12.0,
+            "value_of_time_per_hour": 28.0
+          }
+        },
+        {
+          "type_id": "cargo-van",
+          "depot": "depot-south",
+          "count": 1,
+          "capacity": [
+            30
+          ],
+          "shift": {
+            "earliest_s": 0,
+            "latest_s": 14400
+          },
+          "cost_model": {
+            "per_km": 0.45,
+            "per_minute": 0.45,
+            "start_fee": 15.0,
+            "value_of_time_per_hour": 28.0
+          }
+        }
+      ],
+      "vehicles": []
+    },
+    "jobs": [
+      {
+        "id": "order-01",
+        "lon": 6.54712,
+        "lat": 53.19845,
+        "delivery": [
+          1
+        ],
+        "service_s": 180,
+        "time_windows": [
+          {
+            "earliest_s": 3600,
+            "latest_s": 10800
+          }
+        ]
+      },
+      {
+        "id": "order-02",
+        "lon": 6.51947,
+        "lat": 53.22155,
+        "delivery": [
+          2
+        ],
+        "service_s": 180
+      },
+      {
+        "id": "order-03",
+        "lon": 6.57561,
+        "lat": 53.24398,
+        "delivery": [
+          1
+        ],
+        "service_s": 180
+      },
+      {
+        "id": "order-04",
+        "lon": 6.51562,
+        "lat": 53.21542,
+        "delivery": [
+          1
+        ],
+        "service_s": 180
+      },
+      {
+        "id": "order-05",
+        "lon": 6.53797,
+        "lat": 53.22246,
+        "delivery": [
+          1
+        ],
+        "service_s": 180,
+        "time_windows": [
+          {
+            "earliest_s": 3600,
+            "latest_s": 10800
+          }
+        ]
+      },
+      {
+        "id": "order-06",
+        "lon": 6.60245,
+        "lat": 53.19683,
+        "delivery": [
+          1
+        ],
+        "service_s": 180,
+        "time_windows": [
+          {
+            "earliest_s": 0,
+            "latest_s": 5400
+          }
+        ]
+      },
+      {
+        "id": "order-07",
+        "lon": 6.58087,
+        "lat": 53.22438,
+        "delivery": [
+          1
+        ],
+        "service_s": 180
+      },
+      {
+        "id": "order-08",
+        "lon": 6.57498,
+        "lat": 53.2132,
+        "delivery": [
+          1
+        ],
+        "service_s": 180
+      },
+      {
+        "id": "order-09",
+        "lon": 6.51662,
+        "lat": 53.24091,
+        "delivery": [
+          2
+        ],
+        "service_s": 180,
+        "time_windows": [
+          {
+            "earliest_s": 3600,
+            "latest_s": 10800
+          }
+        ]
+      },
+      {
+        "id": "order-10",
+        "lon": 6.55761,
+        "lat": 53.22184,
+        "delivery": [
+          4
+        ],
+        "service_s": 180
+      },
+      {
+        "id": "order-11",
+        "lon": 6.54543,
+        "lat": 53.23837,
+        "delivery": [
+          1
+        ],
+        "service_s": 180
+      },
+      {
+        "id": "order-12",
+        "lon": 6.52284,
+        "lat": 53.22367,
+        "delivery": [
+          1
+        ],
+        "service_s": 180,
+        "time_windows": [
+          {
+            "earliest_s": 0,
+            "latest_s": 5400
+          }
+        ]
+      },
+      {
+        "id": "order-13",
+        "lon": 6.55246,
+        "lat": 53.22226,
+        "delivery": [
+          1
+        ],
+        "service_s": 180,
+        "time_windows": [
+          {
+            "earliest_s": 3600,
+            "latest_s": 10800
+          }
+        ]
+      },
+      {
+        "id": "order-14",
+        "lon": 6.57358,
+        "lat": 53.22654,
+        "delivery": [
+          3
+        ],
+        "service_s": 180
+      },
+      {
+        "id": "order-15",
+        "lon": 6.58634,
+        "lat": 53.21506,
+        "delivery": [
+          2
+        ],
+        "service_s": 180
+      },
+      {
+        "id": "order-16",
+        "lon": 6.56272,
+        "lat": 53.24481,
+        "delivery": [
+          2
+        ],
+        "service_s": 180
+      },
+      {
+        "id": "order-17",
+        "lon": 6.54447,
+        "lat": 53.23706,
+        "delivery": [
+          1
+        ],
+        "service_s": 180,
+        "time_windows": [
+          {
+            "earliest_s": 3600,
+            "latest_s": 10800
+          }
+        ]
+      },
+      {
+        "id": "order-18",
+        "lon": 6.5205,
+        "lat": 53.20741,
+        "delivery": [
+          3
+        ],
+        "service_s": 180,
+        "time_windows": [
+          {
+            "earliest_s": 0,
+            "latest_s": 5400
+          }
+        ]
+      },
+      {
+        "id": "order-19",
+        "lon": 6.60777,
+        "lat": 53.23317,
+        "delivery": [
+          2
+        ],
+        "service_s": 180
+      },
+      {
+        "id": "order-20",
+        "lon": 6.57849,
+        "lat": 53.19379,
+        "delivery": [
+          4
+        ],
+        "service_s": 180
+      },
+      {
+        "id": "order-21",
+        "lon": 6.55749,
+        "lat": 53.23483,
+        "delivery": [
+          1
+        ],
+        "service_s": 180,
+        "time_windows": [
+          {
+            "earliest_s": 3600,
+            "latest_s": 10800
+          }
+        ]
+      },
+      {
+        "id": "order-22",
+        "lon": 6.61416,
+        "lat": 53.2147,
+        "delivery": [
+          1
+        ],
+        "service_s": 180
+      },
+      {
+        "id": "order-23",
+        "lon": 6.5956,
+        "lat": 53.22378,
+        "delivery": [
+          2
+        ],
+        "service_s": 180
+      },
+      {
+        "id": "order-24",
+        "lon": 6.54891,
+        "lat": 53.21041,
+        "delivery": [
+          3
+        ],
+        "service_s": 180,
+        "time_windows": [
+          {
+            "earliest_s": 0,
+            "latest_s": 5400
+          }
+        ]
+      }
+    ],
+    "shipments": [
+      {
+        "id": "return-crate",
+        "amount": [
+          2
+        ],
+        "pickup": {
+          "lon": 6.5362,
+          "lat": 53.2405,
+          "service_s": 120
+        },
+        "delivery": {
+          "lon": 6.589,
+          "lat": 53.204,
+          "service_s": 120
+        }
+      }
+    ],
+    "objective": {
+      "minimize": "money"
+    },
+    "departure_time": "2026-05-11T08:00:00+02:00",
+    "options": {
+      "seed": 1,
+      "time_limit_s": 3
+    },
+    "output": {
+      "geometry": true
+    }
+  }
+}

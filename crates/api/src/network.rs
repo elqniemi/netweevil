@@ -202,7 +202,7 @@ pub(crate) async fn network_edges_handler(
             features.push(json!({
                 "type": "Feature",
                 "id": edge_index as u32,
-                "geometry": {"type": "LineString", "coordinates": [node_coordinate(from), node_coordinate(to)]},
+                "geometry": {"type": "LineString", "coordinates": topology.edge_geometry(edge_index)},
                 "properties": Value::Object(properties),
             }));
         }
@@ -222,15 +222,6 @@ pub(crate) async fn network_edges_handler(
     .await
     .map_err(ApiError::from_execution_error)?;
     Ok(Json(response))
-}
-
-/// Unknown Z is drawn at zero, but remains explicitly unknown in properties.
-fn node_coordinate(node: &TopologyNode) -> [f64; 3] {
-    [
-        node.lon(),
-        node.lat(),
-        node.elevation_m().unwrap_or_default(),
-    ]
 }
 
 fn attribute_json(value: FeatureAttributeValueRef<'_>) -> Value {
@@ -407,6 +398,19 @@ fn edges_in_bbox(topology: &TopologyBundle, bbox: [f64; 4], max_edges: usize) ->
         node.lon() >= west && node.lon() <= east && node.lat() >= south && node.lat() <= north
     };
     let mut edges = Vec::new();
+    if topology.has_edge_shapes() {
+        // An edge with a polyline can cross the box with both nodes outside.
+        for edge_index in 0..topology.edge_count() {
+            let [min_lon, min_lat, max_lon, max_lat] = topology.edge_bounds(edge_index);
+            if min_lon <= east && max_lon >= west && min_lat <= north && max_lat >= south {
+                edges.push(edge_index);
+                if edges.len() >= max_edges {
+                    break;
+                }
+            }
+        }
+        return edges;
+    }
     let ebt = &topology.edge_based_topology;
     let has_out_table = ebt.node_first_out.len() == topology.nodes.len() + 1;
     if let Some(index) = topology.spatial_index.as_ref().filter(|_| has_out_table)

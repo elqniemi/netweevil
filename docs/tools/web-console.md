@@ -10,7 +10,8 @@ use the same address, for example `http://127.0.0.1:8080/`.
 ![Car routes across Hong Kong with travel times](../assets/images/hero-hong-kong-car-routes.jpg)
 
 The console uses Vite, React 19, TanStack Query and MapLibre GL. The basemaps
-(OpenFreeMap Positron, CARTO dark and OpenStreetMap) need no access key.
+(OpenFreeMap Positron, OpenFreeMap Dark and OpenStreetMap) need no access key.
+The console itself loads no fonts or scripts from the network.
 
 ## Start the console
 
@@ -101,20 +102,24 @@ when the API has no dataset. All files that Setup makes are in the
 `.netweevil/` state directory of the workspace. NetWeevil does not change
 source files.
 
-1. Read **Where things live**. It lists each folder under `.netweevil/` and its
+1. Read **Folders**. It lists each folder under `.netweevil/` and its
    purpose. Uploads go to `.netweevil/uploads/`. NetWeevil reads files that you
    select by path in their location.
 2. In **Street network**, upload an OSM `.osm.pbf` or Overture `.parquet`
    extract, or type a path on the machine.
-3. Start the import. The import runs as a background job and shows its
-   progress.
-4. In **Routing profiles**, make car, bicycle and pedestrian profiles from the
+3. Optional: turn on **Compact the network** and set the tolerance in
+   metres. Compaction removes nodes that only shape a road. The road geometry
+   moves by the tolerance at most.
+4. Start the import. The import runs as a background job and shows its
+   progress. The list of imported networks shows the nodes and edges that
+   compaction removed.
+5. In **Routing profiles**, make car, bicycle and pedestrian profiles from the
    built-in templates.
-5. Optional: edit the YAML of a profile.
-6. Save the profiles. Setup writes them to `.netweevil/profiles/`.
-7. Optional: in **Transit**, import GTFS zip files.
-8. In **Load and go**, select the dataset, the profiles and the feeds.
-9. Load the selection. The API compiles each profile at its first load.
+6. Optional: edit the YAML of a profile.
+7. Save the profiles. Setup writes them to `.netweevil/profiles/`.
+8. Optional: in **Transit**, import GTFS zip files.
+9. In **Load**, select the dataset, the profiles and the feeds.
+10. Load the selection. The API compiles each profile at its first load.
 
 Setup saves the selection to `.netweevil/workspace.json`. The next
 `netweevil bootstrap` or `netweevil api serve` without arguments loads it
@@ -135,7 +140,7 @@ change the tool.
 
 - Drag a marker to move it.
 - Right-click a marker to remove it.
-- Click **+ Add** to add a route. Each route has its own colour.
+- Click **Add route** to add a route. Each route has its own colour.
 - Use **Scatter routes in view** to add a number of random routes for a load
   test.
 - Use **Paste** to add JSON pairs or `lon,lat,lon,lat` lines.
@@ -145,8 +150,8 @@ Other tools show their own point slots. Click the map to add a point to the
 highlighted slot. Tools share slots. For example, matrix origins and
 accessibility origins are the same points.
 
-**Live** is on by default for route tools. The console sends the request again
-when an input changes, and cancels older requests. **Run** (or Enter) also
+**Run on change** is on by default for route tools. The console sends the
+request again when an input changes, and cancels older requests. **Run** (or Enter) also
 zooms to the result.
 
 ### Common controls
@@ -157,13 +162,52 @@ zooms to the result.
   profiles. Each profile has its own colour and a row in the results table.
 - Form fields are in groups: snapping, connectivity, fallback, returns,
   alternatives, time and request-defined profiles.
-- **Request** shows the request JSON. An edit of this JSON overrides the form
-  until you reset it.
+- A part of a request that is a document of its own has a form with a
+  **Form** and **JSON** switch: the cost model, closed and slowed roads,
+  timed values per road, places to avoid, limits on cost components,
+  trade-off routes, attribute filters for snapping, changes to the profile,
+  the roads of a scenario batch, and the problems of the planning tools. Both
+  views edit the same document, so a change in one shows in the other. A
+  value that cannot be sent is named next to its field, and the run button
+  waits until it is corrected. Keys that the form has no field for are kept
+  and listed under the form. The arrows button widens a large form over the
+  map; Escape closes it. The request-defined profile is JSON only.
+- **Request**, the last group of the form, shows the method, the endpoint and
+  the request JSON. An edit of
+  this JSON overrides the form until you click **Use the form** or **Reset**.
 - **Copy curl** copies a shell command for the same request.
 - Endpoints that support `?format=geojson` let you select JSON or GeoJSON for
-  each run.
-- The "–" button next to the tool title hides the settings. The "‹" tab on
+  each run. The selector is in the **Request** section.
+- The run button stays at the bottom of the settings when the form scrolls.
+- The arrow button next to the tool title hides the settings. The arrow tab on
   the map edge hides the panel.
+- Drag the right edge of the panel to change its width. With the keyboard,
+  move the focus to the edge and press the Left or Right arrow key.
+  Double-click the edge to go back to the default width. The console
+  remembers the width.
+- The dataset name in the header opens the dataset details. The API address
+  is there too: click **Change** to use an API at another address.
+
+### Theme and basemap
+
+The console has a light and a dark theme. The button at the right end of the
+header selects **System**, **Light** or **Dark**. **System** follows the
+setting of the operating system. The console remembers the choice.
+
+The basemap selector is next to it:
+
+| Basemap | Contents |
+|---|---|
+| Auto | The light basemap in the light theme and the dark basemap in the dark theme. |
+| Light | OpenFreeMap Positron. |
+| Dark | OpenFreeMap Dark. |
+| OSM | The standard OpenStreetMap tiles. |
+
+The colours of results follow the basemap, not the theme. On a light basemap
+a larger value is darker. On a dark basemap a larger value is brighter. The
+legend shows the colours in use. The categorical colours (routes, legs, point
+slots) are a fixed set of six that stays distinct for the common forms of
+colour-vision deficiency.
 
 ### Results
 
@@ -173,11 +217,20 @@ The results panel has these tabs:
 |---|---|
 | Directions | Turn-by-turn steps of the directions tool. Click a step to go to it. |
 | Summary | Key values. With more than one route, a table with one row for each route. |
-| Table | Each row set of the result. You can sort the rows and export CSV. |
+| Table | Each row set of the result. You can sort the rows and export CSV. The table shows all rows. |
 | JSON | The full result. |
 
-You can export the result JSON, the map GeoJSON, the server GeoJSON and the
-request body.
+A run that was not sent, or whose every request failed, has no tabs. The
+header shows the error, and the diagnostics of the API are listed under it.
+
+The header of the results has two buttons. The frame button zooms the map to
+the result. **Download** saves the response JSON, the map features as
+GeoJSON, the GeoJSON from the API or the request JSON.
+
+While a request runs, a bar moves along the top edge of the results. Vehicle
+routing and location-allocation run as jobs. For a job, the bar shows the
+share that is done when the API reports it, and a line shows the stage. Before
+the first run, the panel says which input is missing.
 
 The map corner has these buttons:
 
@@ -191,15 +244,17 @@ The map corner has these buttons:
 | Key | Action |
 |---|---|
 | Enter | Run the request |
-| Escape | Cancel the request |
+| Escape | Close the open menu, panel or dialog. Without one, cancel the request |
 | Delete | Remove the last point of the active route |
 
 ### Performance readout
 
-The readout in the bottom-right corner shows the status, time, size and
-feature count of the last request. Expand it to see:
+After the first request, a line in the bottom-right corner shows the tool,
+time and size of the last request, and the number of requests. A failed
+request shows its HTTP status. Click the line to see:
 
-- first-byte, download and parse times,
+- a chart of recent request times,
+- first-byte, download and parse times and the feature count,
 - minimum, p50, mean, p95 and maximum time for each endpoint,
 - a request log,
 - a benchmark that repeats the last request N times at concurrency C,
@@ -235,6 +290,26 @@ The trip tool puts map stops in the best visit order with `POST /v1/trip`.
 The map numbers the stops in visit order. The Summary lists arrivals, waits,
 lateness, and the method, proof and costs of the optimizer.
 
+### Cost model
+
+The route, waypoints, OD pairs, matrix and trip tools have a **Cost model**
+group. Type a start fee and rates per kilometre and per minute, a toll rate
+and a currency. Select what routes are chosen by: the cost of the profile
+with the money only reported, money, or time and money at a value of time.
+The console sends the model when a rate or a zone is set. The result then has
+the money of each route.
+
+**Zones** is a table with one row for each zone: its id, an entry charge,
+rates and factors. **More settings** of a row has the area of the zone.
+**Draw on the map** takes a click for each corner, and a corner can be
+dragged. The area can also come from a GeoJSON file, a cell layer or a file of
+H3 cells.
+
+The service area tool takes thresholds in money or generalized cost. Select
+the metric, type the thresholds in that unit, and set the rates. The
+accessibility tool has the same choice in **Impedance**. The area sequence
+tool takes no cost model. See [Cost models](../guides/cost-models.md).
+
 ### Live traffic
 
 1. Click roads on the map. The console finds the nearest OSM way of each click
@@ -257,6 +332,81 @@ Returns options of the route tool add **Regions** (country and state spans,
 border crossings, timezones) and an **Elevation profile**.
 
 ![Car service area from Hong Kong Island](../assets/images/console-car-service-area.jpg)
+
+## Planning tools
+
+Both planning tools run as jobs. One run returns the result, the map layers
+and the files of the **Download** menu.
+
+### Vehicle routing
+
+The vehicle routing tool assigns jobs to a fleet and orders the stops of each
+route with `POST /v1/vrp`. The problem is one form with a table for each
+list of the request.
+
+1. In **Depots**, click **Map** and click the map once for each depot.
+   **Done**, or Escape, ends the placing.
+2. In **Jobs**, add the jobs. **Map** takes map clicks, **Add** adds an empty
+   row, **Paste** takes rows copied from a spreadsheet, and **File** reads a
+   CSV file or GeoJSON points. A first line with column names decides the
+   order of pasted cells. The columns are the id, the place, the delivery and
+   pickup amounts, the service time and a time window. **More settings** of a
+   row has the rest: more time windows, the skills it needs, and whether it
+   may be left out.
+3. In **Vehicle types**, set the number of vehicles, the depot, the capacity
+   and the shift of each type. **More settings** has the profile, the costs,
+   the breaks, the limits and the cost model of the type.
+4. Optional: **Shipments** carries a load from one place to another, and
+   **Jobs from cell layers** makes a job of each cell of a stored layer.
+5. In **Objective**, select what to minimise. **Search** has the time limit
+   and the seed.
+6. Click **Plan routes**.
+
+**Open a problem file** reads a VROOM JSON problem or a request of this API
+and fills the tables with it. A VROOM problem that gives matrices in place of
+coordinates is sent as it is and can be edited as JSON only.
+
+The map draws each route in its own colour and numbers the stops in visit
+order. A job that is not in a route has a `!` mark. The Summary has the totals,
+one row for each route (stops, load, distance, duration, money) and the
+unassigned jobs with their reasons. Click a route row to show that route alone.
+
+**Download** has the plan as GeoJSON, the stops as CSV, a VROOM solution and a
+CVRPLIB `.sol` file.
+
+### Location-allocation
+
+The location-allocation tool chooses sites for weighted demand with
+`POST /v1/location-allocation`.
+
+1. In **Demand from**, select the points of the table or a cell layer with a
+   weight column. The table takes map clicks, pasted rows and files, as the
+   tables of vehicle routing do.
+2. In **Candidate sites from**, select a table of points, every demand
+   location, a grid over the demand area, H3 cell centres or a cell layer.
+3. Optional: **Existing sites** has the sites that are already there. Each is
+   kept in the solution, is a competitor, or is a candidate.
+4. In **Problem**, select the goal. The form then shows the parameters of that
+   goal only: the number of sites or a budget, the coverage limit, the share
+   to cover, the decay or the capacities. **Trade-off curve** solves a range
+   of site counts.
+5. In **Travel modes**, set the profile or the transit feed and the longest
+   trip of each mode. A street mode can measure money or time and money with a
+   cost model.
+6. Optional: set the direction, the rule that combines the modes
+   (**Combining modes**) and **Scenarios**, which solve the same problem again
+   with other weights or another problem.
+7. Click **Choose sites**.
+
+Demand or candidates given as CSV or GeoJSON text in the request are kept as
+written. The form has no fields for them; edit them in the JSON view.
+
+The map draws a ring around each chosen site and a line from each demand point
+to its site. The Summary has the status, the demand that is served and covered,
+one row for each site, the trade-off curve (objective by number of sites) and
+the share of the demand within each impedance. Click a site row to show that
+site and its lines alone. **Download** has the sites and lines as GeoJSON and
+the sites, allocation, demand and candidates tables as CSV.
 
 ## Transit tools
 
@@ -338,7 +488,8 @@ The **Cells** tool shows the H3 cell layers of the workspace. It uses the
 1. Select a layer, or type an id and click **Create** to make an empty layer.
 2. Select a column. To paint a new column, type its name and click **Use**.
 3. Read the map. The colour of a cell shows its value in the column, from the
-   column minimum (light) to the maximum (dark). A cell without a value in the
+   column minimum (light) to the maximum (dark) on a light basemap, and from
+   dark to bright on a dark basemap. A cell without a value in the
    column has an outline only. Hover a cell to see all its values.
 
 **CSV** downloads the layer. **Delete** removes the layer.
@@ -370,11 +521,28 @@ the layer again. A cell without values in all columns disappears.
    coordinates.
 5. Click **Import**.
 
+### Import polygons
+
+**Import polygons** makes demand from areas such as census zones. It calls
+`POST /v1/demand/distribute`.
+
+1. Select a GeoJSON file of polygons or points.
+2. Optional: type a layer id in **Into layer**. The default is the selected
+   layer.
+3. Set the resolution of the cells.
+4. Select the property with the value. Without it, each feature counts 1.
+5. Click **Import**.
+
+The value of a polygon is split over its cells by area. The layer column has
+the name of the value property, or `weight`. Use the layer as demand in
+location-allocation or as jobs in vehicle routing.
+
 ### Surge
 
 Select a demand column and a supply column of the layer, and turn on
 **Surge**. The console sends `POST /v1/h3/surge`. The map colours each cell
-by its surge multiplier: grey at 1×, dark red at the maximum. Turn off
+by its surge multiplier: grey at 1×, dark red at the maximum (pale
+yellow on a dark basemap). Turn off
 **Surge** to show the values again.
 
 ## 3D view
@@ -438,7 +606,11 @@ permissive CORS headers.
 bundle from a static host. Set the API base URL in the header.
 
 In development, `window.__netweevil` gives access to the store and run helpers
-from the browser console.
+from the browser console. `window.__netweevilProfile` holds the number of
+React commits and the render time since the page loaded.
+
+The design tokens and the patterns for panels, forms, tables and empty states
+are in `frontend/README.md`. Use them when you add a panel.
 
 Run the checks before you commit a change:
 

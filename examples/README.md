@@ -16,6 +16,7 @@ Run all commands from the repository root. In a source checkout, use
 | [`requests/`](requests/) | CLI requests: routes, OD pairs, matrices, service areas, transit, trips and a simulation scenario | [Routing](../docs/guides/routing.md) |
 | [`api/`](api/) | HTTP API request bodies | [`api/README.md`](api/README.md) |
 | [`hong-kong/`](hong-kong/) | API requests for the Hong Kong 3D walking and transit tutorial | [`hong-kong/README.md`](hong-kong/README.md) |
+| [`demand/`](demand/) | Synthetic district populations (GeoJSON, CSV with WKT) and a centre zone polygon for `demand distribute` and `demand zones` | [Demand data](../docs/guides/demand-data.md) |
 | [`ingest/`](ingest/) | GeoPackage mapping files for `dataset import --mapping` | [Datasets](../docs/guides/datasets.md) |
 | [`scenarios/`](scenarios/) | Feature-state scenarios for `--scenario` (closures and changed facilities) | [Multilayer temporal routing](../docs/guides/multilayer-temporal-routing.md) |
 | [`temporal/`](temporal/) | A holiday calendar and a time-dependent overlay CSV | [Multilayer temporal routing](../docs/guides/multilayer-temporal-routing.md) |
@@ -41,6 +42,24 @@ Use the same command with `route_alternatives.json`,
 `route_degraded_fallback.json` or `route_disconnected_strict.json` to see
 alternatives and the connectivity options.
 
+### Location-allocation
+
+`requests/location_allocation/` has 40 demand points (`demand.csv`) and 9
+candidate sites (`candidates.geojson`) around the city of Groningen.
+
+```bash
+netweevil analyze location-allocation --dataset groningen_2026_05 \
+  --profile examples/profiles/car_north_nl_2026_05.yml \
+  --demand examples/requests/location_allocation/demand.csv \
+  --candidates examples/requests/location_allocation/candidates.geojson \
+  --mode car_north_nl_2026_05:1800 \
+  --problem p-median --facilities 4 \
+  --out .netweevil/runs/clinics.gpkg
+```
+
+The `api/location_allocation_*.json` files have the same points inline. See
+the guide "Location-allocation".
+
 ### OD pairs and matrices
 
 ```bash
@@ -65,6 +84,8 @@ netweevil analyze service-area --dataset groningen_2026_05 \
 
 `service_area_inbound.json` and `service_area_multi_origin.json` show inbound
 areas and areas from more than one origin.
+`service_area_money.json` bounds the area with money: its thresholds have the
+metric `money` and the request has a `cost_model`.
 
 ### Trip
 
@@ -75,12 +96,32 @@ netweevil analyze trip --dataset groningen_2026_05 \
   --out .netweevil/runs/trip.geojson
 ```
 
+`trip_cost_model_groningen.json` has a `cost_model` with the objective
+`cheapest`. The order then has the least money, and the result reports
+`total_money`.
+
+### Vehicle routing
+
+```bash
+netweevil analyze vrp --dataset groningen_2026_05 \
+  --profile examples/profiles/car_research_v1.yml \
+  --request examples/requests/vrp_groningen.json \
+  --out .netweevil/runs/vrp.geojson
+```
+
+`vrp_groningen.json` has 24 jobs, one shipment and three vehicles at two
+depots, and minimizes money under a cost model. `vrp_fleet_groningen.json`
+is a fleet file with vehicles at their positions; give it with `--fleet` to
+`analyze vrp` or to `h3 dispatch`. `vrp_fixture.json` is a request of three
+jobs that the tests run on a fixture street.
+
 ### Transit
 
 The transit requests use the OpenOV feed. Import the feed with
 `netweevil transit import`, then run `analyze transit-route` with
-`transit_openov_groningen.json`. The [transit guide](../docs/guides/transit.md)
-gives the full procedure.
+`transit_openov_groningen.json`. `transit_fares_groningen.json` adds a fare
+model and asks for the journeys that trade arrival time against cost. The
+[transit guide](../docs/guides/transit.md) gives the full procedure.
 
 ### Simulation
 
@@ -91,6 +132,19 @@ netweevil simulate run examples/requests/simulation_scenario.yml \
   --profile examples/profiles/cycling_north_nl_2026_05.yml \
   --temporal-geojson
 ```
+
+`requests/simulation_queue_assignment.yml` uses the queue engine with an OD
+matrix, link results, emissions and iterative assignment:
+
+```bash
+netweevil simulate run examples/requests/simulation_queue_assignment.yml \
+  --dataset groningen_2026_05 \
+  --profile examples/profiles/car_research_v1.yml \
+  --export links-csv --export matsim-events
+```
+
+`requests/simulation_od_matrix.csv` and `requests/simulation_trips.csv` are
+demand tables for `--od-matrix` and `--trips`.
 
 ### Traffic
 

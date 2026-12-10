@@ -597,7 +597,7 @@ where
         .acquire_owned()
         .await
         .map_err(|error| anyhow::anyhow!("routing worker pool closed: {error}"))?;
-    tokio::task::spawn_blocking(move || {
+    crate::rt::spawn_blocking(move || {
         let _permit = permit;
         job()
     })
@@ -609,9 +609,15 @@ where
 /// is already handling the request. Meant for sub-millisecond analyses
 /// (single routes, directions, waypoint routes), where the two thread
 /// hand-offs of `spawn_blocking` cost as much as the search itself.
-/// `block_in_place` first hands this worker's other tasks to another thread,
-/// so a slow request still cannot stall the runtime. Current-thread runtimes
-/// (tests) cannot do that and fall back to the blocking pool.
+///
+/// The job runs directly on the runtime worker while at least one other
+/// worker stays free of such jobs, so the runtime keeps a thread for IO and
+/// for the tasks of a busy worker (they are stolen from its queue). Past
+/// that, `block_in_place` hands this worker's other tasks to another thread
+/// first. `block_in_place` on every request measured about 20% slower
+/// searches on a Groningen import: each call wakes a replacement worker that
+/// competes with the search. Current-thread runtimes (tests) can do neither
+/// and fall back to the blocking pool.
 pub(crate) async fn execute_inline_on_routing_worker<T, F>(
     service: &ServiceRuntime,
     job: F,
@@ -620,19 +626,57 @@ where
     T: Send + 'static,
     F: FnOnce() -> Result<T> + Send + 'static,
 {
-    if tokio::runtime::Handle::current().runtime_flavor()
-        != tokio::runtime::RuntimeFlavor::MultiThread
-    {
+    // A wasm build has one thread: the job runs in place either way.
+    #[cfg(target_family = "wasm")]
+    return execute_on_routing_worker(service, job).await;
+    #[cfg(not(target_family = "wasm"))]
+    let handle = tokio::runtime::Handle::current();
+    #[cfg(not(target_family = "wasm"))]
+    if handle.runtime_flavor() != tokio::runtime::RuntimeFlavor::MultiThread {
         return execute_on_routing_worker(service, job).await;
     }
+    #[cfg(not(target_family = "wasm"))]
     let _permit = service
         .routing_workers
         .clone()
         .acquire_owned()
         .await
         .map_err(|error| anyhow::anyhow!("routing worker pool closed: {error}"))?;
-    tokio::task::block_in_place(|| std::panic::catch_unwind(std::panic::AssertUnwindSafe(job)))
+    #[cfg(not(target_family = "wasm"))]
+    {
+        let job = || std::panic::catch_unwind(std::panic::AssertUnwindSafe(job));
+        let direct = DirectJob::enter(handle.metrics().num_workers().saturating_sub(1));
+        match direct {
+            Some(_running) => job(),
+            None => tokio::task::block_in_place(job),
+        }
         .map_err(|_| anyhow::anyhow!("routing worker panicked"))?
+    }
+}
+
+/// Jobs that currently run directly on a runtime worker.
+static DIRECT_JOBS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+/// One slot among the direct jobs, released on drop.
+struct DirectJob;
+
+impl DirectJob {
+    /// Takes a slot unless `limit` direct jobs already run.
+    fn enter(limit: usize) -> Option<Self> {
+        use std::sync::atomic::Ordering;
+        DIRECT_JOBS
+            .try_update(Ordering::AcqRel, Ordering::Acquire, |running| {
+                (running < limit).then_some(running + 1)
+            })
+            .ok()
+            .map(|_| Self)
+    }
+}
+
+impl Drop for DirectJob {
+    fn drop(&mut self) {
+        DIRECT_JOBS.fetch_sub(1, std::sync::atomic::Ordering::AcqRel);
+    }
 }
 
 /// Street names, route numbers, lanes and signposts of the loaded dataset,

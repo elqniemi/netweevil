@@ -902,8 +902,7 @@ const NO_ARC: ArcRef = u64::MAX;
 const DOWNWARD_ARC: ArcRef = 1 << 63;
 
 /// Metric-independent lookup tables shared by every customization run.
-struct CustomizationContext<'a> {
-    bundle: &'a DatasetAccelerationBundle,
+struct CustomizationTables {
     /// Hierarchy arc of every static, non-forbidden edge transition,
     /// aligned with `edge_transition_edges`.
     transition_arc: Vec<ArcRef>,
@@ -916,6 +915,97 @@ struct CustomizationContext<'a> {
     /// Middle ranks above every task subtree, ascending, relaxed after all
     /// tasks.
     top_middles: Vec<u32>,
+}
+
+/// The tables of one hierarchy with the hierarchy itself.
+struct CustomizationContext<'a> {
+    bundle: &'a DatasetAccelerationBundle,
+    tables: std::borrow::Cow<'a, CustomizationTables>,
+}
+
+impl Clone for CustomizationTables {
+    fn clone(&self) -> Self {
+        Self {
+            transition_arc: self.transition_arc.clone(),
+            task_first: self.task_first.clone(),
+            task_middles: self.task_middles.clone(),
+            top_middles: self.top_middles.clone(),
+        }
+    }
+}
+
+/// Customizes one hierarchy for many metrics over the same traversable
+/// edges (traffic buckets, cost models): the metric-independent tables,
+/// about two thirds of a one-off customization, are built once.
+pub struct CostCustomizer {
+    tables: CustomizationTables,
+    hierarchy_key: u64,
+    mode_bit: u16,
+    /// Bit set of the edges with a generalized cost.
+    usable: Vec<u64>,
+}
+
+fn usable_edge_set(edge_metrics: &[CompiledEdgeMetric]) -> Vec<u64> {
+    let mut usable = vec![0_u64; edge_metrics.len().div_ceil(64)];
+    for (edge_index, metric) in edge_metrics.iter().enumerate() {
+        if metric.generalized_cost().is_some() {
+            usable[edge_index / 64] |= 1 << (edge_index % 64);
+        }
+    }
+    usable
+}
+
+impl CostCustomizer {
+    /// Tables for the hierarchy `acceleration` and the traversable edges of
+    /// `metrics`; `None` when the bundles do not belong together.
+    pub fn new(
+        topology: &TopologyBundle,
+        metrics: &CompiledProfileBundle,
+        acceleration: &DatasetAccelerationBundle,
+    ) -> Option<Self> {
+        let edge_metrics = &metrics.edge_metrics;
+        if !customization_shapes_match(acceleration, topology, edge_metrics) {
+            return None;
+        }
+        let mode_bit = metrics.mode.access_bit();
+        Some(Self {
+            tables: CustomizationTables::new(acceleration, topology, edge_metrics, mode_bit),
+            hierarchy_key: acceleration.hierarchy_key,
+            mode_bit,
+            usable: usable_edge_set(edge_metrics),
+        })
+    }
+
+    /// The `(upward, downward)` generalized-cost weights
+    /// [`customize_acceleration`] computes for `metrics`, bit for bit.
+    /// `None` when `metrics` has another mode, hierarchy or set of
+    /// traversable edges than the tables were built for.
+    pub fn customize(
+        &self,
+        topology: &TopologyBundle,
+        metrics: &CompiledProfileBundle,
+        acceleration: &DatasetAccelerationBundle,
+    ) -> Option<(Vec<u32>, Vec<u32>)> {
+        let edge_metrics = &metrics.edge_metrics;
+        if acceleration.hierarchy_key != self.hierarchy_key
+            || metrics.mode.access_bit() != self.mode_bit
+            || edge_metrics.len().div_ceil(64) != self.usable.len()
+            || acceleration.state_count() != edge_metrics.len()
+            || usable_edge_set(edge_metrics) != self.usable
+        {
+            return None;
+        }
+        let context = CustomizationContext {
+            bundle: acceleration,
+            tables: std::borrow::Cow::Borrowed(&self.tables),
+        };
+        let weights = context.customize(
+            topology,
+            cost_base_weight(topology, edge_metrics, &metrics.turn_costs, self.mode_bit),
+            |_| {},
+        );
+        Some((weights.upward, weights.downward))
+    }
 }
 
 /// Sentinel for "no vertex" in elimination-tree arrays.
@@ -1086,9 +1176,9 @@ fn elimination_tasks(bundle: &DatasetAccelerationBundle) -> (Vec<u32>, Vec<u32>,
     (task_first, task_middles, top_middles)
 }
 
-impl<'a> CustomizationContext<'a> {
+impl CustomizationTables {
     fn new(
-        bundle: &'a DatasetAccelerationBundle,
+        bundle: &DatasetAccelerationBundle,
         topology: &TopologyBundle,
         edge_metrics: &[CompiledEdgeMetric],
         mode_bit: u16,
@@ -1099,11 +1189,29 @@ impl<'a> CustomizationContext<'a> {
         );
         let (task_first, task_middles, top_middles) = tasks;
         Self {
-            bundle,
             transition_arc,
             task_first,
             task_middles,
             top_middles,
+        }
+    }
+}
+
+impl<'a> CustomizationContext<'a> {
+    fn new(
+        bundle: &'a DatasetAccelerationBundle,
+        topology: &TopologyBundle,
+        edge_metrics: &[CompiledEdgeMetric],
+        mode_bit: u16,
+    ) -> Self {
+        Self {
+            bundle,
+            tables: std::borrow::Cow::Owned(CustomizationTables::new(
+                bundle,
+                topology,
+                edge_metrics,
+                mode_bit,
+            )),
         }
     }
 
@@ -1145,7 +1253,7 @@ impl<'a> CustomizationContext<'a> {
                 let start = transitions.edge_transition_first_out[edge_index] as usize;
                 let end = transitions.edge_transition_first_out[edge_index + 1] as usize;
                 for transition in start..end {
-                    let arc = self.transition_arc[transition];
+                    let arc = self.tables.transition_arc[transition];
                     if arc == NO_ARC {
                         continue;
                     }
@@ -1200,8 +1308,8 @@ impl<'a> CustomizationContext<'a> {
             }
         };
         let done = AtomicUsize::new(0);
-        self.task_first.par_windows(2).for_each(|task| {
-            let middles = &self.task_middles[task[0] as usize..task[1] as usize];
+        self.tables.task_first.par_windows(2).for_each(|task| {
+            let middles = &self.tables.task_middles[task[0] as usize..task[1] as usize];
             for &middle in middles {
                 relax_middle(middle, false);
             }
@@ -1210,14 +1318,14 @@ impl<'a> CustomizationContext<'a> {
         let mut done = done.into_inner();
         on_progress(done);
         let parallel = rayon::current_num_threads() > 1;
-        for (index, &middle) in self.top_middles.iter().enumerate() {
+        for (index, &middle) in self.tables.top_middles.iter().enumerate() {
             relax_middle(middle, parallel);
             if index % 1024 == 1023 {
                 done += 1024;
                 on_progress(done);
             }
         }
-        on_progress(self.task_middles.len() + self.top_middles.len());
+        on_progress(self.tables.task_middles.len() + self.tables.top_middles.len());
         let into_weights = |weights: Vec<AtomicU32>| {
             weights
                 .into_iter()
@@ -1277,6 +1385,7 @@ fn compile_acceleration_with_progress(
 
     let context = CustomizationContext::new(bundle, topology, edge_metrics, mode_bit);
     let mut reporter = PercentReporter::starting_at_zero();
+    #[cfg(not(all(target_family = "wasm", not(target_feature = "atomics"))))]
     let (cost, time, distance) = std::thread::scope(|scope| {
         let time = service_area_metrics.then(|| {
             scope.spawn(|| {
@@ -1312,6 +1421,40 @@ fn compile_acceleration_with_progress(
         };
         (cost, join(time), join(distance))
     });
+    // Wasm without threads: the same three customizations, one after another.
+    #[cfg(all(target_family = "wasm", not(target_feature = "atomics")))]
+    let (cost, time, distance) = {
+        let time = service_area_metrics
+            .then(|| {
+                representable(context.customize(
+                    topology,
+                    time_base_weight(topology, edge_metrics, turns),
+                    |_| {},
+                ))
+            })
+            .flatten()
+            .unwrap_or_default();
+        let distance = service_area_metrics
+            .then(|| {
+                representable(context.customize(topology, distance_base_weight(topology), |_| {}))
+            })
+            .flatten()
+            .unwrap_or_default();
+        let cost = context.customize(
+            topology,
+            cost_base_weight(topology, edge_metrics, turns, mode_bit),
+            |done| {
+                reporter.emit_if_needed(
+                    done as u64,
+                    edge_count as u64,
+                    ProfileCompileStage::CompileAcceleration,
+                    progress,
+                    |percent| format!("Customizing CCH {percent:.0}% ({done}/{edge_count})"),
+                );
+            },
+        );
+        (cost, time, distance)
+    };
 
     emit_compile_progress(
         progress,

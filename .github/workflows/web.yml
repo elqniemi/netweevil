@@ -1,0 +1,161 @@
+name: Browser app
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "web/**"
+      - "crates/**"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - "scripts/build_web.sh"
+      - ".github/workflows/web.yml"
+  pull_request:
+    paths:
+      - "web/**"
+      - "crates/wasm/**"
+      - "scripts/build_web.sh"
+      - ".github/workflows/web.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: web-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  WASI_SDK_VERSION: "34"
+  WASI_SDK_PATH: /opt/wasi-sdk
+
+jobs:
+  # The engine module is built once and kept in the cache under a key of its
+  # sources. The browser jobs restore it from there.
+  engine:
+    name: Engine module
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    outputs:
+      key: ${{ steps.key.outputs.key }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Cache key of the engine module
+        id: key
+        run: echo "key=engine-${{ hashFiles('crates/**', 'Cargo.lock', 'Cargo.toml', 'scripts/build_web.sh') }}" >> "$GITHUB_OUTPUT"
+      - name: Cache the engine module
+        id: engine
+        uses: actions/cache@v4
+        with:
+          path: web/public/engine/netweevil.wasm
+          key: ${{ steps.key.outputs.key }}
+      - uses: dtolnay/rust-toolchain@stable
+        if: steps.engine.outputs.cache-hit != 'true'
+        with:
+          targets: wasm32-wasip1
+      - uses: Swatinem/rust-cache@v2
+        if: steps.engine.outputs.cache-hit != 'true'
+        with:
+          workspaces: ". -> target"
+          key: wasm-engine
+      # SQLite (GeoPackage) is C code and needs a compiler for the target.
+      - name: Install the WASI SDK
+        if: steps.engine.outputs.cache-hit != 'true'
+        run: |
+          curl -sSfL --retry 3 "https://github.com/WebAssembly/wasi-sdk/releases/download/wasi-sdk-${WASI_SDK_VERSION}/wasi-sdk-${WASI_SDK_VERSION}.0-x86_64-linux.tar.gz" -o /tmp/wasi-sdk.tar.gz
+          sudo mkdir -p "$WASI_SDK_PATH"
+          sudo tar -xzf /tmp/wasi-sdk.tar.gz -C "$WASI_SDK_PATH" --strip-components=1
+      - name: Build the engine module
+        if: steps.engine.outputs.cache-hit != 'true'
+        run: NETWEEVIL_SKIP_WASM_OPT=1 scripts/build_web.sh --engine
+
+  unit:
+    name: Type check and unit tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+          cache-dependency-path: web/pnpm-lock.yaml
+      - run: pnpm --dir web install --frozen-lockfile
+      - run: pnpm --dir web typecheck
+      - run: pnpm --dir web test
+
+  browser:
+    name: Browser tests (${{ matrix.browser }})
+    needs: engine
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        browser: [chromium, firefox, webkit]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+          cache-dependency-path: web/pnpm-lock.yaml
+      - run: pnpm --dir web install --frozen-lockfile
+      - name: Restore the engine module
+        uses: actions/cache/restore@v4
+        with:
+          path: web/public/engine/netweevil.wasm
+          key: ${{ needs.engine.outputs.key }}
+          fail-on-cache-miss: true
+      - name: Playwright version
+        id: playwright
+        run: echo "version=$(pnpm --dir web exec playwright --version | tr -d ' ')" >> "$GITHUB_OUTPUT"
+      - name: Cache the browser
+        id: browsers
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-${{ runner.os }}-${{ steps.playwright.outputs.version }}-${{ matrix.browser }}
+      - name: Install the browser and its system packages
+        if: steps.browsers.outputs.cache-hit != 'true'
+        run: pnpm --dir web exec playwright install --with-deps ${{ matrix.browser }}
+      - name: Install the system packages of the browser
+        if: steps.browsers.outputs.cache-hit == 'true'
+        run: pnpm --dir web exec playwright install-deps ${{ matrix.browser }}
+      # The map needs WebGL, and headless Firefox has it only with an X
+      # display. xvfb-run gives every browser one.
+      - name: Browser tests with the sample extract
+        run: xvfb-run -a pnpm --dir web e2e --project=${{ matrix.browser }}
+      # The report holds the trace, a screenshot and the browser's console
+      # of each failed test.
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: playwright-${{ matrix.browser }}
+          path: |
+            web/playwright-report
+            web/test-results
+          retention-days: 7
+          if-no-files-found: ignore
+
+  # One result for the whole workflow, under the name the workflow's single
+  # job had before it was split.
+  test:
+    name: Engine module, unit and browser tests
+    if: always()
+    needs: [engine, unit, browser]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Every job passed
+        run: |
+          echo "engine: ${{ needs.engine.result }}, unit: ${{ needs.unit.result }}, browser: ${{ needs.browser.result }}"
+          test "${{ needs.engine.result }}" = success
+          test "${{ needs.unit.result }}" = success
+          test "${{ needs.browser.result }}" = success

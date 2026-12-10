@@ -17,11 +17,16 @@ path = "src/main.rs"
 
 [dependencies]
 anyhow.workspace = true
+arrow-array.workspace = true
 clap.workspace = true
 csv.workspace = true
+flate2.workspace = true
 md5.workspace = true
 netweevil-api = { path = "../api" }
+netweevil-client = { path = "../client" }
+netweevil-columnar = { path = "../columnar" }
 netweevil-core = { path = "../core" }
+netweevil-demand = { path = "../demand" }
 netweevil-h3 = { path = "../h3" }
 netweevil-ingest = { path = "../ingest" }
 netweevil-persist = { path = "../persist" }
@@ -30,11 +35,13 @@ netweevil-query = { path = "../query" }
 netweevil-report = { path = "../report" }
 netweevil-simulate = { path = "../simulate" }
 netweevil-site = { path = "../site" }
+netweevil-fleetplan = { path = "../fleetplan" }
+netweevil-siting = { path = "../siting" }
 netweevil-transit = { path = "../transit" }
 serde.workspace = true
 serde_json.workspace = true
 time.workspace = true
-tokio.workspace = true
+tokio = { workspace = true, features = ["net", "rt-multi-thread", "signal"] }
 tracing-subscriber.workspace = true
 ureq.workspace = true
 

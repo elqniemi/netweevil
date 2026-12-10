@@ -86,6 +86,12 @@ pub(crate) enum AnalyzeCommand {
     TransitBatch(TransitBatchArgs),
     /// Put stops in the best visiting order and route the legs.
     Trip(TripArgs),
+    /// Choose facility sites for a demand surface over one or more travel
+    /// modes (p-median, coverage, p-center and related problems).
+    LocationAllocation(location_allocation::LocationAllocationArgs),
+    /// Plan routes for a fleet of vehicles that serve jobs and shipments
+    /// (capacities, time windows, pickup and delivery, reloads).
+    Vrp(vrp::VrpArgs),
     /// Route inside an imported indoor site.
     IndoorRoute(crate::indoor::IndoorRouteArgs),
     /// Route from a street point or an indoor point to another, through
@@ -104,6 +110,8 @@ pub(crate) struct TripArgs {
     /// Trip request (.json, .yml or .yaml).
     #[arg(long)]
     request: PathBuf,
+    #[command(flatten)]
+    cost: CostModelArgs,
     /// `.json` writes the full result; `.geojson` writes legs and stops.
     #[arg(long)]
     out: Option<PathBuf>,
@@ -122,6 +130,14 @@ pub(crate) struct RouteArgs {
     request: PathBuf,
     #[command(flatten)]
     temporal: TemporalOverrideArgs,
+    /// Write only the status, travel time, distance and generalized cost,
+    /// like `POST /v1/route/barebones`. A request geometry other than
+    /// `none` adds a 6-digit encoded polyline. Static requests only;
+    /// `--out` must be a .json file.
+    #[arg(long)]
+    barebones: bool,
+    #[command(flatten)]
+    cost: CostModelArgs,
     /// Result file. The extension selects the format. Omit it to write
     /// JSON to the runs directory.
     #[arg(long)]
@@ -157,6 +173,8 @@ pub(crate) struct DirectionsArgs {
     facility_attribute: Option<String>,
     #[command(flatten)]
     temporal: TemporalOverrideArgs,
+    #[command(flatten)]
+    cost: CostModelArgs,
     /// Directions result (.json); defaults to the runs directory.
     #[arg(long)]
     out: Option<PathBuf>,
@@ -242,6 +260,8 @@ pub(crate) struct RouteBatchArgs {
     requests: PathBuf,
     #[command(flatten)]
     temporal: TemporalOverrideArgs,
+    #[command(flatten)]
+    cost: CostModelArgs,
     /// Result file. The extension selects the format. Omit it to write
     /// JSON to the runs directory.
     #[arg(long)]
@@ -261,6 +281,8 @@ pub(crate) struct OdArgs {
     pairs: PathBuf,
     #[command(flatten)]
     temporal: TemporalOverrideArgs,
+    #[command(flatten)]
+    cost: CostModelArgs,
     /// Result file. The extension selects the format. Omit it to write
     /// JSON to the runs directory.
     #[arg(long)]
@@ -283,6 +305,8 @@ pub(crate) struct MatrixArgs {
     destinations: PathBuf,
     #[command(flatten)]
     temporal: TemporalOverrideArgs,
+    #[command(flatten)]
+    cost: CostModelArgs,
     /// Result file. The extension selects the format. Omit it to write
     /// JSON to the runs directory.
     #[arg(long)]
@@ -310,12 +334,25 @@ pub(crate) struct AccessibilityArgs {
     /// Longest travel time in seconds to search from each origin.
     #[arg(long, default_value_t = 1200.0)]
     max_travel_time_s: f64,
+    /// What the thresholds bound. With `money` or `generalized-cost` the
+    /// thresholds and the longest travel time are in that unit.
+    #[arg(long, value_enum, default_value_t = ImpedanceArg::TravelTime)]
+    impedance: ImpedanceArg,
     #[command(flatten)]
     temporal: TemporalOverrideArgs,
+    #[command(flatten)]
+    cost: CostModelArgs,
     /// Result file. The extension selects the format. Omit it to write
     /// JSON to the runs directory.
     #[arg(long)]
     out: Option<PathBuf>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub(crate) enum ImpedanceArg {
+    TravelTime,
+    Money,
+    GeneralizedCost,
 }
 
 #[derive(Args, Debug)]
@@ -331,6 +368,8 @@ pub(crate) struct ServiceAreaArgs {
     request: PathBuf,
     #[command(flatten)]
     temporal: TemporalOverrideArgs,
+    #[command(flatten)]
+    cost: CostModelArgs,
     /// Result file. The extension selects the format. Omit it to write
     /// JSON to the runs directory.
     #[arg(long)]
@@ -369,6 +408,8 @@ pub(crate) struct BetweennessArgs {
     request: PathBuf,
     #[command(flatten)]
     temporal: TemporalOverrideArgs,
+    #[command(flatten)]
+    cost: CostModelArgs,
     /// Result file. The extension selects the format. Omit it to write
     /// JSON to the runs directory.
     #[arg(long)]
@@ -395,6 +436,12 @@ pub(crate) struct TemporalOverrideArgs {
     /// Append a local temporal overlay file (CSV/Parquet); repeatable.
     #[arg(long = "overlay")]
     overlays: Vec<PathBuf>,
+    /// Let time-dependent route searches return a route that costs at most
+    /// (1 + EPSILON) times the optimum, from 0 to 1. Much faster than the
+    /// exact search. Applies to routes, OD pairs and matrix cells with a
+    /// departure time; all other results stay exact.
+    #[arg(long, value_name = "EPSILON")]
+    approximation_epsilon: Option<f64>,
 }
 
 impl TemporalOverrideArgs {
@@ -420,6 +467,11 @@ impl TemporalOverrideArgs {
                 .overlays
                 .push(netweevil_query::load_temporal_overlay(overlay)?);
         }
+        if let Some(epsilon) = self.approximation_epsilon {
+            let options = netweevil_query::ApproximationOptions { epsilon };
+            options.validate()?;
+            temporal.approximation = Some(options);
+        }
         Ok(())
     }
 
@@ -435,6 +487,51 @@ impl TemporalOverrideArgs {
             request.step_s = None;
         }
         Ok(())
+    }
+}
+
+/// A monetary cost model for street requests.
+#[derive(Args, Debug, Clone, Default)]
+pub(crate) struct CostModelArgs {
+    /// Route under a cost model file (JSON/YAML): rates, tolls, cost zones
+    /// and the objective. Replaces the `cost_model` of the request.
+    #[arg(long)]
+    cost_model: Option<PathBuf>,
+}
+
+impl CostModelArgs {
+    /// Sets the model of the flag, then resolves zones that name a stored
+    /// cell layer; the engine never opens the layer store.
+    fn apply_to(
+        &self,
+        paths: &WorkspacePaths,
+        temporal: &mut TemporalRequestOptions,
+    ) -> Result<()> {
+        self.apply_to_model(paths, &mut temporal.cost_model)
+    }
+
+    fn apply_to_model(
+        &self,
+        paths: &WorkspacePaths,
+        model: &mut Option<netweevil_query::CostModel>,
+    ) -> Result<()> {
+        if let Some(path) = &self.cost_model {
+            *model = Some(netweevil_query::load_cost_model(path)?);
+        }
+        inline_cost_model_layers(paths, model.as_mut())
+    }
+}
+
+/// Replaces the stored-layer zones of `model` by the cells of the layers.
+pub(crate) fn inline_cost_model_layers(
+    paths: &WorkspacePaths,
+    model: Option<&mut netweevil_query::CostModel>,
+) -> Result<()> {
+    match model {
+        Some(model) => model.inline_stored_layers(|layer_id| {
+            netweevil_h3::CellLayer::load(&paths.cell_layers_dir, layer_id)
+        }),
+        None => Ok(()),
     }
 }
 
@@ -490,6 +587,8 @@ pub(crate) struct TransitRouteArgs {
     /// a built-in name (`walk`, `wheelchair`, ...) or a JSON object.
     #[arg(long, default_value = "walk")]
     indoor_profile: String,
+    #[command(flatten)]
+    fares: crate::transit::TransitFareArgs,
     /// Result file (JSON). Omit it to write to the runs directory.
     #[arg(long)]
     out: Option<PathBuf>,
@@ -509,6 +608,8 @@ pub(crate) struct TransitBatchArgs {
     /// Foot profile used by network access/egress requests in the batch.
     #[arg(long)]
     street_profile: Option<PathBuf>,
+    #[command(flatten)]
+    fares: crate::transit::TransitFareArgs,
     /// Result file (JSON). Omit it to write to the runs directory.
     #[arg(long)]
     out: Option<PathBuf>,
@@ -549,6 +650,25 @@ pub(crate) fn analyze_route(paths: &WorkspacePaths, args: RouteArgs) -> Result<(
     profile.validate()?;
     let mut request = load_route_request(&args.request)?;
     args.temporal.apply_to(&mut request.temporal)?;
+    args.cost.apply_to(paths, &mut request.temporal)?;
+    if args.barebones {
+        let (result, stored) = barebones::run_barebones_route_analysis(
+            paths,
+            &args.dataset,
+            &profile,
+            &args.request,
+            &request,
+            args.out,
+        )?;
+        println!(
+            "barebones route '{}': {}",
+            request.route_id,
+            serde_json::to_string(&result.status)?.trim_matches('"')
+        );
+        println!("route result written to {}", stored.result_path.display());
+        println!("run manifest written to {}", stored.manifest_path.display());
+        return Ok(());
+    }
     let stored = match run_route_analysis(
         paths,
         &args.dataset,
@@ -601,6 +721,7 @@ pub(crate) fn analyze_trip(paths: &WorkspacePaths, args: TripArgs) -> Result<()>
     let profile = load_profile(&args.profile)?;
     profile.validate()?;
     let mut request = load_trip_request(&args.request)?;
+    args.cost.apply_to_model(paths, &mut request.cost_model)?;
     let geojson = args
         .out
         .as_deref()
@@ -742,6 +863,7 @@ pub(crate) fn analyze_route_batch(paths: &WorkspacePaths, args: RouteBatchArgs) 
     let mut requests = load_route_batch(&args.requests)?;
     for entry in &mut requests.requests {
         args.temporal.apply_to(&mut entry.request.temporal)?;
+        args.cost.apply_to(paths, &mut entry.request.temporal)?;
     }
     if args.out.as_deref().is_some_and(output_needs_geometry) {
         for entry in &mut requests.requests {
@@ -777,6 +899,7 @@ pub(crate) fn analyze_od(paths: &WorkspacePaths, args: OdArgs) -> Result<()> {
     profile.validate()?;
     let mut request = load_od_pairs(&args.pairs)?;
     args.temporal.apply_to(&mut request.temporal)?;
+    args.cost.apply_to(paths, &mut request.temporal)?;
     if args.out.as_deref().is_some_and(output_needs_geometry)
         && matches!(request.returns.geometry, ReturnGeometry::None)
     {
@@ -807,6 +930,8 @@ pub(crate) fn analyze_matrix(paths: &WorkspacePaths, args: MatrixArgs) -> Result
     let mut origins = load_point_set(&args.origins)?;
     let mut destinations = load_point_set(&args.destinations)?;
     apply_matrix_temporal_overrides(&args.temporal, &mut origins, &mut destinations)?;
+    args.cost.apply_to(paths, &mut origins.temporal)?;
+    inline_cost_model_layers(paths, destinations.temporal.cost_model.as_mut())?;
     if args.out.as_deref().is_some_and(output_needs_geometry) {
         if matches!(origins.returns.geometry, ReturnGeometry::None) {
             origins.returns.geometry = ReturnGeometry::Full;
@@ -841,8 +966,16 @@ pub(crate) fn analyze_accessibility(paths: &WorkspacePaths, args: AccessibilityA
     profile.validate()?;
     let mut origins = load_point_set(&args.origins)?;
     args.temporal.apply_to(&mut origins.temporal)?;
+    args.cost.apply_to(paths, &mut origins.temporal)?;
     let categories = load_accessibility_categories(&args.destinations)?;
     let request = AccessibilityRequest {
+        impedance: match args.impedance {
+            ImpedanceArg::TravelTime => netweevil_query::AccessibilityImpedance::TravelTime,
+            ImpedanceArg::Money => netweevil_query::AccessibilityImpedance::Money,
+            ImpedanceArg::GeneralizedCost => {
+                netweevil_query::AccessibilityImpedance::GeneralizedCost
+            }
+        },
         origins,
         categories,
         thresholds_s: args.thresholds_s,
@@ -875,6 +1008,7 @@ pub(crate) fn analyze_service_area(paths: &WorkspacePaths, args: ServiceAreaArgs
     profile.validate()?;
     let mut request = load_service_area_request(&args.request)?;
     args.temporal.apply_to(&mut request.temporal)?;
+    args.cost.apply_to(paths, &mut request.temporal)?;
     if args.out.as_deref().is_some_and(output_needs_geometry) {
         request.returns.geometry = true;
     }
@@ -926,6 +1060,7 @@ pub(crate) fn analyze_betweenness(paths: &WorkspacePaths, args: BetweennessArgs)
     profile.validate()?;
     let mut request = load_betweenness_request(&args.request)?;
     args.temporal.apply_to(&mut request.temporal)?;
+    args.cost.apply_to(paths, &mut request.temporal)?;
     let stored = run_betweenness_analysis(
         paths,
         &args.dataset,
@@ -970,6 +1105,7 @@ pub(crate) fn analyze_transit_route(paths: &WorkspacePaths, args: TransitRouteAr
     let bundle = read_transit_bundle(&manifest.bundle_path)
         .with_context(|| format!("reading transit bundle {}", manifest.bundle_path))?;
     let mut request = load_transit_request(&args.request)?;
+    args.fares.apply(&mut request)?;
     let street_estimator = if validate_network_street_access_modes(&request)? {
         let (Some(dataset_id), Some(profile_path)) = (
             args.street_dataset.as_deref(),
@@ -1022,7 +1158,10 @@ pub(crate) fn analyze_transit_batch(paths: &WorkspacePaths, args: TransitBatchAr
     let manifest = read_transit_manifest(paths, &args.feed)?;
     let bundle = read_transit_bundle(&manifest.bundle_path)
         .with_context(|| format!("reading transit bundle {}", manifest.bundle_path))?;
-    let document = load_transit_batch(&args.requests)?;
+    let mut document = load_transit_batch(&args.requests)?;
+    for request in &mut document.requests {
+        args.fares.apply(request)?;
+    }
     let mut first_network_request = None;
     for request in &document.requests {
         if netweevil_site::transit_access::is_indoor_point(&request.origin)
@@ -1856,6 +1995,7 @@ fn run_directions_analysis(
         );
     }
     args.temporal.apply_to(&mut document.request.temporal)?;
+    args.cost.apply_to(paths, &mut document.request.temporal)?;
     args.apply_to(&mut document.directions_options);
     document
         .directions_options
@@ -2325,7 +2465,10 @@ fn load_edge_names(paths: &WorkspacePaths, dataset_id: &str) -> Result<Option<Ve
 }
 
 /// Street names and guidance tags of the dataset's edges.
-fn load_edge_name_bundle(paths: &WorkspacePaths, dataset_id: &str) -> Result<EdgeNameBundle> {
+pub(crate) fn load_edge_name_bundle(
+    paths: &WorkspacePaths,
+    dataset_id: &str,
+) -> Result<EdgeNameBundle> {
     let dataset_manifest = read_dataset_manifest(paths, dataset_id)
         .with_context(|| format!("reading dataset manifest for '{dataset_id}'"))?;
     if let Some(bundle_ref) = dataset_manifest.edge_name_bundle.as_ref() {
@@ -2574,6 +2717,13 @@ fn csv_escape(value: &str) -> String {
         value.to_string()
     }
 }
+
+mod barebones;
+mod location_allocation;
+mod point_file;
+pub(crate) use location_allocation::analyze_location_allocation;
+mod vrp;
+pub(crate) use vrp::{analyze_vrp, read_fleet};
 
 #[cfg(test)]
 mod tests;

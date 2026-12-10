@@ -21,8 +21,9 @@ use super::{
     TrafficSpeedPolicy, bucket_edge_metrics, next_live_snapshot,
 };
 use crate::temporal::{
-    EXACT_TEMPORAL_ROUTE_WARNING, TemporalCandidatePath, build_temporal_route_result,
-    context_from_request, execute_temporal_route_with_graph, replay_temporal_edge_path,
+    EXACT_TEMPORAL_ROUTE_WARNING, GOAL_DIRECTED_TEMPORAL_ROUTE_WARNING, TemporalCandidatePath,
+    build_temporal_route_result, context_from_request, execute_temporal_route_with_graph,
+    replay_temporal_edge_path,
 };
 use crate::{
     AnalysisOutcome, ConditionalTurns, EngineMode, FallbackPolicy, HopSelectionInfo, MatrixResult,
@@ -590,16 +591,39 @@ impl TrafficRouter {
         if request.fallback != FallbackPolicy::default() {
             bail!("traffic-aware routing requires the strict fallback policy");
         }
-        Ok(Some(match plan {
+        if let Some(options) = request.temporal.approximation.as_ref() {
+            options.validate()?;
+        }
+        let (mut route, selection) = match plan {
             TrafficPlan::DepartureBucket {
                 departure,
                 use_live,
-            } => self.route_on_bucket(request, departure, use_live, edge_names)?,
+            } => {
+                let (mut route, selection) =
+                    self.route_on_bucket(request, departure, use_live, edge_names)?;
+                if let Some(options) = request.temporal.approximation.as_ref() {
+                    // This answer is not the time-dependent optimum, so
+                    // the option must not report it as exact.
+                    route.approximation = Some(crate::RouteApproximation {
+                        applied: false,
+                        epsilon: options.epsilon,
+                        max_cost_ratio: None,
+                        method: "traffic_departure_bucket".to_string(),
+                        reason: Some(
+                            "traffic mode auto answers with the traffic speeds at the departure time, without a bound against the time-dependent optimum; set traffic to time_dependent for the bounded search"
+                                .to_string(),
+                        ),
+                    });
+                }
+                (route, selection)
+            }
             TrafficPlan::TimeDependent { use_live } => {
                 let snapshot = use_live.then(|| self.shared.live_snapshot());
                 self.route_time_dependent(request, snapshot, edge_names)?
             }
-        }))
+        };
+        crate::report_exact_approximation(&request.temporal, &mut route);
+        Ok(Some((route, selection)))
     }
 
     fn route_on_bucket(
@@ -656,7 +680,15 @@ impl TrafficRouter {
             crate::RequestAdjustment::Engine(engine) => Some(engine),
             _ => None,
         };
-        let replay_engine = vehicle_engine.as_ref().unwrap_or(&self.base);
+        // Under a cost model the replay prices the path on the model's
+        // metric over the same edges, so the result carries its money.
+        let cost_engine = self
+            .base
+            .cost_target([&request.temporal], EngineMode::Auto)?;
+        let replay_engine = cost_engine
+            .as_ref()
+            .or(vehicle_engine.as_ref())
+            .unwrap_or(&self.base);
         let topology = replay_engine.topology();
         let metrics = replay_engine.metrics();
         let deadline = departure + time::Duration::days(366);
@@ -699,6 +731,9 @@ impl TrafficRouter {
             edge_names,
             BUCKET_ROUTE_WARNING,
         )?;
+        if let Some(cost) = replay_engine.cost_model() {
+            cost.finish_route(&mut result, &request.origin);
+        }
         if !static_result.alternatives.is_empty() {
             result.alternatives = static_result.alternatives;
             result.warnings.push(
@@ -724,27 +759,34 @@ impl TrafficRouter {
         let live_version = snapshot.as_ref().map_or(0, |live| live.version);
         let context =
             context_from_request(&request.temporal)?.with_traffic(self.temporal_traffic(snapshot));
-        // Avoid areas and request vehicles change the metric the exact
-        // search uses.
-        let target = self
+        // A cost model, avoid areas and request vehicles change the metric
+        // the exact search uses.
+        let cost_engine = self
             .base
-            .temporal_target(&request.temporal, EngineMode::Auto)?;
-        let engine = target.as_ref().unwrap_or(&self.base);
+            .cost_target([&request.temporal], EngineMode::Auto)?;
+        let base = cost_engine.as_ref().unwrap_or(&self.base);
+        let mut search_request = request.clone();
+        search_request.temporal.cost_model = None;
+        let target = base.temporal_target(&search_request.temporal, EngineMode::Auto)?;
+        let engine = target.as_ref().unwrap_or(base);
         let (graph, _) = engine.routing_graph_for_mode(EngineMode::Auto);
         let mut result = execute_temporal_route_with_graph(
             engine.topology(),
             engine.metrics(),
             graph,
-            request,
+            &search_request,
             &context,
             edge_names,
         )?;
-        if let Some(warning) = result
-            .warnings
-            .iter_mut()
-            .find(|warning| warning.as_str() == EXACT_TEMPORAL_ROUTE_WARNING)
-        {
-            *warning = "Time-dependent route with traffic speeds integrated along every edge used the exact multi-label edge search; static CCH acceleration was intentionally bypassed.".to_string();
+        if let Some(cost) = base.cost_model() {
+            cost.finish_route(&mut result, &request.origin);
+        }
+        for warning in &mut result.warnings {
+            if warning.as_str() == EXACT_TEMPORAL_ROUTE_WARNING {
+                *warning = "Time-dependent route with traffic speeds integrated along every edge used the exact multi-label edge search; static CCH acceleration was intentionally bypassed.".to_string();
+            } else if warning.as_str() == GOAL_DIRECTED_TEMPORAL_ROUTE_WARNING {
+                *warning = "Time-dependent route with traffic speeds integrated along every edge used the exact goal-directed multi-label edge search; the static CCH gave lower bounds only.".to_string();
+            }
         }
         let historical = self.shared.historical.as_deref();
         let departure = result
@@ -853,6 +895,7 @@ fn static_options(temporal: &TemporalRequestOptions) -> TemporalRequestOptions {
     TemporalRequestOptions {
         avoid: temporal.avoid.clone(),
         vehicle: temporal.vehicle,
+        cost_model: temporal.cost_model.clone(),
         ..TemporalRequestOptions::default()
     }
 }

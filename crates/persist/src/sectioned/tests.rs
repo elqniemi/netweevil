@@ -232,3 +232,191 @@ fn file_writer_streams_the_same_bytes_and_cleans_up_when_dropped() {
     assert_eq!(leftovers, 0, "an unfinished bundle leaves no file");
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+fn legacy_topology_bytes(bundle: &TopologyBundle) -> Vec<u8> {
+    let mut writer = SectionWriter::in_memory();
+    encode_topology_as(&mut writer, bundle, true).unwrap();
+    writer.into_bytes()
+}
+
+#[test]
+fn topology_bundles_of_the_earlier_layout_still_load() {
+    let mut bundle = topology();
+    bundle.edge_layers.ascent_m = vec![0.0, 1.5];
+    bundle.edge_layers.descent_m = vec![1.5, 0.0];
+    let legacy = legacy_topology_bytes(&bundle);
+    let current = topology_bytes(&bundle);
+    // The earlier layout stores the adjacency arrays; the current one
+    // leaves them out because the edge endpoints give them.
+    assert!(current.len() < legacy.len());
+    let from_legacy = read_topology_sectioned(&shared(legacy), Path::new("t.bin"))
+        .expect("earlier topology layout reads");
+    let from_current = read_topology_sectioned(&shared(current), Path::new("t.bin"))
+        .expect("current topology layout reads");
+    for read in [&from_legacy, &from_current] {
+        assert_eq!(read.edge_based_topology, bundle.edge_based_topology);
+        assert_eq!(
+            read.nodes[1].lon().to_bits(),
+            bundle.nodes[1].lon().to_bits()
+        );
+        assert_eq!(read.edge_layers.routing, bundle.edge_layers.routing);
+        assert_eq!(read.edge_layers.ascent_m, vec![0.0, 1.5]);
+        assert_eq!(read.edge_descent_m(0), 1.5);
+        assert_eq!(read.node_component_ids, bundle.node_component_ids);
+        for edge in 0..2 {
+            assert_eq!(read.edge_component_id(edge), bundle.edge_component_id(edge));
+        }
+    }
+    // Only the earlier layout hands the adjacency out as views of the file.
+    assert!(from_legacy.edge_based_topology.node_first_out.is_shared());
+    assert!(!from_current.edge_based_topology.node_first_out.is_shared());
+}
+
+#[test]
+fn columns_the_reader_can_rebuild_are_not_held_in_memory() {
+    // No heights: the elevation columns are zero and stay empty once read.
+    let bundle = topology();
+    let read = read_topology_sectioned(&shared(topology_bytes(&bundle)), Path::new("t.bin"))
+        .expect("topology reads");
+    assert!(read.edge_layers.ascent_m.is_empty() && read.edge_layers.descent_m.is_empty());
+    assert_eq!((read.edge_ascent_m(1), read.edge_descent_m(1)), (0.0, 0.0));
+    assert_eq!(read.edge(1).ascent_m, 0.0);
+    read.edge_layers
+        .validate()
+        .expect("empty columns are valid");
+    // Edge components equal to those of the tail nodes are derived.
+    assert!(read.edge_component_ids.is_empty());
+    assert_eq!(read.edge_component_id(0), Some(0));
+    assert_eq!(read.edge_component_id(2), None);
+    // Writing the slim bundle again gives the same file.
+    assert_eq!(topology_bytes(&read), topology_bytes(&bundle));
+
+    // An appended edge without heights keeps the columns empty; one with
+    // heights fills them for every edge.
+    let mut layers = read.edge_layers.clone();
+    let mut edge = read.edge(0);
+    layers.push_directed_edge(&edge);
+    assert!(layers.ascent_m.is_empty());
+    layers.validate().expect("still valid");
+    edge.ascent_m = 2.0;
+    layers.push_directed_edge(&edge);
+    assert_eq!(layers.ascent_m, vec![0.0, 0.0, 0.0, 2.0]);
+    assert_eq!(layers.descent_m, vec![0.0; 4]);
+    layers.validate().expect("filled columns are valid");
+}
+
+fn acceleration() -> DatasetAccelerationBundle {
+    DatasetAccelerationBundle::from_arcs(
+        CacheBundleId::new("t"),
+        Default::default(),
+        vec![2, 0, 1],
+        &[(2, 1), (2, 0), (0, 1)],
+        &[(1, 2), (1, 0), (0, 2)],
+    )
+    .expect("valid hierarchy")
+}
+
+#[test]
+fn acceleration_offsets_are_stored_in_32_bits_and_earlier_bundles_still_load() {
+    let bundle = acceleration();
+    let encode = |legacy: bool| {
+        let mut writer = SectionWriter::in_memory();
+        encode_acceleration_as(&mut writer, &bundle, legacy).unwrap();
+        writer.into_bytes()
+    };
+    let (legacy, current) = (encode(true), encode(false));
+    let from_legacy = read_acceleration_sectioned(&shared(legacy), Path::new("a.bin"))
+        .expect("earlier acceleration layout reads");
+    let from_current = read_acceleration_sectioned(&shared(current), Path::new("a.bin"))
+        .expect("current acceleration layout reads");
+    assert!(!from_legacy.upward_first_out.is_narrow());
+    assert!(from_current.upward_first_out.is_narrow());
+    for read in [&from_legacy, &from_current] {
+        assert_eq!(read.upward_first_out, bundle.upward_first_out);
+        assert_eq!(read.downward_first_in, bundle.downward_first_in);
+        assert_eq!(read.downward_first_out, bundle.downward_first_out);
+        assert_eq!(read.upward_head, bundle.upward_head);
+        assert_eq!(read.downward_tail, bundle.downward_tail);
+        assert_eq!(read.downward_head, bundle.downward_head);
+        // Compiled profiles name the hierarchy by this key, so profiles
+        // compiled against an earlier bundle stay valid.
+        assert_eq!(read.hierarchy_key, bundle.hierarchy_key);
+        assert_eq!(read.compute_hierarchy_key(), bundle.hierarchy_key);
+        assert_eq!(read.upward_range(0), bundle.upward_range(0));
+    }
+
+    // Offsets past 32 bits keep the 64-bit layout.
+    let mut wide = acceleration();
+    wide.upward_first_out = CsrOffsets::Wide(wide.upward_first_out.to_vec().into());
+    let mut writer = SectionWriter::in_memory();
+    encode_acceleration(&mut writer, &wide).unwrap();
+    let read = read_acceleration_sectioned(&shared(writer.into_bytes()), Path::new("a.bin"))
+        .expect("wide offsets read");
+    assert!(!read.upward_first_out.is_narrow() && !read.downward_first_in.is_narrow());
+    assert_eq!(read.upward_first_out, bundle.upward_first_out);
+}
+
+#[test]
+fn bundle_section_sizes_list_every_section() {
+    let bundle = acceleration();
+    let path = std::env::temp_dir().join(format!(
+        "netweevil-section-sizes-{}-{:?}.bin",
+        std::process::id(),
+        std::thread::current().id()
+    ));
+    write_acceleration_sectioned(&path, &bundle).unwrap();
+    let sections = bundle_section_sizes(&path).unwrap();
+    std::fs::remove_file(&path).ok();
+    // Tag, header, width flag and eight raw arrays.
+    assert_eq!(sections.len(), 11);
+    assert_eq!(sections.iter().filter(|section| section.raw).count(), 8);
+    assert_eq!(sections[3].stored_bytes, 12);
+    assert_eq!(sections[5].stored_bytes, 16, "four 32-bit offsets");
+    assert!(sections.iter().all(|s| s.stored_bytes == s.inflated_bytes));
+}
+
+#[test]
+fn edge_shapes_round_trip_and_leave_other_bundles_as_they_were() {
+    use netweevil_core::{EdgeShapesBuilder, ShapePoint};
+    let plain = topology();
+    let plain_bytes = topology_bytes(&plain);
+    let mut shaped = topology();
+    let mut builder = EdgeShapesBuilder::new();
+    let row = builder.push_row(&[
+        ShapePoint {
+            lon: 6.5001234,
+            lat: 53.2004321,
+            z: 2.5,
+            share: 0.25,
+        },
+        ShapePoint {
+            lon: 6.5002,
+            lat: 53.2005,
+            z: f64::NAN,
+            share: 0.75,
+        },
+    ]);
+    builder.set_edge(0, row, false);
+    builder.set_edge(1, row, true);
+    shaped.edge_layers.shapes = builder.finish();
+
+    let bytes = topology_bytes(&shaped);
+    let read = read_topology_sectioned(&shared(bytes.clone()), Path::new("t.bin"))
+        .expect("topology with edge shapes reads");
+    assert_eq!(
+        format!("{:?}", read.edge_layers.shapes),
+        format!("{:?}", shaped.edge_layers.shapes)
+    );
+    let points = read.edge_points(1).collect::<Vec<_>>();
+    assert_eq!(points.len(), 4);
+    assert_eq!((points[2].lon, points[2].lat), (6.5001234, 53.2004321));
+    assert_eq!(points[2].z, 2.5);
+    assert!(points[1].z.is_nan());
+    assert_eq!(topology_bytes(&read), bytes);
+
+    // A topology without shapes is written as before, and reads without
+    // them.
+    let read = read_topology_sectioned(&shared(plain_bytes.clone()), Path::new("t.bin")).unwrap();
+    assert!(!read.has_edge_shapes());
+    assert_eq!(topology_bytes(&read), plain_bytes);
+}

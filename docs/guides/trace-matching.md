@@ -52,6 +52,7 @@ The envelope is `{profile_id?, request}`.
 | `max_transition_states` | 100,000 | Hard search limit per origin candidate and restriction state |
 | `max_search_states` | 2,000,000 | Hard total search-state budget for the request |
 | `avoid`, `vehicle` | none | As for a route |
+| `cost_model` | none | Reports the money of each matching in `components`. The match does not change. See [Cost models](cost-models.md#matched-traces) |
 
 `accuracy_m` on an observation replaces `gps_accuracy_m` for that
 observation. `snap` accepts the same elevation, attribute, bearing and

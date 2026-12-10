@@ -30,6 +30,7 @@ fn execute_route_with_optional_edge_names(
     edge_names: Option<&[String]>,
 ) -> Result<RouteResult> {
     ensure_no_avoid([&request.temporal.avoid])?;
+    ensure_no_cost_model([&request.temporal])?;
     crate::vehicle::ensure_no_vehicle([request.temporal.vehicle.as_ref()])?;
     if has_failure_modes(&request.fallback) {
         validate_execution_inputs(topology, metrics)?;
@@ -332,6 +333,9 @@ fn build_failure_mode_bundle(
             })
             .collect::<std::collections::BTreeSet<_>>();
         let original_edge_count = degraded_topology.edge_count();
+        // Without explicit edge components an edge has the component of its
+        // tail node, which a reverse edge shares with its original.
+        let explicit_components = degraded_topology.edge_component_ids.len() == original_edge_count;
         for edge_index in 0..original_edge_count {
             let edge = degraded_topology.edge(edge_index);
             let metric = &degraded_metrics.edge_metrics[edge_index];
@@ -364,11 +368,13 @@ fn build_failure_mode_bundle(
                 flags: 0,
             });
             degraded_metrics.edge_metrics.push(*metric);
-            degraded_topology.edge_component_ids.push(
-                topology
-                    .edge_component_id(edge_index as u32)
-                    .unwrap_or_default(),
-            );
+            if explicit_components {
+                degraded_topology.edge_component_ids.push(
+                    topology
+                        .edge_component_id(edge_index as u32)
+                        .unwrap_or_default(),
+                );
+            }
             virtual_reverse_of.push(Some(edge_index));
         }
     }
@@ -385,6 +391,43 @@ fn build_failure_mode_bundle(
     routing_graph.acceleration = None;
     routing_graph.virtual_reverse_of = virtual_reverse_of.into();
     Ok((degraded_topology, degraded_metrics, routing_graph))
+}
+
+/// Marks a route as exact when its request set `approximation` and no
+/// bounded-suboptimal search reported on it: only time-dependent routes
+/// have one.
+pub(crate) fn report_exact_approximation(
+    options: &TemporalRequestOptions,
+    route: &mut RouteResult,
+) {
+    if let Some(approximation) = options.approximation.as_ref()
+        && route.approximation.is_none()
+    {
+        route.approximation = Some(RouteApproximation {
+            applied: false,
+            epsilon: approximation.epsilon,
+            max_cost_ratio: Some(1.0),
+            method: "exact".to_string(),
+            reason: Some(
+                "approximation applies to time-dependent label searches; this route is exact"
+                    .to_string(),
+            ),
+        });
+    }
+}
+
+/// Whether the time-dependent route of these options runs on the graph with
+/// the hierarchy: the goal-directed label search takes its lower bounds and
+/// its cached time-dependent graph from there. Component label searches
+/// need a time-dependent graph instead.
+pub(crate) fn temporal_route_uses_hierarchy(
+    options: &TemporalRequestOptions,
+    routing_graph: &RoutingGraph,
+) -> bool {
+    options.is_temporal()
+        && options.constraints.is_empty()
+        && options.pareto.is_none()
+        && routing_graph.acceleration.is_some()
 }
 
 pub(crate) fn execute_route_with_graph(
@@ -406,6 +449,23 @@ fn route_with_graph(
     request: &RouteRequest,
     edge_names: Option<&[String]>,
 ) -> Result<RouteResult> {
+    if request.temporal.is_temporal()
+        && request.temporal.constraints.is_empty()
+        && request.temporal.pareto.is_none()
+    {
+        // The goal-directed search needs the graph with the hierarchy,
+        // which also caches the time-dependent graph. Without a hierarchy
+        // the time-dependent route builds that graph itself.
+        let context = crate::temporal::context_from_request(&request.temporal)?;
+        return crate::temporal::execute_temporal_route_with_graph(
+            topology,
+            metrics,
+            routing_graph,
+            request,
+            &context,
+            edge_names,
+        );
+    }
     let temporal_routing_graph;
     let routing_graph = if request.temporal.is_temporal()
         && !routing_graph.includes_temporal_materialized_directions
@@ -421,17 +481,6 @@ fn route_with_graph(
             metrics,
             routing_graph,
             request,
-            edge_names,
-        );
-    }
-    if request.temporal.is_temporal() {
-        let context = crate::temporal::context_from_request(&request.temporal)?;
-        return crate::temporal::execute_temporal_route_with_graph(
-            topology,
-            metrics,
-            routing_graph,
-            request,
-            &context,
             edge_names,
         );
     }
@@ -681,6 +730,7 @@ pub(crate) fn execute_route_with_candidates(
         alternatives: Vec::new(),
         regions: None,
         elevation: None,
+        approximation: None,
     };
     result.alternatives = build_route_alternatives(
         topology,
@@ -854,11 +904,23 @@ pub(crate) fn analyze_route_path(
     let mut network_distance_m = 0_u64;
     let mut network_travel_time_s = 0.0;
     let mut network_generalized_cost = 0.0;
-    let mut component_totals = metrics
+    // One accumulator per distinct component name; components that share a
+    // name add into one slot in component order.
+    let mut component_names = Vec::<&str>::new();
+    let component_slots = metrics
         .components
         .iter()
-        .map(|component| (component.name.clone(), 0.0))
-        .collect::<std::collections::BTreeMap<_, _>>();
+        .map(|component| {
+            component_names
+                .iter()
+                .position(|name| *name == component.name)
+                .unwrap_or_else(|| {
+                    component_names.push(&component.name);
+                    component_names.len() - 1
+                })
+        })
+        .collect::<Vec<_>>();
+    let mut component_totals = vec![0.0_f64; component_names.len()];
     let mut penalty_s = 0.0;
     let mut penalty_cost = 0.0;
     let mut previous_edge_index = None;
@@ -879,7 +941,7 @@ pub(crate) fn analyze_route_path(
         network_distance_m += (edge.length_m as f64 * factor).round() as u64;
         network_travel_time_s += metric.travel_time_s().unwrap_or_default() * factor;
         network_generalized_cost += metric.generalized_cost().unwrap_or_default() * factor;
-        for component in &metrics.components {
+        for (component, &slot) in metrics.components.iter().zip(&component_slots) {
             let overlay_multiplier =
                 if component.overlay_name.is_some() && !component.invert_overlay {
                     0.0
@@ -887,8 +949,7 @@ pub(crate) fn analyze_route_path(
                     1.0
                 };
             if let Some(value) = component.edge_values.get(edge_index) {
-                *component_totals.entry(component.name.clone()).or_default() +=
-                    f64::from(*value) * factor * overlay_multiplier;
+                component_totals[slot] += f64::from(*value) * factor * overlay_multiplier;
             }
         }
 
@@ -1067,7 +1128,11 @@ pub(crate) fn analyze_route_path(
             network_distance_m,
             network_travel_time_s,
             network_generalized_cost,
-            components: component_totals,
+            components: component_names
+                .into_iter()
+                .map(str::to_string)
+                .zip(component_totals)
+                .collect(),
             waiting_time_s: 0.0,
             departure_time: None,
             arrival_time: None,
@@ -1144,6 +1209,7 @@ pub(crate) fn ignored_unreachable_route_result(
         alternatives: Vec::new(),
         regions: None,
         elevation: None,
+        approximation: None,
     }
 }
 

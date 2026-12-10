@@ -12,6 +12,8 @@ use netweevil_query::{PreparedRoutingEngine, RouteRequest};
 use osmpbfreader::{OsmObj, OsmPbfReader};
 use std::sync::Arc;
 
+mod compaction;
+
 fn import(paths: &WorkspacePaths, source: &Path, name: &str) -> DatasetManifest {
     import_with_dem(paths, source, name, None)
 }

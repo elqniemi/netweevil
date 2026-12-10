@@ -1,11 +1,18 @@
+mod approximation;
 mod avoid;
+mod barebones;
 mod conditional_turns;
+mod cost_model;
+mod cost_requests;
+mod cost_timed;
 pub(crate) mod fixtures;
 mod many_to_many;
 mod policies;
+mod route_components;
 mod routing;
 mod seeded_service_area;
 mod snap_constraints;
+mod sparse_matrix;
 mod trace_matching;
 mod traffic;
 mod trip;

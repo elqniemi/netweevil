@@ -262,18 +262,21 @@ pub(crate) fn resolve_avoid(
         let known = factors.entry(edge).or_insert(factor);
         *known = known.max(factor);
     };
-    let segment = |edge: u32| {
-        let edge = topology.routing_edge(edge as usize);
-        (
-            &topology.nodes[edge.from.0 as usize],
-            &topology.nodes[edge.to.0 as usize],
-        )
+    // The straight pieces of an edge: one for a straight edge, one per
+    // pair of consecutive points of a polyline.
+    let pieces = |edge: u32| {
+        topology
+            .edge_points(edge as usize)
+            .map(|point| TopologyNode::new(point.lon, point.lat, point.z))
+            .collect::<Vec<_>>()
     };
     for point in &avoid.points {
         let factor = point.penalty_factor.unwrap_or(f64::INFINITY);
         for edge in index.candidates(point.lon, point.lat, point.radius_m) {
-            let (from, to) = segment(edge);
-            if point_segment_distance_m(point.lon, point.lat, from, to) <= point.radius_m {
+            if pieces(edge).windows(2).any(|piece| {
+                point_segment_distance_m(point.lon, point.lat, &piece[0], &piece[1])
+                    <= point.radius_m
+            }) {
                 mark(edge, factor);
             }
         }
@@ -297,12 +300,13 @@ pub(crate) fn resolve_avoid(
             + 1.0;
         let center = ((min_lon + max_lon) / 2.0, (min_lat + max_lat) / 2.0);
         for edge in index.candidates(center.0, center.1, radius_m) {
-            let (from, to) = segment(edge);
-            if segment_touches_polygon(
-                [from.lon(), from.lat()],
-                [to.lon(), to.lat()],
-                &polygon.rings,
-            ) {
+            if pieces(edge).windows(2).any(|piece| {
+                segment_touches_polygon(
+                    [piece[0].lon(), piece[0].lat()],
+                    [piece[1].lon(), piece[1].lat()],
+                    &polygon.rings,
+                )
+            }) {
                 mark(edge, factor);
             }
         }
@@ -363,7 +367,7 @@ fn segment_touches_polygon(a: [f64; 2], b: [f64; 2], rings: &[Vec<[f64; 2]>]) ->
         || (point_in_ring(a, &rings[0]) && !rings[1..].iter().any(|hole| point_in_ring(a, hole)))
 }
 
-fn point_in_ring(point: [f64; 2], ring: &[[f64; 2]]) -> bool {
+pub(crate) fn point_in_ring(point: [f64; 2], ring: &[[f64; 2]]) -> bool {
     let mut inside = false;
     let mut previous = ring[ring.len() - 1];
     for &current in ring {

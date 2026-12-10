@@ -114,16 +114,16 @@ fn classify_turn(
     const STRAIGHT_THRESHOLD_RAD: f64 = 30.0_f64.to_radians();
     const UTURN_THRESHOLD_RAD: f64 = 150.0_f64.to_radians();
 
-    let previous = topology.routing_edge(previous_edge_index);
-    let next = topology.routing_edge(next_edge_index);
-    let from = &topology.nodes[previous.from.0 as usize];
-    let via = &topology.nodes[previous.to.0 as usize];
-    let to = &topology.nodes[next.to.0 as usize];
+    // The turn is between the last piece of the edge that arrives and the
+    // first piece of the edge that leaves, which for straight edges are
+    // the edges themselves.
+    let [from, via] = topology.edge_last_segment(previous_edge_index);
+    let [_, to] = topology.edge_first_segment(next_edge_index);
 
-    let in_x = projected_delta_x(from.lon(), via.lat(), via.lon());
-    let in_y = projected_delta_y(from.lat(), via.lat());
-    let out_x = projected_delta_x(via.lon(), via.lat(), to.lon());
-    let out_y = projected_delta_y(via.lat(), to.lat());
+    let in_x = projected_delta_x(from.lon, via.lat, via.lon);
+    let in_y = projected_delta_y(from.lat, via.lat);
+    let out_x = projected_delta_x(via.lon, via.lat, to.lon);
+    let out_y = projected_delta_y(via.lat, to.lat);
 
     let in_norm = (in_x * in_x + in_y * in_y).sqrt();
     let out_norm = (out_x * out_x + out_y * out_y).sqrt();

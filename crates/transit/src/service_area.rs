@@ -345,8 +345,8 @@ fn geometry_point_count(value: &serde_json::Value) -> usize {
 }
 
 /// Per-origin search output, merged in origin order after the parallel sweep.
-struct OriginSearchOutput {
-    skipped_diagnostic: Option<String>,
+pub(crate) struct OriginSearchOutput {
+    pub(crate) skipped_diagnostic: Option<String>,
     stops: Vec<TransitServiceAreaStop>,
     segment_refs: Vec<TransitServiceAreaSegmentRef>,
     street_seeds: Vec<(u32, u32)>,
@@ -354,10 +354,10 @@ struct OriginSearchOutput {
 
 /// Search state reused across origins on the same rayon worker thread.
 #[derive(Default)]
-struct OriginSearchScratch {
+pub(crate) struct OriginSearchScratch {
     heap: BinaryHeap<QueueEntry>,
-    best: HashMap<StateKey, u32>,
-    prev: HashMap<StateKey, PrevStep>,
+    pub(crate) best: HashMap<StateKey, u32>,
+    pub(crate) prev: HashMap<StateKey, PrevStep>,
     seen_segment_refs: HashSet<TransitServiceAreaSegmentRef>,
 }
 
@@ -370,7 +370,7 @@ impl OriginSearchScratch {
     }
 }
 
-fn search_service_area_origin(
+pub(crate) fn search_service_area_origin(
     runtime: &TransitRuntime<'_>,
     request: &TransitServiceAreaRequest,
     access_modes: &[AccessMode],
@@ -661,10 +661,10 @@ fn search_service_area_origin(
 
 /// Backward search state reused across targets on the same rayon worker.
 #[derive(Default)]
-struct BackwardOriginSearchScratch {
+pub(crate) struct BackwardOriginSearchScratch {
     heap: BinaryHeap<BackwardQueueEntry>,
-    best: HashMap<BackwardStateKey, u32>,
-    next: HashMap<BackwardStateKey, BackwardStep>,
+    pub(crate) best: HashMap<BackwardStateKey, u32>,
+    pub(crate) next: HashMap<BackwardStateKey, BackwardStep>,
     seen_segment_refs: HashSet<TransitServiceAreaSegmentRef>,
 }
 
@@ -681,7 +681,7 @@ impl BackwardOriginSearchScratch {
 /// latest clock time at which the traveller can be at that stop and still
 /// reach the target by the deadline.
 #[allow(clippy::too_many_arguments)]
-fn search_service_area_target(
+pub(crate) fn search_service_area_target(
     runtime: &TransitRuntime<'_>,
     index: &BackwardIndex,
     request: &TransitServiceAreaRequest,

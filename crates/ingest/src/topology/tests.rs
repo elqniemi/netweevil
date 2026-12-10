@@ -160,6 +160,8 @@ fn carries_tagged_restrictions_onto_directed_edges() {
     }
 }
 
+// A count above `u32::MAX` cannot be written where `usize` is 32 bits wide.
+#[cfg(target_pointer_width = "64")]
 #[test]
 fn id_narrowing_fails_with_the_limit_named() {
     assert_eq!(

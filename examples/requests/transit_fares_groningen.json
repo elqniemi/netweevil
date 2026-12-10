@@ -1,0 +1,48 @@
+{
+  "route_id": "openov_groningen_fares_1",
+  "origin": {
+    "id": "groningen_centrum",
+    "lon": 6.5665,
+    "lat": 53.2194
+  },
+  "destination": {
+    "id": "zernike_campus",
+    "lon": 6.5337,
+    "lat": 53.2406
+  },
+  "time": {
+    "datetime": "2026-05-11T08:30:00+02:00",
+    "arrive_by": false,
+    "search_window_s": 7200
+  },
+  "modes": {
+    "access": ["walk"],
+    "egress": ["walk"],
+    "transit": ["bus", "tram", "rail"],
+    "max_access_distance_m": 1200.0,
+    "max_egress_distance_m": 1200.0,
+    "max_transfers": 3
+  },
+  "fares": {
+    "model": {
+      "currency": "EUR",
+      "boarding_fare": 1.12,
+      "per_km": 0.21,
+      "by_mode": {
+        "rail": 2.6
+      },
+      "transfer": {
+        "window_s": 2100,
+        "fare": 0.0,
+        "pay_difference": true
+      }
+    },
+    "cap": 12.0,
+    "optimize": {
+      "objective": "pareto",
+      "value_of_time": 12.0,
+      "max_extra_time_s": 1800,
+      "max_journeys": 5
+    }
+  }
+}

@@ -432,38 +432,34 @@ fn ordered_feature_segments(topology: &TopologyBundle) -> Result<BTreeMap<i64, V
     }
     let mut segments = BTreeMap::<i64, Vec<(u32, SegmentKey)>>::new();
     for index in 0..topology.edge_count() {
-        let edge = topology.routing_edge(index);
         if selected_directions.get(&topology.edge_source_way_id(index))
             != Some(&topology.edge_source_direction(index))
         {
             continue;
         }
-        let (from, to) = if topology.edge_source_direction(index) < 0 {
-            (
-                &topology.nodes[edge.to.0 as usize],
-                &topology.nodes[edge.from.0 as usize],
-            )
-        } else {
-            (
-                &topology.nodes[edge.from.0 as usize],
-                &topology.nodes[edge.to.0 as usize],
-            )
-        };
-        segments
+        // One segment for each straight piece of the edge, in the direction
+        // of the source way.
+        let mut points = topology.edge_points(index).collect::<Vec<_>>();
+        if topology.edge_source_direction(index) < 0 {
+            points.reverse();
+        }
+        let pieces = segments
             .entry(topology.edge_source_way_id(index))
-            .or_default()
-            .push((
+            .or_default();
+        for piece in points.windows(2) {
+            pieces.push((
                 index as u32,
                 SegmentKey {
                     feature_id: topology.edge_source_way_id(index),
-                    from_x: coordinate_bits(from.lon()),
-                    from_y: coordinate_bits(from.lat()),
-                    from_z: coordinate_bits(from.z()),
-                    to_x: coordinate_bits(to.lon()),
-                    to_y: coordinate_bits(to.lat()),
-                    to_z: coordinate_bits(to.z()),
+                    from_x: coordinate_bits(piece[0].lon),
+                    from_y: coordinate_bits(piece[0].lat),
+                    from_z: coordinate_bits(piece[0].z),
+                    to_x: coordinate_bits(piece[1].lon),
+                    to_y: coordinate_bits(piece[1].lat),
+                    to_z: coordinate_bits(piece[1].z),
                 },
             ));
+        }
     }
     Ok(segments
         .into_iter()

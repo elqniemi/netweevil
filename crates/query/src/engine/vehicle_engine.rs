@@ -80,7 +80,7 @@ impl PreparedRoutingEngine {
 
     /// The cached engine whose metric excludes exactly `edges` for
     /// `vehicle`: the metric a profile compiled with that vehicle has.
-    fn vehicle_engine(
+    pub(crate) fn vehicle_engine(
         &self,
         vehicle: VehicleParams,
         edges: Vec<u32>,

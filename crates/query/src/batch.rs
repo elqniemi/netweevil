@@ -17,6 +17,7 @@ pub(crate) fn execute_od_with_graph(
         let temporal_routing_graph;
         let routing_graph = if document.temporal.is_temporal()
             && !routing_graph.includes_temporal_materialized_directions
+            && !temporal_route_uses_hierarchy(&document.temporal, routing_graph)
         {
             temporal_routing_graph = build_temporal_routing_graph(topology, metrics)?;
             &temporal_routing_graph
@@ -144,13 +145,18 @@ pub(crate) fn execute_matrix_with_graph(
     if origins.temporal.requires_exact_labels() || destinations.temporal.requires_exact_labels() {
         let is_temporal = origins.temporal.is_temporal() || destinations.temporal.is_temporal();
         let temporal_routing_graph;
-        let routing_graph =
-            if is_temporal && !routing_graph.includes_temporal_materialized_directions {
-                temporal_routing_graph = build_temporal_routing_graph(topology, metrics)?;
-                &temporal_routing_graph
-            } else {
-                routing_graph
-            };
+        let uses_hierarchy = [&origins.temporal, &destinations.temporal]
+            .into_iter()
+            .any(|temporal| temporal_route_uses_hierarchy(temporal, routing_graph));
+        let routing_graph = if is_temporal
+            && !routing_graph.includes_temporal_materialized_directions
+            && !uses_hierarchy
+        {
+            temporal_routing_graph = build_temporal_routing_graph(topology, metrics)?;
+            &temporal_routing_graph
+        } else {
+            routing_graph
+        };
         return execute_matrix_per_pair_exact(
             topology,
             metrics,
@@ -387,6 +393,38 @@ fn matrix_cell_result(
     }
 }
 
+/// Routes that a per-pair label-search batch calculates in parallel before
+/// it turns them into result rows. Bounds the routes held at one time.
+const PER_PAIR_PARALLEL_BLOCK: usize = 1024;
+
+/// The index ranges of the blocks of a per-pair batch of `count` routes.
+/// The first route is a block of its own: it builds the data that all
+/// routes of the batch share (the time-dependent graph and its lower
+/// bounds) before any route runs on a worker thread.
+fn per_pair_blocks(count: usize) -> impl Iterator<Item = std::ops::Range<usize>> {
+    let first = count.min(1);
+    std::iter::once(0..first).chain(
+        (first..count)
+            .step_by(PER_PAIR_PARALLEL_BLOCK)
+            .map(move |start| start..(start + PER_PAIR_PARALLEL_BLOCK).min(count)),
+    )
+}
+
+/// The warning of a batch whose time-dependent routes used the
+/// bounded-suboptimal search of the `approximation` option.
+fn batch_approximation_warning(
+    temporal: &TemporalRequestOptions,
+    approximated_count: usize,
+) -> Option<String> {
+    let epsilon = temporal.approximation.as_ref()?.epsilon;
+    (approximated_count > 0).then(|| {
+        format!(
+            "{approximated_count} routes used the bounded-suboptimal time-dependent search (approximation.epsilon = {epsilon}); their generalized cost is at most {} times the optimum.",
+            1.0 + epsilon
+        )
+    })
+}
+
 fn execute_od_per_pair_exact(
     topology: &TopologyBundle,
     metrics: &CompiledProfileBundle,
@@ -396,7 +434,10 @@ fn execute_od_per_pair_exact(
     let mut pairs = Vec::with_capacity(document.pairs.len());
     let mut succeeded_count = 0;
     let mut ignored_count = 0;
-    for pair in &document.pairs {
+    let mut approximated_count = 0;
+    // The label searches of the pairs run in parallel, one block of pairs
+    // at a time; the results keep the order of the pairs.
+    let route_pair = |pair: &OdPair| {
         let request = RouteRequest {
             route_id: pair.pair_id.clone(),
             origin: pair.origin.clone(),
@@ -408,8 +449,22 @@ fn execute_od_per_pair_exact(
             alternatives: document.alternatives.clone(),
             temporal: document.temporal.clone(),
         };
-        match execute_route_with_graph(topology, metrics, routing_graph, &request, None) {
+        execute_route_with_graph(topology, metrics, routing_graph, &request, None)
+    };
+    let routed_pairs = per_pair_blocks(document.pairs.len()).flat_map(|block| {
+        let block = &document.pairs[block];
+        let routes = block.par_iter().map(route_pair).collect::<Vec<_>>();
+        block.iter().zip(routes)
+    });
+    for (pair, route) in routed_pairs {
+        match route {
             Ok(route) => {
+                approximated_count += usize::from(
+                    route
+                        .approximation
+                        .as_ref()
+                        .is_some_and(|approximation| approximation.applied),
+                );
                 let status = batch_status_for_route(&route);
                 if matches!(status, BatchItemStatus::Succeeded) {
                     succeeded_count += 1;
@@ -495,10 +550,16 @@ fn execute_od_per_pair_exact(
         ignored_count,
         pairs,
         diagnostics: Vec::new(),
-        warnings: if ignored_count > 0 {
-            vec![batch_ignored_unreachable_warning("OD", ignored_count)]
-        } else {
-            Vec::new()
+        warnings: {
+            let mut warnings = Vec::new();
+            if ignored_count > 0 {
+                warnings.push(batch_ignored_unreachable_warning("OD", ignored_count));
+            }
+            warnings.extend(batch_approximation_warning(
+                &document.temporal,
+                approximated_count,
+            ));
+            warnings
         },
     })
 }
@@ -557,21 +618,46 @@ fn execute_matrix_per_pair_exact(
     let mut cells = Vec::with_capacity(requested_cells);
     let mut succeeded_count = 0;
     let mut ignored_count = 0;
-    for origin in &origins.points {
-        for destination in &destinations.points {
-            let request = RouteRequest {
-                route_id: format!("{}__{}", origin.id, destination.id),
-                origin: origin.clone(),
-                destination: destination.clone(),
-                snap: snap.clone(),
-                connectivity: connectivity.clone(),
-                fallback: fallback.clone(),
-                returns: returns.clone(),
-                alternatives: alternatives.clone(),
-                temporal: temporal.clone(),
-            };
-            match execute_route_with_graph(topology, metrics, routing_graph, &request, None) {
+    let mut approximated_count = 0;
+    // The label searches of the cells run in parallel, one block of rows at
+    // a time; the results keep the row-major order of the cells.
+    let route_cell = |origin: &LabeledPoint, destination: &LabeledPoint| {
+        let request = RouteRequest {
+            route_id: format!("{}__{}", origin.id, destination.id),
+            origin: origin.clone(),
+            destination: destination.clone(),
+            snap: snap.clone(),
+            connectivity: connectivity.clone(),
+            fallback: fallback.clone(),
+            returns: returns.clone(),
+            alternatives: alternatives.clone(),
+            temporal: temporal.clone(),
+        };
+        execute_route_with_graph(topology, metrics, routing_graph, &request, None)
+    };
+    let destination_count = destinations.points.len();
+    for block in per_pair_blocks(requested_cells) {
+        let block_cells = block
+            .map(|cell| {
+                (
+                    &origins.points[cell / destination_count],
+                    &destinations.points[cell % destination_count],
+                )
+            })
+            .collect::<Vec<_>>();
+        let routes = block_cells
+            .par_iter()
+            .map(|(origin, destination)| route_cell(origin, destination))
+            .collect::<Vec<_>>();
+        for ((origin, destination), route) in block_cells.into_iter().zip(routes) {
+            match route {
                 Ok(route) => {
+                    approximated_count += usize::from(
+                        route
+                            .approximation
+                            .as_ref()
+                            .is_some_and(|approximation| approximation.applied),
+                    );
                     let status = batch_status_for_route(&route);
                     if matches!(status, BatchItemStatus::Succeeded) {
                         succeeded_count += 1;
@@ -659,10 +745,13 @@ fn execute_matrix_per_pair_exact(
         ignored_count,
         cells,
         diagnostics: Vec::new(),
-        warnings: if ignored_count > 0 {
-            vec![batch_ignored_unreachable_warning("matrix", ignored_count)]
-        } else {
-            Vec::new()
+        warnings: {
+            let mut warnings = Vec::new();
+            if ignored_count > 0 {
+                warnings.push(batch_ignored_unreachable_warning("matrix", ignored_count));
+            }
+            warnings.extend(batch_approximation_warning(&temporal, approximated_count));
+            warnings
         },
     })
 }
@@ -673,6 +762,7 @@ pub fn execute_od(
     document: &OdPairsDocument,
 ) -> Result<OdResult> {
     ensure_no_avoid([&document.temporal.avoid])?;
+    ensure_no_cost_model([&document.temporal])?;
     crate::vehicle::ensure_no_vehicle([document.temporal.vehicle.as_ref()])?;
     if has_failure_modes(&document.fallback) {
         validate_execution_inputs(topology, metrics)?;
@@ -696,6 +786,7 @@ pub fn execute_matrix(
     destinations: &PointSetDocument,
 ) -> Result<MatrixResult> {
     ensure_no_avoid([&origins.temporal.avoid, &destinations.temporal.avoid])?;
+    ensure_no_cost_model([&origins.temporal, &destinations.temporal])?;
     crate::vehicle::ensure_no_vehicle([
         origins.temporal.vehicle.as_ref(),
         destinations.temporal.vehicle.as_ref(),
@@ -871,7 +962,7 @@ fn resolve_batch_routes<'a, R: Send>(
         && context.routing_graph.acceleration.is_some();
     if use_many_to_many {
         let precomputed = precompute_many_to_many(context, count, &refs);
-        return (0..count)
+        let built: Vec<R> = (0..count)
             .into_par_iter()
             .map(|index| {
                 let route = match refs(index) {
@@ -884,6 +975,10 @@ fn resolve_batch_routes<'a, R: Send>(
                 build(index, route.as_ref().map(|route| *route))
             })
             .collect();
+        // Freeing the route results of a large batch on one thread takes a
+        // visible share of the request.
+        precomputed.results.into_par_iter().for_each(drop);
+        return built;
     }
 
     let mut route_cache = HashMap::new();
@@ -951,6 +1046,102 @@ fn precompute_many_to_many<'a>(
         rows,
         results,
     }
+}
+
+/// Path totals between every origin and destination, row-major, `None` for
+/// a pair without a path; `component` names the metric component to sum.
+/// `Ok(None)` when the graph has no hierarchy to answer from.
+pub(crate) fn matrix_totals_with_graph(
+    topology: &TopologyBundle,
+    metrics: &CompiledProfileBundle,
+    routing_graph: &RoutingGraph,
+    origins: &[LabeledPoint],
+    destinations: &[LabeledPoint],
+    snap: &SnapOptions,
+    component: Option<&str>,
+) -> Result<Option<Vec<Option<PathTotals>>>> {
+    if routing_graph.acceleration.is_none() {
+        return Ok(None);
+    }
+    let component = match component {
+        Some(name) => Some(
+            metrics
+                .components
+                .iter()
+                .position(|component| component.name == name)
+                .ok_or_else(|| anyhow::anyhow!("the metric has no component {name:?}"))?,
+        ),
+        None => None,
+    };
+    let (origin_refs, origin_sets) = intern_candidate_sets(presnap_points_parallel(
+        topology,
+        routing_graph,
+        origins,
+        snap,
+        true,
+    ));
+    let (destination_refs, destination_sets) = intern_candidate_sets(presnap_points_parallel(
+        topology,
+        routing_graph,
+        destinations,
+        snap,
+        false,
+    ));
+    let mut destination_ids = destination_refs
+        .iter()
+        .filter_map(|destination| destination.as_ref().ok().copied())
+        .collect::<Vec<_>>();
+    destination_ids.sort_unstable();
+    destination_ids.dedup();
+    let mut column_of_set = vec![0_usize; destination_sets.len()];
+    for (column, &set) in destination_ids.iter().enumerate() {
+        column_of_set[set] = column;
+    }
+    let mut row_of_set = vec![usize::MAX; origin_sets.len()];
+    let mut rows = Vec::new();
+    for origin in origin_refs.iter().filter_map(|origin| origin.as_ref().ok()) {
+        if row_of_set[*origin] == usize::MAX {
+            row_of_set[*origin] = rows.len();
+            rows.push((*origin, destination_ids.clone()));
+        }
+    }
+    let connectivity = ConnectivityPolicy {
+        disconnected: DisconnectedNetworkMode::IgnoreUnreachable,
+        ..Default::default()
+    };
+    let Some(totals) = many_to_many_totals(
+        &ManyToManyRequest {
+            topology,
+            metrics,
+            routing_graph,
+            route_id: "",
+            snap_max_distance_m: snap.max_distance_m,
+            connectivity: &connectivity,
+            fallback: &FallbackPolicy::default(),
+            returns: &ReturnConfig::default(),
+            origin_sets: &origin_sets,
+            destination_sets: &destination_sets,
+        },
+        &rows,
+        component,
+    ) else {
+        return Ok(None);
+    };
+    Ok(Some(
+        origin_refs
+            .iter()
+            .flat_map(|origin| {
+                let totals = &totals;
+                let (row_of_set, column_of_set) = (&row_of_set, &column_of_set);
+                destination_refs.iter().map(move |destination| {
+                    let (Ok(origin), Ok(destination)) = (origin, destination) else {
+                        return None;
+                    };
+                    totals[row_of_set[*origin]][column_of_set[*destination]]
+                })
+            })
+            .collect(),
+    ))
 }
 
 fn batchable_request(fallback: &FallbackPolicy, alternatives: &AlternativeRouteOptions) -> bool {
@@ -1215,6 +1406,7 @@ pub(crate) fn batch_route_result_for_path(
         alternatives: Vec::new(),
         regions: None,
         elevation: None,
+        approximation: None,
     })
 }
 

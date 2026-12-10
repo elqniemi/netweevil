@@ -1,0 +1,10 @@
+{
+  "name": "NetWeevil",
+  "short_name": "NetWeevil",
+  "description": "Street network analysis: routes, matrices, service areas, transit, vehicle routing and simulation.",
+  "start_url": "./",
+  "display": "standalone",
+  "background_color": "#f4f6f7",
+  "theme_color": "#0e7c86",
+  "icons": [{ "src": "./favicon.svg", "sizes": "any", "type": "image/svg+xml" }]
+}

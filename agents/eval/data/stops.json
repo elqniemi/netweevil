@@ -1,0 +1,47 @@
+[
+ {
+  "id": "depot",
+  "lon": 6.5925,
+  "lat": 53.2065
+ },
+ {
+  "id": "s_zernike",
+  "lon": 6.536,
+  "lat": 53.2405
+ },
+ {
+  "id": "s_umcg",
+  "lon": 6.577,
+  "lat": 53.2215
+ },
+ {
+  "id": "s_station",
+  "lon": 6.565,
+  "lat": 53.2107
+ },
+ {
+  "id": "s_haren",
+  "lon": 6.604,
+  "lat": 53.173
+ },
+ {
+  "id": "s_hoogkerk",
+  "lon": 6.502,
+  "lat": 53.213
+ },
+ {
+  "id": "s_beijum",
+  "lon": 6.589,
+  "lat": 53.247
+ },
+ {
+  "id": "s_lewenborg",
+  "lon": 6.619,
+  "lat": 53.233
+ },
+ {
+  "id": "s_martiniplaza",
+  "lon": 6.553,
+  "lat": 53.202
+ }
+]

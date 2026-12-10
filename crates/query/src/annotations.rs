@@ -192,10 +192,9 @@ fn snapped_height(topology: &TopologyBundle, point: &SnappedPoint) -> Option<f64
     let node_height = |node: u32| topology.nodes.get(node as usize)?.elevation_m();
     match (point.snapped_edge_id, point.snapped_edge_fraction) {
         (Some(edge), Some(fraction)) => {
-            let routing = topology.edge_layers.routing.get(edge as usize)?;
-            let from = node_height(routing.from.0)?;
-            let to = node_height(routing.to.0)?;
-            Some(from + (to - from) * fraction)
+            topology.edge_layers.routing.get(edge as usize)?;
+            let height = topology.edge_point_at(edge as usize, fraction).z;
+            height.is_finite().then_some(height)
         }
         _ => node_height(point.snapped_node_id),
     }
@@ -216,7 +215,33 @@ fn elevation_profile(
         height_of(snapped_height(topology, origin)),
     )];
     for (position, &edge) in edges.iter().enumerate() {
-        if position + 1 == edges.len() && destination.snapped_edge_id == Some(edge as u32) {
+        // The part of the edge the route uses, as in the route geometry.
+        let from_share = match (
+            position,
+            origin.snapped_edge_id,
+            origin.snapped_edge_fraction,
+        ) {
+            (0, Some(first), Some(fraction)) if first as usize == edge => fraction,
+            _ => 0.0,
+        };
+        let ends_on_edge =
+            position + 1 == edges.len() && destination.snapped_edge_id == Some(edge as u32);
+        let to_share = match destination.snapped_edge_fraction {
+            Some(fraction) if ends_on_edge => fraction,
+            _ => 1.0,
+        };
+        if topology.edge_has_interior(edge) {
+            for point in topology.edge_points(edge) {
+                if point.share > from_share && point.share < to_share && point.share < 1.0 {
+                    vertices.push((
+                        point.lon,
+                        point.lat,
+                        height_of(point.z.is_finite().then_some(point.z)),
+                    ));
+                }
+            }
+        }
+        if ends_on_edge {
             break;
         }
         let node = &topology.nodes[topology.routing_edge(edge).to.0 as usize];

@@ -130,6 +130,18 @@ pub struct SimulationResult {
     pub frames: Vec<Arc<Frame>>,
     pub edge_bins: Vec<Arc<EdgeBin>>,
     pub edge_usage: Vec<EdgeUsage>,
+    /// Totals of the network. Queue engine only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub network: Option<crate::link_stats::NetworkTotals>,
+    /// Link results per interval, with `output.link_intervals`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub link_intervals: Option<crate::link_stats::LinkIntervals>,
+    /// Fuel and CO2, with `output.emissions`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub emissions: Option<crate::emissions::EmissionSummary>,
+    /// Iterations of the assignment, with `assignment`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub assignment: Option<crate::engine::AssignmentReport>,
 }
 
 /// Distance covered after `elapsed` seconds on an edge crossed in `duration`
@@ -261,7 +273,7 @@ fn position_from_fraction(
         edge,
         fraction,
         speed_mps: speed,
-        heading_deg: network.edge_heading_deg(edge),
+        heading_deg: network.edge_heading_at(edge, fraction),
     })
 }
 
@@ -282,7 +294,7 @@ pub fn frame_to_geojson(frame: &Frame, network: &SimNetwork, fleet_ids: &[String
                 "edge_id": edge,
                 "speed_mps": frame.speed_mps[slot],
                 "speed_kph": frame.speed_mps[slot] * 3.6,
-                "heading_deg": network.edge_heading_deg(edge),
+                "heading_deg": network.edge_heading_at(edge, frame.fraction[slot] as f64),
                 "t": frame.t,
             }
         }));
@@ -330,14 +342,9 @@ pub fn edge_bins_to_geojson(
             continue;
         }
         let mean_factor = acc.factor_sum / acc.bins.max(1) as f64;
-        let from = network.edge_from[edge as usize] as usize;
-        let to = network.edge_to[edge as usize] as usize;
         features.push(json!({
             "type": "Feature",
-            "geometry": {"type": "LineString", "coordinates": [
-                [network.node_lon[from], network.node_lat[from]],
-                [network.node_lon[to], network.node_lat[to]],
-            ]},
+            "geometry": {"type": "LineString", "coordinates": network.edge_polyline(edge as usize)},
             "properties": {
                 "edge_id": edge,
                 "road_class": format!("{:?}", network.edge_road_class[edge as usize])
@@ -369,8 +376,6 @@ pub fn edge_usage_to_geojson(
             continue;
         }
         let edge = entry.edge as usize;
-        let from = network.edge_from[edge] as usize;
-        let to = network.edge_to[edge] as usize;
         let congestion_share = if entry.vehicle_seconds > 0.0 {
             (entry.congested_seconds / entry.vehicle_seconds.max(entry.congested_seconds))
                 .clamp(0.0, 1.0)
@@ -379,10 +384,7 @@ pub fn edge_usage_to_geojson(
         };
         features.push(json!({
             "type": "Feature",
-            "geometry": {"type": "LineString", "coordinates": [
-                [network.node_lon[from], network.node_lat[from]],
-                [network.node_lon[to], network.node_lat[to]],
-            ]},
+            "geometry": {"type": "LineString", "coordinates": network.edge_polyline(edge)},
             "properties": {
                 "edge_id": entry.edge,
                 "road_class": format!("{:?}", network.edge_road_class[edge]).to_lowercase(),
@@ -469,14 +471,13 @@ fn offset_iso_datetime(base_iso: &str, offset_s: f64) -> String {
 
 /// GeoJSON line + timestamps for a single agent (inspection/debugging).
 pub fn trajectory_to_geojson(trajectory: &AgentTrajectory, network: &SimNetwork) -> Value {
-    let mut coordinates = Vec::with_capacity(trajectory.edges.len() + 1);
+    let mut coordinates: Vec<[f64; 2]> = Vec::with_capacity(trajectory.edges.len() + 1);
     for (index, edge) in trajectory.edges.iter().enumerate() {
         let from = network.edge_from[*edge as usize] as usize;
         if index == 0 {
-            coordinates.push(json!([network.node_lon[from], network.node_lat[from]]));
+            coordinates.push([network.node_lon[from], network.node_lat[from]]);
         }
-        let to = network.edge_to[*edge as usize] as usize;
-        coordinates.push(json!([network.node_lon[to], network.node_lat[to]]));
+        network.push_edge_tail(*edge as usize, &mut coordinates);
     }
     json!({
         "type": "Feature",

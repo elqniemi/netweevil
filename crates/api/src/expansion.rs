@@ -71,15 +71,16 @@ fn expansion_geojson(
         .edges
         .iter()
         .map(|expanded| {
-            let edge = topology.routing_edge(expanded.edge_index as usize);
-            let from = &topology.nodes[edge.from.0 as usize];
-            let to = &topology.nodes[edge.to.0 as usize];
+            let coordinates = topology
+                .edge_points(expanded.edge_index as usize)
+                .map(|point| [point.lon, point.lat])
+                .collect::<Vec<_>>();
             json!({
                 "type": "Feature",
                 "id": expanded.order,
                 "geometry": {
                     "type": "LineString",
-                    "coordinates": [[from.lon(), from.lat()], [to.lon(), to.lat()]],
+                    "coordinates": coordinates,
                 },
                 "properties": {
                     "order": expanded.order,

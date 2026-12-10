@@ -133,6 +133,7 @@ and the [Docker guide](docs/getting-started/docker.md) give other options.
 | `netweevil` CLI | Import data, compile profiles, run analyses and benchmarks | [CLI reference](docs/cli/reference.md) |
 | HTTP API | Serve one dataset with its profiles and transit feeds. The API serves its OpenAPI document at `/openapi.yaml` and a Swagger UI at `/docs`. | [API guide](docs/api/index.md), [`openapi.yaml`](docs/api/openapi.yaml) |
 | Web console | Set up a workspace, run every analysis on a map, edit GTFS scenarios | [Web console](docs/tools/web-console.md) |
+| Browser app | Run the analyses in a browser tab on files you open, with nothing installed | [Browser app](docs/guides/browser-app.md) |
 | QGIS plugin | Run analyses from QGIS 3.28 to 4.x and load the results as layers | [QGIS plugin](docs/tools/qgis-plugin.md) |
 
 ## Documentation
@@ -144,7 +145,7 @@ The links below open the source files in this repository.
 |---|---|
 | Getting started | [Installation](docs/getting-started/installation.md), [Quickstart](docs/getting-started/quickstart.md), [Docker](docs/getting-started/docker.md) |
 | Concepts | [Architecture](docs/concepts/architecture.md), [State layout](docs/concepts/state-layout.md), [Profiles](docs/concepts/profiles.md), [Routing engine](docs/concepts/routing-engine.md) |
-| Street analysis | [Routing](docs/guides/routing.md), [Batch analysis](docs/guides/batch-analysis.md), [Service areas](docs/guides/service-areas.md), [Request profiles](docs/guides/request-profiles.md), [Snap constraints](docs/guides/snap-constraints.md), [Trace matching](docs/guides/trace-matching.md), [Trip optimization](docs/guides/trip-optimization.md) |
+| Street analysis | [Routing](docs/guides/routing.md), [Batch analysis](docs/guides/batch-analysis.md), [Service areas](docs/guides/service-areas.md), [Request profiles](docs/guides/request-profiles.md), [Snap constraints](docs/guides/snap-constraints.md), [Trace matching](docs/guides/trace-matching.md), [Trip optimization](docs/guides/trip-optimization.md), [Vehicle routing](docs/guides/vehicle-routing.md) |
 | Transit and time | [Transit](docs/guides/transit.md), [Multilayer temporal routing](docs/guides/multilayer-temporal-routing.md), [Traffic](docs/guides/traffic.md), [Simulation](docs/guides/simulation.md) |
 | Data | [Datasets](docs/guides/datasets.md), [Regions and elevation](docs/guides/regions-and-elevation.md), [Terrain](docs/guides/terrain.md) |
 | Evaluation | [Benchmarking](docs/guides/benchmarking.md), [Reports and experiments](docs/guides/reports-and-experiments.md) |
@@ -167,6 +168,7 @@ The links below open the source files in this repository.
 | `crates/simulate` | Agent-based traffic simulation |
 | `crates/transit` | GTFS import, street access and transit routing |
 | `frontend/` | React web console that the executable embeds |
+| `crates/wasm`, `web/` | Browser app: the engine as a WebAssembly module and the static site that runs it |
 | `qgis_plugin/` | QGIS plugin for QGIS 3.28 to 4.x |
 | `examples/` | Profiles, requests, API bodies and benchmark corpora. See [`examples/README.md`](examples/README.md). |
 | `scripts/` | Start, packaging, data preparation and verification scripts |

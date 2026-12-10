@@ -89,6 +89,41 @@ pub struct TemporalRequestOptions {
     /// How loaded traffic speeds apply to timed requests.
     #[serde(default, skip_serializing_if = "TrafficMode::is_auto")]
     pub traffic: TrafficMode,
+    /// Opt-in bounded-suboptimal routing for time-dependent routes. Absent
+    /// (the default) keeps every result exact.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub approximation: Option<ApproximationOptions>,
+    /// Money rates, cost zones and the optimization target. Not temporal,
+    /// but request-scoped like `avoid`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cost_model: Option<CostModel>,
+}
+
+/// Permission to return a route that is not the optimum, in exchange for a
+/// much smaller search. The generalized cost of the returned route is at
+/// most `(1 + epsilon)` times the optimal cost. It applies to time-dependent
+/// routes with `departure_time`; every other request stays exact, and the
+/// route result reports whether the bound was used.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ApproximationOptions {
+    /// Largest accepted relative excess cost, in `0..=1`. `0` keeps the
+    /// optimal cost and still uses the goal-directed search.
+    pub epsilon: f64,
+}
+
+impl ApproximationOptions {
+    pub const MAX_EPSILON: f64 = 1.0;
+
+    pub fn validate(&self) -> anyhow::Result<()> {
+        if !self.epsilon.is_finite() || !(0.0..=Self::MAX_EPSILON).contains(&self.epsilon) {
+            anyhow::bail!(
+                "approximation.epsilon must be between 0 and {}",
+                Self::MAX_EPSILON
+            );
+        }
+        Ok(())
+    }
 }
 
 /// Traffic semantics of a request with `departure_time` or `arrive_by`.
@@ -132,6 +167,8 @@ impl Default for TemporalRequestOptions {
             constraints: Vec::new(),
             pareto: None,
             traffic: TrafficMode::Auto,
+            approximation: None,
+            cost_model: None,
         }
     }
 }
@@ -387,6 +424,11 @@ pub struct FallbackPolicy {
 pub enum ServiceAreaThresholdMetric {
     DistanceM,
     TravelTimeS,
+    /// Money under the request's `cost_model`, without the start fee.
+    Money,
+    /// Generalized cost: the objective of the request's `cost_model`, or of
+    /// the profile without one.
+    GeneralizedCost,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -580,6 +622,13 @@ pub struct AccessibilityRequest {
     #[serde(default)]
     pub thresholds_s: Vec<f64>,
     pub max_travel_time_s: f64,
+    /// What `thresholds_s` and `max_travel_time_s` bound. With `money` or
+    /// `generalized_cost` they are in that unit, not in seconds.
+    #[serde(
+        default,
+        skip_serializing_if = "AccessibilityImpedance::is_travel_time"
+    )]
+    pub impedance: AccessibilityImpedance,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

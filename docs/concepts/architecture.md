@@ -18,7 +18,14 @@ the API give the same result for the same request.
 | `crates/h3` | `netweevil-h3` | H3 cell layers: cell sets with mixed resolutions, point aggregation, coverage and network summaries. |
 | `crates/transit` | `netweevil-transit` | GTFS import, street access (walk, bicycle, car) and transit routing. |
 | `crates/simulate` | `netweevil-simulate` | Agent-based traffic simulation. |
+| `crates/facility` | `netweevil-facility` | The location-allocation solver: p-median, coverage, p-center, fixed-cost, attendance and market share problems on sparse cost matrices. It has no routing. |
+| `crates/siting` | `netweevil-siting` | Location-allocation on the engines: demand and candidate inputs, street and transit cost layers, mode combination, and tables for GeoJSON, CSV and GeoPackage. |
+| `crates/vrp` | `netweevil-vrp` | Vehicle routing solver over matrices it is given, and the interchange formats: VRPLIB, Solomon, VROOM JSON, GeoJSON and CSV. |
+| `crates/fleetplan` | `netweevil-fleetplan` | Vehicle routing on the street network: matrices for each profile and cost model, jobs from points and cell layers, and the result formats. |
 | `crates/report` | `netweevil-report` | Report rendering and local exports. |
+| `crates/mcp` | `netweevil-mcp` | The Model Context Protocol server for AI agents. It calls the HTTP API router in process. |
+| `crates/columnar` | `netweevil-columnar` | Bulk results as Arrow record batches, with Arrow IPC, Parquet and CSV writers. |
+| `crates/client` | `netweevil-client` | Blocking client of the JSON and Arrow endpoints. |
 | `crates/api` | `netweevil-api` | The Axum HTTP API and the embedded web console. |
 | `crates/cli` | `netweevil-cli` | The `netweevil` binary. |
 
@@ -32,6 +39,7 @@ uses. Development dependencies are not shown.
 graph TD
     cli[netweevil-cli]
     api[netweevil-api]
+    mcp[netweevil-mcp]
     ingest[netweevil-ingest]
     report[netweevil-report]
     simulate[netweevil-simulate]
@@ -42,9 +50,13 @@ graph TD
     site[netweevil-site]
     indoor[netweevil-indoor]
     h3[netweevil-h3]
+    columnar[netweevil-columnar]
+    client[netweevil-client]
     core[netweevil-core]
 
     cli --> api
+    cli --> client
+    cli --> columnar
     cli --> h3
     cli --> ingest
     cli --> report
@@ -56,6 +68,7 @@ graph TD
     cli --> site
     cli --> core
 
+    api --> mcp
     api --> ingest
     api --> simulate
     api --> persist
@@ -64,7 +77,13 @@ graph TD
     api --> transit
     api --> site
     api --> h3
+    api --> columnar
     api --> core
+
+    mcp --> persist
+    client --> columnar
+    client --> query
+    columnar --> query
 
     ingest --> persist
     ingest --> indoor

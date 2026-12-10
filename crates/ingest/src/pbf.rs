@@ -90,10 +90,15 @@ struct BlobRef {
     kinds: u8,
 }
 
-/// An indexed OSM PBF file.
+/// Where a [`PbfFile`] reads its bytes from: a file, or a buffer in memory.
+trait PbfBytes: Read + Seek + Send + Sync {}
+
+impl<T: Read + Seek + Send + Sync> PbfBytes for T {}
+
+/// An indexed OSM PBF file, or the bytes of one held in memory.
 pub(crate) struct PbfFile {
     path: PathBuf,
-    file: File,
+    file: Box<dyn PbfBytes>,
     blobs: Vec<BlobRef>,
     fingerprint: PbfFingerprint,
 }
@@ -113,6 +118,20 @@ impl PbfFile {
             .metadata()
             .with_context(|| format!("reading metadata of {}", path.display()))?
             .len();
+        Self::index(Box::new(file), size, path)
+    }
+
+    /// Indexes the data blobs of PBF `bytes` held in memory. `label` names
+    /// them in error messages.
+    pub(crate) fn from_bytes(
+        bytes: impl AsRef<[u8]> + Send + Sync + 'static,
+        label: &Path,
+    ) -> Result<Self> {
+        let size = bytes.as_ref().len() as u64;
+        Self::index(Box::new(std::io::Cursor::new(bytes)), size, label)
+    }
+
+    fn index(file: Box<dyn PbfBytes>, size: u64, path: &Path) -> Result<Self> {
         let mut reader = BufReader::new(file);
         let mut blobs = Vec::new();
         let mut layout = FxHasher::default();

@@ -183,7 +183,7 @@ async fn compile_queued_profile(
         .acquire_owned()
         .await
         .map_err(|error| ApiError::internal(error.to_string()))?;
-    tokio::task::spawn_blocking(move || {
+    crate::rt::spawn_blocking(move || {
         // Keep the permit and cache insertion inside the job: cancelling an
         // HTTP waiter must not release the slot while compilation still runs.
         let _permit = permit;
@@ -191,21 +191,8 @@ async fn compile_queued_profile(
         if let Some(engine) = cache.get(&key) {
             return Ok((engine, false));
         }
-        if cache.compiler.get().is_none() {
-            let compiler = rayon::ThreadPoolBuilder::new()
-                .num_threads(1)
-                .thread_name(|_| "profile-compiler".to_string())
-                .build()
-                .map_err(|error| ApiError::internal(error.to_string()))?;
-            let _ = cache.compiler.set(compiler);
-        }
         let compile_started = Instant::now();
-        let engine = cache
-            .compiler
-            .get()
-            .expect("compiler initialized")
-            .install(|| compile_engine(&service, &document))
-            .map_err(ApiError::from_execution_error)?;
+        let engine = compile_on_pool(cache, &service, &document)?;
         let engine = Arc::new(engine);
         cache.insert(key.clone(), Arc::clone(&engine));
         info!(profile_id = %document.profile.id,
@@ -215,6 +202,40 @@ async fn compile_queued_profile(
     })
     .await
     .map_err(|error| ApiError::internal(format!("profile compiler failed: {error}")))?
+}
+
+/// Compiles on the dedicated single-thread pool, so a request profile does
+/// not take the rayon workers the analyses run on.
+#[cfg(not(all(target_family = "wasm", not(target_feature = "atomics"))))]
+fn compile_on_pool(
+    cache: &DynamicProfileCache,
+    service: &ServiceRuntime,
+    document: &ProfileDocument,
+) -> Result<PreparedRoutingEngine, ApiError> {
+    if cache.compiler.get().is_none() {
+        let compiler = rayon::ThreadPoolBuilder::new()
+            .num_threads(1)
+            .thread_name(|_| "profile-compiler".to_string())
+            .build()
+            .map_err(|error| ApiError::internal(error.to_string()))?;
+        let _ = cache.compiler.set(compiler);
+    }
+    cache
+        .compiler
+        .get()
+        .expect("compiler initialized")
+        .install(|| compile_engine(service, document))
+        .map_err(ApiError::from_execution_error)
+}
+
+/// Wasm without threads has no pool to build; the compile runs in place.
+#[cfg(all(target_family = "wasm", not(target_feature = "atomics")))]
+fn compile_on_pool(
+    _cache: &DynamicProfileCache,
+    service: &ServiceRuntime,
+    document: &ProfileDocument,
+) -> Result<PreparedRoutingEngine, ApiError> {
+    compile_engine(service, document).map_err(ApiError::from_execution_error)
 }
 
 fn compile_engine(

@@ -24,7 +24,7 @@ class RunsTabMixin:
         layout = QVBoxLayout(tab)
 
         summary = QLabel(
-            "Load a saved netweevil API response, GeoJSON output, or succeeded run manifest without executing the analysis again."
+            "Load a saved result, GeoJSON output or run manifest without running the analysis again."
         )
         summary.setWordWrap(True)
         layout.addWidget(summary)

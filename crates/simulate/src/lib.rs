@@ -12,21 +12,36 @@
 //! [`SimulationCommand`]s (pause/resume, global speed factor, zone changes,
 //! extra fleets), and finish with a reproducible [`SimulationResult`].
 
+mod analysis;
 mod control;
 mod demand;
+mod emissions;
 mod engine;
+mod fast_dispatch;
+pub mod interchange;
+mod link_stats;
+mod links;
 mod network;
 mod output;
 mod rng;
 mod scenario;
+mod wall;
 mod zones;
 
+pub use analysis::{
+    CountComparison, CountRow, EdgeDelta, FleetDelta, MetricDelta, ResultComparison,
+    TrafficSourceExport, compare_counts, compare_results, traffic_source_from_trajectories,
+};
 pub use control::{
     EdgeBin, EdgeBinStat, FleetStatus, Frame, SimRunState, SimulationCommand, SimulationHandle,
     SimulationStatus,
 };
 pub use demand::{DispatchReport, DispatchedAgent, NO_VEHICLE_TYPE, NO_VIA};
-pub use engine::SimulationRunner;
+pub use emissions::{EmissionModel, EmissionSummary, FleetEmissions};
+pub use engine::{AssignmentIteration, AssignmentReport, SimulationRunner};
+pub use fast_dispatch::RouteOverrides;
+pub use link_stats::{LinkInterval, LinkIntervals, LinkRef, NetworkTotals};
+pub use links::{Leg, LinkGraph, build_link_graph};
 pub use network::{SimNetwork, build_sim_network, haversine_m, network_bounds_bbox};
 pub use output::{
     AgentPosition, AgentTrajectory, EdgeUsage, FleetSummary, RideHailingSummary, RideSurgePeriod,
@@ -36,9 +51,10 @@ pub use output::{
 };
 pub use rng::SimRng;
 pub use scenario::{
-    BehaviorConfig, CongestionModel, DemandConfig, DepartureConfig, EndpointDistribution,
-    ExplicitOdPair, FleetConfig, FleetSpeedConfig, PositionModel, RideHailingConfig,
-    RideSurgeConfig, ScenarioHeader, SimOutputConfig, SimulationScenario, TimeConfig,
-    TrafficModelConfig, VehicleTypeConfig, WeightedPoint, ZoneConfig, ZoneEffect, load_scenario,
+    AssignmentConfig, BehaviorConfig, CongestionModel, DemandConfig, DepartureConfig,
+    EndpointDistribution, EngineKind, ExplicitOdPair, FleetConfig, FleetSpeedConfig,
+    OdMatrixDemand, OdMatrixEntry, PositionModel, RideHailingConfig, RideSurgeConfig,
+    ScenarioHeader, SimOutputConfig, SimulationScenario, TimeConfig, TrafficModelConfig, TripSpec,
+    VehicleTypeConfig, WeightedPoint, ZoneConfig, ZoneEffect, load_scenario,
 };
 pub use zones::{PreparedCells, PreparedPolygon, PreparedZone, ZoneShape, prepare_zones};

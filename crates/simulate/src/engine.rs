@@ -37,6 +37,11 @@ use crate::rng::{SimRng, SplitMix64};
 use crate::scenario::{CongestionModel, FleetConfig, SimulationScenario};
 use crate::zones::{PreparedZone, effects_at, prepare_zones};
 
+mod assignment;
+mod queue;
+pub use assignment::{AssignmentIteration, AssignmentReport};
+pub(crate) use queue::{AgentPlan, QueueRunOptions, derived_engine};
+
 const SPEED_FLOOR_MPS: f32 = 0.1;
 const MAX_EDGE_CROSSINGS_PER_TICK: usize = 256;
 const REROUTE_CHECK_INTERVAL_S: f64 = 5.0;
@@ -219,6 +224,8 @@ struct FleetRuntime {
     distance_sum: f64,
     delay_sum: f64,
     ride_plan: Option<RidePlan>,
+    /// Arrived agents that departed inside the analysis period.
+    counted_arrived: u32,
 }
 
 /// Per-edge dynamic state. Dense arrays sized to the edge count; per-tick
@@ -322,6 +329,9 @@ pub struct SimulationRunner {
     fleets: Vec<FleetRuntime>,
     zones: Vec<PreparedZone>,
     shared: Arc<SharedSimState>,
+    queue_options: QueueRunOptions,
+    /// Plans of the last queue run, when collected.
+    last_plans: Vec<AgentPlan>,
 }
 
 impl SimulationRunner {
@@ -380,7 +390,52 @@ impl SimulationRunner {
             fleets,
             zones,
             shared,
+            queue_options: QueueRunOptions::default(),
+            last_plans: Vec::new(),
         })
+    }
+
+    /// A runner that reports into the shared state of `handle`, for
+    /// several runs behind one handle. Frames and bins of earlier runs are
+    /// dropped.
+    pub(crate) fn with_handle(mut self, handle: &SimulationHandle) -> Self {
+        {
+            let mut live = handle.shared.live.write().expect("live store lock");
+            live.frames.clear();
+            live.edge_bins.clear();
+        }
+        let _ = handle.shared.network.set(self.network.clone());
+        self.shared = handle.shared.clone();
+        self
+    }
+
+    pub(crate) fn with_queue_options(mut self, options: QueueRunOptions) -> Self {
+        self.queue_options = options;
+        self
+    }
+
+    pub(crate) fn take_plans(&mut self) -> Vec<AgentPlan> {
+        std::mem::take(&mut self.last_plans)
+    }
+
+    /// Runs the scenario once with the engine it names, without the
+    /// assignment loop.
+    pub(crate) fn run_once(&mut self) -> Result<SimulationResult> {
+        let wall_start = Instant::now();
+        let result = match self.scenario.time.engine {
+            crate::scenario::EngineKind::Tick => self.run_inner(wall_start),
+            crate::scenario::EngineKind::Queue => {
+                let options = self.queue_options.clone();
+                self.run_queue(&options)
+            }
+        };
+        if let Err(error) = &result {
+            let mut status = self.shared.status.write().expect("status lock");
+            status.state = SimRunState::Failed;
+            status.message = format!("simulation failed: {error:#}");
+            status.wall_time_ms = wall_start.elapsed().as_millis() as u64;
+        }
+        result
     }
 
     pub fn handle(&self) -> SimulationHandle {
@@ -396,18 +451,10 @@ impl SimulationRunner {
     /// Run the simulation to completion (blocking). Status, frames, and edge
     /// statistics stream into the shared handle while running.
     pub fn run(mut self) -> Result<SimulationResult> {
-        let wall_start = Instant::now();
-        let result = self.run_inner(wall_start);
-        match &result {
-            Ok(_) => {}
-            Err(error) => {
-                let mut status = self.shared.status.write().expect("status lock");
-                status.state = SimRunState::Failed;
-                status.message = format!("simulation failed: {error:#}");
-                status.wall_time_ms = wall_start.elapsed().as_millis() as u64;
-            }
+        if self.scenario.assignment.is_some() {
+            return assignment::run_assignment(self);
         }
-        result
+        self.run_once()
     }
 
     fn run_inner(&mut self, wall_start: Instant) -> Result<SimulationResult> {
@@ -440,7 +487,11 @@ impl SimulationRunner {
             )
             .with_context(|| format!("planning fleet '{}'", fleet.config.fleet_id))?;
             // Requests that the plan dropped keep their ids unused.
-            next_agent_id = next_agent_id.saturating_add(fleet.config.agent_count);
+            next_agent_id = next_agent_id.saturating_add(crate::demand::planned_agent_span(
+                &fleet.config,
+                seed,
+                fleet_index as u16,
+            ));
             self.fleets[fleet_index].ride_plan = ride_plan;
             // Latest departures first so routed windows split off the back.
             drafts.sort_by(|a, b| {
@@ -1476,6 +1527,10 @@ impl SimulationRunner {
             frames,
             edge_bins,
             edge_usage,
+            network: None,
+            link_intervals: None,
+            emissions: None,
+            assignment: None,
         }
     }
 }
@@ -1524,6 +1579,7 @@ fn make_fleet_runtime(
         distance_sum: 0.0,
         delay_sum: 0.0,
         ride_plan: None,
+        counted_arrived: 0,
     })
 }
 

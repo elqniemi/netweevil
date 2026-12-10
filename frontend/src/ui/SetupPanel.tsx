@@ -1,18 +1,19 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { ApiError, apiRequest, joinUrl } from "../api/client";
-import type { JobRecord, ProfileFileInfo, ProfileTemplate, UploadInfo, WorkspaceInfo } from "../api/types";
+import type { JobRecord, ProfileFileInfo, ProfileTemplate, UploadInfo, WorkspaceConfig, WorkspaceInfo } from "../api/types";
 import { getState, pushTiming, setState, useStore } from "../state/store";
 import { fmtNumber } from "./format";
+import { Icon } from "./icons";
 
 type Step = "where" | "network" | "profiles" | "transit" | "load";
 
 const STEPS: { id: Step; label: string; blurb: string }[] = [
-  { id: "where", label: "1. Where things live", blurb: "Folders NetWeevil writes to" },
+  { id: "where", label: "1. Folders", blurb: "Where files are saved" },
   { id: "network", label: "2. Street network", blurb: "OSM or Overture extract" },
   { id: "profiles", label: "3. Routing profiles", blurb: "Car, bicycle, walking" },
   { id: "transit", label: "4. Transit (optional)", blurb: "GTFS feeds" },
-  { id: "load", label: "5. Load and go", blurb: "Pick what the API serves" },
+  { id: "load", label: "5. Load", blurb: "Dataset, profiles and feeds to use" },
 ];
 
 async function call<T>(path: string, options: { method?: "GET" | "POST" | "DELETE"; body?: unknown } = {}): Promise<T> {
@@ -88,13 +89,13 @@ export function JobProgress({ job }: { job: JobRecord | undefined }) {
   return (
     <div className={`job job-${job.state}`}>
       <div className="job-head">
-        <span className={`pill ${job.state === "done" ? "pill-ok" : job.state === "failed" ? "pill-error" : "pill-warn"}`}>{job.state}</span>
         <span className="job-label">{job.label}</span>
+        {job.state === "failed" ? <span className="pill pill-error">Failed</span> : <span className="muted">{job.state === "done" ? "Done" : "Running"}</span>}
         <span className="muted">{job.stage}</span>
       </div>
       {job.state === "running" && (
-        <div className="sim-progress">
-          <div className="sim-progress-bar" style={{ width: `${pct ?? 30}%`, opacity: pct === null ? 0.5 : 1 }} />
+        <div className={`progress${pct === null ? " is-indeterminate" : ""}`} role="progressbar" aria-label={job.label} aria-valuemin={0} aria-valuemax={100} aria-valuenow={pct ?? undefined}>
+          <div className="progress-bar" style={pct === null ? undefined : { width: `${pct}%` }} />
         </div>
       )}
       {job.message && job.state !== "failed" && <div className="muted job-message">{job.message}</div>}
@@ -113,20 +114,44 @@ export function SetupPanel() {
     if (!open || !info) return;
     if (!info.datasets.length) setStep((s) => (s === "where" ? "where" : s));
   }, [open, info]);
+  // Keyboard: focus moves into the dialog when it opens, Tab stays inside it,
+  // and focus returns to where it was when the dialog closes.
+  const panelRef = useRef<HTMLDivElement | null>(null);
+  useEffect(() => {
+    if (!open) return;
+    const before = document.activeElement as HTMLElement | null;
+    panelRef.current?.focus();
+    return () => before?.focus?.();
+  }, [open]);
   if (!open) return null;
   const close = () => setState({ setupOpen: false });
+  const keepFocusInside = (e: React.KeyboardEvent) => {
+    if (e.key !== "Tab" || !panelRef.current) return;
+    const focusable = Array.from(panelRef.current.querySelectorAll<HTMLElement>("button, [href], input, select, textarea, [tabindex]:not([tabindex='-1'])")).filter((el) => !el.hasAttribute("disabled") && el.offsetParent !== null);
+    if (!focusable.length) return;
+    const first = focusable[0];
+    const last = focusable[focusable.length - 1];
+    const active = document.activeElement;
+    if (e.shiftKey && (active === first || active === panelRef.current)) {
+      e.preventDefault();
+      last.focus();
+    } else if (!e.shiftKey && active === last) {
+      e.preventDefault();
+      first.focus();
+    }
+  };
   return (
-    <div className="setup-overlay" role="dialog" aria-label="Setup">
-      <div className="setup-panel">
+    <div className="setup-overlay">
+      <div className="setup-panel" role="dialog" aria-modal="true" aria-label="Setup" tabIndex={-1} ref={panelRef} onKeyDown={keepFocusInside}>
         <aside className="setup-nav">
           <div className="setup-nav-head">
             <strong>Setup</strong>
-            <button type="button" className="icon-btn" onClick={close} title="Close setup" aria-label="Close setup">
-              ×
+            <button type="button" className="icon-btn" onClick={close} title="Close Setup" aria-label="Close Setup">
+              <Icon name="close" size={16} />
             </button>
           </div>
           {STEPS.map((s) => (
-            <button key={s.id} type="button" className={`setup-step${step === s.id ? " is-active" : ""}`} onClick={() => setStep(s.id)}>
+            <button key={s.id} type="button" className={`setup-step${step === s.id ? " is-active" : ""}`} onClick={() => setStep(s.id)} aria-current={step === s.id ? "step" : undefined}>
               <span>{s.label}</span>
               <small className="muted">{s.blurb}</small>
               <StepBadge step={s.id} info={info} />
@@ -135,12 +160,12 @@ export function SetupPanel() {
           <div className="setup-nav-foot muted">
             {info ? (
               info.loaded ? (
-                <span>Loaded: dataset {info.active?.dataset_id}</span>
+                <span>Loaded: {info.active?.dataset_id}</span>
               ) : (
                 <span>Nothing loaded yet. Finish step 5 to start routing.</span>
               )
             ) : workspace.error ? (
-              <span className="error-text">API unreachable: {(workspace.error as Error).message}</span>
+              <span className="error-text">Cannot reach the API: {(workspace.error as Error).message}</span>
             ) : (
               <span>Connecting…</span>
             )}
@@ -162,8 +187,12 @@ function StepBadge({ step, info }: { step: Step; info: WorkspaceInfo | null }) {
   if (!info) return null;
   const ok =
     step === "where" ? true : step === "network" ? info.datasets.length > 0 : step === "profiles" ? info.profiles.some((p) => !p.error) : step === "transit" ? info.transit_feeds.length > 0 : info.loaded;
-  const optional = step === "transit";
-  return <span className={`setup-badge${ok ? " is-ok" : optional ? " is-optional" : ""}`}>{ok ? "✓" : optional ? "opt" : "·"}</span>;
+  if (!ok) return null;
+  return (
+    <span className="setup-badge" title="Done" aria-label="Done">
+      <Icon name="check" size={14} />
+    </span>
+  );
 }
 
 // --- Step 1: where things live ---
@@ -171,7 +200,7 @@ function StepBadge({ step, info }: { step: Step; info: WorkspaceInfo | null }) {
 function WhereStep({ info }: { info: WorkspaceInfo | null }) {
   return (
     <div className="setup-step-body">
-      <h2>Where your data lives</h2>
+      <h2>Folders</h2>
       <p>
         NetWeevil keeps everything it creates in one folder, <code>.netweevil/</code>, inside the workspace the API was started in. Your source files
         (OSM extracts, GTFS zips) are never modified: uploads are copied into the folder, and the CLI reads files you point it to in place.
@@ -190,7 +219,9 @@ function WhereStep({ info }: { info: WorkspaceInfo | null }) {
             <dt>Saved selection</dt>
             <dd>
               <code>{info.config_path}</code>
-              <div className="muted">Written when you load a selection in step 5; a plain `netweevil bootstrap` or `netweevil api serve` reloads it.</div>
+              <div className="muted">
+                Written when you load a selection in step 5. <code>netweevil bootstrap</code> and <code>netweevil api serve</code> load it again on the next start.
+              </div>
             </dd>
           </dl>
           <table className="setup-table">
@@ -247,11 +278,13 @@ function SourceChooser({ info, accept, kinds, value, onChange }: { info: Workspa
         <span>Upload a file</span>
         <input type="file" accept={accept} onChange={(e) => void onFile(e.target.files?.[0])} disabled={progress !== null} />
         {progress !== null && (
-          <div className="sim-progress">
-            <div className="sim-progress-bar" style={{ width: `${Math.round(progress * 100)}%` }} />
+          <div className="progress" role="progressbar" aria-label="Upload" aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.round(progress * 100)}>
+            <div className="progress-bar" style={{ width: `${Math.round(progress * 100)}%` }} />
           </div>
         )}
-        <small className="muted">Copied into `.netweevil/uploads/`. Large extracts take a while; the page stays usable.</small>
+        <small className="muted">
+          Copied into <code>.netweevil/uploads/</code>. You can keep working while a large file uploads.
+        </small>
       </label>
       {uploads.length > 0 && (
         <label className="field">
@@ -267,8 +300,8 @@ function SourceChooser({ info, accept, kinds, value, onChange }: { info: Workspa
         </label>
       )}
       <small className="muted">
-        The API only imports files in <code>.netweevil/uploads/</code>: upload them here or copy them into that folder. To import a large extract in
-        place without copying, use the CLI (<code>netweevil dataset import</code> or <code>netweevil transit import</code>).
+        Only files in <code>.netweevil/uploads/</code> can be imported here: upload them or copy them into that folder. To import a large extract
+        without copying it, use <code>netweevil dataset import</code> or <code>netweevil transit import</code>.
       </small>
       {error && <div className="error-text">{error}</div>}
     </div>
@@ -293,14 +326,23 @@ function slug(text: string): string {
 
 // --- Step 2: street network ---
 
+function removedShare(removed: number, source: number): string {
+  return source > 0 ? `${((removed / source) * 100).toFixed(1)} %` : "–";
+}
+
 function NetworkStep({ info }: { info: WorkspaceInfo | null }) {
   const queryClient = useQueryClient();
   const [source, setSource] = useState("");
   const [name, setName] = useState("");
   const [format, setFormat] = useState("");
+  const [compact, setCompact] = useState(false);
+  const [tolerance, setTolerance] = useState("1");
+  const [junctionMode, setJunctionMode] = useState(false);
   const [jobId, setJobId] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const job = useJob(jobId, () => void queryClient.invalidateQueries({ queryKey: ["workspace"] }));
+  const toleranceM = Number(tolerance);
+  const toleranceOk = !compact || (tolerance !== "" && toleranceM >= 0 && toleranceM <= 100);
   useEffect(() => {
     if (source && !name) setName(slug(source.split(/[\\/]/).pop() ?? source));
   }, [source, name]);
@@ -308,7 +350,7 @@ function NetworkStep({ info }: { info: WorkspaceInfo | null }) {
   const start = async () => {
     setError(null);
     try {
-      const started = await call<{ job_id: string }>("/v1/workspace/datasets/import", { body: { sources: [source], name, format: format || null } });
+      const started = await call<{ job_id: string }>("/v1/workspace/datasets/import", { body: { sources: [source], name, format: format || null, ...(compact ? { compaction: junctionMode ? { mode: "junction", tolerance_m: toleranceM } : { tolerance_m: toleranceM } } : {}) } });
       setJobId(started.job_id);
     } catch (e) {
       setError((e as Error).message);
@@ -327,9 +369,8 @@ function NetworkStep({ info }: { info: WorkspaceInfo | null }) {
     <div className="setup-step-body">
       <h2>Street network</h2>
       <p>
-        Import an OpenStreetMap extract (<code>.osm.pbf</code>) or Overture Maps transportation segments (<code>.parquet</code>). Import reads the
-        file once and writes a compact routing graph plus acceleration data under <code>.netweevil/bundles/</code>. A regional extract takes a few
-        minutes; a whole country can take an hour.
+        Import an OpenStreetMap extract (<code>.osm.pbf</code>) or Overture Maps transportation segments (<code>.parquet</code>). The routing
+        network is saved under <code>.netweevil/bundles/</code>. A regional extract takes a few minutes; a whole country can take an hour.
       </p>
       <SourceChooser info={info} accept=".pbf,.osm.pbf,.parquet,.geoparquet,.gpkg" kinds={["osm", "overture", "gpkg"]} value={source} onChange={setSource} />
       <div className="form-grid">
@@ -346,16 +387,35 @@ function NetworkStep({ info }: { info: WorkspaceInfo | null }) {
             <option value="geo_package">GeoPackage (needs a mapping; use the CLI)</option>
           </select>
         </label>
+        <label className="field field-check field-wide" title="Removes nodes that only shape a road. The network gets smaller and the road geometry moves by the tolerance at most.">
+          <input type="checkbox" checked={compact} onChange={(e) => setCompact(e.target.checked)} />
+          <span>Compact the network</span>
+        </label>
+        {compact && (
+          <label className="field field-check field-wide" title="Keeps graph nodes only at junctions and stores the shape of each road separately. The network gets much smaller and route costs between junctions stay the same.">
+            <input type="checkbox" checked={junctionMode} onChange={(e) => setJunctionMode(e.target.checked)} />
+            <span>Keep nodes at junctions only</span>
+          </label>
+        )}
+        {compact && (
+          <label className="field">
+            <span>Tolerance (m)</span>
+            <input type="number" min={0} max={100} step={0.5} value={tolerance} onChange={(e) => setTolerance(e.target.value)} />
+            <small className={toleranceOk ? "muted" : undefined} role={toleranceOk ? undefined : "alert"}>
+              {toleranceOk ? "The largest distance that the geometry of a road moves." : "Use a distance from 0 to 100 m."}
+            </small>
+          </label>
+        )}
       </div>
       <div className="run-row">
-        <button type="button" className="btn btn-primary" onClick={() => void start()} disabled={!source || !name || running}>
+        <button type="button" className="btn btn-primary" onClick={() => void start()} disabled={!source || !name || running || !toleranceOk}>
           {running ? "Importing…" : "Import network"}
         </button>
         {error && <span className="error-text">{error}</span>}
       </div>
       <JobProgress job={job.data ?? (info?.jobs ?? []).find((j) => j.kind === "dataset-import" && j.state === "running")} />
       <h3>Imported networks</h3>
-      {info && info.datasets.length === 0 && <p className="muted">None yet.</p>}
+      {info && info.datasets.length === 0 && <p className="empty-state">No networks yet. Choose a file above and import it.</p>}
       {info && info.datasets.length > 0 && (
         <table className="setup-table">
           <thead>
@@ -372,7 +432,7 @@ function NetworkStep({ info }: { info: WorkspaceInfo | null }) {
               <tr key={d.dataset_id} className={d.active ? "is-active" : ""}>
                 <td>
                   <strong>{d.dataset_id}</strong>
-                  {d.active && <span className="pill pill-ok">loaded</span>}
+                  {d.active && <span className="muted"> · loaded</span>}
                   <div className="muted">{d.source_format}, imported {d.imported_at.slice(0, 10)}</div>
                 </td>
                 <td>
@@ -382,10 +442,15 @@ function NetworkStep({ info }: { info: WorkspaceInfo | null }) {
                   {fmtNumber(d.node_count ?? 0)} nodes
                   <br />
                   {fmtNumber(d.edge_count ?? 0)} edges
+                  {d.compaction && (
+                    <div className="muted" title={`Tolerance ${d.compaction.tolerance_m} m. The geometry moved ${fmtNumber(Math.round(d.compaction.max_deviation_m * 100) / 100)} m at most.`}>
+                      compacted, {fmtNumber(d.compaction.removed_node_count)} nodes ({removedShare(d.compaction.removed_node_count, d.compaction.source_node_count)}) and {fmtNumber(d.compaction.removed_edge_count)} edges removed
+                    </div>
+                  )}
                 </td>
                 <td>{d.compiled_profile_ids.length ? d.compiled_profile_ids.join(", ") : <span className="muted">none yet</span>}</td>
                 <td>
-                  <button type="button" className="btn btn-ghost btn-small" onClick={() => void remove(d.dataset_id)} disabled={d.active} title={d.active ? "Loaded datasets cannot be deleted" : "Delete dataset and derived bundles"}>
+                  <button type="button" className="btn btn-ghost btn-small" onClick={() => void remove(d.dataset_id)} disabled={d.active} title={d.active ? "A loaded dataset cannot be deleted" : "Delete the dataset and the files built from it"}>
                     Delete
                   </button>
                 </td>
@@ -460,8 +525,8 @@ function ProfilesStep({ info }: { info: WorkspaceInfo | null }) {
       <h2>Routing profiles</h2>
       <p>
         A profile is a small YAML file that says how a mode moves through the network: speeds per road class, what is excluded, turn penalties and
-        preferences. Start from a default, adjust if you like, and save. Profiles are compiled against a dataset when you load them in step 5
-        (a minute or so for a region), and recompiled automatically when the file changes. Saved profiles live in <code>.netweevil/profiles/</code>.
+        preferences. Start from a default, adjust it and save. Profiles are prepared for a dataset when you load them in step 5 (about a minute
+        for a region) and again whenever the file changes. Saved profiles are in <code>.netweevil/profiles/</code>.
       </p>
       <div className="profile-editor">
         <div className="form-grid">
@@ -485,7 +550,9 @@ function ProfilesStep({ info }: { info: WorkspaceInfo | null }) {
           <label className="field">
             <span>File name</span>
             <input type="text" value={fileName} onChange={(e) => setFileName(e.target.value)} placeholder={idFromYaml ? `${idFromYaml}.yml` : "profile.yml"} />
-            <small className="muted">Saved as `.netweevil/profiles/{fileName || (idFromYaml ? `${idFromYaml}.yml` : "…")}`</small>
+            <small className="muted">
+              Saved as <code>.netweevil/profiles/{fileName || (idFromYaml ? `${idFromYaml}.yml` : "…")}</code>
+            </small>
           </label>
         </div>
         <textarea
@@ -513,7 +580,7 @@ function ProfilesStep({ info }: { info: WorkspaceInfo | null }) {
         </div>
       </div>
       <h3>Your profiles</h3>
-      <ProfileTable profiles={workspaceProfiles} onLoad={load} onRemove={remove} empty="None yet. Save one above; the three defaults (car, bicycle, pedestrian) cover most uses." />
+      <ProfileTable profiles={workspaceProfiles} onLoad={load} onRemove={remove} empty="None yet. The car, bicycle and pedestrian defaults cover most uses." />
       {exampleProfiles.length > 0 && (
         <>
           <h3>Repository examples</h3>
@@ -544,8 +611,8 @@ function ProfileTable({ profiles, onLoad, onRemove, empty }: { profiles: Profile
           <tr key={p.path} className={p.active ? "is-active" : ""}>
             <td>
               {p.profile_id ? <strong>{p.profile_id}</strong> : <span className="error-text">invalid</span>}
-              {p.is_default && <span className="pill pill-ok">default</span>}
-              {p.active && !p.is_default && <span className="pill pill-ok">loaded</span>}
+              {p.is_default && <span className="muted"> · default</span>}
+              {p.active && !p.is_default && <span className="muted"> · loaded</span>}
               <div className="muted">{p.label ?? p.error}</div>
             </td>
             <td>{p.mode ?? "–"}</td>
@@ -577,6 +644,11 @@ function TransitStep({ info }: { info: WorkspaceInfo | null }) {
   const [name, setName] = useState("");
   const [start, setStart] = useState(() => new Date().toISOString().slice(0, 10));
   const [days, setDays] = useState(7);
+  // The loaded dataset, or the only imported one: its area is the region of the import.
+  const clipDataset = info?.active?.dataset_id ?? (info?.datasets.length === 1 ? info.datasets[0].dataset_id : null);
+  const [clipToDataset, setClipToDataset] = useState(true);
+  const [marginM, setMarginM] = useState(2000);
+  const [tripPolicy, setTripPolicy] = useState<"touching" | "inside" | "whole">("touching");
   const [jobId, setJobId] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const job = useJob(jobId, () => void queryClient.invalidateQueries({ queryKey: ["workspace"] }));
@@ -587,7 +659,8 @@ function TransitStep({ info }: { info: WorkspaceInfo | null }) {
   const begin = async () => {
     setError(null);
     try {
-      const started = await call<{ job_id: string }>("/v1/workspace/transit/import", { body: { source, name, service_start: start, service_days: days } });
+      const clip = clipDataset && clipToDataset ? { dataset: clipDataset, buffer_m: marginM, trips: tripPolicy } : undefined;
+      const started = await call<{ job_id: string }>("/v1/workspace/transit/import", { body: { source, name, service_start: start, service_days: days, clip } });
       setJobId(started.job_id);
     } catch (e) {
       setError((e as Error).message);
@@ -626,6 +699,35 @@ function TransitStep({ info }: { info: WorkspaceInfo | null }) {
           <small className="muted">Seven days covers a weekly pattern; more days cost memory.</small>
         </label>
       </div>
+      {clipDataset && (
+        <>
+          <label className="field-check">
+            <input type="checkbox" checked={clipToDataset} onChange={(e) => setClipToDataset(e.target.checked)} />
+            <span>
+              Keep only the area of dataset <strong>{clipDataset}</strong>
+            </span>
+          </label>
+          {clipToDataset && (
+            <details>
+              <summary>Advanced</summary>
+              <div className="form-grid">
+                <label className="field">
+                  <span>Margin around the area (m)</span>
+                  <input type="number" min={0} max={200000} step={500} value={marginM} onChange={(e) => setMarginM(Number(e.target.value))} />
+                </label>
+                <label className="field">
+                  <span>Trips that leave the area</span>
+                  <select value={tripPolicy} onChange={(e) => setTripPolicy(e.target.value as typeof tripPolicy)}>
+                    <option value="touching">Keep the part in the area and one stop outside</option>
+                    <option value="inside">Keep only the stops in the area</option>
+                    <option value="whole">Keep all stops of the trip</option>
+                  </select>
+                </label>
+              </div>
+            </details>
+          )}
+        </>
+      )}
       <div className="run-row">
         <button type="button" className="btn btn-primary" onClick={() => void begin()} disabled={!source || !name || !start || running}>
           {running ? "Importing…" : "Import GTFS feed"}
@@ -634,7 +736,7 @@ function TransitStep({ info }: { info: WorkspaceInfo | null }) {
       </div>
       <JobProgress job={job.data} />
       <h3>Imported feeds</h3>
-      {info && info.transit_feeds.length === 0 && <p className="muted">None yet.</p>}
+      {info && info.transit_feeds.length === 0 && <p className="empty-state">No feeds yet. Choose a GTFS zip above and import it.</p>}
       {info && info.transit_feeds.length > 0 && (
         <table className="setup-table">
           <thead>
@@ -651,8 +753,8 @@ function TransitStep({ info }: { info: WorkspaceInfo | null }) {
               <tr key={f.feed_id} className={f.loaded ? "is-active" : ""}>
                 <td>
                   <strong>{f.feed_id}</strong>
-                  {f.loaded && <span className="pill pill-ok">loaded</span>}
-                  {f.scenario_id && <span className="pill pill-warn">editor scenario {f.scenario_id}</span>}
+                  {f.loaded && <span className="muted"> · loaded</span>}
+                  {f.scenario_id && <div className="muted">GTFS editor scenario {f.scenario_id}</div>}
                 </td>
                 <td>
                   {f.service_start_date} + {f.service_days} d<div className="muted">{f.agency_timezone}</div>
@@ -681,6 +783,31 @@ function TransitStep({ info }: { info: WorkspaceInfo | null }) {
 
 // --- Step 5: load ---
 
+/** The listed file a selection names: by its path, or by the end of it when the selection wrote a relative path. */
+function profileOfSelection(profiles: ProfileFileInfo[], path: string): ProfileFileInfo | undefined {
+  const wanted = path.replace(/\\/g, "/").replace(/^\.\//, "");
+  return profiles.find((p) => p.path === path) ?? profiles.find((p) => {
+    const listed = p.path.replace(/\\/g, "/");
+    return listed === wanted || listed.endsWith(`/${wanted}`);
+  });
+}
+
+/**
+ * The profiles of a selection as paths of the listed files. A selection from
+ * the command line (`api serve --profile examples/profiles/car.yml`) keeps the
+ * paths as they were typed, so they are not compared as text: for the loaded
+ * selection the API marks the files (`is_default`, `active`).
+ */
+export function selectedProfiles(profiles: ProfileFileInfo[], selection: WorkspaceConfig | null, loaded: boolean): { defaultProfile: string | null; extra: string[] } {
+  if (!selection) return { defaultProfile: null, extra: [] };
+  const byPath = (path: string) => profileOfSelection(profiles, path);
+  const defaultProfile = (loaded ? profiles.find((p) => p.is_default) : undefined) ?? byPath(selection.default_profile);
+  const marked = loaded ? profiles.filter((p) => p.active && !p.is_default) : [];
+  const named = selection.profiles.map(byPath).filter((p): p is ProfileFileInfo => !!p);
+  const extra = [...new Set([...marked, ...named].map((p) => p.path))].filter((path) => path !== defaultProfile?.path);
+  return { defaultProfile: defaultProfile?.path ?? null, extra };
+}
+
 function LoadStep({ info, onDone }: { info: WorkspaceInfo | null; onDone: () => void }) {
   const queryClient = useQueryClient();
   const current = info?.active ?? info?.saved ?? null;
@@ -696,8 +823,9 @@ function LoadStep({ info, onDone }: { info: WorkspaceInfo | null; onDone: () => 
     if (!info || seeded) return;
     setSeeded(true);
     setDatasetId(current?.dataset_id ?? info.datasets[0]?.dataset_id ?? "");
-    setDefaultProfile(current?.default_profile ?? valid.find((p) => p.source === "workspace")?.path ?? valid[0]?.path ?? "");
-    setExtra(current?.profiles ?? []);
+    const selection = selectedProfiles(valid, current, !!info.active);
+    setDefaultProfile(selection.defaultProfile ?? valid.find((p) => p.source === "workspace")?.path ?? valid[0]?.path ?? "");
+    setExtra(selection.extra);
     setFeeds(current?.transit_feeds ?? []);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [info, seeded]);
@@ -726,11 +854,10 @@ function LoadStep({ info, onDone }: { info: WorkspaceInfo | null; onDone: () => 
   };
   return (
     <div className="setup-step-body">
-      <h2>Load and go</h2>
+      <h2>Load</h2>
       <p>
-        Choose what the API serves. Profiles not yet compiled for the dataset are compiled now (about a minute per profile for a region, longer for a
-        country) and cached under <code>.netweevil/bundles/metrics/</code>. The choice is saved to <code>workspace.json</code>, so the next start needs no
-        arguments.
+        Choose the dataset, profiles and transit feeds to work with. Profiles not yet prepared for the dataset are prepared now: about a minute per
+        profile for a region, longer for a country. The choice is saved in <code>workspace.json</code> and loaded again on the next start.
       </p>
       {info && info.datasets.length === 0 && <p className="hint-text">Import a street network in step 2 first.</p>}
       {info && valid.length === 0 && <p className="hint-text">Save a profile in step 3 first.</p>}

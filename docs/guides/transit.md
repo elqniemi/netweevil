@@ -62,6 +62,127 @@ The console import endpoint is `POST /v1/workspace/transit/import` with
 `{source, name, service_start, service_days}`. `source` is the name of a file
 in `.netweevil/uploads/`. The endpoint starts a job.
 
+### Import a part of a feed
+
+A national feed is much larger than the street dataset of one province. The
+import can keep only the trips that call in a region. The filter reads the
+GTFS files as streams and holds ids in memory, so the cost of the import
+follows the size of the region and not the size of the feed.
+
+```bash
+netweevil transit import datasets/gtfs-nl.zip \
+  --name ovapi_groningen \
+  --service-start 2026-12-14 \
+  --clip-dataset groningen
+```
+
+Give one region:
+
+| Flag | API field | Region |
+| --- | --- | --- |
+| `--clip-dataset <DATASET>` | `clip.dataset` | The area of an imported street dataset: the grid cells that hold nodes of the dataset |
+| `--clip-admin-area <AREA>` | `clip.admin_area` | With the dataset: only its nodes in this country or state (`NL`, `NL-GR` or a name). The dataset must have administrative areas |
+| `--bbox <W,S,E,N>` | `clip.bbox` | A box in degrees |
+| `--polygon <FILE>` | `clip.polygon` | The `Polygon` and `MultiPolygon` geometry of a GeoJSON file. The API takes the GeoJSON object |
+
+These options change what the region keeps:
+
+| Flag | API field | Default | Meaning |
+| --- | --- | --- | --- |
+| `--buffer-m` | `clip.buffer_m` | 2000 | Margin around the region in metres. A stop is in the region when it is in the area or at most this far from it |
+| `--trips` | `clip.trips` | `touching` | Which stop times of a trip stay. See below |
+| `--outside-stops` | `clip.outside_stops` | 1 | With `touching`: calls kept outside the region on each side of a trip |
+| `--agency` | `clip.agencies` | all | `agency_id` to keep. Repeat the flag |
+| `--route-type` | `clip.route_types` | all | GTFS `route_type` to keep. Repeat the flag |
+| `--route` | `clip.routes` | all | `route_id` to keep. Repeat the flag |
+
+The filters work together and also work without a region. The service window
+of the import is always a filter: trips of services that do not run in the
+window are not read. An id that the feed does not have is an error.
+
+The cell of a dataset region is 250 m, or a quarter of the margin when that
+is larger. The edge of the region is exact to one cell.
+
+A trip stays when one or more of its calls are at a stop in the region.
+`--trips` sets which of its stop times stay:
+
+| Policy | Stop times kept |
+| --- | --- |
+| `touching` | From the first call in the region to the last call in the region. Calls outside the region between those two stay, so a trip that leaves the region and comes back is one trip. `--outside-stops` more calls stay on each side |
+| `inside` | Only the calls in the region. A trip that leaves the region and comes back runs directly between the two calls on each side of the gap, with the times of the feed |
+| `whole` | All calls of the trip |
+
+A trip with fewer than two kept calls is dropped. A shortened trip gets new
+`stop_sequence` values from 1. Its arrival and departure times do not change.
+When the feed has blank times that the import interpolates, the filter
+writes the interpolated times to the kept calls, so the times are those of
+the full feed.
+
+Journeys between two points in the region are the journeys of the full feed
+when all their rides and transfers are at kept calls. With `touching` and
+one call outside, a journey that changes vehicles at the first stop outside
+the region stays possible. A journey that rides to a stop farther outside
+the region and comes back on another trip is not possible. Use a larger
+margin, more `--outside-stops`, or `--trips whole` when such journeys
+matter. `whole` keeps all rides of the trips that call in the region, but
+not trips that run only outside the region.
+
+The filter keeps the other tables consistent with the kept stop times:
+
+- Stops: the stops of kept stop times, their parent stations, and the
+  entrances, nodes and boarding areas of kept stations. Pathways stay when
+  both ends stay. Levels stay when a kept stop uses them.
+- Routes, agencies, `calendar.txt` and `calendar_dates.txt`: the rows that
+  kept trips use. Services of `timeframes.txt` stay. With a service window,
+  calendar rows are cut to the window.
+- Shapes: the shapes of kept trips. The shape of shortened trips is cut to
+  the kept calls, with one more point on each side. The filter uses
+  `shape_dist_traveled` when the stop times and the shape have it, and the
+  stop positions otherwise. A shape that an unshortened trip uses stays
+  whole.
+- Transfers: rows whose stops, routes and trips all stay.
+- Frequencies: rows of kept trips. When a trip loses its first calls, the
+  start and end time move by the running time to the first kept call.
+- Fares V1: rules of dropped routes and of zones without a kept stop go. A
+  fare goes when it had rules and lost them all, or when its agency goes.
+- Fares V2: `stop_areas.txt` and `route_networks.txt` rows of kept stops and
+  routes. An area that loses all its stops and a network that loses all its
+  routes go, with the leg rules that name them and the transfer rules of
+  leg groups that lose all their rules. Fare products stay.
+- `translations.txt` and `attributions.txt`: rows of kept records. Rows for
+  stop times get the new `stop_sequence`.
+- `feed_info.txt`: the feed dates are cut to the service window.
+- `block_id` does not change. The vehicle of a block still serves the kept
+  calls in the same order.
+
+The import prints the rows read and kept of each file. The job result of the
+API has the same numbers in `clip`. `examples/api/transit_import_clip.json`
+is a request body. In the console, the transit step of Setup has the box
+"Keep only the area of dataset", on by default when a dataset is loaded. The
+margin and the trip policy are under Advanced.
+
+### Write a filtered GTFS file
+
+`netweevil transit clip` writes the filtered feed as a GTFS zip file for use
+in other software. It takes the same region and filter flags.
+
+```bash
+netweevil transit clip datasets/gtfs-nl.zip \
+  --out datasets/gtfs-groningen.zip \
+  --bbox 6.1,52.8,7.3,53.6 \
+  --service-start 2026-12-14 --service-days 14
+```
+
+Without `--service-start`, all service dates stay. With it, only services
+that run in the window stay, and the calendars and the feed dates are cut to
+the window. Files that the filter does not know are copied unchanged.
+Optional files that keep no row are left out. `--json` prints the report as
+JSON.
+
+`stop_times.txt` is read one time when the rows of each trip are together in
+the file. When they are not, the filter reads the file two times and says so
+in the report.
+
 ## Plan a journey
 
 === "CLI"
@@ -111,6 +232,7 @@ available transfer profile ids.
 | `alternatives.max_routes` | 1 | Number of journeys |
 | `alternatives.max_time_ratio` | 1.5 | Largest travel time relative to the best journey |
 | `alternatives.max_extra_time_s` | none | Largest extra travel time |
+| `fares` | none | Prices the journeys. See [Fares and cost-aware journeys](#fares-and-cost-aware-journeys) |
 
 The API envelope selects profiles explicitly with `pedestrian_profile_id`,
 `access_profile_id` and `egress_profile_id`. The pedestrian profile must use
@@ -265,6 +387,154 @@ does not model service arranged by phone or with the driver.
 
 Straight-line transfers include each stop within `max_transfer_distance_m`.
 The prepared router caches that adjacency for the active radius.
+
+## Fares and cost-aware journeys
+
+A request without `fares` is planned and returned exactly as before. A
+request with `fares` gets the fare of every returned journey in
+`summary.fare`. The journeys do not change unless `fares.optimize` is set.
+
+=== "CLI"
+
+    ```bash
+    cargo run -p netweevil-cli -- analyze transit-route \
+      --feed openov_nl_2026_05 \
+      --request examples/requests/transit_fares_groningen.json
+    ```
+
+    `--fares <auto|gtfs-v1|gtfs-v2|custom>`, `--fare-model <file>`,
+    `--fare-objective <pareto|fastest|cheapest|generalized-cost>`,
+    `--value-of-time <amount>` and `--max-cost <amount>` add fares to any
+    request. They override the same fields of the request. `analyze
+    transit-batch` takes the same flags.
+
+=== "HTTP"
+
+    Put the `fares` object in the `request` of `POST /v1/transit-route`:
+
+    ```json
+    {"fares": {"source": "auto", "optimize": {"objective": "pareto"}}}
+    ```
+
+### Fare data
+
+`transit import` reads these GTFS files when the feed has them. Feeds imported
+before fares existed still load. Import a feed again to add its fares.
+
+| Source | Files | What is applied |
+| --- | --- | --- |
+| `gtfs_v1` | `fare_attributes.txt`, `fare_rules.txt` | Price, currency, `transfers`, `transfer_duration`, `agency_id`, and rules by `route_id`, `origin_id`, `destination_id` and `contains_id` |
+| `gtfs_v2` | `fare_products.txt`, `fare_leg_rules.txt`, `fare_transfer_rules.txt`, `stop_areas.txt`, `route_networks.txt` or `routes.network_id`, `timeframes.txt`, `rider_categories.txt` | Leg rules by network, areas and timeframes with `rule_priority`; transfer rules with `transfer_count`, `duration_limit`, `duration_limit_type` and `fare_transfer_type`; products by `fare_media_id` and `rider_category_id` |
+| `custom` | `fares.model` in the request | See [Request fare models](#request-fare-models) |
+
+`source: auto` uses `fares.model` when present, else Fares V2, else Fares V1.
+`fare_media_id` and `rider_category_id` select Fares V2 products. Without
+them the cheapest product of a leg group counts, for the default rider
+category of the feed.
+
+The fare of a journey is the cheapest way to pay for its rides under the
+rules. The rider uses a transfer rule only when that is cheaper than a new
+fare. Note these readings of the GTFS rules:
+
+- Fares V1 tickets are priced from the zone of the first boarding to the zone
+  of the last alighting. A transfer continues the ticket and pays the price
+  difference. `transfer_duration` runs from the first boarding of the ticket
+  to each later boarding.
+- A Fares V1 fare with `contains_id` rows applies when the rows name exactly
+  the zones the ticket passes through.
+- Fares V2 transfer rules apply between two consecutive rides.
+  `fare_leg_join_rules.txt` is not read. A transfer through a station is two
+  rides.
+- A ride that matches no rule is free and sets `complete: false`.
+- Rows in a currency other than the main one of the feed are not used.
+
+### Request fare models
+
+`fares.model` prices feeds without fare files, or replaces their fares:
+
+| Field | Meaning |
+| --- | --- |
+| `currency` | Required |
+| `boarding_fare` | Fare of one ride |
+| `by_mode`, `by_agency`, `by_route` | Fare of one ride by transit mode, `agency_id` or `route_id`. The route wins over the agency, the agency over the mode |
+| `zone_fares` | `{from_zone?, to_zone?, amount}` rows by `stops.txt` `zone_id`. A matching row replaces the fare of the ride |
+| `per_km` | Added per kilometre along the stops of the ride |
+| `transfer.window_s` | Rides boarded this long after the first boarding of a ticket continue the ticket |
+| `transfer.fare` | Charged for each ride on an existing ticket |
+| `transfer.max_transfers` | Rides a ticket covers after the first |
+| `transfer.pay_difference` | Also charges what the ride costs more than the dearest ride on the ticket |
+
+`fares.cap` limits the transit fare of one journey. `fares.street` gives the
+cost of access and egress legs by street mode as `{flat, per_km, per_min}`,
+for example a parking fee or a shared-bicycle rate. Transfer walks are free.
+
+### Fare results
+
+```json
+"fare": {
+  "currency": "EUR", "fare": 3.4, "total": 3.4, "complete": true,
+  "source": "custom",
+  "components": [
+    {"kind": "fare", "amount": 2.2, "leg_indexes": [1]},
+    {"kind": "transfer", "amount": 1.2, "leg_indexes": [3], "transfer_from_leg_index": 1}
+  ]
+}
+```
+
+Each component names the legs it pays for. `fare` is a ticket or fare
+product, `transfer` a ride on an earlier ticket, `street` an access or egress
+leg, `cap` the reduction of the cap and `unpriced` a ride without a fare.
+`total` is `fare` plus `street_cost`.
+
+### Cost-aware search
+
+`fares.optimize` makes the search weigh cost against arrival time. It works
+on depart-after requests.
+
+| `objective` | Result |
+| --- | --- |
+| `pareto` | Every journey that no other journey beats on arrival time, cost and transfers together. The fastest is the result. The others are in `alternatives`, ordered by arrival |
+| `fastest` | The earliest arrival, by its cheapest journey. With `max_cost`: the fastest journey inside the budget |
+| `cheapest` | The lowest cost, then the earliest arrival |
+| `generalized_cost` | The lowest `total + value_of_time * weighted hours` |
+
+The weighted time is riding time, plus `walk_time_factor` times street time,
+plus `wait_time_factor` times waiting time, plus `transfer_penalty_s` for each
+transfer. `value_of_time` is money per hour. `summary.fare.generalized_cost`
+reports the value when the request gives a `value_of_time`.
+
+`summary.fare.roles` marks the `fastest`, `cheapest`, `balanced` and
+`fewest_transfers` journeys of a Pareto set. `balanced` is the journey with
+the lowest generalized cost. Without `value_of_time` it is the journey with
+the lowest sum of arrival time and cost, each scaled to its range in the set.
+That choice is a convention, not an optimum.
+
+The search is exact inside these limits:
+
+- It considers journeys that arrive at most `max_extra_time_s` (default 3600)
+  after the fastest journey. A cheaper journey that arrives later is not
+  found. Raise the limit to find it; the search then takes longer.
+- Boardings must fall inside `time.search_window_s`, and `max_transfers`
+  applies, as in a plain request.
+- `max_journeys` (default 8) limits a Pareto set. Over the limit the journeys
+  with a role stay, then the earliest arrivals.
+- The search stops after a fixed amount of work, about one second, and
+  then returns the journeys it has with a note in `diagnostics`. Fare models
+  with `per_km` on large feeds can reach that limit.
+
+Within the limits every objective returns its true optimum: the search keeps
+each partial journey that could still lead to a better result, including the
+ticket it holds and when that ticket expires. The tests compare it with the
+enumeration of all journeys on small timetables.
+
+`fares.optimize` does not combine with `time.arrive_by`, with
+`min_transit_leg_duration_s` or `min_transit_leg_distance_m`. The request
+fails with an error. `alternatives` is not used: the Pareto set fills
+`alternatives`. Fares on a plain arrive-by request work.
+
+A plain request with fares costs the same time as one without. A cost-aware
+request takes longer: about 5 to 25 ms on feeds with 600,000 to 860,000
+connections for a two-hour window, against about 2 ms for a plain request.
 
 ## Time zones and service days
 

@@ -209,7 +209,9 @@ pub fn load_run_result_summary(manifest: &RunManifest) -> Result<Option<RunResul
                 warnings: service_area.warnings,
             })
         }
-        RunKind::Betweenness
+        RunKind::LocationAllocation
+        | RunKind::VehicleRouting
+        | RunKind::Betweenness
         | RunKind::ServiceAreaSequence
         | RunKind::ScenarioBatch
         | RunKind::Experiment
@@ -313,35 +315,49 @@ pub fn render_run_html(
     result_summary: Option<&RunResultSummary>,
 ) -> String {
     let mut html = String::new();
+    // Plain document styling: system fonts, a light and a dark scheme,
+    // sections separated by rules. Monospace is kept for identifiers and
+    // paths (`code_html`); figures use tabular digits.
     html.push_str(
-        "<!DOCTYPE html><html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\
-         <title>netweevil run report</title><style>\
-         :root{color-scheme:light;font-family:Georgia,\"Iowan Old Style\",serif;}\
-         body{margin:0;background:#f5f1e8;color:#1f1c18;}\
-         main{max-width:960px;margin:0 auto;padding:40px 24px 64px;}\
-         h1,h2{font-family:\"Palatino Linotype\",\"Book Antiqua\",serif;letter-spacing:0.02em;}\
-         section{background:rgba(255,255,255,0.72);border:1px solid #d8cdbb;border-radius:18px;padding:24px;margin:20px 0;box-shadow:0 10px 30px rgba(67,52,31,0.08);}\
-         dl{display:grid;grid-template-columns:max-content 1fr;gap:10px 16px;margin:0;}\
-         dt{font-weight:700;}dd{margin:0;}\
+        "<!DOCTYPE html><html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">",
+    );
+    html.push_str(&format!(
+        "<title>NetWeevil run report: {}</title>",
+        escape_html(&manifest.run_id)
+    ));
+    html.push_str(
+        "<style>\
+         :root{color-scheme:light dark;--ink:#16232e;--muted:#55636f;--rule:#dde3e8;--paper:#fff;--code:#f3f5f7;\
+         font-family:ui-sans-serif,system-ui,-apple-system,\"Segoe UI\",Roboto,\"Helvetica Neue\",Arial,sans-serif;\
+         font-size:15px;line-height:1.5;font-variant-numeric:tabular-nums;}\
+         @media (prefers-color-scheme:dark){:root{--ink:#e6ebef;--muted:#a3b0bb;--rule:#34414c;--paper:#12191f;--code:#1d262e;}}\
+         body{margin:0;background:var(--paper);color:var(--ink);}\
+         main{max-width:880px;margin:0 auto;padding:32px 20px 56px;}\
+         h1{font-size:24px;margin:0 0 4px;}\
+         h2{font-size:17px;margin:0 0 12px;}\
+         section{border-top:1px solid var(--rule);padding:20px 0 8px;margin-top:20px;}\
+         dl{display:grid;grid-template-columns:max-content 1fr;gap:6px 20px;margin:0;}\
+         dt{color:var(--muted);}dd{margin:0;overflow-wrap:anywhere;}\
          ul{margin:0;padding-left:20px;}\
-         code{font-family:\"SFMono-Regular\",\"Consolas\",monospace;background:#efe6d6;padding:0.1rem 0.3rem;border-radius:6px;}\
-         p{line-height:1.6;}\
+         code{font-family:ui-monospace,\"SFMono-Regular\",Menlo,Consolas,monospace;font-size:0.9em;background:var(--code);padding:0.1em 0.3em;border-radius:3px;}\
+         p{margin:0 0 12px;max-width:70ch;}dl+p{margin-top:12px;}\
+         @media (max-width:560px){dl{grid-template-columns:1fr;gap:2px;}dd{margin-bottom:8px;}}\
          </style></head><body><main>",
     );
-    html.push_str("<h1>netweevil run report</h1>");
+    html.push_str("<h1>Run report</h1>");
     html.push_str("<section><h2>Run</h2><dl>");
     push_definition(&mut html, "Run ID", &code_html(&manifest.run_id));
     push_definition(
         &mut html,
         "Status",
-        &code_html(&format!("{:?}", manifest.status)),
+        &escape_html(&format!("{:?}", manifest.status)),
     );
     push_definition(
         &mut html,
         "Kind",
-        &code_html(&format!("{:?}", manifest.run_kind)),
+        &escape_html(&format!("{:?}", manifest.run_kind)),
     );
-    push_definition(&mut html, "Created", &code_html(&manifest.created_at));
+    push_definition(&mut html, "Created", &escape_html(&manifest.created_at));
     push_definition(&mut html, "Dataset", &code_html(&manifest.dataset_id));
     push_definition(&mut html, "Profile", &code_html(&manifest.profile_id));
     push_definition(
@@ -539,90 +555,94 @@ fn push_summary_html(html: &mut String, summary: &RunResultSummary) {
             push_definition(
                 html,
                 "Outcome",
-                &code_html(analysis_outcome_name(route.outcome)),
+                &escape_html(analysis_outcome_name(route.outcome)),
             );
             push_definition(
                 html,
                 "Total distance (m)",
-                &code_html(&route.total_distance_m.to_string()),
+                &escape_html(&route.total_distance_m.to_string()),
             );
             push_definition(
                 html,
                 "Total travel time (s)",
-                &code_html(&format!("{:.3}", route.total_travel_time_s)),
+                &escape_html(&format!("{:.3}", route.total_travel_time_s)),
             );
             push_definition(
                 html,
                 "Total generalized cost",
-                &code_html(&format!("{:.3}", route.total_generalized_cost)),
+                &escape_html(&format!("{:.3}", route.total_generalized_cost)),
             );
             push_definition(
                 html,
                 "Illegal movement penalty (s)",
-                &code_html(&format!("{:.3}", route.illegal_movement_penalty_s)),
+                &escape_html(&format!("{:.3}", route.illegal_movement_penalty_s)),
             );
             push_definition(
                 html,
                 "Illegal movement penalty (cost)",
-                &code_html(&format!("{:.3}", route.illegal_movement_penalty_cost)),
+                &escape_html(&format!("{:.3}", route.illegal_movement_penalty_cost)),
             );
             push_definition(
                 html,
                 "Violations",
-                &code_html(&route.violation_count.to_string()),
+                &escape_html(&route.violation_count.to_string()),
             );
             push_definition(
                 html,
                 "Segment count",
-                &code_html(&route.segment_count.to_string()),
+                &escape_html(&route.segment_count.to_string()),
             );
             push_definition(
                 html,
                 "Diagnostics",
-                &code_html(&route.diagnostics_count.to_string()),
+                &escape_html(&route.diagnostics_count.to_string()),
             );
             html.push_str("</dl>");
             push_warning_html(html, &route.warnings);
         }
         RunResultSummary::Batch(batch) => {
             html.push_str("<dl>");
-            push_definition(html, "Item type", &code_html(batch.label));
+            push_definition(html, "Item type", &escape_html(batch.label));
             push_definition(
                 html,
                 "Item count",
-                &code_html(&batch.item_count.to_string()),
+                &escape_html(&batch.item_count.to_string()),
             );
             push_definition(
                 html,
                 "Succeeded",
-                &code_html(&batch.succeeded_count.to_string()),
+                &escape_html(&batch.succeeded_count.to_string()),
             );
             push_definition(
                 html,
                 "Ignored",
-                &code_html(&batch.ignored_count.to_string()),
+                &escape_html(&batch.ignored_count.to_string()),
             );
-            push_definition(html, "Failed", &code_html(&batch.failed_count.to_string()));
-            push_definition(html, "Legal", &code_html(&batch.legal_count.to_string()));
+            push_definition(
+                html,
+                "Failed",
+                &escape_html(&batch.failed_count.to_string()),
+            );
+            push_definition(html, "Legal", &escape_html(&batch.legal_count.to_string()));
             push_definition(
                 html,
                 "Degraded",
-                &code_html(&batch.degraded_count.to_string()),
+                &escape_html(&batch.degraded_count.to_string()),
             );
             push_definition(
                 html,
                 "Partial",
-                &code_html(&batch.partial_count.to_string()),
+                &escape_html(&batch.partial_count.to_string()),
             );
             push_definition(
                 html,
                 "Unreachable",
-                &code_html(&batch.unreachable_count.to_string()),
+                &escape_html(&batch.unreachable_count.to_string()),
             );
             push_definition(
                 html,
                 "Diagnostics",
-                &code_html(&batch.diagnostics_count.to_string()),
+                &escape_html(&batch.diagnostics_count.to_string()),
             );
             html.push_str("</dl>");
             push_warning_html(html, &batch.warnings);
@@ -633,59 +653,59 @@ fn push_summary_html(html: &mut String, summary: &RunResultSummary) {
             push_definition(
                 html,
                 "Outcome",
-                &code_html(analysis_outcome_name(service_area.outcome)),
+                &escape_html(analysis_outcome_name(service_area.outcome)),
             );
             push_definition(
                 html,
                 "Output mode",
-                &code_html(service_area_output_mode_name(service_area.output_mode)),
+                &escape_html(service_area_output_mode_name(service_area.output_mode)),
             );
             push_definition(
                 html,
                 "Band mode",
-                &code_html(service_area_band_mode_name(service_area.band_mode)),
+                &escape_html(service_area_band_mode_name(service_area.band_mode)),
             );
             push_definition(
                 html,
                 "Multi-origin mode",
-                &code_html(service_area_multi_origin_mode_name(
+                &escape_html(service_area_multi_origin_mode_name(
                     service_area.multi_origin_mode,
                 )),
             );
             push_definition(
                 html,
                 "Origins requested",
-                &code_html(&service_area.origin_count.to_string()),
+                &escape_html(&service_area.origin_count.to_string()),
             );
             push_definition(
                 html,
                 "Origins processed",
-                &code_html(&service_area.processed_origin_count.to_string()),
+                &escape_html(&service_area.processed_origin_count.to_string()),
             );
             push_definition(
                 html,
                 "Origins skipped",
-                &code_html(&service_area.skipped_origin_count.to_string()),
+                &escape_html(&service_area.skipped_origin_count.to_string()),
             );
             push_definition(
                 html,
                 "Origins with fallback",
-                &code_html(&service_area.fallback_origin_count.to_string()),
+                &escape_html(&service_area.fallback_origin_count.to_string()),
             );
             push_definition(
                 html,
                 "Thresholds",
-                &code_html(&service_area.threshold_count.to_string()),
+                &escape_html(&service_area.threshold_count.to_string()),
             );
             push_definition(
                 html,
                 "Features",
-                &code_html(&service_area.feature_count.to_string()),
+                &escape_html(&service_area.feature_count.to_string()),
             );
             push_definition(
                 html,
                 "Diagnostics",
-                &code_html(&service_area.diagnostics_count.to_string()),
+                &escape_html(&service_area.diagnostics_count.to_string()),
             );
             html.push_str("</dl>");
             push_warning_html(html, &service_area.warnings);
@@ -757,10 +777,10 @@ fn compact_json_or_not_recorded<T: Serialize>(value: Option<&T>) -> String {
 
 fn push_warning_html(html: &mut String, warnings: &[String]) {
     if warnings.is_empty() {
-        html.push_str("<p>Warnings: <code>none</code></p>");
+        html.push_str("<p>Warnings: none</p>");
         return;
     }
-    html.push_str("<p>Warnings</p><ul>");
+    html.push_str("<p>Warnings:</p><ul>");
     for warning in warnings {
         html.push_str(&format!("<li>{}</li>", escape_html(warning)));
     }

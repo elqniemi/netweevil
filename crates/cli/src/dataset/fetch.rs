@@ -113,6 +113,8 @@ pub(crate) fn dataset_fetch(paths: &WorkspacePaths, args: DatasetFetchArgs) -> R
                 dem: None,
                 dem_crs: None,
                 dem_vertical_datum: None,
+                compact: None,
+                tolerance_m: netweevil_ingest::DEFAULT_COMPACTION_TOLERANCE_M,
             },
         )?;
     }

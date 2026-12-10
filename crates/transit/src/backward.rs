@@ -9,10 +9,12 @@
 
 use std::cmp::Ordering;
 use std::collections::{BinaryHeap, HashMap, HashSet};
+use std::hash::BuildHasher;
 use std::sync::Arc;
 
 use anyhow::Result;
 
+use crate::bounds::{ForwardReach, forward_reach, reachability};
 use crate::legs::{
     build_transit_route_stop_segments, build_transit_route_stops, coalesce_transit_legs,
     reconstruct_arrive_by_legs, seconds_for_distance, summarize_legs, transit_leg_minimums_enabled,
@@ -24,7 +26,10 @@ use crate::model::{
     TransitStreetPath,
 };
 use crate::router::{transit_leg_signature, unreachable_transit_route_diagnostic};
-use crate::runtime::{StopCandidate, TransitRuntime, best_street_candidates, build_run_links};
+use crate::runtime::{
+    StateMap, StopCandidate, StreetCandidate, TransitRuntime, best_street_candidates,
+    build_run_links,
+};
 
 /// Egress, transfer, and access legs may sit outside the connection search
 /// window; the scan keeps expanding states this far below the window floor,
@@ -194,10 +199,10 @@ impl PartialOrd for BackwardQueueEntry {
     }
 }
 
-pub(crate) fn relax_backward_state(
+pub(crate) fn relax_backward_state<S: BuildHasher>(
     heap: &mut BinaryHeap<BackwardQueueEntry>,
-    best: &mut HashMap<BackwardStateKey, u32>,
-    next: &mut HashMap<BackwardStateKey, BackwardStep>,
+    best: &mut HashMap<BackwardStateKey, u32, S>,
+    next: &mut HashMap<BackwardStateKey, BackwardStep, S>,
     state: BackwardStateKey,
     time_s: u32,
     step: BackwardStep,
@@ -333,6 +338,147 @@ pub(crate) fn execute_transit_route_arrive_by(
         });
     }
 
+    // Bounded scans, the mirror of the depart-after ones: a reverse timetable
+    // pass names a departure time, a forward pass marks the states a rider
+    // leaving no earlier can be in, and the scan drops the rest. A scan
+    // stands only when it leaves by its bound; otherwise the bound moves
+    // earlier and the scan repeats.
+    let collect_alternatives = request.alternatives.max_routes > 1;
+    if let Some(bounds) = runtime.search_bounds.as_ref()
+        && !transit_leg_minimums_enabled(&request.modes)
+        && (!collect_alternatives || request.alternatives.max_time_ratio >= 1.0)
+        && let Some(reachable) = reachability(
+            bundle,
+            bounds.shape,
+            &runtime.allowed_routes,
+            &bounds.walks,
+            &egress,
+            &request.modes,
+            search_start_s.saturating_sub(bounds.shape.max_ride_s),
+            deadline_s,
+            search_start_s,
+            deadline_s,
+        )
+    {
+        let estimate = access
+            .iter()
+            .filter_map(|candidate| {
+                reachable
+                    .latest_on_foot(candidate.stop_index)?
+                    .checked_sub(candidate.time_s)
+            })
+            .max();
+        let Some(mut bound_s) = estimate else {
+            return Ok(unreachable_arrive_by_route(
+                bundle,
+                request,
+                unreachable_transit_route_diagnostic(request, false),
+            ));
+        };
+        let mut widen_s = 10 * 60;
+        loop {
+            let limit_s = if collect_alternatives {
+                transit_alternative_departure_limit(deadline_s, bound_s, request).min(bound_s)
+            } else {
+                bound_s
+            };
+            let Some(reach) = forward_reach(
+                bundle,
+                bounds.shape,
+                &runtime.allowed_routes,
+                runtime.all_transfer_candidates(),
+                &access,
+                &request.modes,
+                limit_s,
+                search_start_s,
+                deadline_s,
+            ) else {
+                break;
+            };
+            let search = backward_search(
+                runtime,
+                request,
+                deadline_s,
+                search_start_s,
+                &access,
+                &egress,
+                Some(&reach),
+            )?;
+            match search.best_final.as_ref().map(|found| found.departure_s) {
+                Some(found_s) if found_s >= bound_s => {
+                    return finish_backward_search(runtime, request, deadline_s, search);
+                }
+                Some(found_s) => bound_s = found_s,
+                None if bound_s == 0 => {
+                    return finish_backward_search(runtime, request, deadline_s, search);
+                }
+                None => {
+                    bound_s = if widen_s > 3 * 60 * 60 {
+                        0
+                    } else {
+                        bound_s.saturating_sub(widen_s)
+                    };
+                    widen_s *= 3;
+                }
+            }
+        }
+    }
+    let search = backward_search(
+        runtime,
+        request,
+        deadline_s,
+        search_start_s,
+        &access,
+        &egress,
+        None,
+    )?;
+    finish_backward_search(runtime, request, deadline_s, search)
+}
+
+fn unreachable_arrive_by_route(
+    bundle: &TransitBundle,
+    request: &TransitRouteRequest,
+    diagnostic: String,
+) -> TransitRouteResult {
+    TransitRouteResult {
+        route_id: request.route_id.clone(),
+        time_context: bundle.time_context(),
+        outcome: TransitOutcome::Unreachable,
+        summary: TransitRouteSummary::default(),
+        legs: Vec::new(),
+        stops: Vec::new(),
+        stop_segments: Vec::new(),
+        diagnostics: vec![diagnostic],
+        alternatives: Vec::new(),
+    }
+}
+
+/// What one latest-departure scan settled.
+struct BackwardSearch {
+    next: StateMap<BackwardStateKey, BackwardStep>,
+    best_final: Option<BackwardFinalCandidate>,
+    final_candidates: Vec<BackwardFinalCandidate>,
+}
+
+/// Latest-departure scan. With `reach`, states no rider leaving by its
+/// departure floor can be in are never queued; every state on a journey that
+/// leaves at or after the floor is kept, in the order an unbounded scan
+/// settles them, so the bounded scan picks the same journey.
+fn backward_search(
+    runtime: &TransitRuntime<'_>,
+    request: &TransitRouteRequest,
+    deadline_s: u32,
+    search_start_s: u32,
+    access: &[StreetCandidate],
+    egress: &[StreetCandidate],
+    reach: Option<&ForwardReach>,
+) -> Result<BackwardSearch> {
+    let bundle = runtime.bundle;
+    let alighted_by = |stop_index: u32, time_s: u32| {
+        reach.is_none_or(|reach| reach.alighted_by(stop_index, time_s))
+    };
+    let connection_useful =
+        |connection_index: u32| reach.is_none_or(|reach| reach.connection_useful(connection_index));
     let owned_index;
     let index = match runtime.backward_index {
         Some(index) => index,
@@ -343,12 +489,15 @@ pub(crate) fn execute_transit_route_arrive_by(
     };
 
     let mut heap = BinaryHeap::new();
-    let mut best = HashMap::<BackwardStateKey, u32>::new();
-    let mut next = HashMap::<BackwardStateKey, BackwardStep>::new();
+    let mut best = StateMap::<BackwardStateKey, u32>::default();
+    let mut next = StateMap::<BackwardStateKey, BackwardStep>::default();
     for candidate in egress {
         let Some(time_s) = deadline_s.checked_sub(candidate.time_s) else {
             continue;
         };
+        if !alighted_by(candidate.stop_index, time_s) {
+            continue;
+        }
         relax_backward_state(
             &mut heap,
             &mut best,
@@ -363,13 +512,13 @@ pub(crate) fn execute_transit_route_arrive_by(
             BackwardStep::Egress {
                 time_s: candidate.time_s,
                 mode: candidate.mode,
-                network_path: candidate.network_path,
+                network_path: candidate.network_path.clone(),
             },
         );
     }
 
     let access_by_stop = access
-        .into_iter()
+        .iter()
         .map(|candidate| (candidate.stop_index, candidate))
         .collect::<HashMap<_, _>>();
     let mut best_final: Option<BackwardFinalCandidate> = None;
@@ -423,6 +572,9 @@ pub(crate) fn execute_transit_route_arrive_by(
                     else {
                         continue;
                     };
+                    if !alighted_by(walk.from_stop_index, arrival_limit_s) {
+                        continue;
+                    }
                     relax_backward_state(
                         &mut heap,
                         &mut best,
@@ -450,8 +602,14 @@ pub(crate) fn execute_transit_route_arrive_by(
                 for (connection_index, connection) in
                     arrivals_at_or_before(index, bundle, entry.state.stop_index, entry.time_s)
                 {
-                    if connection.arrival_s < search_start_s {
+                    // Nothing alights here before the stop's earliest alighting.
+                    if connection.arrival_s < search_start_s
+                        || !alighted_by(entry.state.stop_index, connection.arrival_s)
+                    {
                         break;
+                    }
+                    if !connection_useful(connection_index) {
+                        continue;
                     }
                     if !runtime
                         .backward_transfer_allowed(connection, entry.state.transfer_to_connection)?
@@ -519,6 +677,16 @@ pub(crate) fn execute_transit_route_arrive_by(
                         let Some(ready_time_s) = board_time_s.checked_sub(slack_s) else {
                             continue;
                         };
+                        if reach.is_some_and(|reach| {
+                            let stop_index = entry.state.stop_index;
+                            if stance == BackwardStance::Alighted {
+                                !reach.alighted_by(stop_index, ready_time_s)
+                            } else {
+                                !reach.on_foot_by(stop_index, ready_time_s)
+                            }
+                        }) {
+                            continue;
+                        }
                         relax_backward_state(
                             &mut heap,
                             &mut best,
@@ -538,6 +706,7 @@ pub(crate) fn execute_transit_route_arrive_by(
                 if let Some((previous_index, connection)) =
                     previous_run_connection(index, bundle, connection_index)
                     && connection.arrival_s >= search_start_s
+                    && connection_useful(previous_index)
                 {
                     relax_backward_state(
                         &mut heap,
@@ -560,6 +729,25 @@ pub(crate) fn execute_transit_route_arrive_by(
         }
     }
 
+    Ok(BackwardSearch {
+        next,
+        best_final,
+        final_candidates,
+    })
+}
+
+fn finish_backward_search(
+    runtime: &TransitRuntime<'_>,
+    request: &TransitRouteRequest,
+    deadline_s: u32,
+    search: BackwardSearch,
+) -> Result<TransitRouteResult> {
+    let bundle = runtime.bundle;
+    let BackwardSearch {
+        next,
+        best_final,
+        mut final_candidates,
+    } = search;
     let found_final_candidate = best_final.is_some();
     let Some((departure_s, arrival_s, mut legs)) = select_arrive_by_final_candidate(
         runtime,
@@ -639,7 +827,7 @@ fn transit_alternative_departure_limit(
 fn select_arrive_by_final_candidate(
     runtime: &TransitRuntime<'_>,
     request: &TransitRouteRequest,
-    next: &HashMap<BackwardStateKey, BackwardStep>,
+    next: &StateMap<BackwardStateKey, BackwardStep>,
     best_final: Option<BackwardFinalCandidate>,
     final_candidates: &mut [BackwardFinalCandidate],
 ) -> Result<Option<(u32, u32, Vec<TransitLeg>)>> {
@@ -695,7 +883,7 @@ fn sort_arrive_by_candidates(candidates: &mut [BackwardFinalCandidate]) {
 fn build_arrive_by_alternatives(
     runtime: &TransitRuntime<'_>,
     request: &TransitRouteRequest,
-    next: &HashMap<BackwardStateKey, BackwardStep>,
+    next: &StateMap<BackwardStateKey, BackwardStep>,
     deadline_s: u32,
     best_departure_s: u32,
     best_legs: &[TransitLeg],

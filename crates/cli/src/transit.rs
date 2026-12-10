@@ -4,7 +4,8 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use anyhow::{Context, Result, bail};
-use clap::{Args, Subcommand};
+use clap::{Args, Subcommand, ValueEnum};
+use netweevil_api::transit_clip::TransitClipRequest;
 use netweevil_core::{CompiledProfileBundle, TopologyBundle, TravelMode};
 use netweevil_persist::{
     WorkspacePaths, read_acceleration_bundle, read_compiled_profile_bundle,
@@ -15,18 +16,29 @@ use netweevil_query::{
     LabeledPoint, PreparedRoutingEngine, RouteRequest, SnapOptions, SnappedPoint,
 };
 use netweevil_transit::{
-    PreparedTransitRouter, StreetTimeEstimator, TransitBundle, TransitFeedManifest,
-    TransitImportOptions, TransitStop, TransitStopBindingTarget, TransitStreetPath,
-    TransitTransferBuildOptions, TransitTransferTableManifest, apply_transit_stop_bindings,
-    build_packed_transit_transfer_table, import_gtfs, load_transit_stop_bindings,
-    read_packed_transit_transfer_table, read_transit_bundle, transit_import_summary,
-    write_packed_transit_transfer_table, write_transit_bundle,
+    GtfsClipOptions, GtfsClipReport, GtfsTripPolicy, PreparedTransitRouter, StreetTimeEstimator,
+    TransitBundle, TransitFareModel, TransitFareObjective, TransitFareSource, TransitFeedManifest,
+    TransitImportOptions, TransitRouteRequest, TransitStop, TransitStopBindingTarget,
+    TransitStreetPath, TransitTransferBuildOptions, TransitTransferTableManifest,
+    apply_transit_stop_bindings, build_packed_transit_transfer_table, clip_gtfs, import_gtfs,
+    import_gtfs_clipped, load_transit_stop_bindings, read_packed_transit_transfer_table,
+    read_transit_bundle, transit_import_summary, write_packed_transit_transfer_table,
+    write_transit_bundle,
 };
 
 #[derive(Subcommand, Debug)]
 pub(crate) enum TransitCommand {
     /// Import a GTFS feed for a window of service days.
+    ///
+    /// The region and filter options keep a part of the feed: a national
+    /// feed for a street dataset of one province, for example.
     Import(TransitImportArgs),
+    /// Write a part of a GTFS feed to a new GTFS zip file.
+    ///
+    /// The region, the service window and the agency, route type and route
+    /// filters work together. The output is a GTFS feed whose tables refer
+    /// only to rows that it has.
+    Clip(TransitClipCommandArgs),
     /// Bind transit stops to exact network nodes or edges.
     Bindings {
         #[command(subcommand)]
@@ -39,6 +51,97 @@ pub(crate) enum TransitCommand {
     },
     /// List the imported transit feeds.
     List,
+}
+
+/// Fare flags of the transit route commands. They add to, and override, the
+/// `fares` object of each request.
+#[derive(Args, Debug, Default)]
+pub(crate) struct TransitFareArgs {
+    /// Report the fare of every journey, from this source.
+    #[arg(long, value_enum, value_name = "SOURCE")]
+    fares: Option<FareSourceArg>,
+    /// Fare model (JSON) to price journeys with instead of the feed's fares.
+    #[arg(long, value_name = "FILE")]
+    fare_model: Option<PathBuf>,
+    /// Search for journeys by cost as well as arrival time.
+    #[arg(long, value_enum, value_name = "OBJECTIVE")]
+    fare_objective: Option<FareObjectiveArg>,
+    /// Money per hour of travel time, for `generalized-cost` and for the
+    /// balanced journey of a Pareto set.
+    #[arg(long, value_name = "AMOUNT")]
+    value_of_time: Option<f64>,
+    /// Highest cost a journey may have (fare plus street costs).
+    #[arg(long, value_name = "AMOUNT")]
+    max_cost: Option<f64>,
+}
+
+#[derive(Debug, Clone, Copy, ValueEnum)]
+enum FareSourceArg {
+    /// The fare model when given, else GTFS Fares V2, else Fares V1.
+    Auto,
+    /// `fare_attributes.txt` and `fare_rules.txt`.
+    GtfsV1,
+    /// `fare_products.txt`, `fare_leg_rules.txt` and `fare_transfer_rules.txt`.
+    GtfsV2,
+    /// The fare model of `--fare-model` or of the request.
+    Custom,
+}
+
+#[derive(Debug, Clone, Copy, ValueEnum)]
+enum FareObjectiveArg {
+    /// Every journey no other beats on arrival, cost and transfers.
+    Pareto,
+    /// Earliest arrival, then lowest cost; inside `--max-cost` when given.
+    Fastest,
+    /// Lowest cost, then earliest arrival.
+    Cheapest,
+    /// Lowest cost plus `--value-of-time` times the travel time.
+    GeneralizedCost,
+}
+
+impl TransitFareArgs {
+    pub(crate) fn apply(&self, request: &mut TransitRouteRequest) -> Result<()> {
+        let optimize = self.fare_objective.is_some()
+            || self.value_of_time.is_some()
+            || self.max_cost.is_some();
+        if self.fares.is_none() && self.fare_model.is_none() && !optimize {
+            return Ok(());
+        }
+        let fares = request.fares.get_or_insert_default();
+        if let Some(source) = self.fares {
+            fares.source = match source {
+                FareSourceArg::Auto => TransitFareSource::Auto,
+                FareSourceArg::GtfsV1 => TransitFareSource::GtfsV1,
+                FareSourceArg::GtfsV2 => TransitFareSource::GtfsV2,
+                FareSourceArg::Custom => TransitFareSource::Custom,
+            };
+        }
+        if let Some(path) = self.fare_model.as_deref() {
+            let raw = fs::read_to_string(path)
+                .with_context(|| format!("reading fare model {}", path.display()))?;
+            let model: TransitFareModel = serde_json::from_str(&raw)
+                .with_context(|| format!("parsing fare model {}", path.display()))?;
+            fares.model = Some(model);
+        }
+        if optimize {
+            let optimize = fares.optimize.get_or_insert_default();
+            if let Some(objective) = self.fare_objective {
+                optimize.objective = match objective {
+                    FareObjectiveArg::Pareto => TransitFareObjective::Pareto,
+                    FareObjectiveArg::Fastest => TransitFareObjective::Fastest,
+                    FareObjectiveArg::Cheapest => TransitFareObjective::Cheapest,
+                    FareObjectiveArg::GeneralizedCost => TransitFareObjective::GeneralizedCost,
+                };
+            }
+            if self.value_of_time.is_some() {
+                optimize.value_of_time = self.value_of_time;
+            }
+            if self.max_cost.is_some() {
+                optimize.max_cost = self.max_cost;
+            }
+        }
+        Ok(())
+    }
 }
 
 #[derive(Subcommand, Debug)]
@@ -75,6 +178,180 @@ pub(crate) struct TransitImportArgs {
     /// `transit bindings apply`.
     #[arg(long)]
     stop_bindings: Option<PathBuf>,
+    #[command(flatten)]
+    clip: TransitClipArgs,
+}
+
+/// Region and filters of `transit import` and `transit clip`.
+#[derive(Args, Debug, Default)]
+#[command(next_help_heading = "Region and filters")]
+pub(crate) struct TransitClipArgs {
+    /// Keep the trips that call in the area of this imported street dataset.
+    #[arg(long, value_name = "DATASET", conflicts_with_all = ["bbox", "polygon"])]
+    clip_dataset: Option<String>,
+    /// With `--clip-dataset`: use only the part of the dataset in this
+    /// country or state. An ISO code (`NL`, `NL-GR`) or a name.
+    #[arg(long, value_name = "AREA", requires = "clip_dataset")]
+    clip_admin_area: Option<String>,
+    /// Keep the trips that call in this box: `west,south,east,north`.
+    #[arg(long, value_name = "W,S,E,N", value_parser = parse_clip_bbox, allow_hyphen_values = true, conflicts_with = "polygon")]
+    bbox: Option<[f64; 4]>,
+    /// Keep the trips that call in the polygons of this GeoJSON file.
+    #[arg(long, value_name = "FILE")]
+    polygon: Option<PathBuf>,
+    /// Margin around the region in metres [default: 2000].
+    #[arg(long, value_name = "METRES")]
+    buffer_m: Option<f64>,
+    /// Which stop times of a trip in the region stay [default: touching].
+    #[arg(long, value_enum, value_name = "POLICY")]
+    trips: Option<TripPolicyArg>,
+    /// With `--trips touching`: calls kept outside the region on each side
+    /// of a trip [default: 1].
+    #[arg(long, value_name = "COUNT")]
+    outside_stops: Option<u32>,
+    /// Keep only this `agency_id`. Repeat the flag for more agencies.
+    #[arg(long = "agency", value_name = "AGENCY_ID")]
+    agencies: Vec<String>,
+    /// Keep only this GTFS `route_type` (0 tram, 1 metro, 2 rail, 3 bus, 4
+    /// ferry). Repeat the flag for more types.
+    #[arg(long = "route-type", value_name = "TYPE")]
+    route_types: Vec<u32>,
+    /// Keep only this `route_id`. Repeat the flag for more routes.
+    #[arg(long = "route", value_name = "ROUTE_ID")]
+    routes: Vec<String>,
+}
+
+#[derive(Debug, Clone, Copy, ValueEnum)]
+enum TripPolicyArg {
+    /// From the first call in the region to the last, with the calls outside
+    /// the region between them and `--outside-stops` calls on each side.
+    Touching,
+    /// Only the calls in the region.
+    Inside,
+    /// All calls of a trip that calls in the region.
+    Whole,
+}
+
+fn parse_clip_bbox(value: &str) -> Result<[f64; 4], String> {
+    let numbers = value
+        .split(',')
+        .map(|part| part.trim().parse::<f64>())
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|_| format!("'{value}' is not west,south,east,north"))?;
+    let bbox: [f64; 4] = numbers
+        .try_into()
+        .map_err(|_| format!("'{value}' is not west,south,east,north"))?;
+    if bbox[0] >= bbox[2] || bbox[1] >= bbox[3] {
+        return Err(format!("'{value}' is not west,south,east,north"));
+    }
+    Ok(bbox)
+}
+
+impl TransitClipArgs {
+    fn request(&self) -> Result<TransitClipRequest> {
+        let polygon = match self.polygon.as_deref() {
+            Some(path) => {
+                let raw = fs::read_to_string(path)
+                    .with_context(|| format!("reading polygon file {}", path.display()))?;
+                Some(
+                    serde_json::from_str(&raw)
+                        .with_context(|| format!("parsing GeoJSON {}", path.display()))?,
+                )
+            }
+            None => None,
+        };
+        Ok(TransitClipRequest {
+            dataset: self.clip_dataset.clone(),
+            admin_area: self.clip_admin_area.clone(),
+            bbox: self.bbox,
+            polygon,
+            buffer_m: self.buffer_m,
+            trips: self.trips.map(|policy| match policy {
+                TripPolicyArg::Touching => GtfsTripPolicy::Touching,
+                TripPolicyArg::Inside => GtfsTripPolicy::Inside,
+                TripPolicyArg::Whole => GtfsTripPolicy::Whole,
+            }),
+            outside_stops: self.outside_stops,
+            agencies: self.agencies.clone(),
+            route_types: self.route_types.clone(),
+            routes: self.routes.clone(),
+        })
+    }
+
+    /// `None` when no region or filter flag was given.
+    fn options(&self, paths: &WorkspacePaths) -> Result<Option<GtfsClipOptions>> {
+        let request = self.request()?;
+        if request.is_empty() {
+            return Ok(None);
+        }
+        request.resolve(paths, None).map(Some)
+    }
+}
+
+#[derive(Args, Debug)]
+pub(crate) struct TransitClipCommandArgs {
+    /// GTFS zip archive or directory of GTFS text files.
+    source: PathBuf,
+    /// GTFS zip file to write.
+    #[arg(long, value_name = "FILE")]
+    out: PathBuf,
+    /// First service date to keep (YYYY-MM-DD). Without it, all dates stay.
+    #[arg(long)]
+    service_start: Option<String>,
+    /// Number of service days to keep from the first date [default: 7].
+    #[arg(long, requires = "service_start")]
+    service_days: Option<u32>,
+    /// Print the report as JSON.
+    #[arg(long)]
+    json: bool,
+    #[command(flatten)]
+    clip: TransitClipArgs,
+}
+
+fn print_clip_report(report: &GtfsClipReport) {
+    println!("{:<28}{:>12}{:>12}", "file", "rows", "kept");
+    for table in &report.tables {
+        println!("{:<28}{:>12}{:>12}", table.file, table.rows, table.kept);
+    }
+    if report.buffer_m.is_some() {
+        println!(
+            "{} stops in the region; {} trips and {} shapes shortened",
+            report.stops_in_region, report.trips_shortened, report.shapes_shortened
+        );
+    }
+    for note in &report.notes {
+        println!("note: {note}");
+    }
+}
+
+pub(crate) fn transit_clip(paths: &WorkspacePaths, args: TransitClipCommandArgs) -> Result<()> {
+    let mut options = args.clip.options(paths)?.unwrap_or_default();
+    options.service_start_date = args.service_start.clone();
+    options.service_days = args.service_days;
+    if options.region.is_none()
+        && options.service_start_date.is_none()
+        && options.agencies.is_empty()
+        && options.route_types.is_empty()
+        && options.routes.is_empty()
+    {
+        bail!(
+            "give a region (--clip-dataset, --bbox or --polygon), a service window (--service-start) or a filter (--agency, --route-type, --route)"
+        );
+    }
+    let started = std::time::Instant::now();
+    let report = clip_gtfs(&args.source, &args.out, &options)
+        .with_context(|| format!("filtering GTFS feed {}", args.source.display()))?;
+    if args.json {
+        println!("{}", serde_json::to_string_pretty(&report)?);
+    } else {
+        print_clip_report(&report);
+        println!(
+            "filtered GTFS feed written to {} in {:.1}s",
+            args.out.display(),
+            started.elapsed().as_secs_f64()
+        );
+    }
+    Ok(())
 }
 
 #[derive(Args, Debug)]
@@ -110,16 +387,27 @@ pub(crate) struct TransitTransfersBuildArgs {
 }
 
 pub(crate) fn transit_import(paths: &WorkspacePaths, args: TransitImportArgs) -> Result<()> {
-    let mut bundle = import_gtfs(
-        &args.source,
-        TransitImportOptions {
-            name: args.name.clone(),
-            source_label: args.source.display().to_string(),
-            service_start_date: args.service_start.clone(),
-            service_days: args.service_days,
-        },
-    )
-    .with_context(|| format!("importing GTFS feed {}", args.source.display()))?;
+    let options = TransitImportOptions {
+        name: args.name.clone(),
+        source_label: args.source.display().to_string(),
+        service_start_date: args.service_start.clone(),
+        service_days: args.service_days,
+    };
+    let (mut bundle, clip_report) = match args.clip.options(paths)? {
+        Some(clip) => {
+            let (bundle, report) = import_gtfs_clipped(&args.source, options, &clip)
+                .with_context(|| format!("importing GTFS feed {}", args.source.display()))?;
+            (bundle, Some(report))
+        }
+        None => (
+            import_gtfs(&args.source, options)
+                .with_context(|| format!("importing GTFS feed {}", args.source.display()))?,
+            None,
+        ),
+    };
+    if let Some(report) = &clip_report {
+        print_clip_report(report);
+    }
     let binding_summary = if let Some(path) = args.stop_bindings.as_deref() {
         let table = load_transit_stop_bindings(path)?;
         Some(apply_transit_stop_bindings(&mut bundle, &table)?)
@@ -693,9 +981,21 @@ fn exact_edge_candidate(
     let edge = topology.routing_edge(edge_index as usize);
     let from = &topology.nodes[edge.from.0 as usize];
     let to = &topology.nodes[edge.to.0 as usize];
-    let z = match (from.elevation_m(), to.elevation_m()) {
-        (Some(from), Some(to)) => from + (to - from) * fraction,
-        _ => 0.0,
+    // An edge with a polyline is placed along it; a straight edge between
+    // its nodes.
+    let (snapped_lon, snapped_lat, z) = if topology.edge_has_interior(edge_index as usize) {
+        let place = topology.edge_point_at(edge_index as usize, fraction);
+        (place.lon, place.lat, place.z_or_zero())
+    } else {
+        let z = match (from.elevation_m(), to.elevation_m()) {
+            (Some(from), Some(to)) => from + (to - from) * fraction,
+            _ => 0.0,
+        };
+        (
+            from.lon() + (to.lon() - from.lon()) * fraction,
+            from.lat() + (to.lat() - from.lat()) * fraction,
+            z,
+        )
     };
     Ok(SnappedPoint {
         point_id: point.id.clone(),
@@ -706,8 +1006,8 @@ fn exact_edge_candidate(
         } else {
             edge.to.0
         },
-        snapped_lon: from.lon() + (to.lon() - from.lon()) * fraction,
-        snapped_lat: from.lat() + (to.lat() - from.lat()) * fraction,
+        snapped_lon,
+        snapped_lat,
         snapped_z: z,
         snap_distance_m: 0.0,
         // Query endpoint candidates use the routing edge index here.
@@ -724,6 +1024,14 @@ fn projected_edge_fraction(
     edge_index: u32,
     point: &LabeledPoint,
 ) -> f64 {
+    if topology.edge_has_interior(edge_index as usize) {
+        return netweevil_query::edge_share_nearest_point(
+            topology,
+            edge_index as usize,
+            point.lon,
+            point.lat,
+        );
+    }
     let edge = topology.routing_edge(edge_index as usize);
     let from = &topology.nodes[edge.from.0 as usize];
     let to = &topology.nodes[edge.to.0 as usize];

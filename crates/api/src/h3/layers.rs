@@ -27,7 +27,7 @@ use crate::state::{ApiState, execute_on_routing_worker, resolve_profile};
 const PAINT_CELL_LIMIT: usize = 200_000;
 
 /// Serializes the read-modify-write of layer files.
-static LAYER_WRITES: Mutex<()> = Mutex::new(());
+pub(crate) static LAYER_WRITES: Mutex<()> = Mutex::new(());
 
 fn layers_dir(state: &ApiState) -> PathBuf {
     state.workspace.paths.cell_layers_dir.clone()
@@ -121,7 +121,7 @@ pub(crate) async fn write_layer(
     Json(payload): Json<LayerWriteRequest>,
 ) -> Result<Json<LayerWriteResponse>, ApiError> {
     let dir = layers_dir(&state);
-    let response = tokio::task::spawn_blocking(move || -> anyhow::Result<LayerWriteResponse> {
+    let response = crate::rt::spawn_blocking(move || -> anyhow::Result<LayerWriteResponse> {
         let _guard = LAYER_WRITES.lock().unwrap_or_else(|e| e.into_inner());
         validate_layer_id(&payload.layer_id)?;
         let exists = CellLayer::path(&dir, &payload.layer_id).exists();
@@ -449,6 +449,7 @@ pub(crate) async fn dispatch_handler(
     let profile_id = profile.document.profile.id.clone();
     let engine = profile.engine.clone();
     let mut request = payload.request;
+    crate::cost_model::inline_cost_model(&state, request.cost_model.as_mut())?;
     if payload.surge_demand.is_some() || payload.surge_supply.is_some() {
         let surge = request.surge.get_or_insert_with(Default::default);
         if let Some(source) = &payload.surge_demand {

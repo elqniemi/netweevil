@@ -1,0 +1,82 @@
+{
+ "features": {
+  "type": "FeatureCollection",
+  "features": [
+   {
+    "type": "Feature",
+    "properties": {
+     "code": "D01",
+     "name": "District 1",
+     "population": 18200
+    },
+    "geometry": {
+     "type": "Polygon",
+     "coordinates": [
+      [
+       [
+        6.52,
+        53.2
+       ],
+       [
+        6.555,
+        53.2
+       ],
+       [
+        6.555,
+        53.215
+       ],
+       [
+        6.52,
+        53.215
+       ],
+       [
+        6.52,
+        53.2
+       ]
+      ]
+     ]
+    }
+   },
+   {
+    "type": "Feature",
+    "properties": {
+     "code": "D02",
+     "name": "District 2",
+     "population": 14500
+    },
+    "geometry": {
+     "type": "Polygon",
+     "coordinates": [
+      [
+       [
+        6.555,
+        53.2
+       ],
+       [
+        6.59,
+        53.2
+       ],
+       [
+        6.59,
+        53.215
+       ],
+       [
+        6.555,
+        53.215
+       ],
+       [
+        6.555,
+        53.2
+       ]
+      ]
+     ]
+    }
+   }
+  ]
+ },
+ "value": "population",
+ "resolution": 9,
+ "store_layer": {
+  "layer_id": "districts"
+ }
+}

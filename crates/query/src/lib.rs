@@ -11,15 +11,20 @@ mod accessibility;
 mod alternatives;
 mod annotations;
 mod avoid;
+mod barebones;
 mod batch;
 mod betweenness;
+mod cost_matrix;
+mod cost_model;
 mod diagnostics;
 mod dispatch;
 mod documents;
+mod edge_paths;
 mod edge_spatial_index;
 mod engine;
 mod expansion;
 mod geometry;
+mod impedance;
 mod isochrone_polygon;
 mod local_time;
 mod navigation;
@@ -45,18 +50,26 @@ pub use annotations::{RouteAdminSpan, RouteElevationProfile, RouteRegions};
 pub(crate) use annotations::{annotate_route, wants_annotations};
 pub use avoid::{AvoidOptions, AvoidPoint, AvoidPolygon};
 pub(crate) use avoid::{ResolvedAvoid, ensure_no_avoid, resolve_avoid};
+pub use barebones::*;
 pub use batch::*;
 pub(crate) use betweenness::execute_betweenness_with_graph;
 pub use betweenness::{
     BetweennessEdgeScore, BetweennessPairResult, BetweennessRequest, BetweennessResult,
     WeightedPoint,
 };
+pub use cost_matrix::{CostMatrix, CostMatrixRequest};
+pub use cost_model::{
+    CostModel, CostObjective, CostZone, CostZoneLayer, CostZoneSurge, MONEY_COMPONENT,
+    MONEY_EDGES_COMPONENT, ResolvedCostModel, ZoneValueField,
+};
+pub(crate) use cost_model::{ensure_no_cost_model, reject_cost_model};
 pub use diagnostics::*;
 pub use dispatch::*;
 pub use documents::*;
 pub use engine::*;
 pub use expansion::*;
 pub(crate) use geometry::*;
+pub use impedance::AccessibilityImpedance;
 pub use local_time::{NetworkTimezones, in_zone, parse_local_datetime};
 pub use navigation::*;
 pub(crate) use pareto::*;
@@ -68,10 +81,12 @@ pub use scenario_batch::*;
 pub use service_area::*;
 pub use service_area_sequence::*;
 pub(crate) use snapping::*;
+pub use snapping::{edge_share_nearest_point, with_tail_frame_snap_projection};
 pub use temporal::{
     HolidayCalendarDocument, ScenarioFeatureOverride, ScenarioOverlay, TemporalContext,
     TemporalOverlayDocument, TemporalOverlayRow, TemporalOverlaySeries, everyday_mask,
     load_holiday_calendar, load_scenario_overlay, load_temporal_overlay, parse_datetime,
+    with_exhaustive_label_search,
 };
 pub use trace_matching::*;
 pub use traffic::{

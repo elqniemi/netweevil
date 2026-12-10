@@ -33,6 +33,7 @@ pub(crate) async fn waypoints_handler(
         acceleration: "spatial_index+edge_phantoms+turn_automaton".into(),
     };
     let mut request = payload.request;
+    crate::cost_model::inline_request_cost_model(&state, &mut request.temporal)?;
     if wants_geojson(&query) {
         request.returns.geometry = ReturnGeometry::Full;
     }
@@ -52,7 +53,7 @@ pub(crate) async fn waypoints_handler(
                 }
             }
         }
-        return geojson_response(json!({
+        let mut collection = json!({
             "type": "FeatureCollection",
             "service": service,
             "route_id": result.route_id,
@@ -62,7 +63,13 @@ pub(crate) async fn waypoints_handler(
             "total_travel_time_s": result.total_travel_time_s,
             "total_generalized_cost": result.total_generalized_cost,
             "features": features,
-        }));
+        });
+        crate::cost_model::insert_money(
+            &mut collection,
+            result.money_start_fee,
+            result.total_money,
+        );
+        return geojson_response(collection);
     }
     Ok(Json(AnalysisResponse { service, result }).into_response())
 }

@@ -1,4 +1,5 @@
 use std::collections::HashMap;
+use std::hash::BuildHasher;
 
 use anyhow::{Result, bail};
 
@@ -10,11 +11,11 @@ use crate::model::{
 };
 use crate::runtime::{PrevStep, StateKey, TransitRuntime};
 
-pub(crate) fn reconstruct_legs(
+pub(crate) fn reconstruct_legs<S: BuildHasher>(
     bundle: &TransitBundle,
     runtime: &TransitRuntime,
     request: &TransitRouteRequest,
-    prev: &HashMap<StateKey, PrevStep>,
+    prev: &HashMap<StateKey, PrevStep, S>,
     final_state: StateKey,
     arrival_s: u32,
     egress_time_s: u32,
@@ -171,10 +172,10 @@ pub(crate) fn reconstruct_legs(
 /// leg starts at the last alighting. Returns the journey arrival time with the
 /// legs.
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn reconstruct_arrive_by_legs(
+pub(crate) fn reconstruct_arrive_by_legs<S: BuildHasher>(
     runtime: &TransitRuntime<'_>,
     request: &TransitRouteRequest,
-    next: &HashMap<BackwardStateKey, BackwardStep>,
+    next: &HashMap<BackwardStateKey, BackwardStep, S>,
     start_state: BackwardStateKey,
     departure_s: u32,
     access_time_s: u32,

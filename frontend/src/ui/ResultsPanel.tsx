@@ -1,13 +1,17 @@
 import { useEffect, useMemo, useState } from "react";
 import { downloadJson, downloadText, timestampSlug, toCsv, type TableData } from "../geo/export";
 import { PALETTE, routeColor } from "../geo/features";
-import { exportRequest, exportResponse, fetchServerGeojson, mapGeojson } from "../state/run";
+import { currentPlan, exportRequest, exportResponse, fetchServerGeojson, mapGeojson } from "../state/run";
 import { requestFit, setState, useStore, type ResultRecord, type RunRecord } from "../state/store";
 import { TOOL_BY_ID } from "../tools/registry";
+import { DataTable } from "./DataTable";
 import { DirectionsList } from "./DirectionsList";
 import { TransitDirectionsList } from "./TransitDirectionsList";
 import { HeightSummary, RouteExtras, TripSummary } from "./RouteExtras";
-import { fmtBytes, fmtMs, fmtValue } from "./format";
+import { SitingSummary, VrpSummary } from "./PlanSummaries";
+import { fieldLabel, fmtBytes, fmtMs, fmtValue } from "./format";
+import { Icon } from "./icons";
+import { Menu, type MenuItem } from "./Menu";
 import { transitTimeContext, type TransitTimeContext } from "../api/time";
 
 const SUMMARY_KEYS = [
@@ -232,33 +236,150 @@ function preferredIndex(tables: TableCandidate[], key: string | undefined): numb
 export function ResultsPanel() {
   const result = useStore((s) => s.result);
   const tab = useStore((s) => s.resultsTab);
+  const running = useStore((s) => s.running);
+  const job = useStore((s) => s.jobProgress);
+  // The time a request takes is not known in advance, so the bar shows a share only when a job reports one.
+  const share = job && job.percent !== null ? Math.max(0, Math.min(100, job.percent)) : null;
+  const progress = running ? (
+    <>
+      <div className={`progress${share === null ? " is-indeterminate" : ""}`} role="progressbar" aria-label={job?.label || "Running"} aria-valuemin={share === null ? undefined : 0} aria-valuemax={share === null ? undefined : 100} aria-valuenow={share === null ? undefined : Math.round(share)}>
+        <div className="progress-bar" style={share === null ? undefined : { width: `${share}%` }} />
+      </div>
+      {job && (
+        <p className="results-job" aria-live="polite">
+          {job.message || job.stage || job.label}
+          {share !== null && <span className="muted">{Math.round(share)} %</span>}
+        </p>
+      )}
+    </>
+  ) : null;
   if (!result) {
     return (
-      <section className="results results-empty">
-        <p>Run an analysis to see its summary, rows and raw response here. Results also draw on the map.</p>
+      <section className="results results-empty" aria-label="Results">
+        {progress}
+        <EmptyResults />
       </section>
     );
   }
   const hasSteps = result.tool === "directions";
   const tabs = hasSteps ? (["steps", "summary", "table", "json"] as const) : (["summary", "table", "json"] as const);
   const labels = { steps: "Directions", summary: "Summary", table: "Table", json: "JSON" };
+  const shown = tab === "steps" && !hasSteps ? "summary" : tab;
+  // A run that was not sent, or whose every request failed, has nothing for the tabs: the header carries the error.
+  if (resultFailed(result)) {
+    return (
+      <section className="results" aria-label="Results">
+        {progress}
+        <ResultHeader result={result} />
+        <FailureDetails result={result} />
+      </section>
+    );
+  }
   return (
-    <section className="results">
+    <section className="results" aria-label="Results">
+      {progress}
       <ResultHeader result={result} />
       <div className="tabs" role="tablist">
         {tabs.map((t) => (
-          <button key={t} type="button" role="tab" aria-selected={tab === t} className={tab === t ? "is-active" : ""} onClick={() => setState({ resultsTab: t })}>
+          <button key={t} type="button" role="tab" aria-selected={shown === t} className={shown === t ? "is-active" : ""} onClick={() => setState({ resultsTab: t })}>
             {labels[t]}
           </button>
         ))}
       </div>
-      {tab === "steps" && hasSteps && <DirectionsList result={result} />}
-      {tab === "steps" && !hasSteps && <SummaryTab result={result} />}
-      {tab === "summary" && <SummaryTab result={result} />}
-      {tab === "table" && <TableTab result={result} />}
-      {tab === "json" && <JsonTab result={result} />}
+      {shown === "steps" && <DirectionsList result={result} />}
+      {shown === "summary" && <SummaryTab result={result} />}
+      {shown === "table" && <TableTab result={result} />}
+      {shown === "json" && <JsonTab result={result} />}
     </section>
   );
+}
+
+/** Whether a result holds only an error: the request was not sent, or every request of the run failed. */
+export function resultFailed(result: Pick<ResultRecord, "error" | "runs">): boolean {
+  return !!result.error || (result.runs.length > 0 && result.runs.every((run) => !!run.error));
+}
+
+/** The distinct errors of a failed run with their counts, and the diagnostics the API sent with them. */
+export function failureLines(result: Pick<ResultRecord, "runs">): string[] {
+  const counts = new Map<string, number>();
+  const diagnostics = new Set<string>();
+  for (const run of result.runs) {
+    if (!run.error) continue;
+    counts.set(run.error, (counts.get(run.error) ?? 0) + 1);
+    const body = run.response;
+    if (isPlainObject(body) && Array.isArray(body.diagnostics)) for (const entry of body.diagnostics) diagnostics.add(typeof entry === "string" ? entry : isPlainObject(entry) && typeof entry.message === "string" ? entry.message : JSON.stringify(entry));
+  }
+  // One failed request has its message in the header already.
+  const errors = result.runs.length > 1 ? [...counts].map(([message, count]) => (count > 1 ? `${message} (${count} requests)` : message)) : [];
+  return [...errors, ...diagnostics];
+}
+
+function FailureDetails({ result }: { result: ResultRecord }) {
+  const lines = failureLines(result);
+  if (!lines.length) return null;
+  return (
+    <ul className="failure-list">
+      {lines.slice(0, 8).map((line) => (
+        <li key={line}>{line}</li>
+      ))}
+      {lines.length > 8 && <li className="muted">and {lines.length - 8} more</li>}
+    </ul>
+  );
+}
+
+/** Before the first run: what the tool still needs, or that it is ready to run. */
+function EmptyResults() {
+  const toolId = useStore((s) => s.tool);
+  const service = useStore((s) => s.service);
+  const running = useStore((s) => s.running);
+  // The sentence follows the inputs as they are placed.
+  useStore((s) => s.points);
+  useStore((s) => s.routes);
+  useStore((s) => s.form[toolId]);
+  useStore((s) => s.feedId);
+  useStore((s) => (TOOL_BY_ID[toolId].input === "viewport" ? s.viewport : null));
+  const tool = TOOL_BY_ID[toolId];
+  if (tool.input === "editor") return <p className="empty-state">The editor has no results. Build the feed, then use it in the transit analyses.</p>;
+  if (tool.id === "simulation") return <p className="empty-state">Start a simulation, then select it in the list to play it on the map.</p>;
+  if (!service) return <p className="empty-state">Load a dataset in Setup to run analyses.</p>;
+  if (running) return <p className="empty-state">Running…</p>;
+  const plan = currentPlan(toolId, service);
+  const missing = plan.error && !plan.raw ? plan.error.replace(/\.$/, "") : null;
+  return <p className="empty-state">{missing ? `${missing}. The result is shown here.` : `Ready. ${tool.runLabel ?? `Run ${tool.label.toLowerCase()}`} to see the result here.`}</p>;
+}
+
+const VRP_EXPORT_FILES: Record<string, { label: string; extension: string; mime: string }> = {
+  geojson: { label: "Plan (GeoJSON)", extension: "geojson", mime: "application/geo+json" },
+  csv: { label: "Stops (CSV)", extension: "csv", mime: "text/csv" },
+  vroom: { label: "Plan (VROOM JSON)", extension: "vroom.json", mime: "application/json" },
+  sol: { label: "Routes (CVRPLIB .sol)", extension: "sol", mime: "text/plain" },
+};
+
+const SITING_TABLE_LABELS: Record<string, string> = { sites: "Sites", allocation: "Allocation", demand: "Demand", candidates: "Candidates" };
+
+/** Downloads of the formats that the run returned with its result, so that no file needs a second solve. */
+function exportItems(result: ResultRecord, slug: string): MenuItem[] {
+  const response = result.runs[0]?.response;
+  const exports = isPlainObject(response) ? response.exports : null;
+  const save = (name: string, content: unknown, mime: string) => (typeof content === "string" ? downloadText(name, content, mime) : downloadJson(name, content));
+  if (result.tool === "vrp" && isPlainObject(exports)) {
+    return Object.entries(VRP_EXPORT_FILES).flatMap(([format, file]) =>
+      format in exports ? [{ id: `export-${format}`, label: file.label, onSelect: () => save(`${slug}.${file.extension}`, exports[format], file.mime) }] : [],
+    );
+  }
+  if (result.tool === "location_allocation" && Array.isArray(exports)) {
+    return exports.filter(isPlainObject).map((entry, i) => {
+      const table = typeof entry.table === "string" ? entry.table : null;
+      const csv = entry.format === "csv";
+      const what = table ? (SITING_TABLE_LABELS[table] ?? table) : "Sites and allocation";
+      return {
+        id: `export-${i}`,
+        label: `${what} (${csv ? "CSV" : "GeoJSON"})`,
+        onSelect: () => save(`${slug}${table ? `.${table}` : ""}.${csv ? "csv" : "geojson"}`, entry.content, csv ? "text/csv" : "application/geo+json"),
+      };
+    });
+  }
+  return [];
 }
 
 function ResultHeader({ result }: { result: ResultRecord }) {
@@ -272,6 +393,7 @@ function ResultHeader({ result }: { result: ResultRecord }) {
   const sumMs = runs.reduce((a, r) => a + r.timing.totalMs, 0);
   const bytes = runs.reduce((a, r) => a + r.timing.responseBytes, 0);
   const single = runs.length === 1 ? runs[0] : null;
+  const featureCount = result.features.features.length;
 
   const exportServerGeojson = async () => {
     setBusy("server");
@@ -280,7 +402,7 @@ function ResultHeader({ result }: { result: ResultRecord }) {
       const out = await fetchServerGeojson();
       if (out) {
         downloadText(`${slug}.server.geojson`, out.text, "application/geo+json");
-        setMessage(`Server GeoJSON in ${fmtMs(out.timing.totalMs)}`);
+        setMessage(`Server GeoJSON fetched in ${fmtMs(out.timing.totalMs)}`);
       }
     } catch (error) {
       setMessage((error as Error).message);
@@ -289,132 +411,47 @@ function ResultHeader({ result }: { result: ResultRecord }) {
     }
   };
 
+  const downloads: MenuItem[] = [
+    { id: "response", label: "Response (JSON)", onSelect: () => downloadJson(`${slug}.json`, exportResponse(result)) },
+    { id: "map", label: "Map features (GeoJSON)", disabled: !featureCount, title: "The features as drawn on the map", onSelect: () => downloadJson(`${slug}.map.geojson`, mapGeojson()) },
+    ...exportItems(result, slug),
+    ...(tool.supportsGeojson ? [{ id: "server", label: "GeoJSON from the API", disabled: busy !== null, title: "Sends the request again with format=geojson", onSelect: () => void exportServerGeojson() }] : []),
+    { id: "request", label: "Request (JSON)", onSelect: () => downloadJson(`${slug}.request.json`, exportRequest(result)) },
+  ];
+
   return (
     <div className="results-head">
       <div className="results-title">
-        <strong>{tool.label}</strong>
+        <h2>{tool.label}</h2>
+        {/* Only failures get a status label; success is the normal case. */}
         {result.error ? (
-          <span className="pill pill-error">not sent</span>
-        ) : single ? (
-          single.error ? (
-            <span className="pill pill-error">{single.timing.status ? `HTTP ${single.timing.status}` : "failed"}</span>
-          ) : (
-            <span className="pill pill-ok">{single.timing.status}</span>
-          )
+          <span className="pill pill-error">Not sent</span>
+        ) : single?.error ? (
+          <span className="pill pill-error">{single.timing.status ? `HTTP ${single.timing.status}` : "Failed"}</span>
         ) : (
-          <>
-            <span className="pill pill-ok">{ok} ok</span>
-            {failed > 0 && <span className="pill pill-error">{failed} failed</span>}
-          </>
+          !single && failed > 0 && <span className="pill pill-error">{failed} of {runs.length} failed</span>
         )}
-        {result.live && <span className="pill pill-live">live</span>}
         {!result.error && (
-          <span className="muted">
-            {single ? fmtMs(single.timing.totalMs) : `${runs.length} routes · wall ${fmtMs(result.wallMs)} · Σ ${fmtMs(sumMs)}`} · {fmtBytes(bytes)} · {result.features.features.length} map features
-          </span>
+          <div className="results-actions">
+            <button type="button" className="icon-btn" onClick={() => requestFit()} disabled={!featureCount} title="Zoom the map to the result" aria-label="Zoom the map to the result">
+              <Icon name="fit" />
+            </button>
+            <Menu items={downloads} align="right" title="Download the result">
+              <Icon name="download" />
+              {busy === "server" ? "Fetching…" : "Download"}
+            </Menu>
+          </div>
         )}
       </div>
-      {result.error && <p className="error-text">{result.error}</p>}
-      {single?.error && <p className="error-text">{single.error}</p>}
       {!result.error && (
-        <div className="export-row">
-          <button type="button" className="btn btn-small" onClick={() => downloadJson(`${slug}.json`, exportResponse(result))}>
-            Response JSON
-          </button>
-          <button type="button" className="btn btn-small" onClick={() => downloadJson(`${slug}.map.geojson`, mapGeojson())} disabled={!result.features.features.length}>
-            Map GeoJSON
-          </button>
-          {tool.supportsGeojson && (
-            <button type="button" className="btn btn-small" onClick={exportServerGeojson} disabled={busy !== null}>
-              {busy === "server" ? "Fetching…" : "Server GeoJSON"}
-            </button>
-          )}
-          <button type="button" className="btn btn-ghost btn-small" onClick={() => downloadJson(`${slug}.request.json`, exportRequest(result))}>
-            Request
-          </button>
-          <button type="button" className="btn btn-ghost btn-small" onClick={() => requestFit()} disabled={!result.features.features.length}>
-            Zoom to
-          </button>
-          {message && <span className="muted">{message}</span>}
+        <div className="results-meta">
+          {single ? fmtMs(single.timing.totalMs) : `${ok} of ${runs.length} routes · ${fmtMs(result.wallMs)} elapsed, ${fmtMs(sumMs)} summed`} · {fmtBytes(bytes)} · {featureCount.toLocaleString("en-US")} map {featureCount === 1 ? "feature" : "features"}
+          {result.live ? " · run on change" : ""}
+          {message ? ` · ${message}` : ""}
         </div>
       )}
-    </div>
-  );
-}
-
-// --- Sortable table ---
-
-type SortState = { column: string; direction: 1 | -1 } | null;
-
-function compareValues(a: unknown, b: unknown): number {
-  if (a === b) return 0;
-  if (a === undefined || a === null || a === "") return 1;
-  if (b === undefined || b === null || b === "") return -1;
-  if (typeof a === "number" && typeof b === "number") return a - b;
-  return String(a).localeCompare(String(b), undefined, { numeric: true });
-}
-
-function useSorted(rows: Record<string, unknown>[], sort: SortState) {
-  return useMemo(() => {
-    if (!sort) return rows;
-    const indexed = rows.map((row, index) => ({ row, index }));
-    indexed.sort((x, y) => compareValues(x.row[sort.column], y.row[sort.column]) * sort.direction || x.index - y.index);
-    return indexed.map((x) => x.row);
-  }, [rows, sort]);
-}
-
-interface DataTableProps {
-  timeContexts?: (TransitTimeContext | undefined)[];
-  table: TableData;
-  limit?: number;
-  /** Index (in the unsorted rows) that is highlighted, and a click handler. */
-  activeRow?: number | null;
-  onRowClick?: (index: number) => void;
-  /** Swatch colour for the row, by unsorted index. */
-  rowColor?: (index: number) => string | null;
-}
-
-function DataTable({ table, limit = 300, activeRow = null, onRowClick, rowColor, timeContexts }: DataTableProps) {
-  const [sort, setSort] = useState<SortState>(null);
-  const indexed = useMemo(() => table.rows.map((row, index) => ({ ...row, __index: index })), [table.rows]);
-  const sorted = useSorted(indexed, sort);
-  const toggle = (column: string) =>
-    setSort((s) => (s && s.column === column ? (s.direction === 1 ? { column, direction: -1 } : null) : { column, direction: 1 }));
-  return (
-    <div className="table-scroll">
-      <table className={onRowClick ? "is-clickable" : ""}>
-        <thead>
-          <tr>
-            {rowColor && <th className="th-swatch" />}
-            {table.columns.map((c) => (
-              <th key={c} onClick={() => toggle(c)} className={sort?.column === c ? "is-sorted" : ""} title="Sort">
-                {c}
-                {sort?.column === c && <span className="sort-mark">{sort.direction === 1 ? "▲" : "▼"}</span>}
-              </th>
-            ))}
-          </tr>
-        </thead>
-        <tbody>
-          {sorted.slice(0, limit).map((row) => {
-            const index = row.__index as number;
-            const color = rowColor?.(index) ?? null;
-            return (
-              <tr key={index} className={activeRow === index ? "is-active" : ""} onClick={onRowClick ? () => onRowClick(index) : undefined}>
-                {rowColor && (
-                  <td className="td-swatch">
-                    <span className="row-swatch" style={{ background: color ?? "transparent" }} />
-                  </td>
-                )}
-                {table.columns.map((c) => (
-                  <td key={c} title={row[c] === undefined ? "" : String(row[c])}>
-                    {row[c] === undefined || row[c] === null ? "" : typeof row[c] === "number" ? fmtValue(c, row[c], timeContexts?.[index]) : String(row[c])}
-                  </td>
-                ))}
-              </tr>
-            );
-          })}
-        </tbody>
-      </table>
+      {result.error && <p className="error-text">{result.error}</p>}
+      {single?.error && <p className="error-text">{single.error}</p>}
     </div>
   );
 }
@@ -423,6 +460,8 @@ function DataTable({ table, limit = 300, activeRow = null, onRowClick, rowColor,
 function RunsTable({ result }: { result: ResultRecord }) {
   const selected = useStore((s) => s.selectedRun);
   const table = useMemo(() => runRows(result.runs), [result.runs]);
+  // Swatches use the map's colours, which follow the basemap tone.
+  useStore((s) => s.mapTone);
   const multi = result.runs.length > 1;
   const select = (index: number) => {
     const next = selected === index ? null : index;
@@ -462,6 +501,8 @@ function SummaryTab({ result }: { result: ResultRecord }) {
   const entries = useMemo(() => (run ? summaryEntries(run.response) : []), [run]);
   const service = run && isPlainObject(run.response) && isPlainObject(run.response.service) ? run.response.service : null;
   const hints = run ? Object.entries(run.timing.serverHints) : [];
+  // The planning tools draw their own summary.
+  const planned = result.tool === "vrp" || result.tool === "location_allocation";
   return (
     <div className="summary">
       {multi && (
@@ -476,35 +517,41 @@ function SummaryTab({ result }: { result: ResultRecord }) {
           {run.error && <span className="error-text">{run.error}</span>}
         </div>
       )}
-      {run && entries.length === 0 && !run.error && result.tool !== "height" && <p className="muted">No headline figures for this response. See the table or JSON.</p>}
-      {entries.length > 0 && (
+      {run && entries.length === 0 && !run.error && result.tool !== "height" && !planned && <p className="empty-state">This response has no summary figures. See Table or JSON.</p>}
+      {entries.length > 0 && !planned && (
         <dl className="kv kv-figures">
-          {entries.map(([k, v]) => (
-            <div key={k}>
-              <dt>{k.replace(/_/g, " ")}</dt>
-              <dd>{fmtValue(k, v, transitTimeContext(run?.response))}</dd>
-            </div>
-          ))}
+          {entries.map(([k, v]) => {
+            const text = fmtValue(k, v, transitTimeContext(run?.response));
+            // A sentence (a warning, a reason) reads as text and takes the full row.
+            return (
+              <div key={k} className={text.length > 28 ? "is-text" : undefined}>
+                <dt>{fieldLabel(k)}</dt>
+                <dd>{text}</dd>
+              </div>
+            );
+          })}
         </dl>
       )}
       {run && result.tool === "transit_directions" && <TransitDirectionsList run={run} />}
       {run && !run.error && result.tool === "trip" && <TripSummary run={run} />}
       {run && !run.error && result.tool === "height" && <HeightSummary run={run} />}
+      {run && !run.error && result.tool === "vrp" && <VrpSummary run={run} />}
+      {run && !run.error && result.tool === "location_allocation" && <SitingSummary run={run} />}
       {run && !run.error && <RouteExtras run={run} />}
       {(service || hints.length > 0) && (
         <details className="service-context">
-          <summary>Execution context</summary>
+          <summary>Run details</summary>
           <dl className="kv">
             {service &&
               serviceEntries(service).map(([k, v]) => (
                 <div key={k}>
-                  <dt>{k.replace(/_/g, " ")}</dt>
+                  <dt>{fieldLabel(k)}</dt>
                   <dd>{v}</dd>
                 </div>
               ))}
             {hints.map(([k, v]) => (
               <div key={k}>
-                <dt>{k.replace(/-/g, " ")}</dt>
+                <dt>{fieldLabel(k)}</dt>
                 <dd>{v}</dd>
               </div>
             ))}
@@ -529,8 +576,7 @@ function TableTab({ result }: { result: ResultRecord }) {
   useEffect(() => setSelected(preferredIndex(tables, tool.tableKey)), [tables, tool.tableKey]);
   const candidate = tables[Math.min(selected, tables.length - 1)];
   const table = useMemo(() => (candidate ? toTable(candidate) : null), [candidate]);
-  const limit = 300;
-  if (!table || !candidate) return <p className="muted">No tabular rows in this response.</p>;
+  if (!table || !candidate) return <p className="empty-state">This response has no lists of rows. See Summary or JSON.</p>;
   const isRoutes = candidate.path === "routes";
   return (
     <div className="table-tab">
@@ -552,14 +598,15 @@ function TableTab({ result }: { result: ResultRecord }) {
             </option>
           ))}
         </select>
-        <button type="button" className="btn btn-small" onClick={() => downloadText(`${result.tool}_${candidate.path.replace(/[^a-z0-9]+/gi, "_")}_${timestampSlug()}.csv`, toCsv(table), "text/csv")}>
+        <button type="button" className="btn btn-small" onClick={() => downloadText(`${result.tool}_${candidate.path.replace(/[^a-z0-9]+/gi, "_")}_${timestampSlug()}.csv`, toCsv(table), "text/csv")} title="Download these rows as CSV">
+          <Icon name="download" />
           CSV
         </button>
         <span className="muted">
-          {table.rows.length > limit ? `showing ${limit} of ${table.rows.length}` : `${table.rows.length} rows`} · {table.columns.length} columns
+          {table.rows.length.toLocaleString("en-US")} {table.rows.length === 1 ? "row" : "rows"} · {table.columns.length} columns
         </span>
       </div>
-      {isRoutes ? <RunsTable result={result} /> : <DataTable table={table} limit={limit} timeContexts={candidate.timeContexts} />}
+      {isRoutes ? <RunsTable result={result} /> : <DataTable key={`${effectiveScope}:${candidate.path}`} table={table} timeContexts={candidate.timeContexts} />}
     </div>
   );
 }

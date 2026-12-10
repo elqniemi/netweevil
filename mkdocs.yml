@@ -97,10 +97,13 @@ nav:
           - Routing: guides/routing.md
           - Batch analysis: guides/batch-analysis.md
           - Service areas: guides/service-areas.md
+          - Location-allocation: guides/location-allocation.md
           - Request profiles: guides/request-profiles.md
+          - Cost models: guides/cost-models.md
           - Snap constraints: guides/snap-constraints.md
           - Trace matching: guides/trace-matching.md
           - Trip optimization: guides/trip-optimization.md
+          - Vehicle routing: guides/vehicle-routing.md
       - Indoor:
           - Indoor routing: guides/indoor-routing.md
       - Transit and time:
@@ -113,16 +116,22 @@ nav:
           - Terrain: guides/terrain.md
           - Datasets: guides/datasets.md
           - H3 cells: guides/h3-cells.md
+          - Demand data: guides/demand-data.md
       - Research:
+          - Python: guides/python.md
           - Benchmarking: guides/benchmarking.md
           - Reports and experiments: guides/reports-and-experiments.md
           - Hong Kong tutorial: guides/hong-kong-tutorial.md
+      - Agents:
+          - AI agents: guides/ai-agents.md
   - Tools:
       - Web console: tools/web-console.md
       - QGIS plugin: tools/qgis-plugin.md
+      - Browser app: guides/browser-app.md
   - Reference:
       - CLI reference: cli/reference.md
       - HTTP API: api/index.md
+      - Arrow tables: api/arrow.md
       - API reference: api/reference.md
   - Project:
       - Contributing: project/contributing.md

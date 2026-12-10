@@ -56,6 +56,12 @@ pub(crate) struct JobRegistryRef(pub(crate) Arc<crate::state::Workspace>);
 
 impl JobHandle {
     pub(crate) fn progress(&self, stage: &str, message: &str, percent: Option<f64>) {
+        crate::in_process::report_job_progress(&crate::in_process::JobProgress {
+            job_id: &self.job_id,
+            stage,
+            message,
+            percent,
+        });
         self.registry.0.jobs.update(&self.job_id, |job| {
             job.stage = stage.to_string();
             job.message = message.to_string();
@@ -166,7 +172,7 @@ where
         job_id: job_id.clone(),
     };
     let id = job_id.clone();
-    tokio::task::spawn_blocking(move || {
+    crate::rt::spawn_blocking(move || {
         let outcome = work(handle).map_err(|error| format!("{error:#}"));
         workspace.jobs.finish(&id, outcome);
     });

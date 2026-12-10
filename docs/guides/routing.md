@@ -87,6 +87,7 @@ See [Request-defined profiles](request-profiles.md).
 | `departure_time`, `arrive_by` | none | RFC 3339 times. See [Multilayer and temporal routing](multilayer-temporal-routing.md) |
 | `scenario`, `holidays`, `overlays` | none | Temporal content. See [Multilayer and temporal routing](multilayer-temporal-routing.md) |
 | `max_labels_per_state` | 16 | Label guard for exact temporal searches |
+| `approximation` | none | `{"epsilon": 0.05}` permits a route that costs at most 5% more than the optimum. Only time-dependent routes use it. See [Approximate time-dependent routes](multilayer-temporal-routing.md#approximate-time-dependent-routes) |
 | `arrive_by_lookback_s` | 86400 | Search window before an `arrive_by` time |
 | `constraints`, `pareto` | none | Component budgets and Pareto routes. See [Multilayer and temporal routing](multilayer-temporal-routing.md#component-budgets-and-pareto-routes) |
 | `traffic` | `auto` | Traffic behavior for timed requests. See [Traffic](traffic.md) |
@@ -123,6 +124,9 @@ For the fastest path, follow these steps:
 
 A summary-only JSON response also omits `node_path` and `edge_path`.
 
+When you need only the totals, use a
+[barebones route](#barebones-routes).
+
 ```json
 {
   "request": {
@@ -140,6 +144,123 @@ A summary-only JSON response also omits `node_path` and `edge_path`.
   }
 }
 ```
+
+## Barebones routes
+
+A barebones route returns only the status, the travel time, the distance,
+the generalized cost and, on request, an encoded polyline. It is opt-in: the
+full route response does not change.
+
+=== "HTTP"
+
+    ```bash
+    curl -X POST http://127.0.0.1:8080/v1/route/barebones \
+      -H 'content-type: application/json' \
+      --data @examples/api/route_barebones.json
+    ```
+
+    ```json
+    {
+      "profile_id": "car_research_v1",
+      "request": {
+        "origin": [6.5665, 53.2194],
+        "destination": [6.5303, 53.2410],
+        "geometry": "polyline6"
+      }
+    }
+    ```
+
+    ```json
+    {"status": "ok", "travel_time_s": 497.7275587426721, "distance_m": 5357,
+     "generalized_cost": 468.50584445695773, "geometry": "ykgodBgxxoKQeB..."}
+    ```
+
+=== "CLI"
+
+    ```bash
+    cargo run -p netweevil-cli -- analyze route \
+      --dataset groningen_2026_05 \
+      --profile examples/profiles/car_research_v1.yml \
+      --request examples/requests/route_barebones.json \
+      --barebones --out .netweevil/runs/route-barebones.json
+    ```
+
+    The request file is a normal route request. It must be static, and
+    `returns` can only set `geometry`. A geometry other than `none` adds a
+    6-digit polyline.
+
+| Request field | Default | Meaning |
+| --- | --- | --- |
+| `origin`, `destination` | required | `[lon, lat]` in WGS84 |
+| `snap_max_distance_m` | 500 | Same as `snap.max_distance_m` of a route request |
+| `geometry` | `none` | `none`, `polyline5` or `polyline6` |
+
+The envelope is `{profile_id?, engine_mode?, request}`, as for
+`POST /v1/route`.
+
+| Response field | Meaning |
+| --- | --- |
+| `status` | `ok`, `no_route` (both points snapped, no legal route) or `no_snap` (a point has no routable edge within `snap_max_distance_m`) |
+| `travel_time_s` | Equals `summary.total_travel_time_s` of the full route |
+| `distance_m` | Equals `summary.total_distance_m` |
+| `generalized_cost` | The optimized cost. Equals `summary.total_generalized_cost` |
+| `geometry` | The full route geometry as an encoded polyline (latitude first), without elevation |
+
+The values are absent unless `status` is `ok`.
+
+### Batch
+
+`POST /v1/route/barebones/batch` routes many pairs in parallel in one
+request. Each pair is `[origin_lon, origin_lat, destination_lon,
+destination_lat]`. The result has one flat array per field, in pair order.
+Values are `null` unless the status is `ok`. Equal coordinates are snapped
+once. See `examples/api/route_barebones_batch.json`.
+
+```json
+{"status": ["ok", "no_route"], "travel_time_s": [497.7275587426721, null],
+ "distance_m": [5357, null], "generalized_cost": [468.50584445695773, null]}
+```
+
+One invalid coordinate rejects the whole batch with HTTP 400. The request
+body limit of the service (2 MB) allows about 40 000 pairs.
+
+### Same values as the full route
+
+A barebones route runs the same snapping, hierarchy search, shortcut
+unpacking and candidate selection as `POST /v1/route`. Thus its numbers are
+equal to the summary of the full route for the same points and snap
+distance, bit for bit.
+
+The engine skips the path analysis, the node and edge paths, segment rows,
+breakdowns, annotations, alternatives, diagnostics and the snapped point
+records. It does not skip shortcut unpacking: the totals sum the original
+floating-point edge costs along the road edges, and the check of multi-edge
+turn restrictions needs the edges. A hierarchy distance without unpacking
+would give the quantized cost (see
+[Routing engine](../concepts/routing-engine.md#rounding-error)) and could
+return a route that a turn restriction forbids.
+
+Snapping, the search and unpacking are most of the engine time. A barebones
+route is therefore only a little faster in the engine. It saves more in the
+response: the body is small, and a polyline is much shorter and faster to
+write than a coordinate array. The batch endpoint also saves the HTTP round
+trip of each pair and uses all routing threads.
+
+### Differences from the full route
+
+- An unreachable pair and a point that does not snap give HTTP 200 with a
+  status. `POST /v1/route` gives HTTP 400.
+- There is no `{service, result}` envelope and no `?format=geojson`.
+- Only static routes are supported. The request has no fields for
+  `departure_time`, `arrive_by`, scenarios, overlays, `avoid`, `vehicle`,
+  `fallback`, `connectivity`, `alternatives`, `constraints`, `pareto`, snap
+  filters, point constraints, elevations or request profiles. Such a field
+  gives HTTP 422. The CLI rejects a request file that sets them.
+- `engine_mode` is supported.
+
+`netweevil bench run --barebones` and
+`netweevil bench http --backend netweevil-barebones` measure barebones
+routes. See [Benchmarking](benchmarking.md).
 
 ## Alternative routes
 
@@ -195,6 +316,12 @@ that the avoid engine snaps to. If that best path touches no avoided edge, it
 is also optimal with the avoid set. Then no re-customization occurs.
 
 See `examples/api/route_avoid.json`.
+
+## Money, tolls and cost zones
+
+A `cost_model` in the request adds rates per kilometre and per minute, a
+start fee, toll rates and cost zones. The route can minimize time, money or
+both, and the result reports the money. See [Cost models](cost-models.md).
 
 ## Vehicle dimensions, weight and hazardous goods
 

@@ -2,6 +2,9 @@
 //! transit queries, the GTFS scenario editor, the workspace setup flow, and
 //! simulation control to local tools, the web console and the QGIS plugin.
 
+// The server half (sockets, static files) is compiled out of wasm builds.
+#![cfg_attr(target_family = "wasm", allow(unused_imports, dead_code))]
+
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -9,17 +12,25 @@ use anyhow::{Context, Result};
 use axum::Router;
 use axum::extract::DefaultBodyLimit;
 use axum::routing::{get, post};
+#[cfg(not(target_family = "wasm"))]
 use axum::serve::ListenerExt;
 use netweevil_persist::{WorkspacePaths, read_workspace_config, write_workspace_config};
+#[cfg(not(target_family = "wasm"))]
 use tokio::net::TcpListener;
 use tower_http::cors::CorsLayer;
 use tower_http::trace::TraceLayer;
 use tracing::{info, warn};
 
 mod api_docs;
+mod arrow;
+mod barebones;
 mod console;
+mod cost_model;
+mod demand;
 mod dto;
 mod dynamic_profiles;
+#[cfg(not(target_family = "wasm"))]
+pub mod embed;
 mod error;
 mod expansion;
 mod geojson;
@@ -27,10 +38,15 @@ mod gtfs_editor;
 mod h3;
 mod handlers;
 mod height;
+mod in_process;
 mod indoor;
 mod jobs;
+mod large_json;
 mod locate;
+mod location_allocation;
+mod mcp;
 mod network;
+mod rt;
 mod simulation;
 mod state;
 mod station_geometry;
@@ -39,8 +55,10 @@ mod tiles;
 mod trace_matching;
 mod traffic;
 mod transit;
+pub mod transit_clip;
 mod transit_directions;
 mod trip;
+mod vrp;
 mod waypoints;
 mod workspace;
 
@@ -48,6 +66,9 @@ use simulation::SimulationRegistry;
 use state::{ApiState, Workspace, load_service_runtime};
 
 pub use console::embedded_console_available;
+pub use in_process::{InProcessApi, InProcessResponse, JobProgress, set_job_progress_hook};
+pub use mcp::{McpServeOptions, serve_mcp_stdio};
+pub use netweevil_mcp::McpConfig;
 pub use state::ApiServeOptions;
 
 /// Where the built web console is looked for when `--console-dir` is not
@@ -65,7 +86,18 @@ pub fn discover_console_dir(workspace_root: &Path) -> Option<PathBuf> {
         .find(|dir| dir.join("index.html").is_file())
 }
 
+#[cfg(not(target_family = "wasm"))]
 pub async fn serve(paths: WorkspacePaths, options: ApiServeOptions) -> Result<()> {
+    serve_with_mcp(paths, options, McpServeOptions::default()).await
+}
+
+/// Like [`serve`], with explicit settings for the MCP endpoint at `/mcp`.
+#[cfg(not(target_family = "wasm"))]
+pub async fn serve_with_mcp(
+    paths: WorkspacePaths,
+    options: ApiServeOptions,
+    mcp: McpServeOptions,
+) -> Result<()> {
     let explicit = options.explicit_selection();
     let selection = match explicit.clone() {
         Some(selection) => Some(selection),
@@ -92,6 +124,7 @@ pub async fn serve(paths: WorkspacePaths, options: ApiServeOptions) -> Result<()
         simulations: Arc::new(SimulationRegistry::default()),
     };
     let app = router(state, console_dir.as_deref());
+    let app = mcp::mount(app, &paths, options.bind, mcp);
 
     match selection.as_ref() {
         Some(selection) => info!(
@@ -143,9 +176,22 @@ fn router(state: ApiState, console_dir: Option<&Path>) -> Router {
         .route("/v1/profiles", get(handlers::list_profiles))
         .route("/v1/profiles/{profile_id}", get(handlers::get_profile))
         .route("/v1/route", post(handlers::route_handler))
+        .route(
+            "/v1/route/barebones",
+            post(barebones::barebones_route_handler),
+        )
+        .route(
+            "/v1/route/barebones/batch",
+            post(barebones::barebones_batch_handler),
+        )
         .route("/v1/directions", post(handlers::directions_handler))
         .route("/v1/match", post(trace_matching::trace_match_handler))
         .route("/v1/locate", post(locate::locate_handler))
+        .route(
+            "/v1/location-allocation",
+            post(location_allocation::location_allocation_handler),
+        )
+        .route("/v1/vrp", post(vrp::vrp_handler))
         .route("/v1/expansion", post(expansion::expansion_handler))
         .route("/v1/height", post(height::height_handler))
         .route("/v1/waypoints", post(waypoints::waypoints_handler))
@@ -180,6 +226,10 @@ fn router(state: ApiState, console_dir: Option<&Path>) -> Router {
         .route("/v1/scenario-batch", post(handlers::scenario_batch_handler))
         .route("/v1/h3/network", get(h3::h3_network_handler))
         .route("/v1/h3/aggregate", post(h3::h3_aggregate_handler))
+        .route(
+            "/v1/demand/distribute",
+            post(demand::distribute_handler).layer(DefaultBodyLimit::max(256 * 1024 * 1024)),
+        )
         .route(
             "/v1/h3/layers",
             get(h3::layers::list_layers)
@@ -225,6 +275,22 @@ fn router(state: ApiState, console_dir: Option<&Path>) -> Router {
         .route(
             "/v1/simulation/{simulation_id}/agents/{agent_id}",
             get(simulation::simulation_agent),
+        )
+        .route(
+            "/v1/simulation/{simulation_id}/links",
+            get(simulation::simulation_links),
+        )
+        .route(
+            "/v1/simulation/{simulation_id}/export",
+            get(simulation::simulation_export),
+        )
+        .route(
+            "/v1/simulation/{simulation_id}/compare/{other_id}",
+            get(simulation::simulation_compare),
+        )
+        .route(
+            "/v1/simulation/{simulation_id}/counts",
+            post(simulation::simulation_counts),
         )
         // Workspace setup: where data lives, uploads, imports, profiles, activation.
         .route("/v1/workspace", get(workspace::workspace_info))
@@ -316,8 +382,35 @@ fn router(state: ApiState, console_dir: Option<&Path>) -> Router {
         )
         .route("/v1/indoor/route", post(indoor::indoor_route_handler))
         .route("/v1/door-to-door/route", post(indoor::door_to_door_handler))
+        .route(
+            "/v1/arrow/matrix",
+            post(arrow::arrow_matrix_handler).layer(DefaultBodyLimit::max(arrow::ARROW_BODY_LIMIT)),
+        )
+        .route(
+            "/v1/arrow/routes",
+            post(arrow::arrow_routes_handler).layer(DefaultBodyLimit::max(arrow::ARROW_BODY_LIMIT)),
+        )
+        .route(
+            "/v1/arrow/od",
+            post(arrow::arrow_od_handler).layer(DefaultBodyLimit::max(arrow::ARROW_BODY_LIMIT)),
+        )
+        .route(
+            "/v1/arrow/service-area",
+            post(arrow::arrow_service_area_handler),
+        )
+        .route(
+            "/v1/arrow/accessibility",
+            post(arrow::arrow_accessibility_handler)
+                .layer(DefaultBodyLimit::max(arrow::ARROW_BODY_LIMIT)),
+        )
+        .route(
+            "/v1/arrow/snap",
+            post(arrow::arrow_snap_handler).layer(DefaultBodyLimit::max(arrow::ARROW_BODY_LIMIT)),
+        )
         .route("/openapi.yaml", get(api_docs::openapi_yaml))
-        .route("/docs", get(api_docs::swagger_ui));
+        .route("/docs", get(api_docs::swagger_ui))
+        .route("/llms.txt", get(mcp::llms_txt))
+        .route("/llms-full.txt", get(mcp::llms_full_txt));
     router = console::attach_console(router, console_dir);
     router
         .layer(CorsLayer::permissive())
@@ -325,6 +418,7 @@ fn router(state: ApiState, console_dir: Option<&Path>) -> Router {
         .with_state(state)
 }
 
+#[cfg(not(target_family = "wasm"))]
 async fn shutdown_signal() {
     let _ = tokio::signal::ctrl_c().await;
 }

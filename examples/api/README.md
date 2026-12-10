@@ -10,8 +10,13 @@ This folder contains request bodies for the NetWeevil HTTP API. The
 |---|---|---|---|
 | `route_avoid.json` | `POST /v1/route` | Groningen | `car_research_v1` |
 | `route_truck_vehicle.json` | `POST /v1/route` | Groningen | `truck_hgv_v1` |
+| `route_cost_model.json` | `POST /v1/route` | Groningen | `car_research_v1` |
 | `route_profile_overrides.json` | `POST /v1/route` | North Netherlands | `car_north_nl_2026_05` |
 | `route_traffic.json` | `POST /v1/route` | North Netherlands | `car_north_nl_2026_05` |
+| `route_barebones.json` | `POST /v1/route/barebones` | Groningen | `car_research_v1` |
+| `route_barebones_batch.json` | `POST /v1/route/barebones/batch` | Groningen | `car_research_v1` |
+| `arrow_matrix.json` | `POST /v1/arrow/matrix` | Groningen | `car_research_v1` |
+| `arrow_snap.json` | `POST /v1/arrow/snap` | Groningen | `car_research_v1` |
 | `north_nl_directions.json` | `POST /v1/directions` | North Netherlands | default profile |
 | `north_nl_waypoints.json` | `POST /v1/waypoints` | North Netherlands | `car_north_nl_2026_05` |
 | `north_nl_match.json` | `POST /v1/match` | North Netherlands | `car_north_nl_2026_05` |
@@ -20,10 +25,22 @@ This folder contains request bodies for the NetWeevil HTTP API. The
 | `expansion_route.json` | `POST /v1/expansion` | Groningen | `car_research_v1` |
 | `traffic_live_updates.json` | `POST /v1/traffic/live` | Groningen | any |
 | `traffic_live_cells.json` | `POST /v1/traffic/live` | Groningen | any |
+| `demand_distribute.json` | `POST /v1/demand/distribute` | none | none |
 | `h3_layer_points.json` | `POST /v1/h3/layers` | none | none |
 | `h3_layer_paint.json` | `POST /v1/h3/layers/city/paint` | none | none |
 | `h3_surge.json` | `POST /v1/h3/surge` | none | none |
+| `simulation_queue.json` | `POST /v1/simulation` | Groningen | `car_research_v1` |
+| `simulation_counts.json` | `POST /v1/simulation/{simulation_id}/counts` | Groningen | none |
 | `dispatch.json` | `POST /v1/dispatch` | Groningen | `car_research_v1` |
+| `dispatch_cost_model.json` | `POST /v1/dispatch` | Groningen | `car_research_v1` |
+| `location_allocation_p_median.json` | `POST /v1/location-allocation` | Groningen | `car_north_nl_2026_05` |
+| `location_allocation_coverage.json` | `POST /v1/location-allocation` | Groningen | `pedestrian_north_nl_2026_05`, `cycling_north_nl_2026_05`, `car_north_nl_2026_05` |
+| `location_allocation_capacitated.json` | `POST /v1/location-allocation` | Groningen | `cycling_north_nl_2026_05`, `car_north_nl_2026_05` |
+| `location_allocation_equity.json` | `POST /v1/location-allocation` | Groningen | `cycling_north_nl_2026_05`, `car_north_nl_2026_05` |
+| `location_allocation_transit_fares.json` | `POST /v1/location-allocation` | Groningen and transit feed `ovapi_groningen` | `cycling_north_nl_2026_05` |
+| `vrp.json` | `POST /v1/vrp` | Groningen | `car_research_v1` |
+| `vrp_vroom.json` | `POST /v1/vrp` (a VROOM problem) | Groningen | default profile |
+| `mcp_tools_call.json` | `POST /mcp` (MCP `tools/call`, tool `route`) | Groningen | a bicycle profile |
 | `height.json` | `POST /v1/height` | Hong Kong, imported with `--dem` | any |
 | `ile_de_france_route_car.json` | `POST /v1/route` | Île-de-France | default profile |
 | `ile_de_france_route_pedestrian.json` | `POST /v1/route` | Île-de-France | `pedestrian_research_v1` |
@@ -31,6 +48,8 @@ This folder contains request bodies for the NetWeevil HTTP API. The
 | `ile_de_france_matrix.json` | `POST /v1/matrix` | Île-de-France | default profile |
 | `indoor_route.json` | `POST /v1/indoor/route` | indoor site `demo` | `wheelchair` (indoor) |
 | `door_to_door.json` | `POST /v1/door-to-door/route` | Groningen and indoor site `demo` | `pedestrian_research_v1`, `wheelchair` (indoor) |
+| `dataset_import_compact.json` | `POST /v1/workspace/datasets/import` | upload `groningen-latest.osm.pbf` | none |
+| `dataset_update_compact.json` | `POST /v1/workspace/datasets/{id}/update` | an imported OSM dataset | none |
 | `groningen_province_admin_bounds.geojson` | `dataset import --admin-boundaries` | Groningen | none |
 
 The Groningen and North Netherlands examples use points in the city of
@@ -149,6 +168,17 @@ aggregation for each column. `h3_layer_paint.json` paints a `drivers` column on
 the cells of a bounding box. `h3_surge.json` calculates surge multipliers from
 the two columns. `dispatch.json` assigns four vehicles to five ride requests
 and gives fares. See [H3 cells](../../docs/guides/h3-cells.md).
+
+### Cost models
+
+`route_cost_model.json` routes across Groningen for the lowest sum of time
+cost and money. The model has a start fee, rates per kilometre and per
+minute, and a zone around the center with an entry charge. The result
+reports the money and its parts. `dispatch_cost_model.json` prices the
+trips of `dispatch.json` with a model. `accessibility_money.json` counts
+the destinations that each origin reaches for 5, 10 and 20 units of money
+(`POST /v1/accessibility`). See
+[Cost models](../../docs/guides/cost-models.md).
 
 ### Heights
 

@@ -23,11 +23,22 @@ The main production surfaces are:
 - `crates/h3`: H3 cell layers: mixed-resolution cell sets, point aggregation, coverage, network summaries. Cells resolve at import or setup time only.
 - `crates/transit`: GTFS import and street-access (walk/bicycle/car) plus transit routing.
 - `crates/simulate`: agent-based traffic simulation.
+- `crates/facility`: the location-allocation solver: p-median, coverage, p-center, fixed-cost, attendance and market share problems on sparse cost matrices. It has no routing.
+- `crates/siting`: location-allocation on the engines: demand and candidate inputs, street and transit cost layers, mode combination, and tables for GeoJSON, CSV and GeoPackage.
+- `crates/vrp`: vehicle routing solver over given matrices, and its interchange formats (VRPLIB, Solomon, VROOM JSON, GeoJSON, CSV).
+- `crates/fleetplan`: vehicle routing bound to the routing engines: per-profile matrices, jobs from points and cell layers, `POST /v1/vrp` and `analyze vrp` call it.
+- `crates/mcp`: the Model Context Protocol server for AI agents: tools, resources and prompts over stdio and `/mcp`. It calls the REST router in process and does not depend on `crates/api`.
+- `crates/columnar`: bulk results as Arrow record batches (matrices, route batches, OD, service areas, snapping), with IPC, Parquet and CSV writers.
+- `crates/client`: blocking client of the JSON and Arrow endpoints of a running API.
 - `crates/api`: HTTP handlers, the router, and the OpenAPI document server (`docs/api/openapi.yaml` must match the router; a test checks it).
 - `crates/cli`: the `netweevil` command and its subcommands.
+- `bindings/python`: the `netweevil` Python package (PyO3, built with maturin). It is outside the Cargo workspace; build it with `uvx maturin build --release`.
 - `frontend/`: the React web console, embedded into the executable at build time.
+- `crates/wasm`: the engine and API as a WebAssembly module (`wasm32-wasip1`) for the browser app; requests go to the API router in-process.
+- `web/`: the browser app, a static site that runs the engine in the page. Separate from `frontend/`. Build with `scripts/build_web.sh`.
 - `examples/`: profiles, request fixtures, API payloads, and performance route corpora.
 - `scripts/`: packaging and performance helper scripts.
+- `agents/`: the agent skill package and the MCP evaluation scripts.
 - `docs/`: the MkDocs (Material) site source: getting started, concepts, guides, CLI and API reference.
 
 ## Development Commands
@@ -45,9 +56,11 @@ Run the frontend, script and docs checks when you change those areas:
 ```bash
 pnpm --dir frontend typecheck
 pnpm --dir frontend test
+pnpm --dir web typecheck && pnpm --dir web test   # browser app
 python3 -m unittest discover -s scripts -p 'test_*.py'
 uvx --with-requirements docs/requirements.txt mkdocs build --strict
 scripts/gen_cli_reference.sh   # after CLI help changes
+python3 scripts/gen_llms_txt.py   # after docs changes (llms.txt, llms-full.txt)
 ```
 
 Useful CLI probes:

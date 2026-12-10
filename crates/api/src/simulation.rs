@@ -8,12 +8,22 @@ use std::sync::{Arc, Mutex, OnceLock};
 
 use axum::Json;
 use axum::extract::{Path as AxumPath, Query, State};
+use axum::http::HeaderValue;
+use axum::http::header;
 use axum::response::{IntoResponse, Response};
+use netweevil_core::TopologyBundle;
 use netweevil_query::PreparedRoutingEngine;
+use netweevil_simulate::interchange::{
+    CoordSystem, LinkCount, Utm, link_counts_from_trajectories, link_counts_to_csv,
+    matsim_network_xml, matsim_plans_xml, sumo_edge_data_xml, sumo_edges_xml, sumo_fcd_xml,
+    sumo_nodes_xml, sumo_routes_xml, sumo_trips_xml, trajectories_to_csv, trips_from_trajectories,
+    trips_to_csv, write_matsim_events,
+};
 use netweevil_simulate::{
     SimulationCommand, SimulationHandle, SimulationResult, SimulationRunner, SimulationScenario,
-    SimulationStatus, edge_bins_to_geojson, edge_usage_to_geojson, frames_to_temporal_geojson,
-    trajectory_to_geojson,
+    SimulationStatus, build_link_graph, compare_counts, compare_results, edge_bins_to_geojson,
+    edge_usage_to_geojson, frames_to_temporal_geojson, network_bounds_bbox,
+    traffic_source_from_trajectories, trajectory_to_geojson,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -28,6 +38,7 @@ pub(crate) struct SimulationEntry {
     pub(crate) scenario_id: String,
     pub(crate) created_at: String,
     pub(crate) handle: SimulationHandle,
+    pub(crate) topology: Arc<TopologyBundle>,
     pub(crate) result: Arc<OnceLock<Result<Arc<SimulationResult>, String>>>,
 }
 
@@ -104,7 +115,7 @@ fn entry_info(entry: &SimulationEntry, include_summary: bool) -> SimulationInfo 
         Some(Ok(result)) => (
             None,
             include_summary.then(|| {
-                json!({
+                let mut summary = json!({
                     "summary": result.summary,
                     "fleets": result.fleets,
                     "edge_usage_count": result.edge_usage.len(),
@@ -113,7 +124,21 @@ fn entry_info(entry: &SimulationEntry, include_summary: bool) -> SimulationInfo 
                         .as_ref()
                         .map(|trajectories| trajectories.len())
                         .unwrap_or(0),
-                })
+                });
+                // Results of the queue engine, when the run has them.
+                if let Some(network) = &result.network {
+                    summary["network"] = json!(network);
+                }
+                if let Some(emissions) = &result.emissions {
+                    summary["emissions"] = json!(emissions);
+                }
+                if let Some(assignment) = &result.assignment {
+                    summary["assignment"] = json!(assignment);
+                }
+                if let Some(intervals) = &result.link_intervals {
+                    summary["link_interval_count"] = json!(intervals.intervals.len());
+                }
+                summary
             }),
         ),
         Some(Err(error)) => (Some(error.clone()), None),
@@ -151,6 +176,7 @@ pub(crate) async fn create_simulation(
         profiles.insert(profile_id.clone(), Arc::clone(&profile.engine));
     }
     let topology = service.topology.clone();
+    let entry_topology = topology.clone();
     let scenario_id = scenario.scenario.id.clone();
     let simulation_id = state.simulations.next_id(&scenario_id);
 
@@ -164,7 +190,7 @@ pub(crate) async fn create_simulation(
 
     // Building the runner compiles the simulation network (CPU bound).
     let runner =
-        tokio::task::spawn_blocking(move || SimulationRunner::new(scenario, topology, profiles))
+        crate::rt::spawn_blocking(move || SimulationRunner::new(scenario, topology, profiles))
             .await
             .map_err(|error| ApiError::internal(format!("simulation build task failed: {error}")))?
             .map_err(|error| ApiError::bad_request(format!("{error:#}")))?;
@@ -176,13 +202,14 @@ pub(crate) async fn create_simulation(
         created_at: netweevil_persist::manifest::now_rfc3339()
             .unwrap_or_else(|_| "unknown".to_string()),
         handle: handle.clone(),
+        topology: entry_topology,
         result: Arc::new(OnceLock::new()),
     });
     state.simulations.insert(entry.clone());
 
     let result_slot = entry.result.clone();
     let task_id = simulation_id.clone();
-    tokio::task::spawn_blocking(move || {
+    crate::rt::spawn_blocking(move || {
         let outcome = runner.run();
         match outcome {
             Ok(result) => {
@@ -271,6 +298,7 @@ pub(crate) async fn control_simulation(
     info!(simulation_id = %simulation_id, command = ?command, "simulation control");
     entry.handle.send(command);
     // Give the engine a moment to apply on the next tick before reporting.
+    #[cfg(not(target_family = "wasm"))]
     tokio::time::sleep(std::time::Duration::from_millis(30)).await;
     Ok(Json(entry_info(&entry, false)))
 }
@@ -509,4 +537,253 @@ pub(crate) async fn simulation_agent(
         .find(|trajectory| trajectory.agent_id == agent_id)
         .ok_or_else(|| ApiError::not_found(format!("unknown agent {agent_id}")))?;
     Ok(Json(trajectory_to_geojson(trajectory, &network)))
+}
+
+fn finished_result(entry: &SimulationEntry, what: &str) -> Result<Arc<SimulationResult>, ApiError> {
+    match entry.result.get() {
+        Some(Ok(result)) => Ok(result.clone()),
+        Some(Err(error)) => Err(ApiError::bad_request(error.clone())),
+        None => Err(ApiError::bad_request(format!(
+            "{what} are available after the simulation completes"
+        ))),
+    }
+}
+
+fn text_response(content_type: &'static str, body: impl Into<axum::body::Body>) -> Response {
+    (
+        [(header::CONTENT_TYPE, HeaderValue::from_static(content_type))],
+        body.into(),
+    )
+        .into_response()
+}
+
+#[derive(Debug, Deserialize)]
+pub(crate) struct LinkResultsQuery {
+    /// "geojson" (default) or "csv".
+    pub(crate) format: Option<String>,
+}
+
+/// Link results of a queue run with `output.link_intervals`.
+pub(crate) async fn simulation_links(
+    State(state): State<ApiState>,
+    AxumPath(simulation_id): AxumPath<String>,
+    Query(query): Query<LinkResultsQuery>,
+) -> Result<Response, ApiError> {
+    let entry = lookup(&state, &simulation_id)?;
+    let network = entry
+        .handle
+        .network()
+        .ok_or_else(|| ApiError::internal("simulation network unavailable"))?;
+    let result = finished_result(&entry, "link results")?;
+    let intervals = result.link_intervals.as_ref().ok_or_else(|| {
+        ApiError::bad_request(
+            "this simulation has no link results; run with time.engine=queue and output.link_intervals=true",
+        )
+    })?;
+    match query.format.as_deref().unwrap_or("geojson") {
+        "csv" => Ok(text_response("text/csv; charset=utf-8", intervals.to_csv())),
+        "geojson" => {
+            let graph = build_link_graph(&network);
+            geojson_response(intervals.to_geojson(&graph, &network))
+        }
+        other => Err(ApiError::bad_request(format!(
+            "unknown format '{other}'; use geojson or csv"
+        ))),
+    }
+}
+
+#[derive(Debug, Deserialize)]
+pub(crate) struct ExportQuery {
+    pub(crate) format: String,
+    /// Coordinates of MATSim files: "utm" (default), "wgs84" or an EPSG code.
+    pub(crate) crs: Option<String>,
+    /// Interval of counts, edge data and traffic buckets, in seconds.
+    pub(crate) interval_s: Option<f64>,
+    /// IANA time zone of the traffic export.
+    pub(crate) timezone: Option<String>,
+}
+
+/// A finished run in the format of another tool.
+pub(crate) async fn simulation_export(
+    State(state): State<ApiState>,
+    AxumPath(simulation_id): AxumPath<String>,
+    Query(query): Query<ExportQuery>,
+) -> Result<Response, ApiError> {
+    let entry = lookup(&state, &simulation_id)?;
+    let network = entry
+        .handle
+        .network()
+        .ok_or_else(|| ApiError::internal("simulation network unavailable"))?;
+    let result = finished_result(&entry, "exports")?;
+    let interval_s = query
+        .interval_s
+        .filter(|value| *value > 0.0)
+        .unwrap_or(900.0);
+    let crs = || -> Result<CoordSystem, ApiError> {
+        let text = query.crs.as_deref().unwrap_or("utm");
+        match text.to_ascii_lowercase().as_str() {
+            "utm" => {
+                let [min_lon, min_lat, max_lon, max_lat] = network_bounds_bbox(&network);
+                Ok(CoordSystem::Utm(Utm::for_point(
+                    (min_lon + max_lon) / 2.0,
+                    (min_lat + max_lat) / 2.0,
+                )))
+            }
+            "wgs84" => Ok(CoordSystem::Wgs84),
+            _ => CoordSystem::from_epsg(text).ok_or_else(|| {
+                ApiError::bad_request(format!(
+                    "unknown crs '{text}'; use utm, wgs84 or the EPSG code of a UTM zone"
+                ))
+            }),
+        }
+    };
+    let mode = result
+        .fleets
+        .first()
+        .map(|fleet| fleet.mode.clone())
+        .unwrap_or_else(|| "car".to_string());
+    let format = query.format.clone();
+    let topology = entry.topology.clone();
+    let timezone = query.timezone.clone().unwrap_or_else(|| "UTC".to_string());
+    let needs_crs = matches!(format.as_str(), "matsim-network" | "matsim-plans");
+    let crs = if needs_crs { Some(crs()?) } else { None };
+
+    // The exports walk every trajectory: keep them off the async threads.
+    crate::rt::spawn_blocking(move || -> Result<Response, ApiError> {
+        const XML: &str = "application/xml; charset=utf-8";
+        const CSV: &str = "text/csv; charset=utf-8";
+        let trajectories = || {
+            result.trajectories.as_deref().ok_or_else(|| {
+                ApiError::bad_request("this simulation was run with store_trajectories=false")
+            })
+        };
+        Ok(match format.as_str() {
+            "matsim-network" => text_response(
+                XML,
+                matsim_network_xml(&network, 0, &mode, crs.expect("crs resolved")),
+            ),
+            "matsim-plans" => text_response(
+                XML,
+                matsim_plans_xml(trajectories()?, &mode, crs.expect("crs resolved")),
+            ),
+            "matsim-events" => {
+                let mut body = Vec::new();
+                write_matsim_events(trajectories()?, &mode, &mut body)
+                    .map_err(|error| ApiError::internal(format!("{error:#}")))?;
+                text_response(XML, body)
+            }
+            "sumo-nodes" => text_response(XML, sumo_nodes_xml(&network, 0)),
+            "sumo-edges" => text_response(XML, sumo_edges_xml(&network, 0)),
+            "sumo-routes" => text_response(XML, sumo_routes_xml(trajectories()?)),
+            "sumo-trips" => text_response(
+                XML,
+                sumo_trips_xml(&trips_from_trajectories(trajectories()?, false)),
+            ),
+            "sumo-edge-data" => text_response(
+                XML,
+                sumo_edge_data_xml(trajectories()?, &network, interval_s),
+            ),
+            "sumo-fcd" => text_response(
+                XML,
+                sumo_fcd_xml(result.frames.iter().map(|frame| frame.as_ref()), &network),
+            ),
+            "trajectories-csv" => text_response(CSV, trajectories_to_csv(trajectories()?)),
+            "trips-csv" => text_response(
+                CSV,
+                trips_to_csv(&trips_from_trajectories(trajectories()?, true)),
+            ),
+            "counts-csv" => text_response(
+                CSV,
+                link_counts_to_csv(&link_counts_from_trajectories(trajectories()?, interval_s)),
+            ),
+            "traffic" => {
+                let bucket_minutes = [5u16, 10, 15, 20, 30, 60]
+                    .into_iter()
+                    .find(|minutes| *minutes as f64 * 60.0 >= interval_s)
+                    .unwrap_or(60);
+                let export = traffic_source_from_trajectories(
+                    trajectories()?,
+                    &network,
+                    &|edge| {
+                        (
+                            topology.edge_source_way_id(edge),
+                            topology.edge_source_direction(edge),
+                        )
+                    },
+                    &format!("simulation_{}", result.scenario.scenario.id),
+                    &timezone,
+                    bucket_minutes,
+                    "assignments.csv",
+                    1,
+                );
+                Json(json!(export)).into_response()
+            }
+            other => {
+                return Err(ApiError::bad_request(format!(
+                    "unknown format '{other}'; use matsim-network, matsim-plans, matsim-events, \
+                     sumo-nodes, sumo-edges, sumo-routes, sumo-trips, sumo-edge-data, sumo-fcd, \
+                     trajectories-csv, trips-csv, counts-csv or traffic"
+                )));
+            }
+        })
+    })
+    .await
+    .map_err(|error| ApiError::internal(format!("export task failed: {error}")))?
+}
+
+#[derive(Debug, Deserialize)]
+pub(crate) struct CompareQuery {
+    /// Edges with the largest change in traversals to list (default 200).
+    pub(crate) edges: Option<usize>,
+    /// "json" (default) or "geojson" for the listed edges.
+    pub(crate) format: Option<String>,
+}
+
+/// Deltas of another finished simulation against this one as the base.
+pub(crate) async fn simulation_compare(
+    State(state): State<ApiState>,
+    AxumPath((simulation_id, other_id)): AxumPath<(String, String)>,
+    Query(query): Query<CompareQuery>,
+) -> Result<Response, ApiError> {
+    let base_entry = lookup(&state, &simulation_id)?;
+    let other_entry = lookup(&state, &other_id)?;
+    let base = finished_result(&base_entry, "comparisons")?;
+    let other = finished_result(&other_entry, "comparisons")?;
+    let comparison = compare_results(&base, &other, query.edges.unwrap_or(200).min(100_000));
+    match query.format.as_deref().unwrap_or("json") {
+        "json" => Ok(Json(comparison).into_response()),
+        "geojson" => {
+            let network = base_entry
+                .handle
+                .network()
+                .ok_or_else(|| ApiError::internal("simulation network unavailable"))?;
+            geojson_response(comparison.edges_to_geojson(&network))
+        }
+        other => Err(ApiError::bad_request(format!(
+            "unknown format '{other}'; use json or geojson"
+        ))),
+    }
+}
+
+#[derive(Debug, Deserialize)]
+pub(crate) struct CountsRequest {
+    pub(crate) counts: Vec<LinkCount>,
+}
+
+/// Compares a finished run with observed link counts.
+pub(crate) async fn simulation_counts(
+    State(state): State<ApiState>,
+    AxumPath(simulation_id): AxumPath<String>,
+    Json(payload): Json<CountsRequest>,
+) -> Result<Json<Value>, ApiError> {
+    let entry = lookup(&state, &simulation_id)?;
+    let result = finished_result(&entry, "count comparisons")?;
+    if payload.counts.is_empty() {
+        return Err(ApiError::bad_request("counts must not be empty"));
+    }
+    let trajectories = result.trajectories.as_deref().ok_or_else(|| {
+        ApiError::bad_request("this simulation was run with store_trajectories=false")
+    })?;
+    let comparison = compare_counts(trajectories, &payload.counts, result.summary.simulated_s);
+    Ok(Json(json!(comparison)))
 }

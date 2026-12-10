@@ -2,11 +2,13 @@ import { useEffect, useRef, useState } from "react";
 import { useQuery, useQueryClient, type QueryClient } from "@tanstack/react-query";
 import { h3Api } from "../api/client";
 import type { CellAggregation, CellLayerSummary, CellPaintOp } from "../api/types";
-import { PAINT_RESOLUTION, clampResolution, importBody, isScratchLayer, isValidLayerId, styleSurgeCells, styleValueCells, surgeLegend, valueLegend } from "../geo/cells";
+import { PAINT_RESOLUTION, clampResolution, importBody, isValidLayerId, styleSurgeCells, styleValueCells, surgeLegend, valueLegend } from "../geo/cells";
 import { EMPTY_COLLECTION, type FeatureCollection } from "../geo/features";
 import { CELLS_TOOL, cellsCall } from "../state/cells";
 import { getState, setCells, useStore } from "../state/store";
 import { fmtNumber } from "./format";
+import { PolygonDemand } from "./PolygonDemand";
+import { cellLayersKey, useCellLayers } from "./useCellLayers";
 
 const OPS: { value: CellPaintOp; label: string }[] = [
   { value: "set", label: "set" },
@@ -22,9 +24,7 @@ function asCollection(data: unknown): FeatureCollection {
   return value && Array.isArray(value.features) ? value : EMPTY_COLLECTION;
 }
 
-function layersKey(apiBase: string) {
-  return ["h3-layers", apiBase];
-}
+const layersKey = cellLayersKey;
 
 /** Layer list, the selected layer's hexagons and the surge overlay; shared by the map and the panel. */
 function useCellQueries() {
@@ -34,16 +34,7 @@ function useCellQueries() {
   const surgeOn = useStore((s) => s.cells.surge && !!s.cells.demandColumn && !!s.cells.supplyColumn);
   const demand = useStore((s) => s.cells.demandColumn);
   const supply = useStore((s) => s.cells.supplyColumn);
-  const layers = useQuery({
-    queryKey: layersKey(apiBase),
-    queryFn: async () => {
-      const data = await cellsCall((base) => h3Api.layers(base, CELLS_TOOL));
-      return (data?.layers ?? []).filter((l) => !isScratchLayer(l.layer_id));
-    },
-    enabled: active,
-    retry: false,
-    staleTime: 10_000,
-  });
+  const layers = useCellLayers(active);
   const summary = layers.data?.find((l) => l.layer_id === layerId) ?? null;
   const geo = useQuery({
     queryKey: ["h3-layer-geojson", apiBase, layerId],
@@ -428,6 +419,13 @@ export function CellsPanel() {
           </div>
         </div>
       </div>
+      <PolygonDemand
+        layerId={layerId}
+        onStored={(id, stored) => {
+          setCells({ layerId: id, ...(stored ? { column: stored } : {}), surge: false });
+          refetchCells(queryClient);
+        }}
+      />
       {message && <p className="muted">{message}</p>}
       {error && <p className="error-text">{error}</p>}
     </div>

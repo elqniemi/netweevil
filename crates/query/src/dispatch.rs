@@ -17,8 +17,8 @@ use rustc_hash::FxHashMap;
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    BatchItemStatus, LabeledPoint, OdPair, OdPairsDocument, PointSetDocument,
-    PreparedRoutingEngine, SnapOptions,
+    BatchItemStatus, CostModel, LabeledPoint, MONEY_COMPONENT, OdPair, OdPairsDocument,
+    PointSetDocument, PreparedRoutingEngine, SnapOptions, TemporalRequestOptions,
 };
 
 /// Most vehicle and request pairs one dispatch evaluates.
@@ -106,15 +106,33 @@ pub struct PricingConfig {
 }
 
 impl PricingConfig {
+    /// The rates as a cost model: the one fare formula that dispatch and
+    /// route costing share.
+    pub fn cost_model(&self) -> CostModel {
+        CostModel {
+            start_fee: self.base_fare,
+            per_km: self.per_km,
+            per_minute: self.per_minute,
+            ..CostModel::default()
+        }
+    }
+
     /// Fare of a trip before surge.
     pub fn base_price(&self, distance_m: f64, time_s: f64, vehicle_type: Option<&str>) -> f64 {
+        self.price_metered(
+            self.cost_model().flat_fare(distance_m, time_s),
+            vehicle_type,
+        )
+    }
+
+    /// Fare before surge of a trip whose meter shows `money`: the vehicle
+    /// type factor and the minimum fare applied.
+    pub fn price_metered(&self, money: f64, vehicle_type: Option<&str>) -> f64 {
         let factor = vehicle_type
             .and_then(|vehicle_type| self.vehicle_type_factors.get(vehicle_type))
             .copied()
             .unwrap_or(1.0);
-        ((self.base_fare + self.per_km * distance_m / 1000.0 + self.per_minute * time_s / 60.0)
-            * factor)
-            .max(self.minimum_fare)
+        (money * factor).max(self.minimum_fare)
     }
 }
 
@@ -129,6 +147,13 @@ pub struct DispatchRequest {
     pub surge: Option<DispatchSurge>,
     #[serde(default)]
     pub pricing: Option<PricingConfig>,
+    /// Prices the trips along their routes instead of from their totals:
+    /// rates, tolls and cost zones of the model, on the route the model
+    /// optimizes. `pricing` then gives only the vehicle type factors and
+    /// the minimum fare; its rates must be zero. Pickups stay matched by
+    /// travel time under the profile.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cost_model: Option<CostModel>,
     #[serde(default)]
     pub snap: SnapOptions,
 }
@@ -351,6 +376,15 @@ pub fn execute_dispatch(
     {
         bail!("max_pickup_time_s must be positive");
     }
+    if request.cost_model.is_some()
+        && request.pricing.as_ref().is_some_and(|pricing| {
+            pricing.base_fare != 0.0 || pricing.per_km != 0.0 || pricing.per_minute != 0.0
+        })
+    {
+        bail!(
+            "with a cost_model, set the fare rates in the cost_model and leave pricing rates at zero"
+        );
+    }
 
     // Candidate pairs: compatible type, and near enough on the grid.
     let candidate_resolution =
@@ -501,7 +535,7 @@ pub fn execute_dispatch(
             })
         })
         .collect::<Vec<_>>();
-    let mut trips = FxHashMap::<usize, (f64, f64)>::default();
+    let mut trips = FxHashMap::<usize, (f64, f64, Option<f64>)>::default();
     if !trip_pairs.is_empty() {
         let result = engine.execute_od(&OdPairsDocument {
             pairs: trip_pairs,
@@ -510,13 +544,23 @@ pub fn execute_dispatch(
             fallback: Default::default(),
             returns: Default::default(),
             alternatives: Default::default(),
-            temporal: Default::default(),
+            temporal: TemporalRequestOptions {
+                cost_model: request.cost_model.clone(),
+                ..Default::default()
+            },
         })?;
         for pair in result.pairs {
             if let (Ok(index), Some(time)) =
                 (pair.pair_id.parse::<usize>(), pair.total_travel_time_s)
             {
-                trips.insert(index, (time, pair.total_distance_m.unwrap_or(0) as f64));
+                trips.insert(
+                    index,
+                    (
+                        time,
+                        pair.total_distance_m.unwrap_or(0) as f64,
+                        pair.components.get(MONEY_COMPONENT).copied(),
+                    ),
+                );
             }
         }
     }
@@ -587,13 +631,20 @@ pub fn execute_dispatch(
         let surge_multiplier = surge
             .as_ref()
             .map(|(_, index)| index.multiplier_at(ride.pickup.lon, ride.pickup.lat));
-        let fare = request.pricing.as_ref().zip(trip).map(|(pricing, trip)| {
-            pricing.base_price(
-                trip.1,
-                trip.0,
-                vehicles[vehicle_index].vehicle_type.as_deref(),
-            ) * surge_multiplier.unwrap_or(1.0)
-        });
+        let vehicle_type = vehicles[vehicle_index].vehicle_type.as_deref();
+        let fare = match (trip, &request.pricing) {
+            // Metered along the route under the cost model.
+            (Some((_, _, Some(money))), pricing) => Some(
+                pricing
+                    .as_ref()
+                    .map_or(money, |pricing| pricing.price_metered(money, vehicle_type)),
+            ),
+            (Some((time, distance, None)), Some(pricing)) => {
+                Some(pricing.base_price(distance, time, vehicle_type))
+            }
+            _ => None,
+        }
+        .map(|fare| fare * surge_multiplier.unwrap_or(1.0));
         assignments.push(DispatchAssignment {
             request_id: ride.id.clone(),
             vehicle_id: vehicles[vehicle_index].id.clone(),

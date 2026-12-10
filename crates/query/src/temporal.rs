@@ -238,8 +238,15 @@ fn load_overlay_csv_rows(path: &Path) -> Result<Vec<BTreeMap<String, String>>> {
 }
 
 fn load_overlay_parquet_rows(path: &Path) -> Result<Vec<BTreeMap<String, String>>> {
+    // A WASI file cannot be cloned, which the reader does: read it whole there.
+    #[cfg(not(target_family = "wasm"))]
     let file = fs::File::open(path)
         .with_context(|| format!("opening temporal overlay Parquet {}", path.display()))?;
+    #[cfg(target_family = "wasm")]
+    let file = bytes::Bytes::from(
+        fs::read(path)
+            .with_context(|| format!("opening temporal overlay Parquet {}", path.display()))?,
+    );
     let reader = ParquetRecordBatchReaderBuilder::try_new(file)?.build()?;
     let mut rows = Vec::new();
     for batch in reader {
@@ -848,6 +855,18 @@ pub(crate) fn validate_speed_factor_wait_policy(
     {
         return Ok(());
     }
+    let speed_factor_edges = time_varying_speed_factor_edges(topology, metrics, context);
+    validate_speed_factor_overlays(metrics, context, &speed_factor_edges)
+}
+
+/// Routable edges whose speed factor changes over time, with their source
+/// feature.
+fn time_varying_speed_factor_edges(
+    topology: &TopologyBundle,
+    metrics: &CompiledProfileBundle,
+    context: &TemporalContext,
+) -> Vec<(usize, i64)> {
+    let mode_bit = metrics.mode.access_bit();
     let mut speed_factor_edges = Vec::new();
     for edge_index in 0..topology.edge_count() {
         if metrics
@@ -866,6 +885,14 @@ pub(crate) fn validate_speed_factor_wait_policy(
             speed_factor_edges.push((edge_index, topology.edge_source_way_id(edge_index)));
         }
     }
+    speed_factor_edges
+}
+
+fn validate_speed_factor_overlays(
+    metrics: &CompiledProfileBundle,
+    context: &TemporalContext,
+    speed_factor_edges: &[(usize, i64)],
+) -> Result<()> {
     let Some(&(_, first_feature)) = speed_factor_edges.first() else {
         return Ok(());
     };
@@ -983,6 +1010,31 @@ pub(crate) struct TemporalCandidatePath {
 
 pub(crate) const EXACT_TEMPORAL_ROUTE_WARNING: &str = "Time-dependent route used the exact multi-label edge search; static CCH acceleration was intentionally bypassed.";
 
+thread_local! {
+    static EXHAUSTIVE_LABEL_SEARCH: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Runs `run` with the goal-directed label search switched off on this
+/// thread: time-dependent routes then use the exhaustive label search.
+/// Tests and `netweevil bench verify timed` use it as the reference.
+pub fn with_exhaustive_label_search<R>(run: impl FnOnce() -> R) -> R {
+    struct Restore(bool);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            EXHAUSTIVE_LABEL_SEARCH.set(self.0);
+        }
+    }
+    let _restore = Restore(EXHAUSTIVE_LABEL_SEARCH.replace(true));
+    run()
+}
+
+fn exhaustive_label_search_forced() -> bool {
+    EXHAUSTIVE_LABEL_SEARCH.get()
+}
+
+/// The warning of an exact route from the goal-directed label search.
+pub(crate) const GOAL_DIRECTED_TEMPORAL_ROUTE_WARNING: &str = "Time-dependent route used the exact goal-directed multi-label edge search; the static CCH gave lower bounds only.";
+
 pub(crate) fn execute_temporal_route_with_graph(
     topology: &TopologyBundle,
     metrics: &CompiledProfileBundle,
@@ -1000,9 +1052,61 @@ pub(crate) fn execute_temporal_route_with_graph(
     if request.fallback != FallbackPolicy::default() {
         bail!("time-dependent routing currently requires the strict fallback policy");
     }
-    validate_speed_factor_wait_policy(topology, metrics, context)?;
+    if let Some(options) = request.temporal.approximation.as_ref() {
+        options.validate()?;
+    }
+    // A route with `departure_time` uses the goal-directed label search
+    // whenever its lower bound holds for this request: exact without
+    // `approximation` (epsilon 0), bounded-suboptimal with it. Otherwise
+    // the exhaustive label search serves the route, on the cached
+    // time-dependent graph when the hierarchy has one.
+    let mut obstacle = None;
+    let mut bounds = None;
+    let mut exact_graph = None;
+    let mut weights = None;
+    let mut validated = false;
+    match approximate::temporal_bounds(topology, metrics, routing_graph) {
+        Ok(found) => {
+            validated = found.validate_speed_factor_wait_policy(metrics, context)?;
+            if exhaustive_label_search_forced() {
+                obstacle = Some("the exhaustive label search was forced");
+                exact_graph = Some(found);
+            } else if request.temporal.departure_time.is_none() {
+                obstacle = Some("approximation applies to routes with departure_time");
+                exact_graph = Some(found);
+            } else {
+                let acceleration = routing_graph
+                    .acceleration
+                    .as_ref()
+                    .expect("temporal bounds require a hierarchy");
+                match found.lower_bound_weights(topology, metrics, acceleration, context) {
+                    Ok(found_weights) => {
+                        weights = Some(found_weights);
+                        bounds = Some(found);
+                    }
+                    Err(reason) => {
+                        obstacle = Some(reason);
+                        exact_graph = Some(found);
+                    }
+                }
+            }
+        }
+        Err(reason) => {
+            obstacle = Some(if request.temporal.departure_time.is_none() {
+                "approximation applies to routes with departure_time"
+            } else {
+                reason
+            });
+        }
+    }
+    if !validated {
+        validate_speed_factor_wait_policy(topology, metrics, context)?;
+    }
+    let static_graph = routing_graph;
     let temporal_routing_graph;
-    let routing_graph = if routing_graph.includes_temporal_materialized_directions {
+    let routing_graph = if let Some(bounds) = bounds.as_deref().or(exact_graph.as_deref()) {
+        bounds.graph()
+    } else if routing_graph.includes_temporal_materialized_directions {
         routing_graph
     } else {
         temporal_routing_graph = crate::build_temporal_routing_graph(topology, metrics)?;
@@ -1027,7 +1131,65 @@ pub(crate) fn execute_temporal_route_with_graph(
         false,
     )?;
 
-    let candidate = if let Some(departure) = request.temporal.departure_time.as_deref() {
+    let epsilon = request
+        .temporal
+        .approximation
+        .as_ref()
+        .map(|options| options.epsilon);
+    let mut goal_directed = false;
+    // The goal-directed route is kept although the network changed within
+    // its time window (`approximation.epsilon` above 0).
+    let mut bound_unproven = false;
+    let mut candidate = None;
+    // Without `approximation`, and with `epsilon` 0, the cost must equal
+    // that of the exhaustive search.
+    let exact_wanted = epsilon.is_none_or(|epsilon| epsilon == 0.0);
+    if let (Some(departure), Some(bounds), Some(weights)) = (
+        request.temporal.departure_time.as_deref(),
+        bounds.as_deref(),
+        weights.as_deref(),
+    ) {
+        let found = approximate::approximate_temporal_route_between_candidates(
+            topology,
+            metrics,
+            static_graph,
+            bounds,
+            weights,
+            &request.connectivity,
+            request.snap.max_distance_m,
+            &origin_candidates,
+            &destination_candidates,
+            parse_local_datetime(
+                departure,
+                candidate_zone(topology, context, &origin_candidates),
+            )?,
+            request.temporal.max_labels_per_state,
+            epsilon.unwrap_or(0.0),
+            exact_wanted,
+            context,
+        );
+        match found {
+            // A schedule, restriction or speed changes while the route is
+            // under way: the two searches can differ, so the exhaustive
+            // one answers.
+            Ok((_, true)) if exact_wanted => {
+                obstacle = Some(approximate::TIME_VARIATION_OBSTACLE);
+            }
+            Ok((found, varies)) => {
+                candidate = found;
+                goal_directed = true;
+                bound_unproven = varies;
+            }
+            // The option promises its search. Without it, the exhaustive
+            // search decides: its labels come in another order, so the
+            // label guard can still pass there.
+            Err(error) if epsilon.is_some() => return Err(error),
+            Err(_) => {}
+        }
+    }
+    let candidate = if goal_directed {
+        candidate
+    } else if let Some(departure) = request.temporal.departure_time.as_deref() {
         temporal_route_between_candidates(
             topology,
             metrics,
@@ -1064,6 +1226,19 @@ pub(crate) fn execute_temporal_route_with_graph(
     } else {
         bail!("a scenario or temporal overlay requires departure_time or arrive_by");
     };
+    let approximation = request.temporal.approximation.as_ref().map(|options| {
+        if goal_directed && bound_unproven {
+            approximate::unproven_route_approximation(options)
+        } else if goal_directed {
+            approximate::applied_route_approximation(options)
+        } else {
+            approximate::exact_route_approximation(
+                options,
+                approximate::EXACT_TEMPORAL_ROUTE_METHOD,
+                obstacle.unwrap_or("the goal-directed search did not apply"),
+            )
+        }
+    });
 
     let candidate = candidate.ok_or_else(|| {
         anyhow::Error::new(no_route_failure(
@@ -1072,15 +1247,21 @@ pub(crate) fn execute_temporal_route_with_graph(
             &destination_candidates,
         ))
     })?;
-    build_temporal_route_result(
+    let mut result = build_temporal_route_result(
         topology,
         metrics,
         request,
         context,
         candidate,
         edge_names,
-        EXACT_TEMPORAL_ROUTE_WARNING,
-    )
+        match (goal_directed, epsilon) {
+            (true, Some(_)) => approximate::APPROXIMATE_TEMPORAL_ROUTE_WARNING,
+            (true, None) => GOAL_DIRECTED_TEMPORAL_ROUTE_WARNING,
+            (false, _) => EXACT_TEMPORAL_ROUTE_WARNING,
+        },
+    )?;
+    result.approximation = approximation;
+    Ok(result)
 }
 
 fn arrive_by_route_between_candidates(
@@ -1103,6 +1284,9 @@ fn arrive_by_route_between_candidates(
     let mut best: Option<TemporalCandidatePath> = None;
     for origin in origin_candidates {
         for destination in destination_candidates {
+            if crate::same_edge_reverse_pair(origin, destination) {
+                continue;
+            }
             let Some(hop_info) =
                 hop_info_for_pair(origin, destination, snap_max_distance_m, connectivity)
             else {
@@ -1169,7 +1353,10 @@ pub(crate) fn exact_arrive_by_departure_candidates(
     let mut departures = Vec::new();
     for origin in origin_candidates {
         for destination in destination_candidates {
-            if hop_info_for_pair(origin, destination, snap_max_distance_m, connectivity).is_none() {
+            if crate::same_edge_reverse_pair(origin, destination)
+                || hop_info_for_pair(origin, destination, snap_max_distance_m, connectivity)
+                    .is_none()
+            {
                 continue;
             }
             let _ = latest_temporal_route_for_pair(
@@ -2303,6 +2490,11 @@ fn temporal_route_between_candidates(
     let mut best = None;
     for origin in origin_candidates {
         for destination in destination_candidates {
+            // The other direction of the street serves an origin ahead of
+            // its destination, as in static routing.
+            if crate::same_edge_reverse_pair(origin, destination) {
+                continue;
+            }
             let Some(hop_info) =
                 hop_info_for_pair(origin, destination, snap_max_distance_m, connectivity)
             else {
@@ -2422,7 +2614,7 @@ fn earliest_arrival_route_for_pair(
 
     for (edge_index, full_fraction) in seeds {
         let target_fraction = destination_fraction_for_edge(topology, destination, edge_index);
-        let fraction = target_fraction.unwrap_or(full_fraction);
+        let fraction = seed_fraction(target_fraction, full_fraction);
         let Some(cost) =
             evaluate_edge_at(topology, metrics, context, edge_index, departure, fraction)
         else {
@@ -2655,7 +2847,7 @@ fn temporal_route_for_pair(
 
     for (edge_index, full_fraction) in seeds {
         let target_fraction = destination_fraction_for_edge(topology, destination, edge_index);
-        let fraction = target_fraction.unwrap_or(full_fraction);
+        let fraction = seed_fraction(target_fraction, full_fraction);
         let Some(cost) =
             evaluate_edge_at(topology, metrics, context, edge_index, departure, fraction)
         else {
@@ -2799,6 +2991,13 @@ fn temporal_route_for_pair(
     }
     traversals.reverse();
     Ok(Some((generalized_cost, arrival, traversals)))
+}
+
+/// The part of its first edge that a route covers: the part ahead of the
+/// origin, or up to a destination on the edge. A destination on the end
+/// node of the origin edge leaves the part ahead of the origin.
+pub(crate) fn seed_fraction(target_fraction: Option<f64>, full_fraction: f64) -> f64 {
+    target_fraction.map_or(full_fraction, |target| target.min(full_fraction))
 }
 
 fn destination_fraction_for_edge(
@@ -3008,6 +3207,7 @@ pub(crate) fn build_temporal_route_result(
         alternatives: Vec::new(),
         regions: None,
         elevation: None,
+        approximation: None,
     })
 }
 
@@ -3016,6 +3216,9 @@ fn format_datetime(value: OffsetDateTime) -> String {
         .format(&Rfc3339)
         .expect("OffsetDateTime always formats as RFC 3339")
 }
+
+mod approximate;
+pub(crate) use approximate::TemporalBounds;
 
 #[cfg(test)]
 mod tests;

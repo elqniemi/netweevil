@@ -17,8 +17,10 @@ fn main() {
     println!("cargo:rerun-if-changed={}", dist.display());
     println!("cargo:rerun-if-changed=build.rs");
 
+    // The browser build is loaded by its own web app and serves no console.
+    let wasm = env::var("CARGO_CFG_TARGET_FAMILY").is_ok_and(|family| family.contains("wasm"));
     let mut entries = Vec::new();
-    if dist.join("index.html").is_file() {
+    if !wasm && dist.join("index.html").is_file() {
         collect(&dist, &dist, &mut entries);
     }
     let mut source = String::from("pub(crate) static CONSOLE_ASSETS: &[(&str, &[u8])] = &[\n");

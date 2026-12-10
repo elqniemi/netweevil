@@ -90,6 +90,7 @@ netweevil bench run \
 | `--matrix-size` | 100 | Side length of the `matrix` workload |
 | `--threshold-s` | 900 | Time limit of the `service-area` workload |
 | `--service-area-output` | `network` | `network` (summary without geometry) or `polygon` (isochrone polygons with geometry) |
+| `--barebones` | off | Runs the route workloads as [barebones routes](routing.md#barebones-routes). `route-geometry` then asks for a 6-digit polyline |
 | `--json` | none | Writes the report |
 
 | Workload | Meaning |
@@ -102,6 +103,9 @@ netweevil bench run \
 Route workloads request summaries only. Thus the timings measure the search,
 not geometry serialization. Use `route-geometry` to measure the geometry
 path.
+
+A `--barebones` report keeps the workload name. Thus `bench compare` can
+compare it with a full-route report of the same corpus.
 
 `--engine exact` ignores the CCH acceleration bundle. Use it to see what the
 acceleration gives. Use `--limit` when the exact engine is slow.
@@ -129,7 +133,8 @@ netweevil bench http --url http://127.0.0.1:8002 \
 | Flag | Default | Meaning |
 | --- | --- | --- |
 | `--url` | `http://127.0.0.1:8080` | Base URL of the server |
-| `--backend` | `netweevil` | `netweevil` (`POST /v1/route`), `osrm` or `valhalla` |
+| `--backend` | `netweevil` | `netweevil` (`POST /v1/route`), `netweevil-barebones` (`POST /v1/route/barebones`), `osrm` or `valhalla` |
+| `--geometry` | off | NetWeevil backends only. Asks for `full` geometry, or a 6-digit polyline from the barebones route. The report workload is then `route-geometry` |
 | `--profile-id` | server default | `profile_id` for the NetWeevil API |
 | `--osrm-profile` | `driving` | OSRM profile path segment |
 | `--valhalla-costing` | `auto` | Valhalla costing model |
@@ -154,6 +159,39 @@ netweevil bench http --url http://127.0.0.1:8002 \
     `--request-interval-ms 1100` with `--concurrency 1` spaces request starts
     by at least 1.1 seconds. The reported latency excludes this delay.
     Throughput includes it and thus measures the imposed rate.
+
+## Measure bulk requests: JSON against Arrow
+
+`bench bulk` sends one bulk request to a running server through the JSON
+endpoint and through the [Arrow endpoint](../api/arrow.md), and compares the
+values that both return.
+
+```bash
+netweevil bench bulk --url http://127.0.0.1:8080 \
+  --corpus /tmp/corpus.csv --workload matrix --size 1000 --iterations 5
+```
+
+| Flag | Default | Meaning |
+| --- | --- | --- |
+| `--workload` | none | `matrix` (`size` x `size`), `routes` (`size` barebones routes), `od` (`size` pairs) or `service-area` (polygons of `size` origins) |
+| `--size` | 1000 | Matrix side, pair count or origin count. The corpus must have that many rows |
+| `--backends` | `json,arrow` | Interfaces to measure, in this order in each iteration |
+| `--iterations` | 3 | Repetitions. The report gives the median, minimum and maximum |
+| `--threshold-s` | 600 | Travel-time limit of the `service-area` workload |
+| `--profile-id` | server default | `profile_id` for the API |
+| `--json` | none | Writes the report |
+
+- A time runs from the start of the request to the moment the client holds
+  the values as arrays. Thus JSON decoding counts.
+- The JSON backend splits a request that is above a limit of the JSON
+  endpoint (4,000,000 matrix cells, a 2 MB request body) into several
+  requests. The `requests` column shows how many.
+- `data MiB` is the size of the response bodies for JSON, and the memory of
+  the decoded arrays for Arrow.
+- After the timing the tool compares the values of every backend with the
+  first one: which pairs have a result, the largest relative difference of
+  times and costs, the largest difference of distances, and the geometries
+  of service areas.
 
 ## Compare two reports
 
@@ -317,6 +355,130 @@ python3 scripts/verify_matrix.py --url http://127.0.0.1:8080 \
 
 For request-defined profiles, see
 [Request-defined profiles](request-profiles.md#benchmark-request-profiles).
+
+`bench cost-model` measures routing under a cost model. See
+[Cost models](cost-models.md#speed).
+
+## Verify engine paths in the process
+
+`bench verify` runs two engine paths that must agree on an imported dataset
+and compares each result. Each check prints its counts and exits with an
+error when a result differs.
+
+| Command | Compares | With |
+| --- | --- | --- |
+| `bench verify sparse-matrix` | Sparse cutoff matrix | Dense cost matrix with the same cutoffs, pair by pair |
+| `bench verify timed` | Default engine for routes with `departure_time` | Exhaustive label search, route by route |
+| `bench verify static` | Static routes with one query for all snap orientations | One hierarchy search for each pair of orientations |
+| `bench verify snap-frame` | Static routes that snap in the frame of the point | The same routes with the earlier snap projection, and the exact engine |
+
+```bash
+netweevil bench verify sparse-matrix --dataset groningen \
+  --profile examples/profiles/car_research_v3.yml \
+  --rows 20000 --columns 500 --max-time-s 900
+
+netweevil bench verify timed --dataset groningen \
+  --profile examples/profiles/car_research_v3.yml --traffic groningen_synthetic \
+  --corpus examples/perf/groningen_routes.csv --random 200 --max-distance-m 1500 \
+  --json .netweevil/reports/verify/timed.json
+
+netweevil bench verify static --dataset groningen \
+  --profile examples/profiles/car_research_v3.yml \
+  --corpus examples/perf/groningen_routes.csv --random 3000
+```
+
+`verify snap-frame` routes each pair twice: with the snap projection in the
+frame of the point, and in the frame of the tail node of each edge, which
+was the rule before. In the earlier frame the two directions of a two-way
+edge got snapped positions millimetres apart. Routing took them for two
+places and kept one direction, so a route could pass its destination and
+come back from the next node. The check fails when a route got costlier by
+more than `--noise-cost`, when a pair has a route in one frame only, or when
+the accelerated and the exact engine give different costs. On Groningen
+with `car_research_v3`, 2,025 pairs (25 corpus rows and 2,000 random pairs):
+1,946 routed, 1,721 with the same path (cost differences up to 0.008), 3
+with another path at the same cost, 222 cheaper (the largest saving is
+221.9 cost units), 0 costlier, 0 engine differences.
+
+`verify sparse-matrix` samples points near network nodes. It reports the
+pairs that only one matrix has and the pairs with other values.
+
+`verify timed` takes corpus rows and random pairs. A share of the random
+pairs starts next to an edge with a schedule or at a time-conditional turn
+restriction. Each pair gets one departure and one variant:
+
+| Variant | Request |
+| --- | --- |
+| `plain` | Only `departure_time` |
+| `closure` | A scenario that closes features of the static route for a window around the departure |
+| `blocked` | A scenario that closes features of the static route for good |
+| `slow` | A scenario that slows features of the static route down |
+| `holiday` | The departure date as a public holiday |
+| `traffic` | Traffic speeds integrated along each edge (needs `--traffic`) |
+| `traffic-closure` | `traffic` together with `closure` |
+
+The table of the output gives, for each variant, the requests, the routes
+from the goal-directed search, the routes of equal cost with another path,
+and the differences. The column `label guard` counts requests that the
+exhaustive search stopped at `max_labels_per_state` while the default
+engine returned a route. These have no cost to compare and are not
+differences.
+
+!!! note
+    The exhaustive search takes seconds to minutes for a route of some
+    kilometres. Keep `--max-distance-m` small. Corpus rows beyond it are
+    skipped.
+
+`verify static` compares the complete route result, with geometry and edge
+path, as JSON. It then times both paths in alternating passes on one thread
+and reports the hierarchy searches for each route.
+
+## Verify a junction dataset
+
+`bench verify junction` compares a dataset imported with
+`--compact=junction` with the uncompacted import of the same source. Both
+need the profile compiled.
+
+```bash
+netweevil bench verify junction \
+  --dataset groningen_junction --reference groningen \
+  --profile examples/profiles/car_research_v3.yml \
+  --corpus examples/perf/groningen_routes.csv \
+  --json junction_check.json
+```
+
+| Flag | Default | Meaning |
+| --- | --- | --- |
+| `--random` | 2000 | Random pairs of junctions, and as many pairs of coordinates near them |
+| `--jitter-m` | 30 | Largest distance of a coordinate from its junction |
+| `--seed` | 1 | Random seed |
+| `--corpus` | none | Route corpus to add to the coordinate pairs. Repeat for more |
+| `--guidance` | 200 | Junction pairs whose instruction text is compared |
+| `--service-areas` | 20 | Service areas compared, in both boundary modes |
+| `--service-area-s` | 300 | Limit of the service areas in seconds |
+| `--noise-cost` | 0.01 | Cost difference that counts as equal |
+| `--show` | 5 | Examples printed for each kind of difference |
+
+The command exits with an error when:
+
+- a node has no node of the reference at its place, an edge is not a chain
+  of reference edges, a reference edge is replaced by no edge or by more
+  than one, or the turns out of an edge differ;
+- the length, ascent, travel time or cost of an edge is not the sum over
+  its chain;
+- a polyline is further than the tolerance plus 0.02 m from its chain;
+- a route between two junctions differs in cost by more than `--noise-cost`
+  plus 1/2048 for each edge of the two routes;
+- a pair routes on the reference only;
+- a route between coordinates differs in distance by more than
+  `2 * (2 * tolerance + largest shift along an edge) + 0.04` metres while
+  both ends snap within half of that of the same place.
+
+It reports without failing: pairs that route on the junction dataset only,
+routes with an end that snaps to another place, junctions the profile
+cannot snap to (held to the coordinate bound), guidance text differences
+and service area differences. The datasets guide has the
+[values for Groningen](datasets.md#measured-on-groningen-junction-mode).
 
 ## Related pages
 

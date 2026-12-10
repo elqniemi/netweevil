@@ -14,6 +14,7 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use crate::acceleration::build_dataset_acceleration_bundle_with_progress;
+use crate::compact::CompactionOptions;
 use crate::dem::DemRaster;
 use crate::topology::{EnrichmentInputs, SnapshotTarget, build_topology_bundle};
 
@@ -31,6 +32,8 @@ pub struct DatasetImportOptions {
     pub admin_boundaries: Option<PathBuf>,
     /// DEM sampled for node heights and edge grades (OSM and Overture).
     pub dem: Option<DemImportOptions>,
+    /// Remove shape nodes within a tolerance to shrink the network.
+    pub compaction: Option<CompactionOptions>,
 }
 
 /// A DEM to sample during import.
@@ -143,6 +146,10 @@ where
         (None, _) => None,
     };
 
+    if let Some(compaction) = &options.compaction {
+        compaction.validate()?;
+    }
+
     let size = source_paths
         .iter()
         .map(|path| source_size(path))
@@ -160,6 +167,7 @@ where
         source_format,
         mapping.as_ref(),
         &enrichment,
+        options.compaction,
         SnapshotTarget {
             path: snapshot_path,
             topology_bundle_id: bundles.topology.bundle_id.clone(),
@@ -211,6 +219,7 @@ where
         acceleration_stats: Some(acceleration_bundle.stats.clone()),
         imported_at,
         last_update: None,
+        compaction: built.compaction,
     };
 
     emit_progress(

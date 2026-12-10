@@ -232,6 +232,10 @@ pub(crate) fn execute_expansion_with_graph(
                 metric: match request.metric {
                     ServiceAreaThresholdMetric::DistanceM => "distance_m",
                     ServiceAreaThresholdMetric::TravelTimeS => "travel_time_s",
+                    ServiceAreaThresholdMetric::Money
+                    | ServiceAreaThresholdMetric::GeneralizedCost => {
+                        bail!("expansion supports the travel_time_s and distance_m metrics")
+                    }
                 }
                 .to_string(),
                 edges,

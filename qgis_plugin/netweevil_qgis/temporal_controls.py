@@ -190,7 +190,7 @@ class TemporalControlsMixin:
         departure_edit.setPlaceholderText("2026-07-10T09:59:00+08:00")
         departure_edit.setToolTip(
             "Optional RFC 3339 street departure datetime with an explicit UTC "
-            "offset. Leave blank to use the static routing engine."
+            "offset. Leave blank to route without time-dependent rules."
         )
 
         scenario_edit = QLineEdit("")
@@ -228,8 +228,7 @@ class TemporalControlsMixin:
 
         note = QLabel(
             "Scenario and continuous overlay evaluation requires a departure "
-            "datetime. Requests with no temporal values keep the accelerated "
-            "static routing path."
+            "datetime. Without one, routes ignore time-dependent rules."
         )
         note.setWordWrap(True)
 

@@ -10,6 +10,7 @@ pub mod acceleration;
 pub mod attributes;
 pub mod column;
 pub mod dataset;
+pub mod edge_shape;
 pub mod elevation;
 pub mod geo;
 pub mod graph;
@@ -22,7 +23,7 @@ pub mod traffic;
 pub mod vehicle;
 
 pub use acceleration::{
-    ACCELERATION_BUNDLE_SCHEMA_VERSION, AccelerationBundleStats, CCH_ALGORITHM,
+    ACCELERATION_BUNDLE_SCHEMA_VERSION, AccelerationBundleStats, CCH_ALGORITHM, CsrOffsets,
     DatasetAccelerationBundle,
 };
 pub use attributes::{
@@ -32,6 +33,10 @@ pub use attributes::{
 };
 pub use column::Column;
 pub use dataset::{BuildStage, CacheBundleId, DatasetId, SourceFormat, TravelMode};
+pub use edge_shape::{
+    EXACT_SHAPE_REACH_M, EdgePoint, EdgePoints, EdgeShapes, EdgeShapesBuilder,
+    GUIDANCE_HEADING_LOOKAHEAD_M, GUIDANCE_REVERSE_TURN_DEG, ShapePoint,
+};
 pub use elevation::{
     DemFormat, DemImportSummary, DemSourceInfo, ELEVATION_RASTER_SCHEMA_VERSION,
     ElevationRasterHeader, RasterCrs, RasterGrid, TopologyElevation,

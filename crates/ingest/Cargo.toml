@@ -24,7 +24,8 @@ arrow-json.workspace = true
 arrow-schema.workspace = true
 flate2.workspace = true
 osmpbfreader.workspace = true
-parquet.workspace = true
+# Overture extracts are written with Snappy (the overturemaps tool) or Zstandard (the release files).
+parquet = { workspace = true, features = ["snap", "zstd"] }
 proj4rs.workspace = true
 quick-xml.workspace = true
 rayon.workspace = true
@@ -36,6 +37,11 @@ serde_yaml.workspace = true
 uuid.workspace = true
 tiff.workspace = true
 tzf-rs.workspace = true
+
+# WASI files cannot be cloned, which the Parquet reader does with a `File`;
+# the wasm build reads the file into memory instead.
+[target.'cfg(target_family = "wasm")'.dependencies]
+bytes = "1"
 
 [dev-dependencies]
 netweevil-profile = { path = "../profile" }

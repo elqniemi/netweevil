@@ -74,6 +74,11 @@ pub struct SimNetwork {
     /// Per fleet: fastest free-flow speed anywhere (A* heuristic bound).
     pub fleet_max_speed_mps: Vec<f64>,
     pub bounds: TopologyBounds,
+    /// Points of each edge between its nodes, as `[lon, lat, share]` in
+    /// travel direction: `shape_first` has one entry more than there are
+    /// edges. Both are empty when every edge is a straight line.
+    pub shape_first: Vec<u32>,
+    pub shape_points: Vec<[f64; 3]>,
 }
 
 impl SimNetwork {
@@ -97,7 +102,58 @@ impl SimNetwork {
         &self.node_edges[start..end]
     }
 
+    /// Points of an edge between its nodes, as `[lon, lat, share]`.
+    fn interior(&self, edge: usize) -> &[[f64; 3]] {
+        if self.shape_first.is_empty() {
+            return &[];
+        }
+        &self.shape_points[self.shape_first[edge] as usize..self.shape_first[edge + 1] as usize]
+    }
+
+    /// Every point of an edge in travel direction, as `[lon, lat, share]`.
+    fn edge_points(&self, edge: usize) -> impl Iterator<Item = [f64; 3]> + '_ {
+        let from = self.edge_from[edge] as usize;
+        let to = self.edge_to[edge] as usize;
+        std::iter::once([self.node_lon[from], self.node_lat[from], 0.0])
+            .chain(self.interior(edge).iter().copied())
+            .chain(std::iter::once([self.node_lon[to], self.node_lat[to], 1.0]))
+    }
+
+    /// The line of an edge: its nodes and the points between them.
+    pub fn edge_polyline(&self, edge: usize) -> Vec<[f64; 2]> {
+        self.edge_points(edge)
+            .map(|point| [point[0], point[1]])
+            .collect()
+    }
+
+    /// Appends the line of an edge without its first point.
+    pub fn push_edge_tail(&self, edge: usize, out: &mut Vec<[f64; 2]>) {
+        out.extend(
+            self.edge_points(edge)
+                .skip(1)
+                .map(|point| [point[0], point[1]]),
+        );
+    }
+
+    /// The straight piece of an edge that holds a fraction of it.
+    fn piece_at(&self, edge: usize, fraction: f64) -> ([f64; 3], [f64; 3]) {
+        let mut points = self.edge_points(edge);
+        let mut previous = points.next().expect("an edge has two points");
+        let mut piece = None;
+        for next in points {
+            piece = Some((previous, next));
+            if fraction <= next[2] {
+                break;
+            }
+            previous = next;
+        }
+        piece.expect("an edge has a piece")
+    }
+
     pub fn edge_midpoint(&self, edge: usize) -> (f64, f64) {
+        if !self.interior(edge).is_empty() {
+            return self.position_on_edge(edge as u32, 0.5);
+        }
         let from = self.edge_from[edge] as usize;
         let to = self.edge_to[edge] as usize;
         (
@@ -106,31 +162,49 @@ impl SimNetwork {
         )
     }
 
-    /// Coordinates at a fraction (0..1) along an edge (straight line between
-    /// endpoint nodes — matches how the routing engine reports geometry when
-    /// detailed way geometry is not stored).
+    /// Coordinates at a fraction (0..1) along an edge: along its line when
+    /// the dataset stores one, otherwise on the straight line between its
+    /// nodes.
     pub fn position_on_edge(&self, edge: u32, fraction: f64) -> (f64, f64) {
         let fraction = fraction.clamp(0.0, 1.0);
-        let from = self.edge_from[edge as usize] as usize;
-        let to = self.edge_to[edge as usize] as usize;
+        let (from, to) = self.piece_at(edge as usize, fraction);
+        let span = to[2] - from[2];
+        let within = if span > 0.0 {
+            ((fraction - from[2]) / span).clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
         (
-            self.node_lon[from] + (self.node_lon[to] - self.node_lon[from]) * fraction,
-            self.node_lat[from] + (self.node_lat[to] - self.node_lat[from]) * fraction,
+            from[0] + (to[0] - from[0]) * within,
+            from[1] + (to[1] - from[1]) * within,
         )
     }
 
+    /// Heading of an edge from its first node to its last.
     pub fn edge_heading_deg(&self, edge: u32) -> f64 {
         let from = self.edge_from[edge as usize] as usize;
         let to = self.edge_to[edge as usize] as usize;
-        let d_lon =
-            (self.node_lon[to] - self.node_lon[from]) * self.node_lat[from].to_radians().cos();
-        let d_lat = self.node_lat[to] - self.node_lat[from];
-        let heading = d_lon.atan2(d_lat).to_degrees();
-        if heading < 0.0 {
-            heading + 360.0
-        } else {
-            heading
-        }
+        heading_deg(
+            [self.node_lon[from], self.node_lat[from]],
+            [self.node_lon[to], self.node_lat[to]],
+        )
+    }
+
+    /// Heading of the piece of an edge that holds a fraction of it.
+    pub fn edge_heading_at(&self, edge: u32, fraction: f64) -> f64 {
+        let (from, to) = self.piece_at(edge as usize, fraction.clamp(0.0, 1.0));
+        heading_deg([from[0], from[1]], [to[0], to[1]])
+    }
+}
+
+fn heading_deg(from: [f64; 2], to: [f64; 2]) -> f64 {
+    let d_lon = (to[0] - from[0]) * from[1].to_radians().cos();
+    let d_lat = to[1] - from[1];
+    let heading = d_lon.atan2(d_lat).to_degrees();
+    if heading < 0.0 {
+        heading + 360.0
+    } else {
+        heading
     }
 }
 
@@ -286,6 +360,25 @@ pub fn build_sim_network(
         max_lat,
     };
 
+    let (shape_first, shape_points) = if topology.has_edge_shapes() {
+        let mut first = Vec::with_capacity(edge_count + 1);
+        let mut points = Vec::new();
+        first.push(0u32);
+        for edge in 0..edge_count {
+            let line = topology.edge_points(edge);
+            let interior = line.len().saturating_sub(2);
+            points.extend(
+                line.skip(1)
+                    .take(interior)
+                    .map(|point| [point.lon, point.lat, point.share]),
+            );
+            first.push(points.len() as u32);
+        }
+        (first, points)
+    } else {
+        (Vec::new(), Vec::new())
+    };
+
     Ok(Arc::new(SimNetwork {
         node_lon,
         node_lat,
@@ -303,6 +396,8 @@ pub fn build_sim_network(
         fleet_freeflow_mps,
         fleet_max_speed_mps,
         bounds,
+        shape_first,
+        shape_points,
     }))
 }
 

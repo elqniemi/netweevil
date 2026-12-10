@@ -197,18 +197,41 @@ fn network_tile(
         if reverse.is_some_and(|reverse| reverse < edge_index) {
             continue;
         }
-        let routing = topology.routing_edge(edge_index);
-        let from = &topology.nodes[routing.from.0 as usize];
-        let to = &topology.nodes[routing.to.0 as usize];
-        let Some((start, end)) = clip_segment(
-            tile_id.project(from.lon(), from.lat()),
-            tile_id.project(to.lon(), to.lat()),
-            -TILE_BUFFER,
-            f64::from(TILE_EXTENT) + TILE_BUFFER,
-        ) else {
-            continue;
-        };
-        if (start.0.round(), start.1.round()) == (end.0.round(), end.1.round()) {
+        // Each piece of the edge is clipped on its own. Pieces that leave the
+        // tile and come back start a new part of the line.
+        let mut encoder = GeomEncoder::new(GeomType::Linestring);
+        let mut last: Option<(f64, f64)> = None;
+        let mut previous: Option<(f64, f64)> = None;
+        let mut drawn = false;
+        for point in topology.edge_points(edge_index) {
+            let projected = tile_id.project(point.lon, point.lat);
+            if let Some(before) = previous.replace(projected)
+                && let Some((start, end)) = clip_segment(
+                    before,
+                    projected,
+                    -TILE_BUFFER,
+                    f64::from(TILE_EXTENT) + TILE_BUFFER,
+                )
+            {
+                let rounded = |p: (f64, f64)| (p.0.round(), p.1.round());
+                if last.map(rounded) != Some(rounded(start)) {
+                    if last.is_some() {
+                        encoder.complete_geom()?;
+                    }
+                    if rounded(start) == rounded(end) {
+                        last = None;
+                        continue;
+                    }
+                    encoder.add_point(start.0, start.1)?;
+                }
+                if rounded(start) != rounded(end) {
+                    encoder.add_point(end.0, end.1)?;
+                    drawn = true;
+                }
+                last = Some(end);
+            }
+        }
+        if !drawn {
             continue;
         }
         if count == MAX_TILE_FEATURES {
@@ -216,10 +239,7 @@ fn network_tile(
             break;
         }
         count += 1;
-        let geometry = GeomEncoder::new(GeomType::Linestring)
-            .point(start.0, start.1)?
-            .point(end.0, end.1)?
-            .encode()?;
+        let geometry = encoder.encode()?;
         let mut feature = layer.into_feature(geometry);
         feature.set_id(u64::from(edge_index as u32));
         add_edge_tags(
