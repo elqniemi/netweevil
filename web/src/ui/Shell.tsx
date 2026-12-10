@@ -1,7 +1,7 @@
 import { clickTarget, setClickTarget, useMapEdit } from "../state/mapEdit";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { formatBytes } from "../engine/budget";
-import { automaticMemoryLimit, currentBudget, deviceMemoryGib, engine, measureMemory, memoryProbe, setMemoryLimit } from "../state/engine";
+import { automaticMemoryLimit, currentBudget, deviceMemoryGib, engine, largestWorkerBytes, measureMemory, memoryProbe, setMemoryLimit } from "../state/engine";
 import { shareUrl } from "../state/share";
 import { clearAll, resolvedTheme, setState, useStore, type Basemap, type Theme } from "../state/store";
 import { GROUP_LABELS, GROUP_ORDER, TOOLS } from "../tools/catalog";
@@ -338,7 +338,7 @@ function MemoryLimit() {
             ? `A test at start got the ${formatBytes(probe.committedBytes)} it asked for.`
             : `A test at start got ${formatBytes(probe.committedBytes)} of the ${formatBytes(probe.targetBytes)} it asked for${probe.stoppedBy === "slow" ? " before the system slowed down" : ""}, and the automatic limit follows that.`
           : "The memory test has not run yet."}{" "}
-        On a computer with more memory type a higher number; there is no upper bound. One task holds at most 4 GB, so a higher limit is used by more workers side by side: up to {Math.max(1, cores - 1)} on this computer's {cores} cores, each holding the loaded dataset.
+        On a computer with more memory type a higher number; there is no upper bound. One task holds at most {formatBytes(largestWorkerBytes())}, so a higher limit is used by more workers side by side: up to {Math.max(1, cores - 1)} on this computer's {cores} cores, each holding the loaded dataset.
       </small>
       <div className="row-actions">
         <button

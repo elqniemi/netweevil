@@ -15,7 +15,7 @@
  * the pool starts a replacement and loads the dataset again.
  */
 
-import { PAGE_BYTES, pagesFor, type MemoryBudget } from "./budget";
+import { PAGE_BYTES, WASM_LIMIT_BYTES, pagesFor, type MemoryBudget } from "./budget";
 import { ranges, splitRequest } from "./split";
 import type { FatalKind, WorkerRequest, WorkerResponse, WorkerRole } from "./protocol";
 
@@ -115,6 +115,8 @@ class EngineWorker {
   constructor(
     readonly role: WorkerRole,
     module: WebAssembly.Module,
+    /** Whether the module has a 64-bit memory. */
+    readonly memory64: boolean,
     readonly ceilingBytes: number,
     cleanUp: boolean,
     private readonly onChange: () => void,
@@ -154,7 +156,7 @@ class EngineWorker {
       settle.reject(failure);
       this.onChange();
     };
-    const init: WorkerRequest = { type: "init", workerId: this.id, role, module, maxPages: pagesFor(ceilingBytes), cleanUp };
+    const init: WorkerRequest = { type: "init", workerId: this.id, role, module, memory64, maxPages: pagesFor(ceilingBytes, memory64), cleanUp };
     this.worker.postMessage(init);
   }
 
@@ -185,7 +187,7 @@ export interface PoolStatus {
   /** Bytes all live workers hold. */
   usedBytes: number;
   budgetBytes: number;
-  workers: { role: WorkerRole | "job"; memoryBytes: number; busy: boolean }[];
+  workers: { role: WorkerRole | "job"; memoryBytes: number; ceilingBytes: number; memory64: boolean; busy: boolean }[];
   /** Whether the page is cross-origin isolated (finer memory readings). */
   isolated: boolean;
 }
@@ -213,6 +215,15 @@ function decode<T>(message: Extract<WorkerResponse, { type: "reply" }>, started:
   return reply;
 }
 
+function compile(url: string): Promise<WebAssembly.Module> {
+  return WebAssembly.compileStreaming(fetch(url)).catch(async () => {
+    // Hosts that do not label .wasm files: compile from the bytes.
+    const response = await fetch(url);
+    if (!response.ok) throw new Error(`could not load the engine (${response.status})`);
+    return WebAssembly.compile(await response.arrayBuffer());
+  });
+}
+
 export class EngineClient {
   private module: Promise<WebAssembly.Module>;
   private writer: EngineWorker | null = null;
@@ -224,16 +235,16 @@ export class EngineClient {
   private first = true;
   version: string | null = null;
 
+  /** The module with a 64-bit memory, loaded when the first worker needs it. */
+  private module64: Promise<WebAssembly.Module> | null = null;
+
   constructor(
     wasmUrl: string,
     public budget: MemoryBudget,
+    /** Address of the 64-bit module; only used for a worker whose ceiling is above 4 GB. */
+    private readonly wasm64Url: string | null = null,
   ) {
-    this.module = WebAssembly.compileStreaming(fetch(wasmUrl)).catch(async () => {
-      // Hosts that do not label .wasm files: compile from the bytes.
-      const response = await fetch(wasmUrl);
-      if (!response.ok) throw new Error(`could not load the engine (${response.status})`);
-      return WebAssembly.compile(await response.arrayBuffer());
-    });
+    this.module = compile(wasmUrl);
     this.module.catch(() => undefined);
   }
 
@@ -247,10 +258,17 @@ export class EngineClient {
   };
 
   status(): PoolStatus {
+    const describe = (role: WorkerRole | "job", worker: EngineWorker) => ({
+      role,
+      memoryBytes: worker.memoryBytes,
+      ceilingBytes: worker.ceilingBytes,
+      memory64: worker.memory64,
+      busy: worker.load > 0,
+    });
     const workers = [
-      ...(this.writer?.alive ? [{ role: "writer" as const, memoryBytes: this.writer.memoryBytes, busy: this.writer.load > 0 }] : []),
-      ...this.readers.filter((reader) => reader.alive).map((reader) => ({ role: "reader" as const, memoryBytes: reader.memoryBytes, busy: reader.load > 0 })),
-      ...[...this.jobs].filter((job) => job.alive).map((job) => ({ role: "job" as const, memoryBytes: job.memoryBytes, busy: true })),
+      ...(this.writer?.alive ? [describe("writer", this.writer)] : []),
+      ...this.readers.filter((reader) => reader.alive).map((reader) => describe("reader", reader)),
+      ...[...this.jobs].filter((job) => job.alive).map((job) => ({ ...describe("job", job), busy: true })),
     ];
     return {
       usedBytes: workers.reduce((sum, worker) => sum + worker.memoryBytes, 0),
@@ -271,8 +289,10 @@ export class EngineClient {
   }
 
   private async spawn(role: WorkerRole, ceilingBytes: number): Promise<EngineWorker> {
-    const module = await this.module;
-    const worker = new EngineWorker(role, module, ceilingBytes, this.first && role === "writer", this.changed);
+    const memory64 = ceilingBytes > WASM_LIMIT_BYTES && this.wasm64Url !== null;
+    if (memory64) this.module64 ??= compile(this.wasm64Url!);
+    const module = await (memory64 ? this.module64! : this.module);
+    const worker = new EngineWorker(role, module, memory64, memory64 ? ceilingBytes : Math.min(ceilingBytes, WASM_LIMIT_BYTES), this.first && role === "writer", this.changed);
     this.first = false;
     this.version = await worker.ready;
     for (const [name, file] of this.uploads) await worker.send({ type: "mount", name, file });

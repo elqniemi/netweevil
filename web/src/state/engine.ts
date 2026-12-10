@@ -7,8 +7,9 @@
  */
 
 import type { ServiceInfo } from "../api/types";
-import { defaultBudget, estimateGtfsImport, estimateOsmImport, formatBytes, judge, type ImportEstimate, type MemoryBudget, type Verdict } from "../engine/budget";
+import { WASM_LIMIT_BYTES, defaultBudget, estimateGtfsImport, estimateOsmImport, formatBytes, judge, type ImportEstimate, type MemoryBudget, type Verdict } from "../engine/budget";
 import { automaticLimit, probeMemory, probeTarget, saveProbe, savedProbe, type ProbeResult } from "../engine/probe";
+import { workerLimit } from "../engine/memory64";
 import { EngineClient, EngineError, EngineFailure, type Activation, type Progress } from "../engine/client";
 import { finishJob, getState, setState, startJob, updateJob, type AppState, type JobProblem, type PendingFile, type WorkspaceInfo } from "./store";
 import { TRANSIT_ANALYSIS_TOOLS, datetimeInServiceWindow } from "./transitDefaults";
@@ -67,7 +68,14 @@ export function automaticMemoryLimit(): number {
 }
 
 export function currentBudget(): MemoryBudget {
-  return defaultBudget(deviceMemoryGib(), getState().memoryLimit, automaticMemoryLimit());
+  return defaultBudget(deviceMemoryGib(), getState().memoryLimit, automaticMemoryLimit(), workerLimitBytes);
+}
+
+/** The most one worker can hold: above 4 GB when this browser can run the 64-bit engine and the site has it. */
+let workerLimitBytes = WASM_LIMIT_BYTES;
+
+export function largestWorkerBytes(): number {
+  return workerLimitBytes;
 }
 
 /**
@@ -78,7 +86,9 @@ export async function measureMemory(force = false): Promise<ProbeResult | null> 
   if (!force && probe) return probe;
   try {
     const device = deviceMemoryGib();
-    probe = await probeMemory(probeTarget(device), device);
+    // The test the user asks for goes as far as the limit they set, where one worker can have that much.
+    const wanted = force ? Math.min(workerLimitBytes, getState().memoryLimit ?? 0) : 0;
+    probe = await probeMemory(Math.max(probeTarget(device), wanted), device);
     saveProbe(probe);
     client?.setBudget(currentBudget());
     setState((prev) => ({ probeRevision: prev.probeRevision + 1 }));
@@ -133,7 +143,9 @@ export async function startEngine(): Promise<void> {
     setState({ enginePhase: "unsupported", engineError: describeMissing(missing) });
     return;
   }
-  client = new EngineClient(new URL("engine/netweevil.wasm", document.baseURI).toString(), currentBudget());
+  const wasm64Url = new URL("engine/netweevil64.wasm", document.baseURI).toString();
+  workerLimitBytes = await workerLimit(wasm64Url);
+  client = new EngineClient(new URL("engine/netweevil.wasm", document.baseURI).toString(), currentBudget(), workerLimitBytes > WASM_LIMIT_BYTES ? wasm64Url : null);
   let scheduled = false;
   client.subscribe(() => {
     if (scheduled) return;
@@ -317,7 +329,8 @@ type Subject = "import" | "load" | "analysis";
 const lowerLimit = (): boolean => {
   const budget = currentBudget();
   const device = budget.deviceGib ?? 4;
-  return budget.totalBytes < device * 0.75 * 1024 ** 3 && budget.workerBytes < 4 * 1024 ** 3;
+  // Browsers report at most 8 GB, so above that the device says nothing about what is left.
+  return (budget.totalBytes < device * 0.75 * 1024 ** 3 || device >= 8) && budget.workerBytes < workerLimitBytes;
 };
 
 /** Turns whatever a job threw into what the user reads. */
@@ -384,7 +397,7 @@ function tooLarge(check: ImportCheck, subject: "import" | "load"): JobProblem {
       ? ["Import a smaller area: choose \"Only a drawn area\" and draw a rectangle on the map.", "Use a smaller extract, such as a city or province instead of a country."]
       : ["Import the file again with compact detail: the network has fewer nodes and holds less memory.", "Import a smaller area of the same file."];
   if (lowerLimit()) remedies.push("Raise the memory limit in Settings if this computer has memory to spare.");
-  if (check.ceilingBytes >= 4 * 1024 ** 3 - 65536) remedies.push("4 GB is the most a single browser task can hold, whatever the computer has.");
+  if (check.ceilingBytes >= workerLimitBytes - 65536) remedies.push(`${formatBytes(workerLimitBytes)} is the most a single browser task can hold, whatever the computer has.`);
   return {
     kind: "too-large",
     title: `This ${subject === "import" ? "import" : "dataset"} is expected to need about ${need} of memory; the limit is ${limit}. It was not started.`,

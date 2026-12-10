@@ -7,6 +7,10 @@
 //! file calls (the browser app maps them to its private storage) and two
 //! functions of its own in the `nw` import module.
 //!
+//! `scripts/build_web.sh --wasm64` builds the same code a second time for a
+//! 64-bit memory. Pointers and sizes are then 64-bit in every function and
+//! record of the interface (`web/src/engine/abi.ts`).
+//!
 //! The interface is plain C: byte buffers move through [`nw_alloc`] and
 //! [`nw_free`], and a call returns a pointer to a [`Reply`] that the host
 //! reads and then releases with [`nw_reply_free`].
@@ -352,7 +356,16 @@ fn linear_memory_bytes() -> u64 {
     {
         core::arch::wasm32::memory_size(0) as u64 * 65_536
     }
-    #[cfg(not(target_arch = "wasm32"))]
+    // The 64-bit memory instructions are not in stable Rust; the C library
+    // of that build returns the end of the memory for `sbrk(0)`.
+    #[cfg(target_arch = "wasm64")]
+    {
+        unsafe extern "C" {
+            fn sbrk(increment: isize) -> *mut u8;
+        }
+        unsafe { sbrk(0) as u64 }
+    }
+    #[cfg(not(target_family = "wasm"))]
     {
         0
     }

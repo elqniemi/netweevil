@@ -7,6 +7,8 @@
 export const PAGE_BYTES = 65536;
 /** A 32-bit WebAssembly memory cannot grow past this. */
 export const WASM_LIMIT_BYTES = 4 * 1024 ** 3;
+/** The largest maximum browsers accept for a 64-bit memory. The 64-bit engine module is linked for it too. */
+export const WASM64_LIMIT_BYTES = 16 * 1024 ** 3;
 const GIB = 1024 ** 3;
 const MIB = 1024 ** 2;
 
@@ -26,20 +28,29 @@ export interface MemoryBudget {
  * smaller sibling so an older laptop is not overcommitted. `automaticBytes`
  * is the limit the memory probe arrived at (`probe.ts`); it replaces the
  * rule when the probe has run. A limit the user set wins over both and has
- * no upper bound: above 4 GB it is spread over several workers.
+ * no upper bound: above what one worker can hold it is spread over several.
+ * `workerLimitBytes` is what one worker can hold here: 4 GB, or more when
+ * the 64-bit engine can run (`memory64.ts`).
  */
-export function defaultBudget(deviceGib: number | null | undefined, overrideBytes?: number | null, automaticBytes?: number | null): MemoryBudget {
+export function defaultBudget(
+  deviceGib: number | null | undefined,
+  overrideBytes?: number | null,
+  automaticBytes?: number | null,
+  workerLimitBytes: number = WASM_LIMIT_BYTES,
+): MemoryBudget {
   const device = deviceGib ?? null;
   const total = overrideBytes ?? automaticBytes ?? Math.max(GIB, (device ?? 4) * GIB * 0.5);
   return {
     deviceGib: device,
     totalBytes: total,
-    workerBytes: Math.min(total, WASM_LIMIT_BYTES),
+    workerBytes: Math.min(total, workerLimitBytes),
   };
 }
 
-export function pagesFor(bytes: number): number {
-  return Math.max(256, Math.min(65536, Math.floor(bytes / PAGE_BYTES)));
+/** The ceiling of a worker in pages, for a module with a 32-bit or a 64-bit memory. */
+export function pagesFor(bytes: number, memory64 = false): number {
+  const largest = (memory64 ? WASM64_LIMIT_BYTES : WASM_LIMIT_BYTES) / PAGE_BYTES;
+  return Math.max(256, Math.min(largest, Math.floor(bytes / PAGE_BYTES)));
 }
 
 export interface ImportEstimate {

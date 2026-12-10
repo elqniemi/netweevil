@@ -35,6 +35,8 @@ export interface Backing {
 
 /** Smallest slice read from a blob; later small reads are served from it. */
 const READ_AHEAD = 1 << 20;
+/** Largest slice read from a blob at once: the slice passes through a buffer of its own, and browsers limit those. */
+const READ_LARGEST = 64 << 20;
 
 /** Minimal shape of `FileReaderSync`, which only exists in workers. */
 interface SyncReader {
@@ -70,7 +72,9 @@ export class BlobBacking implements Backing {
     if (offset >= size) return 0;
     const length = Math.min(into.length, size - offset);
     if (length >= READ_AHEAD) {
-      into.set(this.reader(this.blob.slice(offset, offset + length)));
+      for (let done = 0; done < length; done += READ_LARGEST) {
+        into.set(this.reader(this.blob.slice(offset + done, offset + Math.min(length, done + READ_LARGEST))), done);
+      }
       return length;
     }
     const window = this.window;
