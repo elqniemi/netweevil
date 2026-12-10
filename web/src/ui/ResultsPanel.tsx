@@ -4,7 +4,7 @@ import { formatBytes } from "../engine/budget";
 import { copyText, downloadJson, downloadText, timestampSlug, toCsv, type TableData } from "../geo/export";
 import { routeColor } from "../geo/features";
 import { readExport } from "../state/engine";
-import { arrowMatrix, canExportTable, canReport, engineGeojson, exportRequest, exportResponse, exportTable, runReport, mapGeojson, playSimulation, showSimulationFrame } from "../state/run";
+import { arrowTable, canExportArrow, planExport, type PlanFormat, canExportTable, canReport, engineGeojson, exportRequest, exportResponse, exportTable, runReport, mapGeojson, playSimulation, showSimulationFrame } from "../state/run";
 import { clearMap, requestFit, setState, startJob, updateJob, useStore, type ResultRecord, type RunRecord } from "../state/store";
 import { TOOL_BY_ID } from "../tools/catalog";
 import { fieldLabel, fmtDistance, fmtDuration, fmtMs, fmtNumber, fmtTransitTime, fmtValue } from "./format";
@@ -435,13 +435,34 @@ function ExportMenu({ result, table }: { result: ResultRecord; table: TableData 
                 if (name) await downloadStored(name);
               }),
             )}
-          {result.tool === "matrix" &&
-            (["parquet", "arrow"] as const).map((format) =>
-              item(`All cells (${format === "parquet" ? "Parquet" : "Arrow stream"})`, async () => {
+          {canExportArrow(result) &&
+            !result.file &&
+            (["parquet", "arrow", "csv"] as const).map((format) =>
+              item(`${result.tool === "route" || result.tool === "directions" ? "Routes" : result.tool === "matrix" ? "All cells" : "All rows"} (${format === "parquet" ? "Parquet" : format === "arrow" ? "Arrow stream" : "CSV from the table endpoint"})`, async () => {
                 try {
-                  const bytes = await arrowMatrix(format);
-                  if (bytes) downloadBytes(`${base}.${format}`, bytes);
-                  else failed(new Error("the request of this matrix has no origin and destination points"));
+                  const bytes = await arrowTable(format);
+                  if (bytes) downloadBytes(`${base}-table.${format}`, bytes);
+                  else failed(new Error("the request of this result has no points to tabulate"));
+                } catch (error) {
+                  failed(error);
+                }
+              }),
+            )}
+          {result.tool === "vrp" &&
+            !result.error &&
+            (
+              [
+                ["vroom", "Plan (VROOM JSON)", "json", "application/json"],
+                ["csv", "Stops (CSV)", "csv", "text/csv"],
+                ["geojson", "Plan (GeoJSON)", "geojson", "application/geo+json"],
+                ["sol", "Solution (.sol)", "sol", "text/plain"],
+              ] as [PlanFormat, string, string, string][]
+            ).map(([format, label, extension, mime]) =>
+              item(label, async () => {
+                try {
+                  const text = await planExport(format);
+                  if (text !== null) downloadText(`${base}${format === "vroom" ? "-vroom" : format === "csv" ? "-stops" : ""}.${extension}`, text, mime);
+                  else failed(new Error("run the plan again; it is no longer in memory"));
                 } catch (error) {
                   failed(error);
                 }

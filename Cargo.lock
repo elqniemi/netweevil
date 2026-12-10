@@ -1774,6 +1774,7 @@ dependencies = [
  "netweevil-api",
  "netweevil-core",
  "netweevil-demand",
+ "netweevil-fleetplan",
  "netweevil-h3",
  "netweevil-ingest",
  "netweevil-persist",

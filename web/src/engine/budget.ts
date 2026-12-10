@@ -23,11 +23,14 @@ export interface MemoryBudget {
  * The default budget: half of the device memory, because the browser, the
  * map and the rest of the system need the other half. Browsers report at
  * most 8 GiB, and some report nothing; those get the 8 GiB assumption's
- * smaller sibling so an older laptop is not overcommitted.
+ * smaller sibling so an older laptop is not overcommitted. `automaticBytes`
+ * is the limit the memory probe arrived at (`probe.ts`); it replaces the
+ * rule when the probe has run. A limit the user set wins over both and has
+ * no upper bound: above 4 GB it is spread over several workers.
  */
-export function defaultBudget(deviceGib: number | null | undefined, overrideBytes?: number | null): MemoryBudget {
+export function defaultBudget(deviceGib: number | null | undefined, overrideBytes?: number | null, automaticBytes?: number | null): MemoryBudget {
   const device = deviceGib ?? null;
-  const total = overrideBytes ?? Math.max(GIB, (device ?? 4) * GIB * 0.5);
+  const total = overrideBytes ?? automaticBytes ?? Math.max(GIB, (device ?? 4) * GIB * 0.5);
   return {
     deviceGib: device,
     totalBytes: total,

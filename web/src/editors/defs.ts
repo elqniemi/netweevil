@@ -9,8 +9,10 @@ import { checkCostModel, costModelSpecs } from "./specs/costModel";
 import { checkSiting, sitingLists, sitingSpecs } from "./specs/siting";
 import { attributeFilterSpecs, avoidSpecs, constraintsSpecs, overlaysSpecs, paretoSpecs, profileOverrideSpecs, profileOverridesFromForm, profileOverridesToForm, rankingSpecs, scenarioSpecs } from "./specs/small";
 import { checkVrp, vrpLists, vrpSpecs } from "./specs/vrp";
+import { checkTraffic, trafficUpdateSpecs } from "./specs/traffic";
+import { vrpInstanceSpecs } from "./specs/vrpInstance";
 
-export type EditorId = "cost_model" | "vrp" | "siting" | "scenario" | "avoid" | "overlays" | "constraints" | "pareto" | "attribute_filters" | "ranking" | "profile_overrides";
+export type EditorId = "cost_model" | "vrp" | "siting" | "scenario" | "avoid" | "overlays" | "constraints" | "pareto" | "attribute_filters" | "ranking" | "profile_overrides" | "vrp_instance" | "traffic_updates";
 
 export interface EditorDef {
   id: EditorId;
@@ -26,6 +28,8 @@ export interface EditorDef {
 export const EDITORS: Record<EditorId, EditorDef> = {
   cost_model: { id: "cost_model", specs: costModelSpecs, check: checkCostModel },
   vrp: { id: "vrp", specs: vrpSpecs, check: checkVrp, lists: vrpLists },
+  vrp_instance: { id: "vrp_instance", specs: vrpInstanceSpecs },
+  traffic_updates: { id: "traffic_updates", specs: trafficUpdateSpecs, check: checkTraffic },
   siting: { id: "siting", specs: sitingSpecs, check: checkSiting, lists: sitingLists },
   scenario: { id: "scenario", specs: scenarioSpecs },
   avoid: { id: "avoid", specs: avoidSpecs },

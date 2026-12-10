@@ -327,7 +327,8 @@ export async function runTool(toolId: ToolId, options: RunOptions = {}): Promise
   };
   try {
     let record: ResultRecord;
-    if (toolId === "vrp") record = await runVrp(tool, plan.requests[0], controller.signal, onProgress);
+    if (toolId === "traffic") record = await runTraffic(tool, plan.requests[0]);
+    else if (toolId === "vrp") record = await runVrp(tool, plan.requests[0], controller.signal, onProgress);
     else if (toolId === "simulation") record = await runSimulation(tool, plan.requests[0], controller.signal, onProgress);
     else if (toolId === "matrix" && !plan.raw && matrixPlanFor(toolId)?.streamed) record = await runStreamedMatrix(tool, plan.requests[0], matrixPlanFor(toolId)!, controller.signal, onProgress);
     else record = await runRequests(tool, plan, controller.signal, onProgress);
@@ -383,7 +384,10 @@ async function runRequests(tool: ToolDef, plan: Plan, signal: AbortSignal, onPro
   const one = async (request: PlannedRequest): Promise<RunRecord> => {
     const target = pathFor(tool, request.body);
     try {
-      const reply = await engine().call(target.method, target.path, target.body, { signal, onProgress, heavy: isHeavy(tool) });
+      // A request that splits along its origins or pairs is shared among the workers that hold the dataset.
+      const reply = isHeavy(tool)
+        ? await engine().callSplit(target.method, target.path, target.body, { signal, onProgress, heavy: true })
+        : await engine().call(target.method, target.path, target.body, { signal, onProgress });
       return runRecord(tool, request, reply, undefined, count);
     } catch (error) {
       if (error instanceof EngineError) return { ...runRecord(tool, request, null, error.message, count), response: error.body };
@@ -418,12 +422,34 @@ async function runStreamedMatrix(tool: ToolDef, request: PlannedRequest, plan: M
   const data = reply.data;
   const response = {
     result: {
-      summary: { cells: data.cells, succeeded: data.succeeded, failed: data.failed, parts: plan.chunks, file: data.file_name },
+      summary: { cells: data.cells, succeeded: data.succeeded, failed: data.failed, parts: plan.chunks, workers: reply.parts, file: data.file_name },
       cells: data.preview,
     },
   };
   const run: RunRecord = { label: tool.label, routeIndex: null, profile: null, colorIndex: 0, requestBody: request.body, response, engineMs: reply.engineMs, bytes: data.bytes, features: EMPTY };
   return { tool: tool.id, path: tool.path, runs: [run], features: EMPTY, wallMs: 0, file: { name: data.file_name, bytes: data.bytes, rows: data.cells }, live: false };
+}
+
+// --- Live traffic ------------------------------------------------------------------------
+
+/**
+ * Live traffic is state in the memory of an engine worker, so the updates
+ * go to every worker that holds the dataset, and are kept for workers that
+ * start later.
+ */
+async function runTraffic(tool: ToolDef, request: PlannedRequest): Promise<ResultRecord> {
+  const body = request.body as { replace?: boolean };
+  const reply = await engine().broadcast<Record<string, unknown>>("POST", tool.path, body, { replay: "keep", reset: body.replace === true });
+  const report = reply.data;
+  const unmatched = Array.isArray(report.unmatched_feature_ids) ? (report.unmatched_feature_ids as number[]) : [];
+  const response = {
+    result: {
+      summary: { ...scalarOnly(report), ...(unmatched.length ? { ways_not_in_the_dataset: unmatched.join(", ") } : {}) },
+    },
+  };
+  setState((prev) => ({ trafficRevision: prev.trafficRevision + 1 }));
+  const run: RunRecord = { label: tool.label, routeIndex: null, profile: null, colorIndex: 0, requestBody: request.body, response, engineMs: reply.engineMs, bytes: reply.bytes, features: EMPTY };
+  return { tool: tool.id, path: tool.path, runs: [run], features: EMPTY, wallMs: 0, live: false };
 }
 
 // --- Vehicle routing ------------------------------------------------------------------
@@ -468,9 +494,13 @@ interface VrpReply {
 }
 
 async function runVrp(tool: ToolDef, request: PlannedRequest, signal: AbortSignal, onProgress: (progress: Progress) => void): Promise<ResultRecord> {
-  const reply = await engine().call<VrpReply>("POST", "/v1/vrp", request.body, { signal, onProgress, heavy: true });
+  const file = (request.body as { instance?: unknown }).instance;
+  // A benchmark file needs no dataset: it is solved on the distances it defines.
+  const reply = file ? await engine().op<VrpReply>("vrp_instance_solve", file, { signal, onProgress }) : await engine().call<VrpReply>("POST", "/v1/vrp", request.body, { signal, onProgress, heavy: true });
   // The plan members are at the top level of the result.
   const plan = reply.data.result;
+  const extra = reply.data as unknown as { sol?: string; csv?: string; vroom?: unknown };
+  lastPlan = { result: plan, requestBody: request.body, files: file ? { sol: extra.sol, csv: extra.csv, vroom: extra.vroom } : {} };
   const features: Feature[] = [];
   plan.routes.forEach((route, routeIndex) => {
     if (route.geometry && route.geometry.length > 1) {
@@ -798,24 +828,89 @@ export async function exportTable(extension: string, base: string): Promise<stri
   return fileName;
 }
 
-/** The matrix of the shown request as an Arrow table in `format`, from `/v1/arrow/matrix`. */
-export async function arrowMatrix(format: "arrow" | "parquet" | "csv"): Promise<ArrayBuffer | null> {
+/** The analyses that have a table endpoint under `/v1/arrow`. */
+const ARROW_PATH: Partial<Record<ToolId, string>> = {
+  matrix: "/v1/arrow/matrix",
+  od: "/v1/arrow/od",
+  service_area: "/v1/arrow/service-area",
+  accessibility: "/v1/arrow/accessibility",
+  locate: "/v1/arrow/snap",
+  route: "/v1/arrow/routes",
+  directions: "/v1/arrow/routes",
+};
+
+export function canExportArrow(result: ResultRecord): boolean {
+  return ARROW_PATH[result.tool] !== undefined && result.runs.length > 0 && !result.error;
+}
+
+type LonLat = { lon: number; lat: number };
+
+/** The body the table endpoint of the shown result takes; null when the request has nothing to tabulate. */
+export function arrowRequest(result: ResultRecord): { path: string; body: unknown } | null {
+  const path = ARROW_PATH[result.tool];
+  const first = result.runs[0]?.requestBody as { profile_id?: string; engine_mode?: string; request?: Record<string, unknown> } | undefined;
+  if (!path || !first?.request) return null;
+  const profile = first.profile_id ? { profile_id: first.profile_id } : {};
+  if (result.tool === "matrix") {
+    type Side = { points?: LonLat[]; snap?: { max_distance_m?: number } } | LonLat[];
+    const pointsOf = (side: Side | undefined) => (Array.isArray(side) ? side : (side?.points ?? [])).map((point) => [point.lon, point.lat]);
+    const origins = pointsOf(first.request.origins as Side);
+    const destinations = pointsOf(first.request.destinations as Side);
+    if (!origins.length || !destinations.length) return null;
+    const side = first.request.origins as Side;
+    const snap = Array.isArray(side) ? undefined : side?.snap?.max_distance_m;
+    return { path: `${path}?layout=long`, body: { ...profile, request: { origins, destinations, ...(snap !== undefined ? { snap_max_distance_m: snap } : {}), metrics: ["travel_time_s", "distance_m"] } } };
+  }
+  if (result.tool === "locate") {
+    const points = ((first.request.points as LonLat[] | undefined) ?? []).map((point) => [point.lon, point.lat]);
+    if (!points.length) return null;
+    const snap = (first.request.snap as { max_distance_m?: number } | undefined)?.max_distance_m;
+    return { path, body: { ...profile, request: { points, ...(snap !== undefined ? { snap_max_distance_m: snap } : {}), ...(first.request.direction ? { direction: first.request.direction } : {}) } } };
+  }
+  if (result.tool === "route" || result.tool === "directions") {
+    // One row per route shown: the table endpoint routes the pairs again without the options that shape a single route.
+    const pairs: number[][] = [];
+    for (const run of result.runs) {
+      const request = (run.requestBody as { request?: { origin?: LonLat; destination?: LonLat } } | undefined)?.request;
+      if (request?.origin && request.destination) pairs.push([request.origin.lon, request.origin.lat, request.destination.lon, request.destination.lat]);
+    }
+    if (!pairs.length) return null;
+    const snap = (first.request.snap as { max_distance_m?: number } | undefined)?.max_distance_m;
+    return { path, body: { ...profile, request: { pairs, ...(snap !== undefined ? { snap_max_distance_m: snap } : {}), geometry: "polyline" } } };
+  }
+  // OD pairs, service areas and accessibility take the request of the analysis as it is.
+  return { path, body: first };
+}
+
+/** The shown result as an Arrow stream, a Parquet file or CSV, from the table endpoints under `/v1/arrow`. */
+export async function arrowTable(format: "arrow" | "parquet" | "csv"): Promise<ArrayBuffer | null> {
   const result = getState().result;
-  if (!result || result.tool !== "matrix" || !result.runs.length) return null;
-  type Side = { points?: { lon: number; lat: number }[]; snap?: { max_distance_m?: number } } | { lon: number; lat: number }[];
-  const body = result.runs[0].requestBody as { profile_id?: string; request?: { origins?: Side; destinations?: Side } };
-  const request = body.request;
-  const pointsOf = (side: Side | undefined) => (Array.isArray(side) ? side : (side?.points ?? [])).map((point) => [point.lon, point.lat]);
-  const origins = pointsOf(request?.origins);
-  const destinations = pointsOf(request?.destinations);
-  if (!origins.length || !destinations.length) return null;
-  const snap = Array.isArray(request?.origins) ? undefined : request?.origins?.snap?.max_distance_m;
-  const table: Record<string, unknown> = {
-    request: { origins, destinations, ...(snap !== undefined ? { snap_max_distance_m: snap } : {}), metrics: ["travel_time_s", "distance_m"] },
-  };
-  if (body.profile_id) table.profile_id = body.profile_id;
-  const reply = await engine().call("POST", `/v1/arrow/matrix?format=${format}&layout=long`, table, { heavy: true });
+  if (!result || !canExportArrow(result)) return null;
+  const target = arrowRequest(result);
+  if (!target) return null;
+  const reply = await engine().call("POST", `${target.path}${target.path.includes("?") ? "&" : "?"}format=${format}`, target.body, { heavy: true });
   return reply.raw;
+}
+
+// --- Vehicle routing plans in other formats ---------------------------------------------
+
+/** The last plan as the engine returned it, and the files a benchmark problem came with. */
+let lastPlan: { result: unknown; requestBody: unknown; files: { sol?: string; csv?: string; vroom?: unknown } } | null = null;
+
+export type PlanFormat = "vroom" | "csv" | "sol" | "geojson";
+
+/** The shown vehicle routing plan in another format: text for `csv` and `sol`, JSON text otherwise. */
+export async function planExport(format: PlanFormat): Promise<string | null> {
+  const result = getState().result;
+  if (!result || result.tool !== "vrp" || !lastPlan || result.runs[0]?.requestBody !== lastPlan.requestBody) return null;
+  if (format === "sol") {
+    if (lastPlan.files.sol !== undefined) return lastPlan.files.sol;
+    // The numbering of a .sol file comes from the problem, which only the solver has: it runs again.
+    const reply = await engine().call("POST", "/v1/vrp?format=sol", lastPlan.requestBody, { heavy: true });
+    return new TextDecoder().decode(reply.raw);
+  }
+  const reply = await engine().op<{ json?: unknown; text?: string }>("vrp_plan_export", { result: lastPlan.result, format });
+  return reply.data.text ?? JSON.stringify(reply.data.json, null, 2);
 }
 
 /** The engine's own GeoJSON for the last requests, when the tool offers one. */

@@ -12,14 +12,26 @@ export interface InstanceSource {
   name: string;
   /** The file, kept so that the engine solves it with the distances it defines. */
   text: string;
+  /** The tables of the file as the form edits them. */
+  doc: Obj;
 }
+
+interface InstanceTables {
+  name: string;
+  depots: number;
+  vehicle_types: { name: string; count: number; capacity: number | null }[];
+  clients: { name: string; amount: number | null; service_s: number; earliest_s: number | null; latest_s: number | null }[];
+  shipments: number;
+}
+
+const defined = (row: Record<string, unknown>): Obj => Object.fromEntries(Object.entries(row).filter(([key, value]) => key !== "name" && value !== null && value !== undefined));
 
 export function instanceSource(): InstanceSource | null {
   const source = getForm("vrp").instance;
   return isObj(source) && typeof source.text === "string" ? (source as unknown as InstanceSource) : null;
 }
 
-async function readProblem(file: File): Promise<{ problem: Obj; instance: InstanceSource | null; notes: string[] }> {
+async function readProblem(file: File): Promise<{ problem: Obj | null; instance: InstanceSource | null; notes: string[] }> {
   const text = await file.text();
   const trimmed = text.trimStart();
   if (trimmed.startsWith("{")) {
@@ -35,24 +47,31 @@ async function readProblem(file: File): Promise<{ problem: Obj; instance: Instan
     return { problem: request, instance: null, notes: [] };
   }
   // VRPLIB and Solomon files are read by the engine, which also solves them.
-  const reply = await engine().op<{ name: string; request: Obj; clients: number }>("vrp_instance_read", { text });
-  return { problem: reply.data.request, instance: { name: reply.data.name || file.name, text }, notes: [] };
+  const reply = await engine().op<InstanceTables>("vrp_instance_read", { text });
+  const tables = reply.data;
+  const doc: Obj = { vehicle_types: tables.vehicle_types.map(defined), clients: tables.clients.map(defined) };
+  return { problem: null, instance: { name: tables.name || file.name, text, doc }, notes: [`${tables.clients.length} clients, ${tables.vehicle_types.reduce((sum, type) => sum + type.count, 0)} vehicles.`] };
 }
 
 export function VrpImport() {
   const input = useRef<HTMLInputElement | null>(null);
   const source = useStore((s) => s.form.vrp?.instance) as InstanceSource | undefined;
+  void getForm;
   const [message, setMessage] = useState<string | null>(null);
   const [failed, setFailed] = useState(false);
   const load = async (file: File | undefined) => {
     if (!file) return;
     try {
       const read = await readProblem(file);
-      setForm("vrp", "problem", read.problem);
+      setFailed(false);
       setForm("vrp", "instance", read.instance ?? undefined);
+      if (!read.problem) {
+        setMessage([`${file.name}:`, ...read.notes].join(" "));
+        return;
+      }
+      setForm("vrp", "problem", read.problem);
       const fleet = isObj(read.problem.fleet) ? read.problem.fleet : {};
       const count = (value: unknown) => (Array.isArray(value) ? value.length : 0);
-      setFailed(false);
       setMessage([`${file.name}: ${count(read.problem.jobs)} jobs, ${count(read.problem.shipments)} shipments, ${count(fleet.vehicle_types)} vehicle types, ${count(fleet.depots)} depots.`, ...read.notes].join(" "));
     } catch (error) {
       setFailed(true);
@@ -75,9 +94,9 @@ export function VrpImport() {
       )}
       {source && (
         <p className="note">
-          {source.name} is a benchmark problem: its positions are in the file's own units and it is solved on the distances the file defines, not on the street network. Counts, capacities, amounts, service times and time windows can be changed here; positions cannot.{" "}
+          {source.name} is a benchmark problem. Its positions are in the file's own units and it is solved on the distances the file defines, not on the street network, so the plan is a table and has no map. Counts, capacities, amounts, service times and time windows can be changed below.{" "}
           <button type="button" className="btn btn-quiet btn-small" onClick={() => setForm("vrp", "instance", undefined)}>
-            Treat positions as longitude and latitude
+            Close the file
           </button>
         </p>
       )}

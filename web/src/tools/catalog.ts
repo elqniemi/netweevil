@@ -50,6 +50,12 @@ function vrpDocument(ctx: BuildContext): unknown {
 
 /** The body of `POST /v1/vrp` for the problem of the form. */
 export function vrpRequest(ctx: BuildContext) {
+  const instance = ctx.form.instance as { name?: string; text?: string; doc?: Record<string, unknown> } | undefined;
+  if (instance && typeof instance.text === "string") {
+    // A VRPLIB or Solomon file: the engine solves it on its own distances (the `vrp_instance_solve` operation).
+    const { rounding, options, ...tables } = instance.doc ?? {};
+    return { instance: { text: instance.text, ...(rounding ? { rounding } : {}), ...(options ? { options } : {}), ...tables } };
+  }
   const doc = vrpDocument(ctx);
   if (looksLikeVroom(doc)) return { vroom: doc, output: { geometry: true } };
   const record = doc as Record<string, unknown>;
@@ -79,10 +85,38 @@ const vrpTool: ToolDef = {
   fields: [{ key: "problem", label: "Problem", type: "json", editor: "vrp", default: emptyVrp(null) }],
   build: vrpRequest,
   ready: (ctx) => {
+    const instance = ctx.form.instance as { doc?: unknown } | undefined;
+    if (instance) return firstIssue(EDITORS.vrp_instance, instance.doc ?? {});
     const doc = vrpDocument(ctx);
     if (looksLikeVroom(doc) || (doc as Record<string, unknown>).request !== undefined || (doc as Record<string, unknown>).vroom !== undefined) return null;
     return firstIssue(EDITORS.vrp, doc);
   },
+};
+
+// --- Live traffic --------------------------------------------------------------
+
+function trafficDocument(ctx: BuildContext): Record<string, unknown> {
+  const { doc, error } = readDocument(ctx.form.body);
+  if (error) throw new Error(`The updates are not valid JSON: ${error}`);
+  return (doc ?? { updates: [] }) as Record<string, unknown>;
+}
+
+const trafficTool: ToolDef = {
+  id: "traffic",
+  label: "Live traffic",
+  group: "street",
+  path: "/v1/traffic/live?wait=true",
+  runLabel: "Apply the updates",
+  layers: ["point"],
+  method: "POST",
+  description: "Closes or slows roads for a while, or clears them again. Requests with a departure time and traffic set to automatic use the updates until they expire.",
+  supportsGeojson: false,
+  usesProfile: false,
+  input: "slots",
+  slots: [],
+  fields: [{ key: "body", label: "Updates", type: "json", editor: "traffic_updates", default: { updates: [] } }],
+  build: trafficDocument,
+  ready: (ctx) => firstIssue(EDITORS.traffic_updates, trafficDocument(ctx)),
 };
 
 // --- Location-allocation ------------------------------------------------------
@@ -261,6 +295,7 @@ function tidy(tool: ToolDef): ToolDef {
 
 export const TOOLS: ToolDef[] = [
   ...SHARED_TOOLS.filter((tool) => !NOT_OFFERED.includes(tool.id)).map(tidy),
+  trafficTool,
   vrpTool,
   locationAllocationTool,
   h3NetworkTool,

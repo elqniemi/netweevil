@@ -174,6 +174,10 @@ export interface JobEntry {
   percent: number | null;
   startedAt: number;
   finishedAt: number | null;
+  /** The steps of the job in order, when it has several. */
+  phases?: string[];
+  /** Index of the step that is running. */
+  phase?: number;
   /** Memory of the job's worker, shown while it is a relevant share. */
   memoryBytes: number;
   /** The most memory the job's worker held. */
@@ -224,8 +228,8 @@ export interface FeedSummary {
 
 export interface WorkspaceInfo {
   loaded: boolean;
-  active: { dataset_id: string; default_profile: string; profiles: string[]; transit_feeds: string[] } | null;
-  saved: { dataset_id: string; default_profile: string; profiles: string[]; transit_feeds: string[] } | null;
+  active: { dataset_id: string; default_profile: string; profiles: string[]; transit_feeds: string[]; traffic?: string | null } | null;
+  saved: { dataset_id: string; default_profile: string; profiles: string[]; transit_feeds: string[]; traffic?: string | null } | null;
   datasets: DatasetSummary[];
   profiles: ProfileFile[];
   transit_feeds: FeedSummary[];
@@ -295,6 +299,12 @@ export interface AppState {
   engineVersion: string | null;
   /** Memory limit chosen in settings, bytes; null uses the default. */
   memoryLimit: number | null;
+  /** Counts live traffic changes, so the status shown follows them. */
+  trafficRevision: number;
+  /** Ids of the stored indoor sites. */
+  indoorSites: string[];
+  /** Counts memory probes, so views that show the automatic limit follow a new one. */
+  probeRevision: number;
   pendingFiles: PendingFile[];
   /** Memory the engine workers hold. */
   pool: PoolStatus | null;
@@ -359,6 +369,9 @@ const initialState: AppState = {
   engineError: null,
   engineVersion: null,
   memoryLimit: null,
+  probeRevision: 0,
+  indoorSites: [],
+  trafficRevision: 0,
   pendingFiles: [],
   pool: null,
   result: null,

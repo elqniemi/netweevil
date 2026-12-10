@@ -31,6 +31,11 @@ export function JobRow({ job, now }: { job: JobEntry; now: number }) {
           <div className="bar" role="progressbar" aria-valuemin={0} aria-valuemax={100} aria-valuenow={job.percent ?? undefined}>
             <div className={`bar-fill${job.percent === null ? " bar-unknown" : ""}`} style={job.percent === null ? undefined : { width: `${Math.max(2, Math.min(100, job.percent))}%` }} />
           </div>
+          {job.phases && job.phases.length > 1 && (
+            <p className="job-phase">
+              Step {(job.phase ?? 0) + 1} of {job.phases.length}: {job.phases[job.phase ?? 0]}
+            </p>
+          )}
           <p className="job-message">{[job.stage, job.message].filter(Boolean).join(" · ") || "Starting"}</p>
           {memoryShare > 0.5 && (
             <p className={`job-memory${memoryShare > 0.85 ? " is-high" : ""}`}>

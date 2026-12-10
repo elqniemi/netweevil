@@ -31,8 +31,9 @@ import { selectedModes } from "../state/transitModes";
 import { EDITORS } from "../editors/defs";
 import { fmtNumber } from "./format";
 import { StructuredField } from "./StructuredField";
-import { VrpImport } from "./VrpImport";
+import { VrpImport, type InstanceSource } from "./VrpImport";
 import { Icon } from "./icons";
+import { TrafficStatus } from "../panels/TrafficStatus";
 
 function coordinate(point: InputPoint, digits = 5): string {
   return `${point.lat.toFixed(digits)}, ${point.lon.toFixed(digits)}`;
@@ -49,6 +50,7 @@ function FieldControl({ tool, field, value, service }: { tool: ToolDef; field: F
   const set = (next: unknown) => setForm(tool.id, field.key, next);
   const width = isWide(field, service) ? "field field-wide" : "field";
   const hint = field.hint ? <small className="hint">{field.hint}</small> : null;
+  const instance = useStore((s) => (tool.id === "vrp" ? (s.form.vrp?.instance as InstanceSource | undefined) : undefined));
   if (field.type === "multiselect") {
     const options = typeof field.options === "function" ? field.options(service) : (field.options ?? []);
     const defaults = Array.isArray(field.default) ? field.default.map(String) : options.map((option) => option.value);
@@ -112,6 +114,14 @@ function FieldControl({ tool, field, value, service }: { tool: ToolDef; field: F
       </label>
     );
   }
+  if (field.type === "json" && field.editor === "vrp" && instance) {
+    // A benchmark file is open: its tables replace the places of the street problem.
+    return (
+      <StructuredField def={EDITORS.vrp_instance} label={instance.name} value={instance.doc} onChange={(doc) => setForm(tool.id, "instance", { ...instance, doc: doc ?? {} })} scope="vrp.instance" wide>
+        <VrpImport />
+      </StructuredField>
+    );
+  }
   if (field.type === "json" && field.editor) {
     return (
       <StructuredField
@@ -121,7 +131,7 @@ function FieldControl({ tool, field, value, service }: { tool: ToolDef; field: F
         value={value}
         onChange={set}
         scope={`${tool.id}.${field.key}`}
-        wide={field.editor === "vrp" || field.editor === "siting" || field.editor === "cost_model" || field.editor === "overlays"}
+        wide={field.editor === "vrp" || field.editor === "siting" || field.editor === "cost_model" || field.editor === "overlays" || field.editor === "traffic_updates"}
       >
         {field.editor === "vrp" ? <VrpImport /> : null}
       </StructuredField>
@@ -475,6 +485,7 @@ export function ToolPanel() {
         )}
         {tool.input === "viewport" && <p className="hint section">Uses the area the map shows. Move or zoom the map, then run.</p>}
         <Fields tool={tool} fields={commonFields(tool)} form={form} service={service} />
+        {tool.id === "traffic" && <TrafficStatus />}
         {fieldGroups(tool).length > 0 && (
           <div className="groups">
             {fieldGroups(tool).map(([name, fields]) => (

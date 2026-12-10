@@ -1,0 +1,256 @@
+import { expect, test, type Page } from "@playwright/test";
+import { clickMap, hasMap, importSample, openTool, ready } from "./helpers";
+
+// The second pass: forms for request documents, large jobs shared among
+// workers, live and historical traffic, storage, exports and benchmark
+// problem files. The tests that click the map are skipped where the
+// browser has no WebGL.
+
+interface Reply {
+  data: unknown;
+  parts?: number;
+  raw?: ArrayBuffer;
+}
+
+interface Handle {
+  engine(): {
+    op(name: string, body: unknown): Promise<Reply>;
+    call(method: string, path: string, body?: unknown, options?: unknown): Promise<Reply>;
+    callSplit(method: string, path: string, body: unknown, options?: unknown): Promise<Reply>;
+    matrixToFile(request: unknown, rows: number, name: string, options?: unknown): Promise<Reply>;
+    parallelism(): number;
+    broadcast(method: string, path: string, body?: unknown, options?: unknown): Promise<Reply>;
+    status(): { workers: { role: string }[] };
+  };
+  getState(): { result: { error?: string; runs: { response: unknown; requestBody: unknown; error?: string }[] } | null; form: Record<string, Record<string, unknown>>; workspace: { datasets: unknown[] } | null };
+  setState(patch: unknown): void;
+  setMemoryLimit(bytes: number | null): void;
+  runTool(tool: string): Promise<void>;
+  readExport(name: string): Promise<File>;
+  storageReport(): Promise<{ items: { kind: string; id: string; bytes: number }[]; leftover: { files: number; bytes: number }; total_bytes: number }>;
+}
+
+const CENTRE = { lon: 6.5665, lat: 53.2194 };
+const ring = (count: number, prefix: string, radius = 1) =>
+  Array.from({ length: count }, (_, index) => ({
+    id: `${prefix}${index + 1}`,
+    lon: CENTRE.lon + radius * 0.004 * Math.cos((index * 2 * Math.PI) / count),
+    lat: CENTRE.lat + radius * 0.0025 * Math.sin((index * 2 * Math.PI) / count),
+  }));
+
+async function start(page: Page) {
+  await ready(page);
+  await importSample(page);
+}
+
+test("a matrix and an OD batch split over workers equal the unsplit ones", async ({ page }) => {
+  await start(page);
+  const outcome = await page.evaluate(
+    async ([origins, destinations]) => {
+      const handle = (window as unknown as { netweevil: Handle }).netweevil;
+      // Room for four workers on the sample, whatever the machine reports.
+      handle.setMemoryLimit(8 * 1024 ** 3);
+      const engine = handle.engine();
+      const strip = (value: unknown) => JSON.stringify(value, (key, entry) => (key.endsWith("_ms") || key === "timings" ? undefined : entry));
+      const matrix = { request: { origins: { points: origins }, destinations: { points: destinations } } };
+      const whole = await engine.call("POST", "/v1/matrix", matrix);
+      const split = await engine.callSplit("POST", "/v1/matrix", matrix, { heavy: true });
+      const pairs = { request: { pairs: (origins as { id: string }[]).map((origin, index) => ({ pair_id: `p${index}`, origin, destination: (destinations as unknown[])[index % (destinations as unknown[]).length] })) } };
+      const wholeOd = await engine.call("POST", "/v1/od", pairs);
+      const splitOd = await engine.callSplit("POST", "/v1/od", pairs, { heavy: true });
+      // The same matrix as a file: one worker, then several.
+      await engine.matrixToFile(matrix, 4, "one.csv", { maxParts: 1 });
+      const many = await engine.matrixToFile(matrix, 4, "many.csv");
+      const one = await (await handle.readExport("one.csv")).text();
+      const joined = await (await handle.readExport("many.csv")).text();
+      return {
+        capacity: engine.parallelism(),
+        matrixParts: split.parts,
+        matrixEqual: strip((whole.data as { result: unknown }).result) === strip((split.data as { result: unknown }).result),
+        cells: ((whole.data as { result: { cells: unknown[] } }).result.cells ?? []).length,
+        odParts: splitOd.parts,
+        odEqual: strip((wholeOd.data as { result: unknown }).result) === strip((splitOd.data as { result: unknown }).result),
+        fileParts: many.parts,
+        filesEqual: one === joined,
+        fileLines: one.trim().split("\n").length,
+      };
+    },
+    [ring(32, "o"), ring(6, "d", 0.6)] as const,
+  );
+  expect(outcome.capacity).toBeGreaterThan(1);
+  expect(outcome.matrixParts).toBeGreaterThan(1);
+  expect(outcome.cells).toBe(32 * 6);
+  expect(outcome.matrixEqual).toBe(true);
+  expect(outcome.odParts).toBeGreaterThan(1);
+  expect(outcome.odEqual).toBe(true);
+  expect(outcome.fileParts).toBeGreaterThan(1);
+  expect(outcome.filesEqual).toBe(true);
+  expect(outcome.fileLines).toBe(32 * 6 + 1);
+});
+
+test("a second worker loads the dataset after the import, before any analysis", async ({ page }) => {
+  await start(page);
+  await expect
+    .poll(async () => page.evaluate(() => (window as unknown as { netweevil: Handle }).netweevil.engine().status().workers.filter((worker) => worker.role === "reader").length), { timeout: 60_000 })
+    .toBeGreaterThan(0);
+});
+
+test("live traffic reaches every worker and makes example speeds usable", async ({ page }) => {
+  await start(page);
+  await openTool(page, "Live traffic");
+  await expect(page.getByText("Live entries", { exact: true })).toBeVisible();
+  // A way of the sample, found the way the form's map button finds it.
+  const wayId = await page.evaluate(async (centre) => {
+    const handle = (window as unknown as { netweevil: Handle }).netweevil;
+    const located = await handle.engine().call("POST", "/v1/locate", { request: { points: [{ id: "p", ...centre }], count: 1 } });
+    return (located.data as { result: { nearest: { edges: { way_id: number }[] }[] }[] }).result[0].nearest[0].edges[0].way_id;
+  }, CENTRE);
+  await page.getByRole("button", { name: "Add", exact: true }).click();
+  await page.getByLabel("Way id, row 1").fill(String(wayId));
+  await page.getByLabel("Way id, row 1").blur();
+  await page.getByRole("button", { name: "Apply the updates" }).click();
+  await expect(page.getByText(/^[12] in effect/)).toBeVisible({ timeout: 30_000 });
+  // Both the writer and a reader answer with the entry.
+  const counts = await page.evaluate(async () => {
+    const handle = (window as unknown as { netweevil: Handle }).netweevil;
+    const writer = await handle.engine().call("GET", "/v1/traffic");
+    const reader = await handle.engine().call("GET", "/v1/traffic", undefined, { heavy: true });
+    return [(writer.data as { live_entry_count: number }).live_entry_count, (reader.data as { live_entry_count: number }).live_entry_count];
+  });
+  expect(counts[0]).toBeGreaterThan(0);
+  expect(counts[1]).toBe(counts[0]);
+  await page.getByRole("button", { name: "Clear all live entries" }).click();
+  await expect(page.getByText("0 in effect")).toBeVisible();
+
+  // Historical speeds: made-up rush hours for the sample, then in use.
+  await page.getByRole("tab", { name: "Data", exact: true }).click();
+  await page.getByRole("button", { name: "Traffic sets" }).click();
+  await page.getByRole("button", { name: "Make example speeds" }).click();
+  await expect(page.getByText("These are invented rush hours")).toBeVisible({ timeout: 60_000 });
+  await page.getByRole("button", { name: "Use", exact: true }).click();
+  await expect(page.getByRole("button", { name: "Stop using" })).toBeVisible({ timeout: 60_000 });
+  const status = await page.evaluate(async () => ((await (window as unknown as { netweevil: Handle }).netweevil.engine().call("GET", "/v1/traffic")).data as { traffic_id?: string }).traffic_id);
+  expect(status).toBe("groningen-centre-example");
+});
+
+test("storage lists what is stored and an interrupted import leaves nothing behind", async ({ page }) => {
+  await start(page);
+  await page.getByRole("tab", { name: "Data", exact: true }).click();
+  await page.getByRole("button", { name: /^Storage/ }).click();
+  await expect(page.locator(".list").filter({ hasText: "Street network" })).toContainText("groningen-centre");
+  const before = await page.evaluate(() => (window as unknown as { netweevil: Handle }).netweevil.storageReport());
+  expect(before.items.find((item) => item.kind === "dataset")?.bytes).toBeGreaterThan(100_000);
+  expect(before.leftover.files).toBe(0);
+
+  // A second import is cut off by a reload while it runs.
+  await page.getByRole("button", { name: "Use the sample area" }).first().click();
+  await page.locator(".import input[type=text]").first().fill("cut-off");
+  await page.getByRole("button", { name: "Import", exact: true }).click();
+  await page.waitForTimeout(400);
+  await page.reload();
+  await expect(page.locator(".dataset-chip")).toContainText("groningen-centre", { timeout: 120_000 });
+  const after = await page.evaluate(async () => {
+    const handle = (window as unknown as { netweevil: Handle }).netweevil;
+    return { report: await handle.storageReport(), datasets: handle.getState().workspace?.datasets.length };
+  });
+  // Either the import had finished, or nothing of it is listed and nothing of it is left.
+  expect(after.report.leftover.files).toBe(0);
+  expect(after.datasets === 1 || after.datasets === 2).toBe(true);
+  expect(after.report.items.filter((item) => item.kind === "dataset").length).toBe(after.datasets);
+});
+
+test("the memory limit takes any number of gigabytes", async ({ page }) => {
+  await start(page);
+  await page.getByRole("button", { name: "Settings" }).click();
+  const limit = page.getByLabel("Memory limit (GB)");
+  await limit.fill("48");
+  await expect(page.locator(".dialog .pairs")).toContainText("of 48 GB");
+  await limit.fill("0.1");
+  await expect(page.getByText("A number of gigabytes, at least 0.25")).toBeVisible();
+  await limit.fill("");
+  await expect(page.locator(".dialog .pairs")).not.toContainText("48 GB");
+});
+
+test("a VRPLIB file is solved on its own distances and exported as .sol", async ({ page }) => {
+  await start(page);
+  await openTool(page, "Vehicle routing");
+  const lines = ["NAME : tiny", "TYPE : CVRP", "DIMENSION : 7", "EDGE_WEIGHT_TYPE : EUC_2D", "CAPACITY : 10", "NODE_COORD_SECTION", "1 0 0", "2 0 10", "3 10 0", "4 0 -10", "5 -10 0", "6 7 7", "7 -7 -7", "DEMAND_SECTION", "1 0", "2 4", "3 4", "4 4", "5 4", "6 4", "7 4", "DEPOT_SECTION", "1", "-1", "EOF", ""];
+  await page.locator('input[type="file"][accept*=".vrp"]').setInputFiles({ name: "tiny.vrp", mimeType: "text/plain", buffer: Buffer.from(lines.join("\n")) });
+  await expect(page.getByText("tiny is a benchmark problem")).toBeVisible();
+  await expect(page.getByLabel("Amount, row 6")).toHaveValue("4");
+  await page.getByRole("button", { name: "Plan routes" }).click();
+  await expect(page.locator(".results")).toContainText("Feasible", { timeout: 60_000 });
+  const routes = async () => page.evaluate(() => ((window as unknown as { netweevil: Handle }).netweevil.getState().result?.runs[0].response as { result: { routes: unknown[] } }).result.routes.length);
+  // Six clients of 4 with capacity 10: three routes.
+  expect(await routes()).toBe(3);
+  // With a capacity of 24 one vehicle carries all of them.
+  await page.getByLabel("Capacity, row 1").fill("24");
+  await page.getByLabel("Capacity, row 1").blur();
+  await page.getByRole("button", { name: "Plan routes" }).click();
+  await expect.poll(routes, { timeout: 60_000 }).toBe(1);
+  const download = page.waitForEvent("download");
+  await page.getByRole("button", { name: "Export the result" }).click();
+  await page.getByRole("menuitem", { name: "Solution (.sol)" }).click();
+  expect((await download).suggestedFilename()).toMatch(/\.sol$/);
+});
+
+test("exports plans and tables in the other formats", async ({ page }) => {
+  await start(page);
+  const texts = await page.evaluate(
+    async ([jobs, centre]) => {
+      const handle = (window as unknown as { netweevil: Handle & { planExport(format: string): Promise<string | null>; arrowTable(format: string): Promise<ArrayBuffer | null> } }).netweevil;
+      const set = (tool: string, form: Record<string, unknown>, extra: Record<string, unknown> = {}) => handle.setState({ tool, form: { ...handle.getState().form, [tool]: form }, ...extra });
+      set("vrp", { problem: { fleet: { depots: [{ id: "depot", ...(centre as object) }], vehicle_types: [{ type_id: "van", count: 2 }] }, jobs, options: { time_limit_s: 1 } } });
+      await handle.runTool("vrp");
+      const vroom = JSON.parse((await handle.planExport("vroom"))!) as { routes: unknown[] };
+      const csv = (await handle.planExport("csv"))!;
+      const geojson = JSON.parse((await handle.planExport("geojson"))!) as { features: unknown[] };
+      const sol = (await handle.planExport("sol"))!;
+      const magic = (bytes: ArrayBuffer | null) => (bytes ? new TextDecoder().decode(new Uint8Array(bytes).slice(0, 4)) : "");
+      const sizes: Record<string, string> = {};
+      const points = jobs as { id: string; lon: number; lat: number }[];
+      const tables: [string, Record<string, unknown>, Record<string, unknown>][] = [
+        ["locate", {}, { points: { points } }],
+        ["service_area", {}, { points: { origins: points.slice(0, 1) } }],
+        ["accessibility", {}, { points: { origins: points.slice(0, 3), destinations: points.slice(3) } }],
+      ];
+      for (const [tool, form, extra] of tables) {
+        set(tool, form, { points: { ...(handle.getState() as unknown as { points: object }).points, ...(extra.points as object) } });
+        await handle.runTool(tool);
+        const error = handle.getState().result?.error ?? handle.getState().result?.runs.find((run) => run.error)?.error;
+        sizes[tool] = error ? `failed: ${error}` : magic(await handle.arrowTable("parquet"));
+      }
+      return { vroomRoutes: vroom.routes.length, csvLines: csv.trim().split("\n").length, features: geojson.features.length, sol, sizes };
+    },
+    [ring(5, "j"), CENTRE] as const,
+  );
+  expect(texts.vroomRoutes).toBeGreaterThan(0);
+  expect(texts.csvLines).toBeGreaterThan(5);
+  expect(texts.features).toBeGreaterThan(0);
+  expect(texts.sol).toContain("Route #1");
+  expect(texts.sizes).toEqual({ locate: "PAR1", service_area: "PAR1", accessibility: "PAR1" });
+});
+
+test("places are added to a table by clicking the map, and the JSON view shows the same document", async ({ page }) => {
+  await start(page);
+  test.skip(!(await hasMap(page)), "this browser draws no map");
+  await openTool(page, "Location-allocation");
+  const demand = page.locator(".ed-table").filter({ hasText: "Demand points" }).first();
+  await demand.getByRole("button", { name: "Map", exact: true }).click();
+  for (const [x, y] of [
+    [0.45, 0.4],
+    [0.6, 0.5],
+    [0.5, 0.62],
+    [0.7, 0.35],
+  ]) {
+    await clickMap(page, x, y);
+  }
+  await page.getByRole("button", { name: "Done" }).first().click();
+  await expect(demand.locator("tbody tr")).toHaveCount(4);
+  await page.getByRole("tab", { name: "JSON", exact: true }).first().click();
+  const text = await page.locator(".structured textarea").first().inputValue();
+  expect((JSON.parse(text) as { demand: { points: unknown[] } }).demand.points).toHaveLength(4);
+  await page.getByRole("tab", { name: "Form", exact: true }).first().click();
+  await page.getByRole("button", { name: "Choose sites" }).click();
+  await expect(page.locator(".results")).toContainText("Candidate count", { timeout: 60_000 });
+});

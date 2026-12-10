@@ -65,7 +65,12 @@ test("imports with compaction and still routes", async ({ page }) => {
 
 test("plans vehicle routes on the vehicle routing endpoint", async ({ page }) => {
   await importSample(page);
-  const outcome = await run(page, "vrp", { depot: [{ id: "depot", ...CENTRE }], stops: around(6, "s") }, { vehicles: 2, time_limit_s: 1, capacity: 4 });
+  const problem = {
+    fleet: { depots: [{ id: "depot", ...CENTRE }], vehicle_types: [{ type_id: "van", count: 2, capacity: [4] }] },
+    jobs: around(6, "s").map(({ id, lon, lat }) => ({ id, lon, lat, delivery: [1] })),
+    options: { time_limit_s: 1 },
+  };
+  const outcome = await run(page, "vrp", {}, { problem });
   expect(outcome.error).toBeNull();
   const routes = outcome.response?.result?.routes as { stops: number }[];
   expect(routes.length).toBeGreaterThan(0);
@@ -74,20 +79,27 @@ test("plans vehicle routes on the vehicle routing endpoint", async ({ page }) =>
   await expect(page.locator(".results")).toContainText("Feasible");
 });
 
-test("solves a VROOM problem pasted as the full problem", async ({ page }) => {
+test("solves a VROOM problem given as the problem", async ({ page }) => {
   await importSample(page);
   const vroom = {
     vehicles: [{ id: 1, start: [CENTRE.lon, CENTRE.lat], end: [CENTRE.lon, CENTRE.lat] }],
     jobs: around(3, "j").map((point, index) => ({ id: index + 1, location: [point.lon, point.lat] })),
   };
-  const outcome = await run(page, "vrp", {}, { time_limit_s: 1, problem_json: JSON.stringify(vroom) });
+  // Stored as JSON text, as a shared link or an earlier version of the app has it.
+  const outcome = await run(page, "vrp", {}, { problem: JSON.stringify(vroom) });
   expect(outcome.error).toBeNull();
   expect((outcome.response?.result?.routes as unknown[]).length).toBe(1);
 });
 
 test("chooses sites with location-allocation", async ({ page }) => {
   await importSample(page);
-  const outcome = await run(page, "location_allocation", { demand: around(8, "d"), candidates: [], existing: [] }, { candidate_source: "demand", facilities: 2 });
+  const request = {
+    demand: { type: "points", points: around(8, "d") },
+    candidates: { type: "demand" },
+    modes: [{ type: "street", name: "street", cutoff_s: 1800 }],
+    problem: { objective: { type: "minimize_impedance" }, facilities: 2 },
+  };
+  const outcome = await run(page, "location_allocation", {}, { request });
   expect(outcome.error).toBeNull();
 });
 

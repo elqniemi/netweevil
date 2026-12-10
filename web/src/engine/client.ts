@@ -16,6 +16,7 @@
  */
 
 import { PAGE_BYTES, pagesFor, type MemoryBudget } from "./budget";
+import { ranges, splitRequest } from "./split";
 import type { FatalKind, WorkerRequest, WorkerResponse, WorkerRole } from "./protocol";
 
 export interface Progress {
@@ -76,6 +77,8 @@ export interface Activation {
   default_profile: string;
   profiles: string[];
   transit_feeds: string[];
+  /** Historical traffic set loaded with the dataset. */
+  traffic?: string | null;
 }
 
 interface Pending {
@@ -278,6 +281,9 @@ export class EngineClient {
 
   private writerStarting: Promise<EngineWorker> | null = null;
 
+  /** Requests that changed state in memory since the dataset was loaded, for workers that start later. */
+  private replay: { method: string; path: string; body: string | undefined }[] = [];
+
   /** The live writer, started (and the dataset loaded again) when needed. */
   private async getWriter(): Promise<EngineWorker> {
     if (this.writer?.alive) return this.writer;
@@ -285,7 +291,10 @@ export class EngineClient {
       try {
         const worker = await this.spawn("writer", Math.min(this.budget.workerBytes, Math.max(PAGE_BYTES * 256, this.budget.totalBytes - this.jobBytes())));
         this.writer = worker;
-        if (this.activation) await this.activateOn(worker, this.activation).catch(() => undefined);
+        if (this.activation) {
+          await this.activateOn(worker, this.activation).catch(() => undefined);
+          for (const request of this.replay) await worker.send({ type: "call", method: request.method, path: request.path, body: request.body }).catch(() => undefined);
+        }
         return worker;
       } finally {
         this.writerStarting = null;
@@ -321,6 +330,7 @@ export class EngineClient {
       this.activation = null;
     }
     const writer = await this.getWriter();
+    this.replay = [];
     const result = await this.activateOn(writer, activation, onProgress);
     this.activation = activation;
     this.changed();
@@ -399,6 +409,7 @@ export class EngineClient {
         const ceiling = Math.min(this.budget.workerBytes, Math.max(writerBytes * 2, this.budget.totalBytes - writerBytes));
         const reader = await this.spawn("reader", ceiling);
         await this.activateOn(reader, this.activation!);
+        for (const request of this.replay) await reader.send({ type: "call", method: request.method, path: request.path, body: request.body });
         this.readers.push(reader);
         this.watchIdleReaders();
         this.changed();
@@ -442,17 +453,28 @@ export class EngineClient {
     return this.dispatch<T>(worker, { type: "op", name, body: JSON.stringify(body) }, options);
   }
 
-  /** Runs the requests on every worker that has the dataset, in order of results. */
-  async callAll<T = unknown>(requests: { method: string; path: string; body: unknown }[], options: CallOptions & { skipFailed?: boolean } = {}): Promise<EngineReply<T>[]> {
+  /** How many workers a job that can be split may use: the writer and the readers memory has room for. */
+  parallelism(): number {
+    return 1 + this.readerCapacity();
+  }
+
+  /** The writer and up to `wanted - 1` readers, started as memory allows. */
+  private async team(wanted: number): Promise<EngineWorker[]> {
     const writer = await this.getWriter();
     const workers: EngineWorker[] = [writer];
-    if (requests.length > 1) {
-      const wanted = Math.min(requests.length - 1, this.readerCapacity());
-      for (let index = this.readers.filter((reader) => reader.alive).length; index < wanted; index++) {
+    if (wanted > 1) {
+      const readers = Math.min(wanted - 1, this.readerCapacity());
+      for (let index = this.readers.filter((reader) => reader.alive).length; index < readers; index++) {
         if (!(await this.getReader(true))) break;
       }
-      workers.push(...this.readers.filter((reader) => reader.alive && reader.loaded));
+      workers.push(...this.readers.filter((reader) => reader.alive && reader.loaded).slice(0, Math.max(0, wanted - 1)));
     }
+    return workers;
+  }
+
+  /** Runs the requests on every worker that has the dataset, in order of results. */
+  async callAll<T = unknown>(requests: { method: string; path: string; body: unknown }[], options: CallOptions & { skipFailed?: boolean } = {}): Promise<EngineReply<T>[]> {
+    const workers = await this.team(requests.length);
     const results: EngineReply<T>[] = new Array(requests.length);
     let next = 0;
     let done = 0;
@@ -477,10 +499,98 @@ export class EngineClient {
     return results;
   }
 
-  /** A matrix written to a CSV file in storage chunk by chunk. */
-  async matrixToFile<T = unknown>(request: unknown, rowsPerChunk: number, fileName: string, options: CallOptions = {}): Promise<EngineReply<T>> {
-    const worker = (await this.getReader(true)) ?? (await this.getWriter());
-    return this.dispatch<T>(worker, { type: "matrix-stream", request, rowsPerChunk, fileName }, options);
+  /**
+   * One request, split across the workers when it is one that can be
+   * (`split.ts`) and more than one worker has room. The reply is the merged
+   * one; `parts` says how many workers answered.
+   */
+  async callSplit<T = unknown>(method: string, path: string, body: unknown, options: CallOptions & { maxParts?: number } = {}): Promise<EngineReply<T> & { parts: number }> {
+    const wanted = Math.min(options.maxParts ?? Infinity, this.parallelism());
+    const plan = method === "POST" ? splitRequest(path, body, wanted) : null;
+    if (!plan) return { ...(await this.call<T>(method, path, body, options)), parts: 1 };
+    const started = performance.now();
+    const replies = await this.callAll<unknown>(
+      plan.parts.map((part) => ({ method, path, body: part })),
+      { signal: options.signal, onProgress: options.onProgress },
+    );
+    const merged = plan.merge(replies.map((reply) => reply.data)) as T;
+    return {
+      ...replies[0],
+      data: merged,
+      bytes: replies.reduce((sum, reply) => sum + reply.bytes, 0),
+      // Time inside the engine, added over the workers; the wall time is what the page waited.
+      engineMs: replies.reduce((sum, reply) => sum + reply.engineMs, 0),
+      totalMs: performance.now() - started,
+      parts: plan.parts.length,
+    };
+  }
+
+  /**
+   * Sends one request to every worker that holds the dataset. State that
+   * lives in a worker's memory (live traffic) has to reach all of them, and
+   * `replay` keeps the request for readers that start later.
+   */
+  async broadcast<T = unknown>(method: string, path: string, body: unknown, options: { replay?: "keep" | "reset"; reset?: boolean } = {}): Promise<EngineReply<T>> {
+    const writer = await this.getWriter();
+    const encoded = body === undefined ? undefined : JSON.stringify(body);
+    const reply = await this.dispatch<T>(writer, { type: "call", method, path, body: encoded }, {});
+    // A request that replaces the whole state makes the earlier ones moot.
+    if (options.replay === "reset" || options.reset) this.replay = [];
+    if (options.replay === "keep") this.replay.push({ method, path, body: encoded });
+    await Promise.all(
+      this.readers
+        .filter((reader) => reader.alive && reader.loaded)
+        .map((reader) => this.dispatch(reader, { type: "call", method, path, body: encoded }, {}).catch(() => reader.end(new EngineFailure("cancelled", "out of step with the writer", 0, 0)))),
+    );
+    return reply;
+  }
+
+  /**
+   * A matrix written to a CSV file in storage chunk by chunk. With several
+   * workers each takes a run of the origins and writes a part; the parts are
+   * joined in the order of the origins, so the file is the same as one
+   * worker writes.
+   */
+  async matrixToFile<T = unknown>(request: unknown, rowsPerChunk: number, fileName: string, options: CallOptions & { maxParts?: number } = {}): Promise<EngineReply<T> & { parts: number }> {
+    const origins = (request as { request?: { origins?: { points?: unknown[] } } }).request?.origins?.points?.length ?? 0;
+    const cut = ranges(origins, Math.min(options.maxParts ?? Infinity, this.parallelism()), Math.max(1, rowsPerChunk));
+    const workers = cut.length > 1 ? await this.team(cut.length) : [];
+    if (workers.length < 2) {
+      const worker = (await this.getReader(true)) ?? (await this.getWriter());
+      return { ...(await this.dispatch<T>(worker, { type: "matrix-stream", request, rowsPerChunk, fileName }, options)), parts: 1 };
+    }
+    const started = performance.now();
+    const shares = ranges(origins, workers.length, Math.max(1, rowsPerChunk));
+    const done = shares.map(() => 0);
+    const names = shares.map((_, index) => `${fileName}.part-${index}`);
+    interface Part {
+      bytes: number;
+      cells: number;
+      succeeded: number;
+      failed: number;
+      preview: unknown[];
+    }
+    const replies = await Promise.all(
+      shares.map(([start, end], index) =>
+        this.dispatch<Part>(
+          workers[index],
+          { type: "matrix-stream", request, rowsPerChunk, fileName: names[index], rows: [start, end], noHeader: index > 0 },
+          {
+            signal: options.signal,
+            onProgress: (progress) => {
+              done[index] = ((progress.percent ?? 0) / 100) * (end - start);
+              const total = done.reduce((sum, value) => sum + value, 0);
+              options.onProgress?.({ stage: "Matrix", message: `${Math.round(total)} of ${origins} origins, ${workers.length} workers`, percent: (total / origins) * 100, memoryBytes: this.usedBytes() });
+            },
+          },
+        ),
+      ),
+    );
+    const writer = await this.getWriter();
+    const joined = await this.dispatch<{ file_name: string; bytes: number }>(writer, { type: "join-files", parts: names, fileName }, {});
+    const sum = (key: "cells" | "succeeded" | "failed") => replies.reduce((total, reply) => total + reply.data[key], 0);
+    const data = { file_name: fileName, bytes: joined.data.bytes, cells: sum("cells"), succeeded: sum("succeeded"), failed: sum("failed"), preview: replies[0].data.preview };
+    return { ...joined, data: data as T, engineMs: replies.reduce((total, reply) => total + reply.engineMs, 0), totalMs: performance.now() - started, parts: workers.length };
   }
 
   /** Makes a file the user chose available to imports under `name`. */
@@ -537,6 +647,11 @@ export class EngineClient {
       for (const reader of this.readers) if (reader.alive) void reader.send({ type: "rescan" }).catch(() => undefined);
       this.changed();
     }
+  }
+
+  /** Tells the readers that files in storage changed, so they read the directory again. */
+  async rescan(): Promise<void> {
+    await Promise.all(this.readers.filter((reader) => reader.alive).map((reader) => reader.send({ type: "rescan" }).catch(() => undefined)));
   }
 
   /** Ends every worker; the next call starts fresh ones. */

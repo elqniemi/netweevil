@@ -8,6 +8,7 @@
 
 import type { ServiceInfo } from "../api/types";
 import { defaultBudget, estimateGtfsImport, estimateOsmImport, formatBytes, judge, type ImportEstimate, type MemoryBudget, type Verdict } from "../engine/budget";
+import { automaticLimit, probeMemory, probeTarget, saveProbe, savedProbe, type ProbeResult } from "../engine/probe";
 import { EngineClient, EngineError, EngineFailure, type Activation, type Progress } from "../engine/client";
 import { finishJob, getState, setState, startJob, updateJob, type AppState, type JobProblem, type PendingFile, type WorkspaceInfo } from "./store";
 import { TRANSIT_ANALYSIS_TOOLS, datetimeInServiceWindow } from "./transitDefaults";
@@ -49,8 +50,38 @@ export function deviceMemoryGib(): number | null {
   return typeof value === "number" ? value : null;
 }
 
+let probe: ProbeResult | null = savedProbe(deviceMemoryGib());
+
+/** What the memory probe found, when it has run. */
+export function memoryProbe(): ProbeResult | null {
+  return probe;
+}
+
+/** The limit used when the user has set none. */
+export function automaticMemoryLimit(): number {
+  return automaticLimit(deviceMemoryGib(), probe);
+}
+
 export function currentBudget(): MemoryBudget {
-  return defaultBudget(deviceMemoryGib(), getState().memoryLimit);
+  return defaultBudget(deviceMemoryGib(), getState().memoryLimit, automaticMemoryLimit());
+}
+
+/**
+ * Measures how much memory the tab can get and makes the automatic limit
+ * follow it. Runs once a week per browser, and when asked from Settings.
+ */
+export async function measureMemory(force = false): Promise<ProbeResult | null> {
+  if (!force && probe) return probe;
+  try {
+    const device = deviceMemoryGib();
+    probe = await probeMemory(probeTarget(device), device);
+    saveProbe(probe);
+    client?.setBudget(currentBudget());
+    setState((prev) => ({ probeRevision: prev.probeRevision + 1 }));
+    return probe;
+  } catch {
+    return null;
+  }
 }
 
 /** What the browser lacks, or null when the app can run. */
@@ -81,9 +112,13 @@ export async function startEngine(): Promise<void> {
     const workspace = await refreshWorkspace();
     setState((prev) => ({ enginePhase: "ready", engineVersion: client!.version, panel: workspace.datasets.length === 0 ? "data" : prev.panel }));
     void navigator.storage.persist?.();
+    // Automated browsers skip the probe: it commits gigabytes for a moment on every fresh profile.
+    if (!navigator.webdriver) void measureMemory();
+    // Files an interrupted import left behind are removed before anything else writes.
+    void cleanLeftovers().catch(() => undefined);
     const saved = workspace.saved;
     if (saved && workspace.datasets.some((dataset) => dataset.dataset_id === saved.dataset_id)) {
-      await loadDataset({ dataset_id: saved.dataset_id, default_profile: saved.default_profile, profiles: saved.profiles, transit_feeds: saved.transit_feeds }, { fit: false });
+      await loadDataset({ dataset_id: saved.dataset_id, default_profile: saved.default_profile, profiles: saved.profiles, transit_feeds: saved.transit_feeds, traffic: saved.traffic ?? null }, { fit: false });
     }
   } catch (error) {
     setState({ enginePhase: "failed", engineError: describeStartFailure(error) });
@@ -351,6 +386,32 @@ function failJob(jobId: number, problem: JobProblem): void {
   if (problem.kind !== "cancelled") setState({ jobsOpen: true });
 }
 
+// --- Imports and what they leave behind ---------------------------------------------
+
+const IMPORT_LOCK = "netweevil-import";
+
+/**
+ * Runs an import while holding a lock that other tabs of the app see. A
+ * running import has written bundles that no manifest names yet, and the
+ * cleanup below must not take them for leftovers.
+ */
+async function whileImporting<T>(work: () => Promise<T>): Promise<T> {
+  if (!navigator.locks) return work();
+  return navigator.locks.request(IMPORT_LOCK, { mode: "shared" }, work);
+}
+
+/**
+ * Removes the files of imports that did not finish: the page was closed or
+ * reloaded, or the browser ended the tab. An import writes the manifest of
+ * a dataset last, so until then nothing lists the dataset and its files are
+ * only taking room. Skipped while any tab is importing.
+ */
+export async function cleanLeftovers(): Promise<{ removed_files: number; freed_bytes: number } | null> {
+  const clean = async () => (await engine().op<{ removed_files: number; freed_bytes: number }>("storage_clean", {})).data;
+  if (!navigator.locks) return clean();
+  return navigator.locks.request(IMPORT_LOCK, { mode: "exclusive", ifAvailable: true }, async (lock) => (lock ? clean() : null));
+}
+
 // --- Loading a dataset ----------------------------------------------------------
 
 /** Loads a dataset with profiles and feeds so analyses can run on it. */
@@ -363,6 +424,8 @@ export async function loadDataset(activation: Activation, options: { fit?: boole
     const service = await refreshService();
     void refreshCellLayers();
     finishJob(jobId, { message: service ? `${service.loaded_profiles.length} profile${service.loaded_profiles.length === 1 ? "" : "s"} ready` : "" });
+    // A second worker loads the dataset now, when memory has room, so the first heavy analysis does not wait for it.
+    engine().warm();
     const bounds = service?.dataset.topology_bounds;
     if (bounds && options.fit !== false) {
       setState((prev) => ({ fitBounds: { bbox: [bounds.min_lon, bounds.min_lat, bounds.max_lon, bounds.max_lat], n: (prev.fitBounds?.n ?? 0) + 1 } }));
@@ -409,6 +472,8 @@ export interface DatasetImport {
   compactToleranceM?: number | null;
   /** Name of the chosen mapping file; a GeoPackage import needs one. */
   mappingFileName?: string | null;
+  /** Name of a chosen elevation raster (GeoTIFF); the dataset then answers height requests. */
+  demFileName?: string | null;
   /** Start even though the estimate says it will not fit. */
   force?: boolean;
 }
@@ -441,11 +506,17 @@ export async function importDataset(request: DatasetImport): Promise<boolean> {
   const mappingUpload = `${request.name}-mapping.yml`;
   const clipped = `${request.name}-area.osm.pbf`;
   const onProgress = trackProgress(jobId, check.ceilingBytes);
+  const cutting = !!request.clip && kind === "osm";
+  const phases = [...(cutting ? ["Cut the area out of the file"] : []), "Read the file and build the network", "Prepare the travel profiles"];
+  updateJob(jobId, { phases, phase: 0 });
+  const dem = request.demFileName ? chosen.get(request.demFileName) : undefined;
+  const demUpload = dem ? `${request.name}-dem${/\.[a-z0-9]+$/i.exec(dem.name)?.[0] ?? ".tif"}` : null;
   let datasetId = request.name;
   try {
     await engine().mount(upload, file);
     if (mapping) await engine().mount(mappingUpload, mapping);
-    await engine().isolated(check.estimate.peakBytes, async (session) => {
+    if (dem && demUpload) await engine().mount(demUpload, dem);
+    await whileImporting(() => engine().isolated(check.estimate.peakBytes, async (session) => {
       onProgress({ stage: "Read", message: "Starting", percent: null, memoryBytes: session.memoryBytes() });
       let source = upload;
       if (request.clip && kind === "osm") {
@@ -453,6 +524,7 @@ export async function importDataset(request: DatasetImport): Promise<boolean> {
         source = clipped;
         const after = checkImport("osm", cut.data.bytes);
         if (after.verdict.kind === "too-large" && !request.force) throw new TooLarge(after);
+        updateJob(jobId, { phase: 1 });
       }
       const body: Record<string, unknown> = { sources: [source], name: request.name };
       if (kind === "geopackage") {
@@ -460,14 +532,16 @@ export async function importDataset(request: DatasetImport): Promise<boolean> {
         body.mapping = mappingUpload;
       }
       if (request.compactToleranceM != null) body.compaction = { tolerance_m: request.compactToleranceM };
+      if (demUpload) body.dem = { source: demUpload };
       const record = await session.job("/v1/workspace/datasets/import", body, { onProgress, signal: controller.signal });
       datasetId = String(record.result?.dataset_id ?? request.name);
       if (source === clipped) await session.call("DELETE", `/v1/workspace/uploads/${encodeURIComponent(clipped)}`).catch(() => undefined);
-    });
+    }));
     await engine().unmount(upload).catch(() => undefined);
     if (mapping) await engine().unmount(mappingUpload).catch(() => undefined);
+    if (demUpload) await engine().unmount(demUpload).catch(() => undefined);
     forgetFile(request.fileName);
-    updateJob(jobId, { stage: "Profiles", message: "Preparing travel profiles", percent: null, cancellable: false });
+    updateJob(jobId, { phase: phases.length - 1, stage: "", message: "Preparing travel profiles", percent: null, cancellable: false });
     const profiles = await ensureProfiles(request.templates.length ? request.templates : ["car"]);
     const previous = engine().currentActivation();
     void previous;
@@ -477,6 +551,9 @@ export async function importDataset(request: DatasetImport): Promise<boolean> {
     failJob(jobId, error instanceof TooLarge ? tooLarge(error.check, "import") : describeFailure(error, "import"));
     await engine().unmount(upload).catch(() => undefined);
     if (mapping) await engine().unmount(mappingUpload).catch(() => undefined);
+    if (demUpload) await engine().unmount(demUpload).catch(() => undefined);
+    // What the stopped import wrote is of no use to anything.
+    await cleanLeftovers().catch(() => undefined);
     await refreshWorkspace().catch(() => undefined);
     return false;
   } finally {
@@ -498,6 +575,8 @@ export interface FeedImport {
   /** First service date, YYYY-MM-DD. */
   serviceStart: string;
   serviceDays: number;
+  /** Keep only the trips that call in the area of this dataset. */
+  clip?: { dataset: string; bufferM: number; trips: "touching" | "inside" | "whole" } | null;
   force?: boolean;
 }
 
@@ -518,19 +597,22 @@ export async function importFeed(request: FeedImport): Promise<boolean> {
   jobControllers.set(jobId, controller);
   const upload = `${request.name}.zip`;
   let feedId = request.name;
+  let importNote = "Imported";
   try {
     await engine().mount(upload, file);
-    await engine().isolated(check.estimate.peakBytes, async (session) => {
-      const record = await session.job(
-        "/v1/workspace/transit/import",
-        { source: upload, name: request.name, service_start: request.serviceStart, service_days: request.serviceDays },
-        { onProgress: trackProgress(jobId, check.ceilingBytes), signal: controller.signal },
-      );
+    const body: Record<string, unknown> = { source: upload, name: request.name, service_start: request.serviceStart, service_days: request.serviceDays };
+    if (request.clip) body.clip = { dataset: request.clip.dataset, buffer_m: request.clip.bufferM, trips: request.clip.trips };
+    let kept: { read: number; kept: number } | null = null;
+    await whileImporting(() => engine().isolated(check.estimate.peakBytes, async (session) => {
+      const record = await session.job("/v1/workspace/transit/import", body, { onProgress: trackProgress(jobId, check.ceilingBytes), signal: controller.signal });
       feedId = String(record.result?.feed_id ?? request.name);
-    });
+      kept = clipSummary(record.result?.clip);
+    }));
+    const summary = kept as { read: number; kept: number } | null;
+    if (summary) importNote = `Imported: ${summary.kept.toLocaleString("en-US")} of ${summary.read.toLocaleString("en-US")} stop times kept for the area`;
     await engine().unmount(upload).catch(() => undefined);
     forgetFile(request.fileName);
-    finishJob(jobId, { message: "Imported" });
+    finishJob(jobId, { message: importNote });
     const workspace = await refreshWorkspace();
     const active = workspace.active ?? workspace.saved;
     if (active) {
@@ -547,6 +629,13 @@ export async function importFeed(request: FeedImport): Promise<boolean> {
   } finally {
     jobControllers.delete(jobId);
   }
+}
+
+/** Rows read and kept of `stop_times.txt`, from the clip report of a feed import. */
+function clipSummary(report: unknown): { read: number; kept: number } | null {
+  const tables = (report as { tables?: { file: string; rows: number; kept: number }[] } | undefined)?.tables;
+  const stopTimes = Array.isArray(tables) ? tables.find((table) => table.file === "stop_times.txt") : undefined;
+  return stopTimes ? { read: stopTimes.rows, kept: stopTimes.kept } : null;
 }
 
 // --- Managing what is stored ----------------------------------------------------------

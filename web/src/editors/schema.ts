@@ -148,6 +148,8 @@ export interface TableSpec extends Base {
   points?: PointBinding[];
   minRows?: number;
   maxRows?: number;
+  /** The rows are given (by a file); none are added or removed. */
+  fixedRows?: boolean;
   /** Rows can be added by clicking a road on the map; its OpenStreetMap way id goes to `key`. */
   pick?: { key: string };
   /** Keys of the rows that no column names are shown as further number columns, and columns can be added. */

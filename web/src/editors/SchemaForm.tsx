@@ -67,6 +67,13 @@ export type RoadPicker = (lon: number, lat: number) => Promise<{ wayId: number; 
 const Environment = createContext<FormEnvironment>({ context: EMPTY_CONTEXT, issues: [], controls: {}, scope: "form" });
 
 /** The surroundings of the form a custom control is rendered in. */
+let featureFileReader: ((file: File) => Promise<string>) | null = null;
+
+/** Sets how tables read files that only the engine can parse (GeoPackage, GeoParquet): the file as GeoJSON text. */
+export function setFeatureFileReader(reader: ((file: File) => Promise<string>) | null): void {
+  featureFileReader = reader;
+}
+
 export function useFormEnvironment(): FormEnvironment {
   return useContext(Environment);
 }
@@ -279,7 +286,7 @@ function VariantField({ spec, parent, onParent, base }: { spec: VariantSpec; par
         {message ? <small className="hint hint-error">{message}</small> : spec.hint ? <small className="hint">{spec.hint}</small> : null}
       </label>
       {option && option.fields.length > 0 && (
-        <SchemaFields specs={option.fields} value={isObj(value) ? value : { [spec.tag]: tag }} onChange={(next) => onParent(setPath(parent, spec.key, { ...next, [spec.tag]: tag }))} base={path} />
+        <SchemaFields specs={option.fields} tag={spec.tag} value={isObj(value) ? value : { [spec.tag]: tag }} onChange={(next) => onParent(setPath(parent, spec.key, { ...next, [spec.tag]: tag }))} base={path} />
       )}
     </div>
   );
@@ -399,8 +406,11 @@ function TableField({ spec, parent, onParent, base }: { spec: TableSpec; parent:
   const loadFile = async (file: File | undefined) => {
     if (!file) return;
     try {
-      const text = await file.text();
-      if (/\.(geojson|json)$/i.test(file.name)) {
+      const binary = /\.(gpkg|parquet)$/i.test(file.name);
+      if (binary && !featureFileReader) throw new Error("GeoPackage and Parquet files need the engine, which has not started.");
+      // The engine reads GeoPackage and GeoParquet tables and returns their points as GeoJSON.
+      const text = binary ? await featureFileReader!(file) : await file.text();
+      if (binary || /\.(geojson|json)$/i.test(file.name)) {
         if (!bindings.length) throw new Error("This table takes CSV files; a GeoJSON file holds places.");
         const added = rowsFromGeojson(text, spec.columns, bindings[0], init);
         const limit = addRows(added, file.name);
@@ -434,7 +444,8 @@ function TableField({ spec, parent, onParent, base }: { spec: TableSpec; parent:
         if ([...event.dataTransfer.types].includes("Files")) event.preventDefault();
       }}
       onDrop={(event) => {
-        const file = [...event.dataTransfer.files].find((entry) => /\.(csv|tsv|txt|geojson|json)$/i.test(entry.name));
+        if (spec.fixedRows) return;
+        const file = [...event.dataTransfer.files].find((entry) => /\.(csv|tsv|txt|geojson|json|gpkg|parquet)$/i.test(entry.name));
         if (!file) return;
         event.preventDefault();
         event.stopPropagation();
@@ -453,18 +464,22 @@ function TableField({ spec, parent, onParent, base }: { spec: TableSpec; parent:
             {placing ? "Done" : "Map"}
           </button>
         )}
+        {!spec.fixedRows && (
+          <>
         <button type="button" className="btn btn-quiet btn-small" disabled={full} onClick={() => write([...rows, init(0)])}>
-          <Icon name="plus" size={14} />
-          Add
-        </button>
-        <button type="button" className="btn btn-quiet btn-small" aria-expanded={pasting} disabled={full} onClick={() => setPasting(!pasting)} title="Paste rows copied from a spreadsheet">
-          Paste
-        </button>
-        <button type="button" className="btn btn-quiet btn-small" disabled={full} onClick={() => fileInput.current?.click()} title={bindings.length ? "Load rows from a CSV or GeoJSON file" : "Load rows from a CSV file"}>
-          <Icon name="upload" size={14} />
-          File
-        </button>
-        <input ref={fileInput} type="file" hidden accept={bindings.length ? ".csv,.tsv,.txt,.geojson,.json" : ".csv,.tsv,.txt"} onChange={(event) => void loadFile(event.target.files?.[0]).then(() => (event.target.value = ""))} />
+              <Icon name="plus" size={14} />
+              Add
+            </button>
+            <button type="button" className="btn btn-quiet btn-small" aria-expanded={pasting} disabled={full} onClick={() => setPasting(!pasting)} title="Paste rows copied from a spreadsheet">
+              Paste
+            </button>
+            <button type="button" className="btn btn-quiet btn-small" disabled={full} onClick={() => fileInput.current?.click()} title={bindings.length ? "Load rows from a CSV, GeoJSON or GeoPackage file" : "Load rows from a CSV file"}>
+              <Icon name="upload" size={14} />
+              File
+            </button>
+            <input ref={fileInput} type="file" hidden accept={bindings.length ? ".csv,.tsv,.txt,.geojson,.json,.gpkg,.parquet" : ".csv,.tsv,.txt"} onChange={(event) => void loadFile(event.target.files?.[0]).then(() => (event.target.value = ""))} />
+          </>
+        )}
       </div>
       {spec.hint && rows.length === 0 && <p className="hint">{spec.hint}</p>}
       {pasting && (
@@ -540,6 +555,8 @@ function TableField({ spec, parent, onParent, base }: { spec: TableSpec; parent:
                           <Icon name={isOpen ? "chevron-up" : "settings"} size={14} />
                         </button>
                       )}
+                      {!spec.fixedRows && (
+                        <>
                       <button type="button" className="icon-btn" disabled={full} aria-label={`Duplicate ${spec.noun} ${index + 1}`} title="Duplicate" onClick={() => write([...rows.slice(0, index + 1), duplicate(row, rows), ...rows.slice(index + 1)])}>
                         <Icon name="copy" size={14} />
                       </button>
@@ -555,6 +572,8 @@ function TableField({ spec, parent, onParent, base }: { spec: TableSpec; parent:
                       >
                         <Icon name="close" size={14} />
                       </button>
+                        </>
+                      )}
                     </td>
                   </tr>,
                   isOpen && (
@@ -590,16 +609,18 @@ function TableField({ spec, parent, onParent, base }: { spec: TableSpec; parent:
             <Icon name="copy" size={14} />
             Copy rows
           </button>
-          <button
-            type="button"
-            className="btn btn-quiet btn-small"
-            onClick={() => {
-              setOpened(null);
-              write([]);
-            }}
-          >
-            Remove all
-          </button>
+          {!spec.fixedRows && (
+            <button
+              type="button"
+              className="btn btn-quiet btn-small"
+              onClick={() => {
+                setOpened(null);
+                write([]);
+              }}
+            >
+              Remove all
+            </button>
+          )}
         </div>
       )}
       {tableIssue && <p className="hint hint-error">{tableIssue}</p>}
@@ -632,9 +653,10 @@ function duplicate(row: Obj, rows: Obj[]): Obj {
 }
 
 /** The fields of one object. */
-export function SchemaFields({ specs, value, onChange, base }: { specs: Spec[]; value: Obj; onChange: (next: Obj) => void; base: string }) {
+export function SchemaFields({ specs, value, onChange, base, tag }: { specs: Spec[]; value: Obj; onChange: (next: Obj) => void; base: string; tag?: string }) {
   const { controls, context, issues, scope } = useContext(Environment);
-  const extra = unknownKeys(specs, value);
+  // The key that says which variant this is has its own control above the fields.
+  const extra = unknownKeys(specs, value).filter((key) => key !== tag);
   return (
     <div className="fields ed-fields">
       {specs.map((spec) => {

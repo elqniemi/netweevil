@@ -227,6 +227,13 @@ pub unsafe extern "C" fn nw_call(
 ///   or Overture data.
 /// - `report`: the report of a run as Markdown and HTML.
 /// - `export_result`: a result as GeoPackage, Parquet, CSV or GeoJSON.
+/// - `vrp_instance_read`, `vrp_instance_solve`: a VRPLIB or Solomon problem
+///   file, solved on the distances the file defines. `vrp_plan_export`: the
+///   plan of a vehicle routing reply as VROOM JSON, CSV or GeoJSON.
+/// - `features_read`: the points and areas of a GeoPackage, GeoJSON, CSV or
+///   GeoParquet file as GeoJSON in longitude and latitude.
+/// - `storage`, `storage_clean`: what the workspace stores, and removal of
+///   files that nothing refers to.
 ///
 /// # Safety
 /// As for [`nw_call`].
@@ -266,6 +273,12 @@ fn workspace_op(name: &str, body: &[u8]) -> Result<Value, OpError> {
         "demand_extract" => ops::demand_extract(&paths, body),
         "report" => ops::report(&paths, body),
         "export_result" => ops::export_result(&paths, body),
+        "vrp_instance_read" => ops::vrp_instance_read(body),
+        "vrp_instance_solve" => ops::vrp_instance_solve(body),
+        "vrp_plan_export" => ops::vrp_plan_export(body),
+        "features_read" => ops::features_read(&paths, body),
+        "storage" => ops::storage(&paths),
+        "storage_clean" => ops::storage_clean(&paths, body),
         other => {
             return Err(OpError::bad_request(format!("unknown operation '{other}'")));
         }
