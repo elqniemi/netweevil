@@ -269,34 +269,20 @@ fn collect_snap_candidates(
     // Node scans without an index are only acceptable on small graphs.
     const MAX_FULL_SCAN_ELEMENTS: usize = 250_000;
 
-    let nearby_nodes = if directed {
-        // Generic node seeds allow every incident direction and would bypass
-        // bearing/approach restrictions. Directed endpoints are added below.
-        Vec::new()
-    } else if let Some(spatial_index) = topology.spatial_index.as_ref() {
-        spatial_snap_nodes(topology, spatial_index, point, radius_m)
-    } else {
-        if topology.nodes.len() > MAX_FULL_SCAN_ELEMENTS {
-            bail!(
-                "topology bundle has no spatial index and is too large to snap by linear scan; re-import the dataset to build one"
-            );
-        }
-        topology
-            .nodes
-            .iter()
-            .enumerate()
-            .map(|(node_index, node)| {
-                (
-                    node_index as u32,
-                    haversine_meters(point.lon, point.lat, node.lon(), node.lat()),
-                )
-            })
-            .filter(|(_, distance_m)| *distance_m <= radius_m)
-            .collect()
-    };
-
     let mut candidates = Vec::with_capacity(MAX_SNAP_CANDIDATES * 2);
-    for &(node_id, distance_m) in &nearby_nodes {
+    // Every node within the radius is considered, and the nearest
+    // `2 * MAX_SNAP_CANDIDATES` that a route can leave (or reach) are kept.
+    // Nodes that fail the test never take the place of a usable node, however
+    // many of them lie nearer.
+    let mut consider_node = |node_id: u32, distance_m: f64| {
+        // What `push_best_snap_candidate` would discard needs no test.
+        if candidates.len() >= MAX_SNAP_CANDIDATES * 2
+            && candidates
+                .last()
+                .is_some_and(|last: &SnappedPoint| last.snap_distance_m <= distance_m)
+        {
+            return;
+        }
         let node = &topology.nodes[node_id as usize];
         if !elevation_is_eligible(point, node.elevation_m(), options.z_window_m)
             || !node_is_traversable_for_snap(
@@ -308,7 +294,7 @@ fn collect_snap_candidates(
                 excluded,
             )
         {
-            continue;
+            return;
         }
         push_best_snap_candidate(
             &mut candidates,
@@ -317,9 +303,9 @@ fn collect_snap_candidates(
                 requested_lon: point.lon,
                 requested_lat: point.lat,
                 snapped_node_id: node_id,
-                snapped_lon: topology.nodes[node_id as usize].lon(),
-                snapped_lat: topology.nodes[node_id as usize].lat(),
-                snapped_z: finite_elevation(topology.nodes[node_id as usize].z()),
+                snapped_lon: node.lon(),
+                snapped_lat: node.lat(),
+                snapped_z: finite_elevation(node.z()),
                 snap_distance_m: distance_m,
                 snapped_edge_id: None,
                 snapped_edge_fraction: None,
@@ -335,6 +321,24 @@ fn collect_snap_candidates(
             },
             MAX_SNAP_CANDIDATES,
         );
+    };
+    if directed {
+        // Generic node seeds allow every incident direction and would bypass
+        // bearing/approach restrictions. Directed endpoints are added below.
+    } else if let Some(spatial_index) = topology.spatial_index.as_ref() {
+        for_each_spatial_node(topology, spatial_index, point, radius_m, &mut consider_node);
+    } else {
+        if topology.nodes.len() > MAX_FULL_SCAN_ELEMENTS {
+            bail!(
+                "topology bundle has no spatial index and is too large to snap by linear scan; re-import the dataset to build one"
+            );
+        }
+        for (node_index, node) in topology.nodes.iter().enumerate() {
+            let distance_m = haversine_meters(point.lon, point.lat, node.lon(), node.lat());
+            if distance_m <= radius_m {
+                consider_node(node_index as u32, distance_m);
+            }
+        }
     }
 
     let candidate_edges = routing_graph
@@ -677,14 +681,18 @@ fn snap_candidate_key(candidate: &SnappedPoint) -> (u32, u64, u64) {
     )
 }
 
-fn spatial_snap_nodes(
+/// Calls `visit` with every indexed node within `max_distance_m` of `point`
+/// and its distance, in grid order (rows, then columns, then the cell's node
+/// list), which does not depend on the radius.
+fn for_each_spatial_node(
     topology: &TopologyBundle,
     spatial_index: &netweevil_core::NodeSpatialIndex,
     point: &LabeledPoint,
     max_distance_m: f64,
-) -> Vec<(u32, f64)> {
+    visit: &mut dyn FnMut(u32, f64),
+) {
     if spatial_index.columns == 0 || spatial_index.rows == 0 {
-        return Vec::new();
+        return;
     }
     let window = SnapWindow::new(point.lon, point.lat, max_distance_m);
     // Cells overlapping the window's bounding box, clamped to the grid. All
@@ -713,8 +721,6 @@ fn spatial_snap_nodes(
             spatial_index.columns,
         )
     };
-    let mut candidates = Vec::with_capacity(8);
-
     for row in rows {
         for col in cols.clone() {
             let cell =
@@ -728,18 +734,11 @@ fn spatial_snap_nodes(
                 }
                 let distance_m = haversine_meters(point.lon, point.lat, node.lon(), node.lat());
                 if distance_m <= max_distance_m {
-                    let insert_index =
-                        candidates.partition_point(|(_, existing)| *existing <= distance_m);
-                    candidates.insert(insert_index, (node_id, distance_m));
-                    if candidates.len() > 32 {
-                        candidates.pop();
-                    }
+                    visit(node_id, distance_m);
                 }
             }
         }
     }
-
-    candidates
 }
 
 /// A conservative longitude/latitude box around a point: every location
