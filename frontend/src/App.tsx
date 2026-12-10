@@ -14,6 +14,7 @@ import { ToolPanel } from "./ui/ToolPanel";
 import { useCellsOverlay } from "./ui/CellsPanel";
 import { fieldLabel, fmtValue } from "./ui/format";
 import { Icon } from "./ui/icons";
+import { PlacingBanner } from "./ui/StructuredField";
 import { transitTimeContext } from "./api/time";
 import { ApiError } from "./api/client";
 import { hongKongTransitDefaults, mergeTransitDefaults, TRANSIT_ANALYSIS_TOOLS } from "./state/transitDefaults";
@@ -140,6 +141,7 @@ export function App() {
           </button>
           <HoverCard />
           <MapTools />
+          <PlacingBanner />
           <Legend />
           {hasTimings && (
             <Suspense fallback={null}>

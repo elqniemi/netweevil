@@ -1,4 +1,4 @@
-import { Suspense, lazy, useMemo, useRef, useState } from "react";
+import { Suspense, lazy, useMemo, useState } from "react";
 import type { ServiceInfo } from "../api/types";
 import { toCurl } from "../api/client";
 import { copyText } from "../geo/export";
@@ -36,14 +36,13 @@ import { TrafficBadge, TrafficPanel } from "./TrafficPanel";
 import { formatClock, parseClock, stopLetter } from "../tools/clock";
 import { IndoorSitePanel } from "./IndoorSitePanel";
 import { CellsPanel } from "./CellsPanel";
-import { CostModelInputs } from "./CostModelInputs";
-import { jobFromRow, parsePointTable } from "../geo/pointFiles";
+import { EDITORS } from "../editors/defs";
+import { StructuredField } from "./StructuredField";
+import { VrpImport } from "./VrpImport";
 
 // Single-tool panels, loaded when their tool is first opened.
 const SimulationPanel = lazy(() => import("./SimulationPanel").then((m) => ({ default: m.SimulationPanel })));
 const GtfsEditorPanel = lazy(() => import("./GtfsEditorPanel").then((m) => ({ default: m.GtfsEditorPanel })));
-const FleetInputs = lazy(() => import("./FleetInputs").then((m) => ({ default: m.FleetInputs })));
-const SitingInputs = lazy(() => import("./SitingInputs").then((m) => ({ default: m.SitingInputs })));
 
 interface Props {
   service: ServiceInfo | null;
@@ -71,8 +70,7 @@ export function ToolPanel({ service }: Props) {
           <ProfilePicker tool={tool} service={service} />
           {tool.fields.some((f) => f.key === "traffic") && <TrafficBadge />}
           {tool.input === "routes" && <RoutesEditor tool={tool} />}
-          {tool.inputs !== "siting" && <PointsEditor tool={tool} />}
-          {tool.inputs && <Suspense fallback={<p className="muted">Loading…</p>}>{tool.inputs === "fleet" ? <FleetInputs service={service} /> : <SitingInputs service={service} />}</Suspense>}
+          <PointsEditor tool={tool} />
           <FormFields tool={tool} service={service} />
         </>
       )}
@@ -351,14 +349,10 @@ function PointsEditor({ tool }: { tool: ToolDef }) {
   );
 }
 
-export function SlotRow({ tool, slot, points, active, hasViewport }: { tool: ToolDef; slot: SlotDef; points: InputPoint[]; active: boolean; hasViewport: boolean }) {
+function SlotRow({ tool, slot, points, active, hasViewport }: { tool: ToolDef; slot: SlotDef; points: InputPoint[]; active: boolean; hasViewport: boolean }) {
   const [randomCount, setRandomCount] = useState(slot.max === 1 ? 1 : 20);
   const [pasteOpen, setPasteOpen] = useState(false);
   const [pasteText, setPasteText] = useState("");
-  const [fileNote, setFileNote] = useState<{ text: string; error: boolean } | null>(null);
-  // In a long list only the row being edited shows its service time and window.
-  const [timingRow, setTimingRow] = useState<number | null>(null);
-  const fileInput = useRef<HTMLInputElement | null>(null);
   useStore((s) => s.mapTone);
   const color = slotColor(slot.id);
   const multi = slot.max !== 1;
@@ -371,33 +365,11 @@ export function SlotRow({ tool, slot, points, active, hasViewport }: { tool: Too
     const padX = (e - w) * 0.1;
     const padY = (n - s) * 0.1;
     const generated: InputPoint[] = Array.from({ length: Math.max(1, randomCount) }, () => ({
-      id: nextPointId(slot.idPrefix ?? slot.id),
+      id: nextPointId(slot.id),
       lon: w + padX + Math.random() * (e - w - 2 * padX),
       lat: s + padY + Math.random() * (n - s - 2 * padY),
     }));
     setPoints(slot.id, multi ? [...points, ...generated] : generated.slice(0, 1));
-  };
-
-  const loadFile = async (file: File | undefined) => {
-    if (!file) return;
-    try {
-      const table = parsePointTable(await file.text());
-      const taken = new Set(points.map((p) => p.id));
-      const loaded: InputPoint[] = table.rows.map((row) => {
-        const point = jobFromRow(row, nextPointId(slot.idPrefix ?? slot.id));
-        // Ids must stay distinct when a file is loaded twice.
-        const id = taken.has(point.id) ? nextPointId(slot.idPrefix ?? slot.id) : point.id;
-        taken.add(id);
-        return Object.fromEntries(Object.entries({ ...point, id }).filter(([, v]) => v !== undefined)) as unknown as InputPoint;
-      });
-      if (!loaded.length) throw new Error("The file has no points");
-      setPoints(slot.id, multi ? [...points, ...loaded] : loaded.slice(0, 1));
-      setFileNote({ text: `${loaded.length.toLocaleString("en-US")} points added from ${file.name}${table.skipped ? `, ${table.skipped} rows without a position skipped` : ""}.`, error: false });
-    } catch (cause) {
-      setFileNote({ text: (cause as Error).message, error: true });
-    } finally {
-      if (fileInput.current) fileInput.current.value = "";
-    }
   };
 
   const applyPaste = () => {
@@ -407,14 +379,14 @@ export function SlotRow({ tool, slot, points, active, hasViewport }: { tool: Too
       const list = Array.isArray(value) ? value : Array.isArray((value as { points?: unknown[] }).points) ? (value as { points: unknown[] }).points : [];
       for (const item of list as Record<string, unknown>[]) {
         if (typeof item.lon === "number" && typeof item.lat === "number") {
-          parsed.push({ id: String(item.id ?? nextPointId(slot.idPrefix ?? slot.id)), lon: item.lon, lat: item.lat, z: typeof item.z === "number" ? item.z : undefined, weight: typeof item.weight === "number" ? item.weight : undefined });
+          parsed.push({ id: String(item.id ?? nextPointId(slot.id)), lon: item.lon, lat: item.lat, z: typeof item.z === "number" ? item.z : undefined, weight: typeof item.weight === "number" ? item.weight : undefined });
         }
       }
     } catch {
       // Fall back to "lon,lat" or "lon lat" per line.
       for (const line of pasteText.split(/\n/)) {
         const m = line.trim().match(/^(-?\d+(?:\.\d+)?)[ ,;\t]+(-?\d+(?:\.\d+)?)/);
-        if (m) parsed.push({ id: nextPointId(slot.idPrefix ?? slot.id), lon: Number(m[1]), lat: Number(m[2]) });
+        if (m) parsed.push({ id: nextPointId(slot.id), lon: Number(m[1]), lat: Number(m[2]) });
       }
     }
     if (parsed.length) {
@@ -442,16 +414,7 @@ export function SlotRow({ tool, slot, points, active, hasViewport }: { tool: Too
             <button type="button" className="btn btn-ghost btn-small" onClick={() => setPasteOpen((v) => !v)}>
               Paste
             </button>
-            {slot.file && (
-              <>
-                <button type="button" className="btn btn-ghost btn-small" onClick={() => fileInput.current?.click()} title="CSV with a header row, or GeoJSON points">
-                  Load file
-                </button>
-                <input ref={fileInput} type="file" accept=".csv,.geojson,.json,text/csv,application/geo+json" hidden onChange={(e) => void loadFile(e.target.files?.[0])} aria-label={`${slot.label} file`} />
-              </>
-            )}
           </div>
-          {fileNote && <div className={fileNote.error ? "error-text" : "muted"} role={fileNote.error ? "alert" : "status"}>{fileNote.text}</div>}
           {pasteOpen && (
             <div className="paste">
               <textarea rows={4} value={pasteText} onChange={(e) => setPasteText(e.target.value)} placeholder={'[{"id":"a","lon":6.56,"lat":53.22}] or one "lon,lat" per line'} />
@@ -464,23 +427,18 @@ export function SlotRow({ tool, slot, points, active, hasViewport }: { tool: Too
             <ul className="point-list">
               {points.slice(0, 60).map((p, index) => (
                 <li key={`${p.id}-${index}`} className={slot.timed || slot.ways ? "point-row-wrap" : undefined}>
-                  <span className="point-index">{slot.timed && !slot.numbered ? stopLetter(index) : index + 1}</span>
+                  <span className="point-index">{slot.timed ? stopLetter(index) : index + 1}</span>
                   <input value={p.id} onChange={(e) => updatePoint(slot.id, index, { id: e.target.value })} aria-label="Point id" />
                   <span className="point-coord">
                     {p.lon.toFixed(5)}, {p.lat.toFixed(5)}
                   </span>
                   {slot.weighted && (
-                    <input type="number" className="point-weight" step={0.5} min={0} value={p.weight ?? 1} onChange={(e) => updatePoint(slot.id, index, { weight: Number(e.target.value) })} aria-label={slot.weightLabel ?? "Weight"} title={slot.weightLabel ?? "Demand weight"} />
-                  )}
-                  {slot.numbered && slot.timed && !hasTiming(p) && (
-                    <button type="button" className="btn btn-ghost btn-small" onClick={() => setTimingRow(timingRow === index ? null : index)} aria-expanded={timingRow === index} title="Service time and time window of this job">
-                      Times
-                    </button>
+                    <input type="number" className="point-weight" step={0.5} min={0} value={p.weight ?? 1} onChange={(e) => updatePoint(slot.id, index, { weight: Number(e.target.value) })} aria-label="Weight" title="Demand weight" />
                   )}
                   <button type="button" className="icon-btn" onClick={() => removePoint(slot.id, index)} aria-label="Remove point" title="Remove point">
                     <Icon name="close" />
                   </button>
-                  {slot.timed && (!slot.numbered || timingRow === index || hasTiming(p)) && <StopTiming slot={slot.id} index={index} point={p} />}
+                  {slot.timed && <StopTiming slot={slot.id} index={index} point={p} />}
                   {slot.ways && (
                     <span className="point-extra muted">
                       {p.way_id === undefined ? "finding the nearest road…" : `way ${p.way_id}${p.way_name ? ` · ${p.way_name}` : ""}`}
@@ -495,10 +453,6 @@ export function SlotRow({ tool, slot, points, active, hasViewport }: { tool: Too
       )}
     </div>
   );
-}
-
-function hasTiming(p: InputPoint): boolean {
-  return p.service_s !== undefined || p.earliest_s !== undefined || p.latest_s !== undefined;
 }
 
 /** Service time and time window of one trip stop, on the trip clock. */
@@ -601,7 +555,6 @@ function FieldControl({ tool, field, value, service }: { tool: ToolId; field: Fi
       </fieldset>
     );
   }
-  if (field.type === "cost_model") return <CostModelInputs value={value} onChange={set} breakdown={tool === "route" || tool === "od" || tool === "matrix"} />;
   if (field.type === "checkbox") {
     return (
       <label className="field field-check">
@@ -639,6 +592,15 @@ function FieldControl({ tool, field, value, service }: { tool: ToolId; field: Fi
         <input type="text" inputMode="numeric" value={String(value ?? "")} placeholder="HH:MM" onChange={(e) => set(e.target.value)} />
         {error ? <small role="alert">{error}</small> : field.hint && <small className="muted">{field.hint}</small>}
       </label>
+    );
+  }
+  if (field.type === "json" && field.editor) {
+    // Tables need more room than the side panel has, so these forms can be widened over the map.
+    const wide = field.editor === "vrp" || field.editor === "siting" || field.editor === "cost_model" || field.editor === "overlays";
+    return (
+      <StructuredField def={EDITORS[field.editor]} label={field.label} hint={field.hint} value={value} onChange={set} scope={`${tool}.${field.key}`} wide={wide}>
+        {field.editor === "vrp" ? <VrpImport /> : null}
+      </StructuredField>
     );
   }
   if (field.type === "json") {
@@ -688,7 +650,6 @@ function RunBar({ tool, service }: { tool: ToolDef; service: ServiceInfo | null 
   useStore((s) => s.form[tool.id]);
   useStore((s) => s.profileId);
   useStore((s) => s.feedId);
-  useStore((s) => (tool.inputs === "siting" ? s.files : null));
   // Only the tools that send the map view need to follow it.
   useStore((s) => (tool.input === "viewport" ? s.viewport : null));
   const [showJson, setShowJson] = useState(false);
@@ -777,7 +738,7 @@ function RunBar({ tool, service }: { tool: ToolDef; service: ServiceInfo | null 
           )}
         </div>
         {raw !== null && <div className="request-override-notice" role="status">
-          <span>{/^\s*\{\s*"vroom"/.test(raw) ? "A VROOM problem is loaded, so the form is ignored." : "The request JSON was edited, so form changes are ignored."}</span>
+          <span>The request JSON was edited, so form changes are ignored.</span>
           <button type="button" className="btn btn-small" onClick={() => setState((prev) => ({ raw: { ...prev.raw, [tool.id]: null } }))}>Use the form</button>
         </div>}
         {plan.error && (hasResult || plan.raw) && <div className="hint-text">{plan.error}</div>}

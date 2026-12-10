@@ -5,7 +5,6 @@ import { basemapStyle } from "./basemaps";
 import {
   addPoint,
   appendEditorStop,
-  getForm,
   getPoints,
   getState,
   moveEditorStop,
@@ -28,7 +27,8 @@ import {
   type RouteInput,
   type ToolId,
 } from "../state/store";
-import { TOOL_BY_ID, fieldDefaults } from "../tools/registry";
+import { clickTarget, editLayers, moveEditPoint, useMapEdit } from "../state/mapEdit";
+import { TOOL_BY_ID } from "../tools/registry";
 import { EMPTY_COLLECTION, PALETTE, casingColor, featureBounds, labelColors, markerInk, routeColor, slotColor, type Feature, type FeatureCollection } from "../geo/features";
 import { setMapTone } from "../geo/tone";
 import { effectiveBasemap, useTheme } from "../state/theme";
@@ -94,7 +94,7 @@ interface Props {
 
 /** What an input marker on the map refers to, carried in feature properties. */
 interface MarkerRef {
-  kind: "slot" | "route";
+  kind: "slot" | "route" | "edit";
   slot?: string;
   index: number;
   route?: number;
@@ -102,7 +102,7 @@ interface MarkerRef {
 }
 
 function markerRef(props: Record<string, unknown> | null | undefined): MarkerRef | null {
-  if (!props || (props.kind !== "slot" && props.kind !== "route")) return null;
+  if (!props || (props.kind !== "slot" && props.kind !== "route" && props.kind !== "edit")) return null;
   return {
     kind: props.kind as MarkerRef["kind"],
     slot: typeof props.slot === "string" ? props.slot : undefined,
@@ -112,11 +112,30 @@ function markerRef(props: Record<string, unknown> | null | undefined): MarkerRef
   };
 }
 
-/** Builds the input-point feature collection: routes for route tools, slots otherwise. */
+/** Colour of the rows a form editor shows on the map, by their role. */
+function editColor(role: string): string {
+  return role === "secondary" ? PALETTE.blue : role === "zone" ? PALETTE.green : role === "fixed" ? PALETTE.ink : PALETTE.crimson;
+}
+
+/** Builds the input-point feature collection: routes for route tools, slots otherwise, and the rows of the open form editors. */
 function inputFeatures(tool: ToolId, routes: RouteInput[]): FeatureCollection {
   const def = TOOL_BY_ID[tool];
   const features: Feature[] = [];
   let id = 0;
+  // Rows of form editors that have a place: depots, jobs, demand points, corners of a zone.
+  for (const [layerId, layer] of editLayers()) {
+    const color = editColor(layer.color);
+    const small = layer.points.length > 40 ? 1 : 0;
+    for (const polygon of layer.polygons ?? []) features.push({ type: "Feature", id: id++, geometry: { type: "Polygon", coordinates: polygon }, properties: { color } });
+    layer.points.forEach((point, index) => {
+      features.push({
+        type: "Feature",
+        id: id++,
+        geometry: { type: "Point", coordinates: [point.lon, point.lat] },
+        properties: { kind: "edit", slot: layerId, index, label: small ? "" : (point.label ?? String(index + 1)), color, small },
+      });
+    });
+  }
   if (def.input === "routes") {
     const multi = routes.length > 1;
     routes.forEach((route, r) => {
@@ -150,20 +169,16 @@ function inputFeatures(tool: ToolId, routes: RouteInput[]): FeatureCollection {
       }
     });
   }
-  const form = def.slotEnabled ? { ...fieldDefaults(def), ...getForm(tool) } : null;
   for (const slot of def.slots) {
-    // A slot whose input comes from a file or a layer shows no markers.
-    if (form && !def.slotEnabled!(slot.id, form)) continue;
     const points = getPoints(slot.id);
     points.forEach((p, index) => {
       const color = slotColor(slot.id);
-      // The stops of a plan carry the numbers of the visit order, so its jobs are plain dots.
-      const label = slot.numbered ? "" : slot.max === 1 ? slot.label[0] : slot.timed ? stopLetter(index) : String(index + 1);
+      const label = slot.max === 1 ? slot.label[0] : slot.timed ? stopLetter(index) : String(index + 1);
       features.push({
         type: "Feature",
         id: id++,
         geometry: { type: "Point", coordinates: [p.lon, p.lat] },
-        properties: { kind: "slot", slot: slot.id, index, label, color, small: slot.numbered ? 1 : 0 },
+        properties: { kind: "slot", slot: slot.id, index, label, color, small: 0 },
       });
     });
     if (slot.id === "zone" && points.length >= 3) {
@@ -476,6 +491,7 @@ function placing(): boolean {
   const s = getState();
   const def = TOOL_BY_ID[s.tool];
   if (def.input === "editor") return s.editor.mode === "add" && s.editor.activeLine !== null && !!s.editor.scenario;
+  if (clickTarget()) return true;
   if (def.input === "viewport") return false;
   if (def.input === "cells") return s.cells.paint;
   if (def.input === "routes") {
@@ -503,8 +519,6 @@ export function MapView({ service }: Props) {
   const stationGeometry = useStore((s) => s.stationGeometry);
   const selectedRun = useStore((s) => s.selectedRun);
   const selectedPart = useStore((s) => s.selectedPart);
-  // Whether a slot shows its markers can depend on the form of the tool.
-  const slotForm = useStore((s) => (TOOL_BY_ID[s.tool].slotEnabled ? s.form[s.tool] : null));
   const fitRequest = useStore((s) => s.fitRequest);
   const flyRequest = useStore((s) => s.flyRequest);
   const markerScale = useStore((s) => s.mapStyle.markerScale);
@@ -518,6 +532,8 @@ export function MapView({ service }: Props) {
   const edgeFeatures = useStore((s) => s.simulation.edgeFeatures);
   const showEdges = useStore((s) => s.simulation.showEdges);
   const editor = useStore((s) => s.editor);
+  // Rows and areas of the open form editors, and whether one of them takes map clicks.
+  const mapEdit = useMapEdit();
   const fittedRef = useRef(false);
 
   // Create the map once.
@@ -617,7 +633,8 @@ export function MapView({ service }: Props) {
     map.on("mousemove", (e: MapMouseEvent) => {
       if (!dragging) return;
       const { lng, lat } = e.lngLat;
-      if (dragging.kind === "slot" && dragging.slot) updatePoint(dragging.slot, dragging.index, { lon: lng, lat });
+      if (dragging.kind === "edit" && dragging.slot) moveEditPoint(dragging.slot, dragging.index, lng, lat);
+      else if (dragging.kind === "slot" && dragging.slot) updatePoint(dragging.slot, dragging.index, { lon: lng, lat });
       else if (dragging.kind === "route" && dragging.route !== undefined) {
         if (dragging.end === "via") updateVia(dragging.route, dragging.index, { lon: lng, lat });
         else if (dragging.end) moveRouteEnd(dragging.route, dragging.end, lng, lat);
@@ -674,6 +691,12 @@ export function MapView({ service }: Props) {
         if (ref?.kind === "route" && ref.route !== undefined && ref.end !== "via") setActiveRoute(ref.route, ref.end);
         return;
       }
+      // A form editor that is placing rows or drawing an area takes the click.
+      const target = clickTarget();
+      if (target) {
+        target.click(e.lngLat.lng, e.lngLat.lat);
+        return;
+      }
       const state = getState();
       const def = TOOL_BY_ID[state.tool];
       if (def.input === "routes") {
@@ -684,8 +707,7 @@ export function MapView({ service }: Props) {
       if (!def.slots.length) return;
       const activeSlot = state.activeSlot[state.tool] ?? def.slots[0].id;
       const slot = def.slots.find((s) => s.id === activeSlot) ?? def.slots[0];
-      if (def.slotEnabled && !def.slotEnabled(slot.id, { ...fieldDefaults(def), ...getForm(state.tool) })) return;
-      const point = { id: nextPointId(slot.idPrefix ?? slot.id), lon: e.lngLat.lng, lat: e.lngLat.lat };
+      const point = { id: nextPointId(slot.id), lon: e.lngLat.lng, lat: e.lngLat.lat };
       addPoint(slot.id, point, slot.max);
       // Auto-advance for single-point slots.
       if (slot.max === 1) {
@@ -793,7 +815,7 @@ export function MapView({ service }: Props) {
     if (!map || !styleReady.current) return;
     setSource(map, INPUT_SOURCE, inputFeatures(tool, routes));
     map.getCanvas().style.cursor = placing() ? "crosshair" : "";
-  }, [tool, points, routes, activeRoute, mapTone, slotForm]);
+  }, [tool, points, routes, activeRoute, mapTone, mapEdit]);
 
   useEffect(() => {
     const map = mapRef.current;
