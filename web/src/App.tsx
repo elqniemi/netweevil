@@ -44,7 +44,9 @@ function Welcome() {
     return (
       <div className="welcome" role="alert">
         <h1>{phase === "unsupported" ? "This browser cannot run NetWeevil" : "NetWeevil did not start"}</h1>
-        <p>{error}</p>
+        {(error ?? "").split("\n").map((line) => (
+          <p key={line}>{line}</p>
+        ))}
         {phase === "failed" && (
           <button type="button" className="btn btn-primary" onClick={() => window.location.reload()}>
             Reload

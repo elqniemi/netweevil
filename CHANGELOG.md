@@ -171,6 +171,18 @@ All notable changes to NetWeevil are in this file.
   (`netweevil-ingest` now builds the two codecs); before, only
   uncompressed files were. The WebAssembly build reads a Parquet file into
   memory first, because a WASI file handle cannot be cloned.
+- Browser app: a browser that lacks WebAssembly, workers or private file
+  storage gets a notice that names each missing feature, what the app uses
+  it for and what to do. The storage is asked for at the start, so a
+  private window of Safari or Firefox, which has the function and refuses
+  the call, gets the notice and no longer a start that fails with the
+  browser's own message. The browser tests pass in Chromium, Firefox and
+  WebKit (29 of 30 each; the Overture test needs a file). They print the
+  browser's console and page errors when a test fails, WebKit runs with a
+  profile folder, and the workflow runs one job per browser under
+  `xvfb-run`, caches the engine module and the browsers, and uploads the
+  Playwright report of a failed job. A test covers the junction compaction
+  level of the import form.
 - Browser app: GeoPackage networks import with their mapping file (the
   module now contains SQLite, built with the WASI SDK); the import form
   offers compaction (1 m or 5 m); vehicle routing sends the request of
