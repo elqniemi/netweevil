@@ -12170,6 +12170,16 @@ zooms to the result.
   profiles. Each profile has its own colour and a row in the results table.
 - Form fields are in groups: snapping, connectivity, fallback, returns,
   alternatives, time and request-defined profiles.
+- A part of a request that is a document of its own has a form with a
+  **Form** and **JSON** switch: the cost model, closed and slowed roads,
+  timed values per road, places to avoid, limits on cost components,
+  trade-off routes, attribute filters for snapping, changes to the profile,
+  the roads of a scenario batch, and the problems of the planning tools. Both
+  views edit the same document, so a change in one shows in the other. A
+  value that cannot be sent is named next to its field, and the run button
+  waits until it is corrected. Keys that the form has no field for are kept
+  and listed under the form. The arrows button widens a large form over the
+  map; Escape closes it. The request-defined profile is JSON only.
 - **Request**, the last group of the form, shows the method, the endpoint and
   the request JSON. An edit of
   this JSON overrides the form until you click **Use the form** or **Reset**.
@@ -12217,6 +12227,9 @@ The results panel has these tabs:
 | Summary | Key values. With more than one route, a table with one row for each route. |
 | Table | Each row set of the result. You can sort the rows and export CSV. The table shows all rows. |
 | JSON | The full result. |
+
+A run that was not sent, or whose every request failed, has no tabs. The
+header shows the error, and the diagnostics of the API are listed under it.
 
 The header of the results has two buttons. The frame button zooms the map to
 the result. **Download** saves the response JSON, the map features as
@@ -12288,10 +12301,17 @@ lateness, and the method, proof and costs of the optimizer.
 ### Cost model
 
 The route, waypoints, OD pairs, matrix and trip tools have a **Cost model**
-group. Type a start fee and rates per kilometre and per minute, a toll rate,
-and zones as JSON. Select the objective: the fastest route with its money, the
-cheapest route, or time cost plus money. The console sends the model when a
-rate or a zone is set. The result then has the money of each route.
+group. Type a start fee and rates per kilometre and per minute, a toll rate
+and a currency. Select what routes are chosen by: the cost of the profile
+with the money only reported, money, or time and money at a value of time.
+The console sends the model when a rate or a zone is set. The result then has
+the money of each route.
+
+**Zones** is a table with one row for each zone: its id, an entry charge,
+rates and factors. **More settings** of a row has the area of the zone.
+**Draw on the map** takes a click for each corner, and a corner can be
+dragged. The area can also come from a GeoJSON file, a cell layer or a file of
+H3 cells.
 
 The service area tool takes thresholds in money or generalized cost. Select
 the metric, type the thresholds in that unit, and set the rates. The
@@ -12329,20 +12349,30 @@ and the files of the **Download** menu.
 ### Vehicle routing
 
 The vehicle routing tool assigns jobs to a fleet and orders the stops of each
-route with `POST /v1/vrp`.
+route with `POST /v1/vrp`. The problem is one form with a table for each
+list of the request.
 
-1. Click the map to put a depot.
-2. Select **Jobs** and click the map once for each job. **Load file** reads a
-   CSV file or GeoJSON points with the columns `lon`, `lat`, `id`, `delivery`,
-   `pickup`, `service_s`, `earliest_s` and `latest_s`. Each job has an amount.
-   **Times** opens the service time and the time window of a job.
-3. In **Vehicle types**, set the number of vehicles, the capacity, the depot,
-   the shift and the profile of each type. **Costs** has the fixed cost, the
-   cost per hour and the cost model of the type.
-4. Optional: in **Jobs from a cell layer**, select a layer and its amount
-   column. Each cell with a value becomes a job.
-5. Select what to minimize and set the time limit of the search.
+1. In **Depots**, click **Map** and click the map once for each depot.
+   **Done**, or Escape, ends the placing.
+2. In **Jobs**, add the jobs. **Map** takes map clicks, **Add** adds an empty
+   row, **Paste** takes rows copied from a spreadsheet, and **File** reads a
+   CSV file or GeoJSON points. A first line with column names decides the
+   order of pasted cells. The columns are the id, the place, the delivery and
+   pickup amounts, the service time and a time window. **More settings** of a
+   row has the rest: more time windows, the skills it needs, and whether it
+   may be left out.
+3. In **Vehicle types**, set the number of vehicles, the depot, the capacity
+   and the shift of each type. **More settings** has the profile, the costs,
+   the breaks, the limits and the cost model of the type.
+4. Optional: **Shipments** carries a load from one place to another, and
+   **Jobs from cell layers** makes a job of each cell of a stored layer.
+5. In **Objective**, select what to minimise. **Search** has the time limit
+   and the seed.
 6. Click **Plan routes**.
+
+**Open a problem file** reads a VROOM JSON problem or a request of this API
+and fills the tables with it. A VROOM problem that gives matrices in place of
+coordinates is sent as it is and can be edited as JSON only.
 
 The map draws each route in its own colour and numbers the stops in visit
 order. A job that is not in a route has a `!` mark. The Summary has the totals,
@@ -12350,26 +12380,34 @@ one row for each route (stops, load, distance, duration, money) and the
 unassigned jobs with their reasons. Click a route row to show that route alone.
 
 **Download** has the plan as GeoJSON, the stops as CSV, a VROOM solution and a
-CVRPLIB `.sol` file. **Import VROOM problem** loads a VROOM JSON problem as the
-request. The form is then ignored until you reset the request.
+CVRPLIB `.sol` file.
 
 ### Location-allocation
 
 The location-allocation tool chooses sites for weighted demand with
 `POST /v1/location-allocation`.
 
-1. Select the source of the demand: map clicks, a CSV or GeoJSON file, or a
-   cell layer with a weight column.
-2. Select the source of the candidates: map clicks, a file, a cell layer, the
-   demand locations, or a grid over the demand.
-3. In **Travel modes**, set the profile or the transit feed and the cutoff of
-   each mode. A street mode can use money or generalized cost as its impedance
-   with a cost model.
-4. Select the problem and its parameters: the number of sites, the coverage
-   cutoff, the share to cover, the budget, the decay or the capacities.
-5. Optional: in **Advanced options**, set the direction, the rule that combines
-   the modes and the range of the trade-off curve.
-6. Click **Choose sites**.
+1. In **Demand from**, select the points of the table or a cell layer with a
+   weight column. The table takes map clicks, pasted rows and files, as the
+   tables of vehicle routing do.
+2. In **Candidate sites from**, select a table of points, every demand
+   location, a grid over the demand area, H3 cell centres or a cell layer.
+3. Optional: **Existing sites** has the sites that are already there. Each is
+   kept in the solution, is a competitor, or is a candidate.
+4. In **Problem**, select the goal. The form then shows the parameters of that
+   goal only: the number of sites or a budget, the coverage limit, the share
+   to cover, the decay or the capacities. **Trade-off curve** solves a range
+   of site counts.
+5. In **Travel modes**, set the profile or the transit feed and the longest
+   trip of each mode. A street mode can measure money or time and money with a
+   cost model.
+6. Optional: set the direction, the rule that combines the modes
+   (**Combining modes**) and **Scenarios**, which solve the same problem again
+   with other weights or another problem.
+7. Click **Choose sites**.
+
+Demand or candidates given as CSV or GeoJSON text in the request are kept as
+written. The form has no fields for them; edit them in the JSON view.
 
 The map draws a ring around each chosen site and a line from each demand point
 to its site. The Summary has the status, the demand that is served and covered,
