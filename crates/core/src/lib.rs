@@ -22,7 +22,7 @@ pub mod traffic;
 pub mod vehicle;
 
 pub use acceleration::{
-    ACCELERATION_BUNDLE_SCHEMA_VERSION, AccelerationBundleStats, CCH_ALGORITHM,
+    ACCELERATION_BUNDLE_SCHEMA_VERSION, AccelerationBundleStats, CCH_ALGORITHM, CsrOffsets,
     DatasetAccelerationBundle,
 };
 pub use attributes::{

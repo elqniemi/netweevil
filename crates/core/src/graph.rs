@@ -348,9 +348,12 @@ impl EdgeProfileAttributes {
 pub struct TopologyEdgeLayers {
     pub routing: Vec<RoutingEdge>,
     pub source_way_ids: Vec<i64>,
-    /// Positive elevation gain in each edge's travel direction.
+    /// Positive elevation gain in each edge's travel direction. Empty, with
+    /// [`Self::descent_m`], when no edge climbs or descends (a dataset
+    /// without heights); read it with [`Self::ascent`].
     pub ascent_m: Vec<f32>,
-    /// Positive elevation loss in each edge's travel direction.
+    /// Positive elevation loss in each edge's travel direction. Empty when
+    /// [`Self::ascent_m`] is; read it with [`Self::descent`].
     pub descent_m: Vec<f32>,
     /// Row in the source feature attribute table shared by every segment
     /// derived from the same source feature.
@@ -425,6 +428,29 @@ impl TopologyEdgeLayers {
         self.routing.len()
     }
 
+    /// Elevation gain of an edge in metres; zero when the columns are empty.
+    #[inline]
+    pub fn ascent(&self, edge_index: usize) -> f32 {
+        self.ascent_m.get(edge_index).copied().unwrap_or(0.0)
+    }
+
+    /// Elevation loss of an edge in metres; zero when the columns are empty.
+    #[inline]
+    pub fn descent(&self, edge_index: usize) -> f32 {
+        self.descent_m.get(edge_index).copied().unwrap_or(0.0)
+    }
+
+    /// Drops the elevation columns when every entry is zero, which is how
+    /// a dataset without heights is held in memory. Readers see the same
+    /// values through [`Self::ascent`] and [`Self::descent`].
+    pub fn elide_zero_elevation_columns(&mut self) {
+        let zero = |values: &[f32]| values.iter().all(|value| value.to_bits() == 0);
+        if zero(&self.ascent_m) && zero(&self.descent_m) {
+            self.ascent_m = Vec::new();
+            self.descent_m = Vec::new();
+        }
+    }
+
     pub fn is_empty(&self) -> bool {
         self.routing.is_empty()
     }
@@ -439,8 +465,17 @@ impl TopologyEdgeLayers {
             edge.flags,
         ));
         self.source_way_ids.push(edge.source_way_id);
-        self.ascent_m.push(edge.ascent_m);
-        self.descent_m.push(edge.descent_m);
+        // The elevation columns are full, or empty for zero everywhere.
+        // An edge without ascent or descent leaves empty columns empty.
+        let elided = self.ascent_m.len() + 1 != self.routing.len();
+        if elided && (edge.ascent_m != 0.0 || edge.descent_m != 0.0) {
+            self.ascent_m = vec![0.0; self.routing.len() - 1];
+            self.descent_m = vec![0.0; self.routing.len() - 1];
+        }
+        if self.ascent_m.len() + 1 == self.routing.len() {
+            self.ascent_m.push(edge.ascent_m);
+            self.descent_m.push(edge.descent_m);
+        }
         self.feature_rows.push(edge.feature_row);
         self.source_directions.push(edge.source_direction);
         let row = self.intern_profile(EdgeProfileAttributes {
@@ -546,8 +581,22 @@ impl TopologyEdgeLayers {
         let edge_count = self.routing.len();
         for (name, len) in [
             ("source way ids", self.source_way_ids.len()),
-            ("ascents", self.ascent_m.len()),
-            ("descents", self.descent_m.len()),
+            (
+                "ascents",
+                if self.ascent_m.is_empty() && self.descent_m.is_empty() {
+                    edge_count
+                } else {
+                    self.ascent_m.len()
+                },
+            ),
+            (
+                "descents",
+                if self.ascent_m.is_empty() && self.descent_m.is_empty() {
+                    edge_count
+                } else {
+                    self.descent_m.len()
+                },
+            ),
             ("feature rows", self.feature_rows.len()),
             ("source directions", self.source_directions.len()),
             ("profile row indexes", self.profile_row_index.len()),
@@ -859,6 +908,8 @@ pub struct TopologyBundle {
     pub edge_based_topology: EdgeBasedTopology,
     pub spatial_index: Option<NodeSpatialIndex>,
     pub node_component_ids: Vec<u32>,
+    /// Component of each edge, or empty when every edge has the component
+    /// of its tail node; read it with [`Self::edge_component_id`].
     pub edge_component_ids: Vec<u32>,
     /// Losslessly retained, typed source attributes. Routing edges refer to
     /// rows by `feature_row` so segmented features do not duplicate values.
@@ -895,12 +946,12 @@ impl TopologyBundle {
 
     /// Positive elevation gain in the edge's travel direction.
     pub fn edge_ascent_m(&self, edge_index: usize) -> f32 {
-        self.edge_layers.ascent_m[edge_index]
+        self.edge_layers.ascent(edge_index)
     }
 
     /// Positive elevation loss in the edge's travel direction.
     pub fn edge_descent_m(&self, edge_index: usize) -> f32 {
-        self.edge_layers.descent_m[edge_index]
+        self.edge_layers.descent(edge_index)
     }
 
     pub fn edge_feature_row(&self, edge_index: usize) -> u32 {
@@ -965,7 +1016,13 @@ impl TopologyBundle {
         self.node_component_ids.get(node_id as usize).copied()
     }
 
+    /// Component of an edge. When [`Self::edge_component_ids`] is empty the
+    /// component is that of the edge's tail node.
     pub fn edge_component_id(&self, edge_id: u32) -> Option<u32> {
+        if self.edge_component_ids.is_empty() {
+            let from = self.edge_layers.routing.get(edge_id as usize)?.from.0;
+            return self.node_component_id(from);
+        }
         self.edge_component_ids.get(edge_id as usize).copied()
     }
 
