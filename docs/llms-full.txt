@@ -6411,6 +6411,14 @@ and extra departures. A scenario builds into a separate feed, either on top
 of an imported feed or from scratch. The imported feed and its zip do not
 change. "Revert" removes the built feed.
 
+A stop of a line can have a `path`: the way from the previous stop as
+`[lon, lat]` points, both stops included. The built feed and the exported
+`shapes.txt` follow it, and the running time comes from its length when
+`travel_s` is not given. A path that does not start and end at its two
+stops is not used. The [browser app](browser-app.md#gtfs-editor) writes
+paths along the streets. The web console draws its lines straight and does
+not write paths.
+
 | Endpoint | Purpose |
 | --- | --- |
 | `GET|POST /v1/gtfs-editor/scenarios` | List or create scenario documents |
@@ -8244,6 +8252,7 @@ simulation runs or is paused.
 | --- | --- | --- |
 | `pause` | none | Pauses the run |
 | `resume` | none | Resumes the run |
+| `step` | `seconds` | Runs a paused simulation for that much simulated time and pauses it again. A step is at least one time step long. `resume` during a step lets the run go on |
 | `cancel` | none | Cancels the run |
 | `set_global_speed_factor` | `factor` | Scales all edge speeds, for example for weather. `1.0` restores normal speeds |
 | `add_zone` | `zone` | Adds a zone. It takes effect on the next tick |
@@ -13226,6 +13235,12 @@ the site in `web/dist`. The site is static files. Any web server can host
 it, at the root of a domain or under a path. It needs HTTPS or `localhost`,
 because browsers offer private storage and service workers only there.
 
+One task of the app has at most 4 GB of memory. `scripts/build_web.sh
+--wasm64` also builds the engine with 64-bit memory
+(`web/public/engine/netweevil64.wasm`), which lifts that to 16 GB; see
+[64-bit memory](#64-bit-memory). It is optional. A site without the file
+works the same up to 4 GB per task.
+
 To try it locally:
 
 ```bash
@@ -13343,10 +13358,15 @@ GeoParquet) over cells and stores a cell layer.
 ### Cell layers
 
 "Cell layers" lists the stored H3 layers, draws the chosen one, and
-paints values: choose a column, a change (set, add, multiply, clear) and a
-value, then click cells or drag a rectangle. A CSV file of cells or points
-is read into a layer. Painting by dragging a brush and the surge view of
-the console are not in this app.
+paints values: choose a column, a cell size, a change (set, add, multiply,
+clear) and a value, and turn on **Paint**. With **Brush**, a click paints
+one cell and a drag paints each cell along the drag once; the brush is one
+cell wide. With **Area**, a drag paints the cells with their centre in the
+rectangle. The change "clear" erases. The stroke is painted when you
+release the button, and there is no undo. The map does not pan while Paint
+is on; the wheel and a pinch still zoom. A finger and a pen paint too. A
+CSV file of cells or points is read into a layer. The surge view of the
+console is not in this app.
 
 ### GTFS editor
 
@@ -13354,9 +13374,57 @@ the console are not in this app.
 the map), lines with their stops in order, days and frequency windows or
 single departures, and routes of the base timetable to remove. "Build and
 load" builds the timetable and loads it in place of its base; "GTFS zip"
-downloads it. Stops of the base timetable are not drawn for picking; a
-line names them by stop id. The console's drawing of lines along the map
-and its express variants of existing routes are not in this app.
+downloads it.
+
+"Lines on the map" draws a line. "Add line" starts a bus line, and each
+click on the map adds a stop to its end. A click on a stop that is already
+there uses that stop: a new stop, or a stop of the base timetable, which
+the map shows from zoom level 9.5. Drag a new stop to move it; right-click
+a stop to take it out of the line. The list of stops names, reorders and
+removes them, and its plus button puts the next clicks after that stop.
+
+With "Follow the streets" on, the way between two stops is the route of
+the engine in the page, and it is found again when a stop moves. It uses a
+loaded bus profile, else a car profile, else the selected one; with
+several profiles loaded you can choose. Where the streets do not join two
+stops the line is straight and the panel says so. Switch it off for rail
+and other lines that do not run on streets. The return direction runs along the same
+way in reverse, also in one-way streets.
+
+The way is stored in the scenario as `path` of each stop. The built
+timetable and the GTFS zip (`shapes.txt`) have it as the shape of the
+line, and running times that are not given come from its length and the
+speed of the line.
+
+The console's express variants of existing routes are not in this app. A
+line shows the colour of its `color` value, which only the JSON view sets.
+
+### Simulation
+
+A traffic simulation is drawn while it computes: the vehicles at their
+current positions, and the streets shaded by the mean number of vehicles on
+them in the last interval. The result panel shows the state, the simulated
+time and the counts of each fleet, and takes these commands:
+
+- **Pause** and **Resume**. While the run is paused, "Recorded moment"
+  goes back through the frames recorded so far.
+- **Step** runs a paused simulation for the given number of simulated
+  seconds and pauses it again.
+- **Cancel run** ends the run and keeps the result of the part that was
+  computed.
+- **Set speed factor** scales the speeds of all roads.
+- **Close zone from map** closes the area of the zone corners to all
+  traffic, and **Open the last closed zone** opens it again.
+
+When the run ends, the report, the tables and the exports are those of a
+run without a pause, and the recorded frames are played back.
+
+A command takes effect between two slices of about 50 ms of computing, or
+after the time step under way if that takes longer. Preparing the network
+at the start is one piece of work and cannot be interrupted by a command.
+The app runs one analysis at a time: starting another one, removing the
+result or loading a dataset ends a simulation that is running or paused.
+A reload of the page ends it too; a simulation under way is not stored.
 
 ### Indoor sites
 
@@ -13370,7 +13438,49 @@ street route to one.
 The import form takes a height file (GeoTIFF, SRTM `.hgt` or ESRI ASCII
 grid). "Heights" then gives the height at clicked points or a profile
 along a line. Tested with an ASCII grid; a GeoTIFF and an `.hgt` file were
-not tried in the browser. The app has no 3D or terrain view.
+not tried in the browser. The same heights are the terrain of the 3D view.
+
+### 3D view
+
+"3D" above the map tilts it and draws results at their elevations, as the
+[web console](../tools/web-console.md#3d-view) does. Drag with the right
+mouse button, or with two fingers, to turn and tilt; the compass turns the
+map back to north. Switching 3D off restores the flat map and its camera
+angles.
+
+"Style" holds the controls of the view: tilt, vertical exaggeration, the
+x-ray basemap for geometry below the ground, colours by elevation and an
+altitude slice. "Local reference layers" opens GeoJSON files with heights,
+such as platforms or exits, up to 50 MB each. They are drawn in the 3D view
+only and are not kept after a reload. In 3D the ends of a route have an
+altitude field, which chooses between levels at one place.
+
+"DEM terrain" draws the ground. The terrain comes from the height file that
+was imported with the dataset: the engine cuts map tiles from it in the
+page, and nothing is fetched. A dataset imported without a height file has
+no relief. The view then stays flat, and the panel says so; import the
+dataset again with a file under "Terrain heights" to see relief. The import
+keeps the heights of the area of the network, so the ground is at zero
+beyond it. Along the edge the last known height is repeated.
+
+What is drawn at which height:
+
+- Routes and other lines on the network have the heights of the network.
+  With a height file these are sampled at the import. Indoor routes and
+  levels have the heights of their site.
+- Points and straight lines without a height take the ground height of the
+  imported file.
+- Reach polygons and cells lie on the terrain while it is shown, and at
+  0 m otherwise.
+- Vehicles and street loads of a simulation lie on the ground. The x-ray
+  basemap has no effect on them.
+
+The first switch to 3D loads the part of the app that draws it
+(970 kB, 270 kB compressed). Offline, 3D works once it has been used.
+
+3D is meant for a graphics card. Where WebGL is drawn in software, each
+frame takes 10 to 30 times as long as on the flat map: about one second
+for a batch of 200 routes, and more with terrain.
 
 ### Timetables
 
@@ -13409,21 +13519,27 @@ from Storage, which shows their size.
 
 ## Memory
 
-A WebAssembly module can address at most 4 GB, and a browser tab on a
+The default engine module can address at most 4 GB, and a browser tab on a
 laptop often has less to give. The app treats memory as a limit to plan for.
 
-- **The limit.** One task has at most 4 GB, because that is what a 32-bit
-  WebAssembly memory can address. The automatic limit for the whole app is
+- **The limit.** One task (one worker: an import, a loaded dataset or a
+  request) has at most 4 GB, because that is what a 32-bit WebAssembly
+  memory can address. It has up to 16 GB when the site has the 64-bit
+  engine, the browser accepts a 64-bit memory and the limit is set above
+  4 GB. The automatic limit for the whole app is
   half of the memory the browser reports for the device, at least 1 GB.
   Browsers report at most 8 GB whatever the computer has, so the automatic
-  limit is at most 4 GB. On its first start the app also tests what the
+  limit is at most 4 GB and the automatic choice is always the default
+  engine. On its first start the app also tests what the
   browser really gives: a worker asks for memory in steps and writes to
   it, and the automatic limit is never more than that. The result is kept
   for a week; "Test memory again" in Settings repeats it.
 - **Setting it yourself.** "Memory limit (GB)" in Settings takes any
-  number, with no upper bound. A limit above 4 GB does not make one task
-  larger. It lets more workers hold the loaded dataset side by side, each
-  with its own memory of up to 4 GB.
+  number, with no upper bound, and says how much one task can hold. A
+  limit above 4 GB lets more workers hold the loaded dataset side by side.
+  With the 64-bit engine it also makes each task larger: a worker that may
+  have more than 4 GB runs that engine, and the others run the default one.
+  "Test memory again" then tries to get as much as the limit, up to 16 GB.
 - **A check before starting.** An import shows the memory it is expected to
   need while running and once loaded. If that is more than the limit, the
   Import button is disabled and the form says so.
@@ -13444,6 +13560,13 @@ laptop often has less to give. The app treats memory as a limit to plan for.
   40,000 cells is written to a CSV file in storage, each part to its own
   file and then joined, so the whole result is never in memory; the panel
   shows the first rows and offers the file.
+- **A simulation keeps its worker.** A run under way, also a paused one,
+  lives in the memory of one worker together with the dataset. That worker
+  counts against the limit, is not ended when idle, and takes no share of
+  large requests until the run finishes, is cancelled or is removed. When
+  the limit allows only one worker, the simulation is held in the one that
+  has the dataset, and an import that needs its memory is refused until
+  the run ends.
 - **After loading** a second worker loads the dataset at once, so the
   first batch does not wait for it.
 - **Running out.** Each import and each heavy analysis runs in its own
@@ -13459,17 +13582,17 @@ What the app can do there, with the limit set by hand (for example 48):
   share large matrices, OD batches and accessibility runs among them.
 - Write results larger than 4 GB in total to storage, part by part.
 
+- With the 64-bit engine: import, load or analyse in one task of up to
+  16 GB. An import runs in one worker, and each worker that answers
+  requests holds the whole dataset.
+
 What it cannot do, whatever the limit:
 
-- Import or load a dataset that needs more than 4 GB in one task. An
-  import runs in one worker, and each worker that answers requests holds
-  the whole dataset.
-- Run one request that needs more than 4 GB by itself, such as a vehicle
-  routing problem whose matrix does not fit.
+- Run one task that needs more than 16 GB, or more than 4 GB on a site
+  without the 64-bit engine.
 
 The share of the 64 GB that a browser gives to one tab was not measured.
-Lifting the 4 GB per task needs a 64-bit build of the engine (see "Threads
-and 64-bit memory" below).
+The largest single task seen on a machine of that size held 11.7 GB.
 
 The estimate for an OpenStreetMap import is linear in the size of the
 file and was calibrated on one extract (see the measurements below), with a
@@ -13490,6 +13613,12 @@ load the same dataset read-only and share batches of requests; their
 number follows the processor cores and the memory limit, and idle ones are
 ended after 45 seconds. Imports and heavy analyses get a worker of their
 own that is discarded afterwards.
+
+A worker cannot read a message while a call into the module runs. A
+simulation is therefore a session in the module that is advanced in slices
+(`crates/api/src/simulation_session.rs`, `web/src/engine/simulation.ts`);
+between two slices the worker answers the requests that arrived. The
+server runs the same simulation loop without slices, on a thread.
 
 `web/` is the interface: React, TypeScript, Vite and MapLibre.
 
@@ -13556,17 +13685,23 @@ and clean-up. They do what the matching CLI commands do.
 - **Memory-mapped files.** Bundles are read into memory, so a loaded
   dataset counts fully against the limit, once per worker that holds it.
   Native builds map the files.
-- **More than 4 GB in one task**: an import, a loaded dataset or a single
-  request.
-- **Interactive simulation.** A simulation runs to its end and is then
-  played back. Pausing a running simulation, stepping it and changing it
-  while it runs need the server.
+- **More than 16 GB in one task** (an import, a loaded dataset or a single
+  request), and more than 4 GB on a site built without the 64-bit engine.
+- **Some changes to a running simulation.** The app sends the speed factor
+  and the closing and opening of an area (see "Simulation" above). An extra
+  fleet (`spawn_fleet`) and zones with another effect than a closure
+  (a speed limit, less capacity) have no control; they can be in the
+  scenario from the start.
 - **Anything that fetches from the network**: tile servers other than the
   base map, remote DEM downloads, feed downloads by URL.
-- **A 3D or terrain view.**
-- **Parts of the console's editors**: drawing GTFS lines along the map,
-  express variants of existing routes, base stops on the map, the cell
-  brush and the surge view.
+- **Parts of the console's 3D view.** Platform surfaces and boarding points
+  of stations need a station file next to the timetable and a table that
+  binds stops to the network; only the command line reads those. Platforms
+  in a GeoJSON file can be opened as a local reference layer. Terrain tiles
+  prepared with the scripts of the [terrain guide](terrain.md) cannot be
+  loaded; the terrain is always the height file of the dataset.
+- **Parts of the console's editors**: express variants of existing routes
+  and the surge view of cell layers.
 - **A form for a whole profile document** given with a request; it is
   JSON.
 - **VRPLIB and Solomon problems on the street network.** They are solved
@@ -13574,7 +13709,7 @@ and clean-up. They do what the matching CLI commands do.
 - **Streaming of an unclipped GTFS import.** With "Keep only the area of
   this dataset" off, each table of the zip is read whole.
 - **Overture files in the browser read whole.** A Parquet file is read
-  into memory before it is scanned, so it counts against the 4 GB of the
+  into memory before it is scanned, so it counts against the memory of the
   import. An import of 3,976 segments of central Groningen (1 MB, from the
   `overturemaps` tool, Snappy) was run and routed on; larger files and
   the Zstandard release files were not tried in the browser.
@@ -13605,9 +13740,9 @@ the development server, with the module as the compiler makes it.
 
 Safari itself was not run; Playwright's WebKit on Linux stands in for it.
 
-### Threads and 64-bit memory: what was evaluated
+### Threads: what was evaluated
 
-**Threads** (`wasm32-wasip1-threads` with a shared memory, for pages that
+Threads (`wasm32-wasip1-threads` with a shared memory, for pages that
 are cross-origin isolated). The parallel sections of the import and of
 bundle reading compute in memory and do their file access on the calling
 thread, so a thread pool that has no file access would do. Two things are
@@ -13618,16 +13753,69 @@ worker per thread on `wasi.thread-spawn`, is not written. The module
 therefore stays single-threaded, and the worker pool is the only parallel
 path.
 
-**64-bit memory.** Chromium 159 and Firefox 159 accept a 64-bit memory,
-with a maximum of 16 GiB (262,144 pages; Chromium refuses a larger
-maximum), and Chromium grew one to 15 GiB in 1 GiB steps on a 62 GB
-machine. WebKit was not probed. The engine was not built for it: the
-stable Rust toolchain and the WASI SDK 34 have no 64-bit WASI target, and
-`wasm64-unknown-unknown` is a tier 3 target that needs a nightly compiler
-with a rebuilt standard library and has no file system layer. The cost in
-speed was not measured. Until a toolchain exists, more than 4 GB is used
-through structure: each worker has its own memory of up to 4 GB, and the
-limit in Settings decides how many of them hold the dataset.
+### 64-bit memory
+
+`scripts/build_web.sh --wasm64` builds the engine a second time, for a
+64-bit address space, and writes `web/public/engine/netweevil64.wasm`. The
+default module is the same with or without it. The page asks the site
+whether the file exists, and compiles it when the first worker with more
+than 4 GB starts.
+
+```bash
+scripts/build_web.sh --engine --wasm64
+```
+
+No published toolchain has a 64-bit WASI target: the WASI SDK 34 and
+stable Rust have only the 32-bit ones. The scripts in `scripts/wasm64`
+make one:
+
+- `build_toolchain.sh` builds the C library (wasi-libc, the commit of the
+  WASI SDK 34) and prepares the Rust standard library for `wasm64-wasip1`,
+  a target described in `wasm64-wasip1.json`. The result goes to
+  `~/.local/opt/netweevil-wasm64` (`NETWEEVIL_WASM64_TOOLS`) and is kept.
+  It needs `rustup`, the WASI SDK and `uvx`, and installs a nightly
+  compiler (`nightly-2026-12-10`) when it is missing. The default
+  Rust toolchain is not changed.
+- `build_engine.sh` builds the engine with it. A few dependencies assume
+  that WebAssembly is 32-bit; they are patched in a copy under
+  `target/wasm64`, and `Cargo.lock` stays as it is.
+- The calls between the engine and the page are those of WASI preview 1
+  with 64-bit pointers and sizes (`web/src/engine/abi.ts`). That is a
+  convention of this app, so other WASI hosts do not run the module.
+
+The versions are pinned in `scripts/wasm64/versions.sh`. A newer compiler
+or C library can need changes to the patches, which stop with an error when
+the text they replace is gone.
+
+What was seen:
+
+- **Past 4 GB.** In Chromium, a worker on the 64-bit engine read a GeoJSON
+  file of 4.5 GB in one request, held 4.5 GiB and then gave the same route
+  as before (`web/e2e/memory64.spec.ts`, with `NETWEEVIL_E2E_LARGE=1`).
+- **An import past 4 GB.** The area 6.5 to 7.7 E, 50.9 to 51.7 N of the
+  Nordrhein-Westfalen extract (919 MB; 10.3 million directed edges) was
+  imported in one worker with a peak of 4.6 GB in 20 minutes, 13 of them in
+  the ordering of the edges, which runs on one thread. The worker that then
+  held the dataset had 6.8 GB after the requests of the benchmark; routes
+  took 3 ms and a 200 x 200 matrix 3.1 s.
+- **The whole extract** (27.1 million directed edges) reached 11.7 GB and
+  went through all stages of the computation in about an hour. That run was
+  in a private window and failed when the result was stored (next point).
+  It was not repeated in a normal window.
+- **Private windows.** Chromium refuses to write one stored file beyond 2 GB
+  in a private window, so a large import fails there at the end. A normal
+  window wrote and read back a file of 5 GB.
+- **Other browsers.** Chromium 159 and Firefox 159 accept a 64-bit memory
+  of up to 16 GiB. The 64-bit engine was run only in
+  Chromium; Firefox and WebKit are untested with it. A browser that refuses
+  the memory gets the default engine.
+- **One reply.** A browser refuses to hand a block of 4.5 GB from a worker
+  to the page, so a single result of that size cannot be shown or saved.
+- The 64-bit module searches text without the vector instructions that the
+  default one uses, because the library for it supports only 32-bit
+  WebAssembly.
+
+The cost in speed is in [Measurements](#64-bit-engine).
 
 ## Measurements
 
@@ -13668,7 +13856,8 @@ feed (19.4 MB) for one service day took 3.4 to 4.6 s with a peak of 283 MB; a
 transit route took 28 to 55 ms; vehicle routing for 20 stops ran for its
 5 s time limit. A simulation of 500 vehicles for 1,800 simulated seconds
 took 32 s when the vehicles were placed within the city and about 2 minutes
-(116 s and 123 s) when they were placed across a wider area. With a 256 MB limit the form refused the Groningen import;
+(116 s and 123 s) when they were placed across a wider area (these were
+taken before a simulation ran in slices; see the next section). With a 256 MB limit the form refused the Groningen import;
 forced to start, the import stopped after 10.6 s with the out-of-memory
 message while the page kept working, and the same file imported with a
 drawn area of the city centre (35,441 nodes) in 15 s with a peak of 52 MB.
@@ -13676,12 +13865,60 @@ drawn area of the city centre (35,441 nodes) in 15 s with a peak of 52 MB.
 Running the page cross-origin isolated changed none of these figures
 beyond their run-to-run spread.
 
+### Simulation in slices
+
+500 vehicles for 1,800 simulated seconds, never paused, when the run was
+one call into the module and when it runs in slices and is drawn. Headless
+Chromium without a graphics processor, a module without `wasm-opt`, and
+other work on the same machine, so the figures compare only with each
+other. The result summaries were the same in all runs.
+
+| Data | One call | In slices, drawn |
+| --- | --- | --- |
+| Groningen, three runs each, alternating | 50.3, 51.0, 51.4 s | 50.1, 53.6, 54.9 s |
+| Sample area, nine runs each, median | 3.4 s | 4.5 s |
+| Sample area without the map (no WebGL), eight runs each, median | 3.2 s | 3.3 s |
+
+The second more on the sample area is the drawing of the map by the
+processor. With a graphics processor it was not measured.
+
+On Groningen, a press of Pause showed as paused after 0.2 to 0.5 s in 11
+of 12 presses and after 1.1 s in the first one, early in the run. The
+simulated time began to move 4 s after the start.
+
+### 64-bit engine
+
+The same import and the same 65 requests on one worker of each module, in
+headless Chromium on 2026-12-10, both after `wasm-opt`, with the Groningen
+extract and one car profile. The modules took turns for three rounds, each
+in a new browser profile, on a machine with little other work. The figures
+are medians; a round has 40 routes and five requests of each other kind.
+
+| | 32-bit | 64-bit | ratio |
+| --- | --- | --- | --- |
+| import, s | 42.9 | 46.7 | 1.09 |
+| load, s | 4.9 | 5.5 | 1.13 |
+| import peak, MB | 429 | 477 | 1.11 |
+| held after loading, MB | 449 | 451 | 1.01 |
+| route, ms | 1.60 | 1.50 | 0.94 |
+| matrix 30 x 30, ms | 72.50 | 77.10 | 1.06 |
+| matrix 200 x 200, ms | 694.90 | 785.40 | 1.13 |
+| service area, ms | 187.00 | 187.40 | 1.00 |
+| accessibility 10 x 200, ms | 1108.30 | 1199.70 | 1.08 |
+| waypoints, ms | 329.60 | 427.30 | 1.30 |
+
+Most work is up to 13% slower with 64-bit memory, and waypoints 30%. All
+replies were equal. One of the 65 is an error in both, for a place with
+no road within 5 km. The comparison is `web/bench/memory64.mjs`. The figures
+are not comparable with the table above, which is from an older version.
+
 ### Sizes
 
 | Part | Size | Compressed (gzip) |
 | --- | --- | --- |
 | Engine module, after `wasm-opt -O3` | 21.8 MB | 7.9 MB |
 | Engine module, as the compiler made it | 28.8 MB | not measured |
+| 64-bit engine module, after `wasm-opt -O3` (optional) | 32.2 MB; the default module of the same source is 30.5 MB | not measured |
 | Map library | 1,054 kB | 285 kB |
 | App script | 435 kB | 135 kB |
 | Styles | 96 kB | 15 kB |
