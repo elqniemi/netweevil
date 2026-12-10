@@ -152,3 +152,48 @@ fn unusable_nodes_do_not_hide_a_usable_node_farther_away() {
         );
     }
 }
+
+#[test]
+fn the_candidate_cut_keeps_both_directions_of_the_last_edge() {
+    let node = |id: u32, distance: f64| SnappedPoint {
+        point_id: "p".into(),
+        requested_lon: 6.0,
+        requested_lat: 53.0,
+        snapped_node_id: id,
+        snapped_lon: 6.0 + f64::from(id) * 1e-4,
+        snapped_lat: 53.0,
+        snapped_z: 0.0,
+        snap_distance_m: distance,
+        snapped_edge_id: None,
+        snapped_edge_fraction: None,
+        snapped_from_node_id: None,
+        snapped_to_node_id: None,
+        component_id: None,
+    };
+    let edge = |id: u32, from: u32, to: u32, fraction: f64| SnappedPoint {
+        snapped_edge_id: Some(id),
+        snapped_edge_fraction: Some(fraction),
+        snapped_from_node_id: Some(from),
+        snapped_to_node_id: Some(to),
+        snapped_lon: 6.01,
+        ..node(from, 50.0)
+    };
+    // Seven nearer nodes, then the two directions of one edge at one
+    // distance, then another edge.
+    let mut candidates = (0..7).map(|id| node(id, f64::from(id))).collect::<Vec<_>>();
+    candidates.push(edge(100, 20, 21, 0.4));
+    candidates.push(edge(101, 21, 20, 0.6));
+    candidates.push(edge(102, 30, 31, 0.5));
+    truncate_snap_candidates(&mut candidates);
+    assert_eq!(candidates.len(), MAX_SNAP_CANDIDATES + 1);
+    assert_eq!(candidates[7].snapped_edge_id, Some(100));
+    assert_eq!(candidates[8].snapped_edge_id, Some(101));
+
+    // A cut that does not fall inside a pair keeps the plain limit.
+    let mut candidates = (0..6).map(|id| node(id, f64::from(id))).collect::<Vec<_>>();
+    candidates.push(edge(100, 20, 21, 0.4));
+    candidates.push(edge(101, 21, 20, 0.6));
+    candidates.push(edge(102, 30, 31, 0.5));
+    truncate_snap_candidates(&mut candidates);
+    assert_eq!(candidates.len(), MAX_SNAP_CANDIDATES);
+}

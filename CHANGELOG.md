@@ -328,6 +328,11 @@ All notable changes to NetWeevil are in this file.
   both ends. On Groningen 222 of 1,946 random car routes got cheaper and
   none got costlier. `netweevil bench verify snap-frame` repeats the
   comparison. Snapped positions move by millimetres.
+- The same pass-and-return route also happened when the list of snap
+  candidates of a point, the nearest 8, ended between the two directions of
+  one edge. This needs seven nearer candidates, for example the nodes of a
+  part of the network the route cannot use. The list now keeps the other
+  direction of its last edge.
 - `POST /v1/demand/distribute` returned the target weight in place of the
   distributed weight when the targets had a property `weight`. The same
   was true for `.json` point files of `demand distribute`.

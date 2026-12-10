@@ -221,8 +221,24 @@ pub(crate) fn snap_candidates_excluding(
 
     candidates.sort_by(|left, right| left.snap_distance_m.total_cmp(&right.snap_distance_m));
     candidates.dedup_by(|left, right| snap_candidate_key(left) == snap_candidate_key(right));
-    candidates.truncate(MAX_SNAP_CANDIDATES);
+    truncate_snap_candidates(&mut candidates);
     Ok(candidates)
+}
+
+/// Keeps the nearest [`MAX_SNAP_CANDIDATES`] of candidates sorted by
+/// distance, and the other direction of the last one kept when it comes
+/// next. The two directions of an edge lie at one distance, so a plain cut
+/// could keep one and drop the other; a route would then have to reach the
+/// place in that direction and could pass it and turn back.
+fn truncate_snap_candidates(candidates: &mut Vec<SnappedPoint>) {
+    let mut keep = MAX_SNAP_CANDIDATES.min(candidates.len());
+    while keep > 0
+        && keep < candidates.len()
+        && crate::engine::same_physical_attachment(&candidates[keep - 1], &candidates[keep])
+    {
+        keep += 1;
+    }
+    candidates.truncate(keep);
 }
 
 /// Reference for tests: one scan at the full radius, without widening.
@@ -249,7 +265,7 @@ pub(crate) fn snap_candidates_single_scan(
     }
     candidates.sort_by(|left, right| left.snap_distance_m.total_cmp(&right.snap_distance_m));
     candidates.dedup_by(|left, right| snap_candidate_key(left) == snap_candidate_key(right));
-    candidates.truncate(MAX_SNAP_CANDIDATES);
+    truncate_snap_candidates(&mut candidates);
     Ok(candidates)
 }
 
