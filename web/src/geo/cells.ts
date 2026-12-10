@@ -19,8 +19,8 @@ const H3_EDGE_M = [
   1281256, 483057, 182513, 68979, 26072, 9854, 3725, 1406, 531.4, 200.8, 75.86, 28.66, 10.83, 4.092, 1.546, 0.5842,
 ];
 
-/** Most points one brush stroke sends to the API. */
-const MAX_STROKE_SAMPLES = 5000;
+/** Most positions of one brush stroke, 1900 km at the smallest cells. A longer one is refused: thinning it out would leave gaps. */
+const MAX_STROKE_SAMPLES = 200_000;
 
 export function h3EdgeMetres(resolution: number): number {
   const r = Math.max(0, Math.min(15, Math.round(resolution)));
@@ -121,9 +121,15 @@ export function distanceMetres(a: LonLat, b: LonLat): number {
   return Math.hypot(x, y) * 6_371_008.8;
 }
 
-/** Points along a stroke no more than `spacing` metres apart, including the vertices. */
-export function sampleStroke(points: LonLat[], spacing: number, limit = MAX_STROKE_SAMPLES): LonLat[] {
+/**
+ * Points along a stroke no more than `spacing` metres apart, including the
+ * vertices. Null when that takes more than `limit` points.
+ */
+export function sampleStroke(points: LonLat[], spacing: number, limit = MAX_STROKE_SAMPLES): LonLat[] | null {
   if (!points.length) return [];
+  let total = 1;
+  for (let i = 1; i < points.length; i++) total += Math.max(1, Math.ceil(distanceMetres(points[i - 1], points[i]) / Math.max(spacing, 1e-6)));
+  if (total > limit) return null;
   const out: LonLat[] = [points[0]];
   for (let i = 1; i < points.length; i++) {
     const a = points[i - 1];
@@ -136,35 +142,13 @@ export function sampleStroke(points: LonLat[], spacing: number, limit = MAX_STRO
       if (p[0] !== last[0] || p[1] !== last[1]) out.push(p);
     }
   }
-  if (out.length <= limit) return out;
-  const stride = out.length / limit;
-  return Array.from({ length: limit }, (_, i) => out[Math.floor(i * stride)]);
+  return out;
 }
 
 export function strokeBbox(points: LonLat[]): [number, number, number, number] {
   const first = points[0];
   const last = points[points.length - 1];
   return [Math.min(first[0], last[0]), Math.min(first[1], last[1]), Math.max(first[0], last[0]), Math.max(first[1], last[1])];
-}
-
-function pointInRing(p: LonLat, ring: number[][]): boolean {
-  let inside = false;
-  for (let i = 0, j = ring.length - 1; i < ring.length; j = i++) {
-    const [xi, yi] = ring[i];
-    const [xj, yj] = ring[j];
-    if (yi > p[1] !== yj > p[1] && p[0] < ((xj - xi) * (p[1] - yi)) / (yj - yi) + xi) inside = !inside;
-  }
-  return inside;
-}
-
-/** Id of a drawn hexagon of `resolution` that contains the point, if one is drawn. */
-export function drawnCellAt(point: LonLat, features: Feature[], resolution: number): string | null {
-  for (const f of features) {
-    if (f.geometry.type !== "Polygon" || Number(f.properties.resolution) !== resolution || typeof f.properties.cell !== "string") continue;
-    const ring = (f.geometry.coordinates as number[][][])[0];
-    if (ring && pointInRing(point, ring)) return f.properties.cell;
-  }
-  return null;
 }
 
 export interface PaintSettings {
@@ -175,44 +159,62 @@ export interface PaintSettings {
   mode: "brush" | "area";
 }
 
-/**
- * The requests of one map stroke. A click paints the cell under the pointer
- * with a point bbox; an area drag paints the rectangle in one request; a
- * brush drag paints every cell along the stroke once. Brush points inside
- * drawn hexagons resolve here; the rest (`unresolved`) need the API.
- */
-export type StrokePlan =
-  | { kind: "request"; body: CellPaintRequest }
-  | { kind: "brush"; cells: string[]; unresolved: LonLat[]; resolution: number; base: CellPaintRequest };
-
 export function paintBase(settings: PaintSettings): CellPaintRequest {
   const body: CellPaintRequest = { column: settings.column, op: settings.op };
   if (settings.op !== "clear") body.value = settings.value;
   return body;
 }
 
-export function planStroke(points: LonLat[], moved: boolean, settings: PaintSettings, drawn: Feature[] = []): StrokePlan | null {
+/**
+ * The request of one map stroke: one drag is one change of the layer. A
+ * click paints the cell under the pointer; an area drag paints the cells
+ * with their centre in the rectangle; a brush drag paints every cell along
+ * the stroke once. The brush is one cell wide: the cell size is its size.
+ * The engine finds the cells, since it has to read the layer anyway.
+ */
+export function planStroke(points: LonLat[], moved: boolean, settings: PaintSettings): CellPaintRequest | null {
   if (!points.length) return null;
   const base = paintBase(settings);
   const resolution = settings.resolution;
   if (!moved || points.length === 1) {
     const [lon, lat] = points[points.length - 1];
-    return { kind: "request", body: { ...base, bbox: [lon, lat, lon, lat], resolution } };
+    return { ...base, bbox: [lon, lat, lon, lat], resolution };
   }
-  if (settings.mode === "area") return { kind: "request", body: { ...base, bbox: strokeBbox(points), resolution } };
-  const cells = new Set<string>();
-  const unresolved: LonLat[] = [];
-  for (const p of sampleStroke(points, h3EdgeMetres(resolution) / 3)) {
-    const cell = drawnCellAt(p, drawn, resolution);
-    if (cell) cells.add(cell);
-    else unresolved.push(p);
-  }
-  return { kind: "brush", cells: Array.from(cells), unresolved, resolution, base };
+  if (settings.mode === "area") return { ...base, bbox: strokeBbox(points), resolution };
+  // A third of an edge: between two samples lies at most the corner of a
+  // cell, and the cells on both sides of a corner touch each other.
+  const samples = sampleStroke(points, h3EdgeMetres(resolution) / 3);
+  if (!samples) throw new Error("The stroke is too long for cells of this size. Choose a larger cell size.");
+  return { ...base, points: samples, resolution };
 }
 
-/** Points table that aggregates brush points into cells of one resolution. */
-export function pointsCsv(points: LonLat[]): string {
-  return ["lon,lat,n", ...points.map(([lon, lat]) => `${lon.toFixed(7)},${lat.toFixed(7)},1`)].join("\n");
+/** The values of a stored layer: cell id to one value per column. */
+export interface CellRows {
+  columns: string[];
+  cells: Record<string, (number | null)[]>;
+}
+
+/**
+ * The hexagons of a layer after strokes, from its new values, the hexagons
+ * already shown and those of the painted cells. Reading the values alone is
+ * many times smaller than reading the layer's hexagons again. Null when a
+ * cell has no known hexagon; the layer then has to be read whole.
+ */
+export function mergeCells(shown: FeatureCollection, rows: CellRows, painted: FeatureCollection | null): FeatureCollection | null {
+  const known = new Map<string, Feature>();
+  for (const feature of [...(painted?.features ?? []), ...shown.features]) known.set(String(feature.properties.cell), feature);
+  const features: Feature[] = [];
+  for (const [cell, values] of Object.entries(rows.cells)) {
+    const feature = known.get(cell);
+    if (!feature) return null;
+    const { resolution, center_lon, center_lat } = feature.properties;
+    const properties: Record<string, unknown> = { cell, resolution, center_lon, center_lat };
+    rows.columns.forEach((column, index) => {
+      if (values[index] !== null) properties[column] = values[index];
+    });
+    features.push({ ...feature, properties });
+  }
+  return { type: "FeatureCollection", features };
 }
 
 /** Map preview of a stroke in progress: the brush path or the area rectangle. */

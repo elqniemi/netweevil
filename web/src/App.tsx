@@ -1,6 +1,7 @@
 import { Component, useEffect, useState, type ReactNode } from "react";
 import { MapView } from "./map/MapView";
 import { Legend } from "./ui/Legend";
+import { cellBrush, setCellBrush } from "./state/cellBrush";
 import { chooseFiles, classifyFile } from "./state/engine";
 import { readPointsFile } from "./state/points";
 import { setPoints, setState, useStore } from "./state/store";
@@ -138,6 +139,7 @@ function useShortcuts() {
       } else if (event.key === "Escape") {
         const state = getState();
         if (state.area?.active) setState({ area: { ...state.area, active: false } });
+        else if (cellBrush()) setCellBrush(null);
         else if (state.jobsOpen && !state.paletteOpen && !state.settingsOpen) setState({ jobsOpen: false });
       }
     };

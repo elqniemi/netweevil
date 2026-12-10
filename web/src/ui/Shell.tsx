@@ -1,3 +1,4 @@
+import { setCellBrush, useCellBrush } from "../state/cellBrush";
 import { clickTarget, setClickTarget, useMapEdit } from "../state/mapEdit";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { formatBytes } from "../engine/budget";
@@ -387,6 +388,18 @@ export function AreaBanner() {
   const area = useStore((s) => s.area);
   useMapEdit();
   const target = clickTarget();
+  const brush = useCellBrush();
+  if (!area?.active && brush) {
+    return (
+      <div className="banner" role="status">
+        <Icon name={brush.mode === "area" ? "area" : "pin"} />
+        <span>{brush.mode === "area" ? "Drag a rectangle to paint every cell inside it." : "Click or drag to paint cells along the pointer."}</span>
+        <button type="button" className="btn btn-quiet btn-small" onClick={() => setCellBrush(null)}>
+          Done
+        </button>
+      </div>
+    );
+  }
   if (!area?.active && target) {
     return (
       <div className="banner" role="status">

@@ -297,7 +297,7 @@ test("a cell layer is made, painted from the map and listed", async ({ page }) =
   await page.getByRole("combobox", { name: "Column" }).fill("demand");
   await page.getByLabel("Value", { exact: true }).fill("5");
   if (await hasMap(page)) {
-    await page.getByRole("button", { name: "Paint cells by clicking" }).click();
+    await page.getByRole("checkbox", { name: "Paint" }).check();
     await clickMap(page, 0.5, 0.5);
     await expect(page.getByText("1 cell changed.")).toBeVisible({ timeout: 30_000 });
     await page.getByRole("button", { name: "Done", exact: true }).first().click();
