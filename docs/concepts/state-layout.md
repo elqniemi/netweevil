@@ -152,11 +152,46 @@ result again.
 
 All bundles use one sectioned binary format with the magic number
 `NWSECB08`. Most sections use lossless column encodings and deflate
-compression. The arrays that searches read directly (the CCH hierarchy, the
-customized weights and the edge-transition lists) are raw sections:
-uncompressed, aligned, and read in place from the memory-mapped file. These
-pages are file-backed. Processes that load the same bundle share them, and
-the operating system can drop them under memory pressure.
+compression. The arrays that searches read directly (the CCH hierarchy and
+the customized weights) are raw sections: uncompressed, aligned, and read in
+place from the memory-mapped file. These pages are file-backed. Processes
+that load the same bundle share them, and the operating system can drop them
+under memory pressure.
+
+A bundle stores no array that the reader can rebuild from the others, and
+no value wider than it needs:
+
+- Node coordinates are deltas of whole 1e-7 degrees when every coordinate
+  is such a value, as in OSM data. This is exact and takes about 2 bytes for
+  each coordinate. Other coordinates are stored as 64-bit values.
+- The topology bundle leaves out the list of edges at each node and the
+  list of edges that follow each edge. Both follow from the two end nodes
+  of each edge. The reader rebuilds them at load and holds them as process
+  memory. A topology whose lists differ from the rebuilt ones stores them.
+- The acceleration bundle stores the three row-offset arrays of the CCH as
+  32-bit values while the arc count is below 2^32, and as 64-bit values
+  above. Customized weights name the hierarchy by a key that does not
+  depend on the width.
+- Ascent and descent of each edge are constant columns in a dataset without
+  heights, and the loaded dataset holds no array for them. The component
+  of an edge is that of its first node, and is stored only when it differs.
+
+Each bundle starts with a tag that names its layout. The reader accepts the
+tags `topology` and `acceleration` of earlier builds (stored adjacency
+lists, 64-bit offsets) next to the current `topology_v2` and
+`acceleration_v2`, so a dataset that an earlier build imported loads
+without a re-import. A new import writes the current layout. On the
+Groningen extract the current layout takes 106 MB for all bundles of an
+uncompacted dataset with one profile. The earlier layout took 139 MB.
+
+The example `bundle_sizes` of the crate `netweevil-persist` prints the size
+of each section of a bundle and of each array once loaded:
+
+```bash
+cargo run --release -p netweevil-persist --example bundle_sizes -- \
+  .netweevil/bundles/topology/topology-<dataset_id>-<build>.bin \
+  .netweevil/bundles/acceleration/acceleration-<dataset_id>-<build>.bin
+```
 
 !!! note
     A running process keeps its mapped bundles open. Imports and compiles

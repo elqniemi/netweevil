@@ -337,6 +337,18 @@ All notable changes to NetWeevil are in this file.
   too low.
 - Pareto and constrained searches route between the snap candidates of the
   plain route.
+- Snapping missed the nearest usable position in some places. The snapper
+  kept the 32 nearest nodes within the search radius and tested afterwards
+  whether a route can leave or reach them. Where more than 32 nodes that
+  the profile cannot use were nearer than the end of a usable edge, the
+  point snapped to a place further away, or not at all. Every node within
+  the radius is now tested. On the Groningen extract (car profile, 2,000
+  random points) 86 points get other candidates, 19 of them another first
+  candidate, and 8 points snap that did not before. Each new candidate
+  list is at least as near as the old one, entry by entry. On a dataset
+  compacted at 1 m the snap distance now differs from the uncompacted one
+  by at most the tolerance for every point; before, 9 of 1,268 points
+  differed by more, by 174 m at most.
 - Simulation: a vehicle larger than the storage of an edge can enter the
   edge when no vehicle is on it. Before, a fleet with a PCU above 1 (trucks
   and buses by default) stopped for the rest of the run at the first edge
@@ -349,6 +361,21 @@ All notable changes to NetWeevil are in this file.
   time-dependent search used the objective of the profile.
 
 ### Changed
+
+- Topology and acceleration bundles are smaller. The acceleration bundle
+  stores the row offsets of the CCH as 32-bit values while the arc count
+  allows (new type `CsrOffsets` in `netweevil-core`), and the topology
+  bundle leaves out the adjacency lists that follow from the end nodes of
+  the edges. A loaded dataset holds no ascent and descent arrays when it
+  has no heights, and no edge component array when it equals the node
+  components. On the Groningen extract all bundles of an uncompacted
+  dataset with one profile take 106 MB, was 139 MB; compacted at 1 m they
+  take 87 MB, was 111 MB. The resident memory of `api serve` after load is
+  260 MB, was 272 MB. Bundles of earlier builds still load. New bundles
+  have the tags `topology_v2` and `acceleration_v2`, which earlier builds
+  do not read. `netweevil_persist::bundle_section_sizes` and the example
+  `bundle_sizes` report the size of each section. See "Bundle format" in
+  the state layout concept page.
 
 - Sparse cost matrices with a travel-time limit find the candidate pairs
   with a reach pass on the hierarchy instead of a full totals pass. On the
