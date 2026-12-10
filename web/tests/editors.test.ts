@@ -283,3 +283,25 @@ describe("summaries", () => {
     expect(describeCostModel(costModel)).toBe("12 EUR start, 0.35 EUR/km, 0.45 EUR/min, 0.1 EUR/km toll, 3 zones, time and money");
   });
 });
+
+describe("timetable scenario form", () => {
+  const doc = {
+    scenario_id: "s",
+    label: "S",
+    base_feed_id: null,
+    stops: [{ stop_id: "a", name: "A", lon: 6.5, lat: 53.2 }, { stop_id: "b", name: "B", lon: 6.6, lat: 53.2 }],
+    lines: [{ line_id: "l", short_name: "1", mode: "bus", average_speed_kph: 20, default_dwell_s: 20, bidirectional: true, stops: [{ stop_id: "a" }, { stop_id: "b" }], services: [{ days: [true, false, false, false, false, true, false], windows: [{ start: "07:00", end: "09:00", headway_min: 10 }], departures: [] }] }],
+  };
+
+  it("shows the days of a service as names and writes them back as seven booleans", () => {
+    const form = toForm(EDITORS.gtfs_scenario, doc) as { lines: { services: { days: unknown }[] }[] };
+    expect(form.lines[0].services[0].days).toEqual(["mon", "sat"]);
+    expect(fromForm(EDITORS.gtfs_scenario, form)).toEqual(doc);
+  });
+
+  it("accepts a complete scenario and names a line stop that no new stop has", () => {
+    expect(validateDocument(EDITORS.gtfs_scenario, doc)).toEqual([]);
+    const broken = { ...doc, lines: [{ ...doc.lines[0], stops: [{ stop_id: "a" }, { stop_id: "zz" }] }] };
+    expect(validateDocument(EDITORS.gtfs_scenario, broken).map((issue) => issue.path)).toContain("lines.0.stops.1.stop_id");
+  });
+});

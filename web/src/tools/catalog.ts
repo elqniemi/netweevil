@@ -206,13 +206,16 @@ const h3AggregateTool: ToolDef = {
  * Console tools this app has no form for. Their endpoints still answer in
  * the engine; see docs/guides/browser-app.md for why each is left out.
  */
-/** Tools of the shared registry that are left out: `traffic` has its own form here, and the GTFS scenario editor has no interface in this app. */
-const NOT_OFFERED: ToolId[] = ["transit_editor", "traffic"];
+/** Left out of the shared registry: `traffic` has its own form here. */
+const NOT_OFFERED: ToolId[] = ["traffic"];
 
 /** Ids that only label a request go to a group of their own, out of the way of the options that change the result. */
 const LABEL_IDS = new Set(["route_id", "trip_id", "analysis_id", "sequence_id", "batch_id", "scenario_id"]);
 
 const DESCRIPTIONS: Partial<Record<ToolId, string>> = {
+  transit_editor: "Add stops and lines with a timetable, on top of an imported timetable or on their own, and build them into a timetable the transit analyses use.",
+  height: "Terrain heights at clicked points, or a height profile along the line through them. The network must be imported with a height file (Data, Terrain heights).",
+  cells: "Stored H3 cell layers: show one on the map, paint values on cells, read a table from a CSV file.",
   simulation: "Agent-based traffic simulation: agents travel between random or chosen places. Play their movement back and see which roads carry the load.",
 };
 

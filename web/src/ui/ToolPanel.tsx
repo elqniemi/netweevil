@@ -36,6 +36,7 @@ import { Icon } from "./icons";
 import { TrafficStatus } from "../panels/TrafficStatus";
 import { IndoorPicker } from "../panels/IndoorPicker";
 import { CellsPanel } from "../panels/CellsPanel";
+import { GtfsEditorPanel } from "../panels/GtfsEditorPanel";
 
 function coordinate(point: InputPoint, digits = 5): string {
   return `${point.lat.toFixed(digits)}, ${point.lon.toFixed(digits)}`;
@@ -487,6 +488,7 @@ export function ToolPanel() {
           </section>
         )}
         {tool.input === "cells" && service && <CellsPanel />}
+        {tool.input === "editor" && service && <GtfsEditorPanel />}
         {tool.input === "viewport" && <p className="hint section">Uses the area the map shows. Move or zoom the map, then run.</p>}
         <Fields tool={tool} fields={commonFields(tool)} form={form} service={service} />
         {tool.id === "traffic" && <TrafficStatus />}
@@ -504,7 +506,7 @@ export function ToolPanel() {
           </div>
         )}
       </div>
-      {tool.input !== "cells" && (
+      {tool.input !== "cells" && tool.input !== "editor" && (
       <div className="run-bar">
         {matrix?.streamed && !blocked && (
           <p className="note">

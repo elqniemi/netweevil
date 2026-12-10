@@ -11,8 +11,9 @@ import { attributeFilterSpecs, avoidSpecs, constraintsSpecs, overlaysSpecs, pare
 import { checkVrp, vrpLists, vrpSpecs } from "./specs/vrp";
 import { checkTraffic, trafficUpdateSpecs } from "./specs/traffic";
 import { vrpInstanceSpecs } from "./specs/vrpInstance";
+import { checkGtfsScenario, gtfsScenarioFromForm, gtfsScenarioSpecs, gtfsScenarioToForm } from "./specs/gtfsScenario";
 
-export type EditorId = "cost_model" | "vrp" | "siting" | "scenario" | "avoid" | "overlays" | "constraints" | "pareto" | "attribute_filters" | "ranking" | "profile_overrides" | "vrp_instance" | "traffic_updates";
+export type EditorId = "cost_model" | "vrp" | "siting" | "scenario" | "avoid" | "overlays" | "constraints" | "pareto" | "attribute_filters" | "ranking" | "profile_overrides" | "vrp_instance" | "traffic_updates" | "gtfs_scenario";
 
 export interface EditorDef {
   id: EditorId;
@@ -30,6 +31,7 @@ export const EDITORS: Record<EditorId, EditorDef> = {
   vrp: { id: "vrp", specs: vrpSpecs, check: checkVrp, lists: vrpLists },
   vrp_instance: { id: "vrp_instance", specs: vrpInstanceSpecs },
   traffic_updates: { id: "traffic_updates", specs: trafficUpdateSpecs, check: checkTraffic },
+  gtfs_scenario: { id: "gtfs_scenario", specs: gtfsScenarioSpecs, check: checkGtfsScenario, toForm: gtfsScenarioToForm, fromForm: gtfsScenarioFromForm },
   siting: { id: "siting", specs: sitingSpecs, check: checkSiting, lists: sitingLists },
   scenario: { id: "scenario", specs: scenarioSpecs },
   avoid: { id: "avoid", specs: avoidSpecs },

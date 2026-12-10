@@ -355,3 +355,81 @@ test("a table of points is read from a GeoPackage file", async ({ page }) => {
   expect(points[0].lon).toBeCloseTo(6.564, 4);
   expect(points[3].lat).toBeCloseTo(53.22, 4);
 });
+
+test("a network imported with a height grid answers the height tool", async ({ page }) => {
+  await ready(page);
+  await page.getByRole("button", { name: "Use the sample area" }).first().click();
+  await expect(page.getByLabel("Name")).toHaveValue("groningen-centre");
+  // A plane that rises one metre per column from west to east, as an ESRI ASCII grid.
+  const rows = Array.from({ length: 20 }, () => Array.from({ length: 20 }, (_, column) => column).join(" "));
+  const grid = ["ncols 20", "nrows 20", "xllcorner 6.54", "yllcorner 53.20", "cellsize 0.003", "NODATA_value -9999", ...rows].join("\n");
+  await page.locator('input[type="file"][accept*=".asc"]').setInputFiles({ name: "plane.asc", mimeType: "text/plain", buffer: Buffer.from(grid) });
+  await page.getByRole("button", { name: "Import", exact: true }).click();
+  await expect(page.locator(".dataset-chip")).toContainText("groningen-centre", { timeout: 120_000 });
+  const outcome = await page.evaluate(async () => {
+    const handle = (window as unknown as { netweevil: Handle }).netweevil;
+    const state = handle.getState() as unknown as { points: object };
+    handle.setState({
+      tool: "height",
+      points: {
+        ...state.points,
+        probe: [
+          { id: "west", lon: 6.56, lat: 53.219 },
+          { id: "east", lon: 6.572, lat: 53.219 },
+        ],
+      },
+    });
+    await handle.runTool("height");
+    const result = handle.getState().result;
+    return { error: result?.error ?? result?.runs.find((entry) => entry.error)?.error ?? null, response: result?.runs[0]?.response };
+  });
+  expect(outcome.error).toBeNull();
+  const heights = (outcome.response as { result: { heights: number[] } }).result.heights;
+  expect(heights).toHaveLength(2);
+  expect(heights[1] - heights[0]).toBeGreaterThan(3);
+});
+
+test("a timetable scenario is written, built and loaded", async ({ page }) => {
+  await start(page);
+  await openTool(page, "GTFS editor");
+  await page.getByLabel("Id", { exact: true }).fill("loop");
+  await page.getByRole("button", { name: "Create", exact: true }).click();
+  await expect(page.getByRole("button", { name: "Build and load" })).toBeVisible({ timeout: 30_000 });
+
+  // Two stops and a line through the JSON view; the form shows them afterwards.
+  await page.getByRole("tab", { name: "JSON", exact: true }).first().click();
+  const area = page.locator(".structured textarea").first();
+  const doc = JSON.parse(await area.inputValue()) as Record<string, unknown>;
+  doc.stops = [
+    { stop_id: "a", name: "West", lon: 6.56, lat: 53.218 },
+    { stop_id: "b", name: "East", lon: 6.572, lat: 53.22 },
+  ];
+  doc.lines = [
+    {
+      line_id: "l1",
+      short_name: "1",
+      long_name: "Loop",
+      mode: "bus",
+      stops: [{ stop_id: "a" }, { stop_id: "b" }],
+      average_speed_kph: 20,
+      default_dwell_s: 20,
+      bidirectional: true,
+      services: [{ days: [true, true, true, true, true, false, true], windows: [{ start: "07:00", end: "09:00", headway_min: 10 }], departures: [] }],
+    },
+  ];
+  await area.fill(JSON.stringify(doc));
+  await page.getByRole("tab", { name: "Form", exact: true }).first().click();
+  const stops = page.locator(".ed-table").filter({ hasText: "New stops" }).first();
+  await expect(stops.locator("tbody tr")).toHaveCount(2);
+
+  await page.getByRole("button", { name: "Build and load" }).click();
+  await expect(page.getByText(/Built loop: 2 stops, 1 routes, \d+ trips/)).toBeVisible({ timeout: 120_000 });
+  const feeds = await page.evaluate(async () => {
+    const handle = (window as unknown as { netweevil: Handle }).netweevil;
+    const workspace = (await handle.engine().call("GET", "/v1/workspace")).data as { active: { transit_feeds: string[] } | null };
+    const saved = (await handle.engine().call("GET", "/v1/gtfs-editor/scenarios/loop")).data as { scenario: { lines: { services: { days: unknown[] }[] }[] } };
+    return { loaded: workspace.active?.transit_feeds ?? [], days: saved.scenario.lines[0].services[0].days };
+  });
+  expect(feeds.loaded).toContain("loop");
+  expect(feeds.days).toEqual([true, true, true, true, true, false, true]);
+});
