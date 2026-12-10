@@ -88,18 +88,49 @@ export async function measureMemory(force = false): Promise<ProbeResult | null> 
   }
 }
 
-/** What the browser lacks, or null when the app can run. */
-function missingCapability(): string | null {
-  if (typeof WebAssembly !== "object") return "This browser cannot run the analysis engine. Use a current version of Chrome, Edge, Firefox or Safari.";
-  if (typeof Worker !== "function") return "This browser does not allow background workers, which the engine needs.";
-  if (!navigator.storage?.getDirectory) return "This browser does not provide private file storage for web pages, which holds imported datasets. A private window may be the cause; try a normal window.";
-  return null;
+/** A browser feature the app cannot run without, and what the app uses it for. */
+export interface MissingFeature {
+  name: string;
+  use: string;
+  /** What to do about it, when something can be done. */
+  remedy?: string;
+}
+
+/**
+ * What the browser lacks, or an empty list when the app can run. Private
+ * storage is asked for and not only looked up: private windows of Safari
+ * and Firefox have the function and refuse the call.
+ */
+export async function missingFeatures(): Promise<MissingFeature[]> {
+  const missing: MissingFeature[] = [];
+  if (typeof WebAssembly !== "object") missing.push({ name: "WebAssembly", use: "it runs the analysis engine" });
+  if (typeof Worker !== "function") missing.push({ name: "Background workers", use: "the engine runs in them, away from the page" });
+  const storage = { name: "Private file storage for web pages (the origin private file system)", use: "it holds imported networks, timetables and results on this computer" };
+  if (typeof navigator.storage?.getDirectory !== "function") {
+    missing.push(storage);
+  } else {
+    try {
+      await navigator.storage.getDirectory();
+    } catch {
+      missing.push({ ...storage, remedy: "The browser has this storage and refused it for this window. Private windows do that: open the page in a normal window. If this is a normal window, allow the site to store data in the browser's privacy settings." });
+    }
+  }
+  return missing;
+}
+
+/** The notice for a browser that cannot run the app: what is missing, then what works instead. One paragraph per line. */
+export function describeMissing(missing: MissingFeature[]): string {
+  const lines = missing.map((feature) => `${feature.name} is not available: ${feature.use}.`);
+  for (const feature of missing) if (feature.remedy) lines.push(feature.remedy);
+  if (missing.some((feature) => !feature.remedy)) lines.push("Use a current version of Chrome, Edge, Firefox or Safari.");
+  lines.push("The command line program and the local web console of NetWeevil do the same analyses without these browser features.");
+  return lines.join("\n");
 }
 
 export async function startEngine(): Promise<void> {
-  const missing = missingCapability();
-  if (missing) {
-    setState({ enginePhase: "unsupported", engineError: missing });
+  const missing = await missingFeatures();
+  if (missing.length > 0) {
+    setState({ enginePhase: "unsupported", engineError: describeMissing(missing) });
     return;
   }
   client = new EngineClient(new URL("engine/netweevil.wasm", document.baseURI).toString(), currentBudget());
@@ -499,7 +530,7 @@ export async function importDataset(request: DatasetImport): Promise<boolean> {
     failJob(jobId, { kind: "error", title: "A GeoPackage import needs a mapping file.", remedies: ["Choose the .yml file that names the tables and columns of the network. docs/guides/datasets.md describes it."] });
     return false;
   }
-  const check = checkImport(kind === "overture" ? "overture" : "osm", file.size, request.clip ? 0.5 : 1, request.compactToleranceM ?? null);
+  const check = checkImport(kind === "overture" ? "overture" : "osm", file.size, request.clip ? 0.5 : 1, request.compactToleranceM ?? null, request.compactMode ?? "tolerance");
   if (check.verdict.kind === "too-large" && !request.force && !request.clip) {
     failJob(jobId, tooLarge(check, "import"));
     return false;
