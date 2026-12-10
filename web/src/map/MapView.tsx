@@ -2,6 +2,7 @@ import maplibregl, { type ExpressionSpecification, type GeoJSONSource, type Map 
 import "maplibre-gl/dist/maplibre-gl.css";
 import { useEffect, useMemo, useRef } from "react";
 import { PALETTE, SLOT_COLORS, featureBounds, routeColor, setMapDark, type Feature, type FeatureCollection } from "../geo/features";
+import { clickTarget, editLayers, moveEditPoint, useMapEdit } from "../state/mapEdit";
 import { restyleResult } from "../state/run";
 import {
   addPoint,
@@ -37,7 +38,10 @@ function basemapStyle(basemap: Basemap): string | StyleSpecification {
   return raster(["https://tile.openstreetmap.org/{z}/{x}/{y}.png"], "© OpenStreetMap contributors");
 }
 
-const SOURCES = ["results", "sim-edges", "sim-agents", "area", "inputs"] as const;
+const SOURCES = ["reference", "results", "sim-edges", "sim-agents", "area", "edit-areas", "inputs"] as const;
+
+/** Separates the parts of a reference to a point of a form editor; layer ids contain colons. */
+const EDIT_SEPARATOR = "|";
 const FONT = ["Noto Sans Bold"];
 const isLine: ExpressionSpecification = ["any", ["==", ["geometry-type"], "LineString"], ["==", ["geometry-type"], "MultiLineString"]];
 const isPolygon: ExpressionSpecification = ["any", ["==", ["geometry-type"], "Polygon"], ["==", ["geometry-type"], "MultiPolygon"]];
@@ -50,6 +54,10 @@ function addLayers(map: MapLibreMap, dark: boolean) {
   const add = (layer: maplibregl.LayerSpecification) => {
     if (!map.getLayer(layer.id)) map.addLayer(layer);
   };
+  // Background geometry a panel shows for orientation: the level of an indoor site, a cell layer.
+  add({ id: "reference-fill", type: "fill", source: "reference", filter: isPolygon, paint: { "fill-color": ["get", "_color"], "fill-opacity": ["coalesce", ["get", "_fill"], 0.12] } });
+  add({ id: "reference-line", type: "line", source: "reference", filter: ["any", isLine, isPolygon], paint: { "line-color": ["get", "_color"], "line-width": ["coalesce", ["get", "_width"], 1], "line-opacity": 0.8 } });
+  add({ id: "reference-point", type: "circle", source: "reference", filter: ["==", ["geometry-type"], "Point"], paint: { "circle-color": ["get", "_color"], "circle-radius": ["coalesce", ["get", "_radius"], 4], "circle-stroke-color": casing, "circle-stroke-width": 1 } });
   add({ id: "results-fill", type: "fill", source: "results", filter: isPolygon, paint: { "fill-color": ["get", "_color"], "fill-opacity": ["coalesce", ["get", "_fill"], 0] } });
   add({ id: "results-outline", type: "line", source: "results", filter: isPolygon, paint: { "line-color": ["get", "_color"], "line-width": ["coalesce", ["get", "_width"], 1], "line-opacity": 0.9 } });
   add({ id: "sim-edges", type: "line", source: "sim-edges", layout: { "line-cap": "round", "line-sort-key": ["coalesce", ["get", "_sort"], 0] }, paint: { "line-color": ["get", "_color"], "line-width": ["coalesce", ["get", "_width"], 1], "line-opacity": 0.85 } });
@@ -109,6 +117,8 @@ function addLayers(map: MapLibreMap, dark: boolean) {
   add({ id: "sim-agents", type: "circle", source: "sim-agents", paint: { "circle-radius": ["interpolate", ["linear"], ["zoom"], 10, 2, 15, 4.5], "circle-color": ["get", "_color"], "circle-stroke-color": casing, "circle-stroke-width": 0.75 } });
   add({ id: "area-fill", type: "fill", source: "area", paint: { "fill-color": "#0e7c86", "fill-opacity": 0.1 } });
   add({ id: "area-line", type: "line", source: "area", paint: { "line-color": dark ? "#3fb5bf" : "#0e7c86", "line-width": 1.5, "line-dasharray": [3, 2] } });
+  add({ id: "edit-areas-fill", type: "fill", source: "edit-areas", paint: { "fill-color": ["get", "color"], "fill-opacity": 0.16 } });
+  add({ id: "edit-areas-line", type: "line", source: "edit-areas", paint: { "line-color": ["get", "color"], "line-width": 1.5 } });
   add({ id: "inputs-halo", type: "circle", source: "inputs", paint: { "circle-radius": ["case", ["==", ["get", "small"], 1], 7, 11], "circle-color": casing, "circle-opacity": 0.95 } });
   add({ id: "inputs-point", type: "circle", source: "inputs", paint: { "circle-radius": ["case", ["==", ["get", "small"], 1], 5, 9], "circle-color": ["get", "color"] } });
   add({
@@ -134,6 +144,12 @@ function inputFeatures(): FeatureCollection {
   const push = (lon: number, lat: number, props: Record<string, unknown>) => {
     features.push({ type: "Feature", id: features.length, geometry: { type: "Point", coordinates: [lon, lat] }, properties: props });
   };
+  // Rows of form editors that have a place: depots, jobs, demand points, corners of a zone.
+  for (const [layerId, layer] of editLayers()) {
+    const color = editColor(layer.color);
+    const small = layer.points.length > 40 ? 1 : 0;
+    layer.points.forEach((point, index) => push(point.lon, point.lat, { ref: ["edit", layerId, index].join(EDIT_SEPARATOR), color, label: point.label ?? String(index + 1), small }));
+  }
   if (!tool) return { type: "FeatureCollection", features };
   if (tool.input === "routes") {
     state.routes.forEach((route, index) => {
@@ -153,7 +169,24 @@ function inputFeatures(): FeatureCollection {
   return { type: "FeatureCollection", features };
 }
 
+function editColor(name: string): string {
+  return name === "secondary" ? PALETTE.blue : name === "zone" ? PALETTE.green : name === "fixed" ? PALETTE.ink : PALETTE.crimson;
+}
+
+function editAreas(): FeatureCollection {
+  const features: Feature[] = [];
+  for (const [, layer] of editLayers()) {
+    for (const polygon of layer.polygons ?? []) features.push({ type: "Feature", id: features.length, geometry: { type: "Polygon", coordinates: polygon }, properties: { color: editColor(layer.color) } });
+  }
+  return { type: "FeatureCollection", features };
+}
+
 function moveInput(ref: string, lon: number, lat: number) {
+  if (ref.startsWith(`edit${EDIT_SEPARATOR}`)) {
+    const [, layerId, index] = ref.split(EDIT_SEPARATOR);
+    moveEditPoint(layerId, Number(index), lon, lat);
+    return;
+  }
   const [kind, a, b] = ref.split(":");
   if (kind === "route") moveRouteEnd(Number(a), b as "origin" | "destination", lon, lat);
   else if (kind === "via") updateVia(Number(a), Number(b), { lon, lat });
@@ -170,6 +203,7 @@ function areaFeature(bbox: [number, number, number, number] | null): FeatureColl
 function placing(): boolean {
   const state = getState();
   if (!state.service || state.area?.active) return false;
+  if (clickTarget()) return true;
   const tool = TOOL_BY_ID[state.tool];
   if (!tool || tool.input === "viewport") return false;
   if (tool.input === "routes") {
@@ -199,7 +233,9 @@ export function MapView() {
   const agents = useStore((s) => s.simulation.agents);
   const edges = useStore((s) => s.simulation.edges);
   const hasService = useStore((s) => !!s.service);
-  const inputs = useMemo(() => inputFeatures(), [tool, points, routes, hasService]);
+  const reference = useStore((s) => s.reference);
+  const editVersion = useMapEdit();
+  const inputs = useMemo(() => inputFeatures(), [tool, points, routes, hasService, editVersion]);
   const dark = basemap === "dark";
 
   const sync = () => {
@@ -207,11 +243,13 @@ export function MapView() {
     if (!map || !ready.current) return;
     const state = getState();
     const isSimulation = state.result?.tool === "simulation";
+    setSource(map, "reference", state.reference);
     setSource(map, "results", isSimulation ? null : (state.result?.features ?? null));
     setSource(map, "sim-edges", isSimulation ? state.simulation.edges : null);
     setSource(map, "sim-agents", isSimulation ? state.simulation.agents : null);
     setSource(map, "area", areaFeature(state.area?.bbox ?? null));
     setSource(map, "inputs", state.service ? inputFeatures() : null);
+    setSource(map, "edit-areas", editAreas());
     applySelection(map, state.selectedRun);
   };
 
@@ -326,6 +364,11 @@ export function MapView() {
       }
       const definition = TOOL_BY_ID[state.tool];
       const { lng, lat } = event.lngLat;
+      const target = clickTarget();
+      if (target) {
+        target.click(lng, lat);
+        return;
+      }
       if (definition.input === "routes") {
         placeRoutePoint(lng, lat, !!definition.usesVias);
         return;
@@ -377,7 +420,7 @@ export function MapView() {
     map.setStyle(basemapStyle(basemap));
   }, [basemap]);
 
-  useEffect(sync, [result, inputs, agents, edges, area, selectedRun, dark, theme]);
+  useEffect(sync, [result, inputs, agents, edges, area, selectedRun, dark, theme, reference]);
 
   useEffect(() => {
     const map = mapRef.current;

@@ -174,6 +174,10 @@ export interface JobEntry {
   percent: number | null;
   startedAt: number;
   finishedAt: number | null;
+  /** The steps of the job in order, when it has several. */
+  phases?: string[];
+  /** Index of the step that is running. */
+  phase?: number;
   /** Memory of the job's worker, shown while it is a relevant share. */
   memoryBytes: number;
   /** The most memory the job's worker held. */
@@ -224,8 +228,8 @@ export interface FeedSummary {
 
 export interface WorkspaceInfo {
   loaded: boolean;
-  active: { dataset_id: string; default_profile: string; profiles: string[]; transit_feeds: string[] } | null;
-  saved: { dataset_id: string; default_profile: string; profiles: string[]; transit_feeds: string[] } | null;
+  active: { dataset_id: string; default_profile: string; profiles: string[]; transit_feeds: string[]; traffic?: string | null } | null;
+  saved: { dataset_id: string; default_profile: string; profiles: string[]; transit_feeds: string[]; traffic?: string | null } | null;
   datasets: DatasetSummary[];
   profiles: ProfileFile[];
   transit_feeds: FeedSummary[];
@@ -242,7 +246,7 @@ export interface PendingFile {
 /** A rectangle being drawn or already drawn on the map. */
 export interface AreaDraw {
   /** Why the area is drawn; decides what the map does when it is finished. */
-  purpose: "clip";
+  purpose: "clip" | "cells";
   active: boolean;
   bbox: [number, number, number, number] | null;
 }
@@ -295,6 +299,14 @@ export interface AppState {
   engineVersion: string | null;
   /** Memory limit chosen in settings, bytes; null uses the default. */
   memoryLimit: number | null;
+  /** Geometry a panel shows under the results: the level of an indoor site, a cell layer. */
+  reference: FeatureCollection | null;
+  /** Counts live traffic changes, so the status shown follows them. */
+  trafficRevision: number;
+  /** Ids of the stored indoor sites. */
+  indoorSites: string[];
+  /** Counts memory probes, so views that show the automatic limit follow a new one. */
+  probeRevision: number;
   pendingFiles: PendingFile[];
   /** Memory the engine workers hold. */
   pool: PoolStatus | null;
@@ -319,6 +331,8 @@ export interface AppState {
   simulation: SimulationView;
   /** Whether a newer version of the app is waiting to be used. */
   updateReady: boolean;
+  /** Stored cell layers and their column names, for forms that choose one. */
+  cellLayers: { layer_id: string; columns: string[] }[];
 }
 
 let pointCounter = 0;
@@ -357,6 +371,10 @@ const initialState: AppState = {
   engineError: null,
   engineVersion: null,
   memoryLimit: null,
+  probeRevision: 0,
+  indoorSites: [],
+  trafficRevision: 0,
+  reference: null,
   pendingFiles: [],
   pool: null,
   result: null,
@@ -378,6 +396,7 @@ const initialState: AppState = {
   area: null,
   simulation: { id: null, frameIndex: 0, frameCount: 0, playing: false, timeS: 0, agents: null, edges: null },
   updateReady: false,
+  cellLayers: [],
 };
 
 const PERSIST_KEY = "netweevil-web-v1";

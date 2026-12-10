@@ -17,7 +17,6 @@ import {
   importFeed,
   loadDataset,
   profileTemplates,
-  storageEstimate,
   type ImportCheck,
   type ProfileTemplate,
 } from "../state/engine";
@@ -25,6 +24,7 @@ import { setState, useStore, type PendingFile } from "../state/store";
 import { fmtNumber } from "./format";
 import { Icon } from "./icons";
 import { JobRow } from "./JobRow";
+import { DemandLayers, IndoorSites, Storage, TrafficSets } from "../panels/DataExtras";
 
 function Estimate({ check, subject }: { check: ImportCheck; subject: string }) {
   const { estimate, verdict } = check;
@@ -58,6 +58,7 @@ function DatasetImportForm({ file }: { file: PendingFile }) {
   const [busy, setBusy] = useState(false);
   const [compact, setCompact] = useState<number | null>(null);
   const [mapping, setMapping] = useState<string | null>(null);
+  const [dem, setDem] = useState<string | null>(null);
   const isPackage = file.kind === "geopackage";
   useEffect(() => {
     void profileTemplates().then((list) => {
@@ -75,7 +76,7 @@ function DatasetImportForm({ file }: { file: PendingFile }) {
   const canClip = file.kind === "osm";
   const start = async () => {
     setBusy(true);
-    const ok = await importDataset({ fileName: file.name, name, templates: chosen, clip: bbox, compactToleranceM: compact, mappingFileName: mapping });
+    const ok = await importDataset({ fileName: file.name, name, templates: chosen, clip: bbox, compactToleranceM: compact, mappingFileName: mapping, demFileName: dem });
     setBusy(false);
     if (ok) setState({ area: null, panel: "tool" });
   };
@@ -154,6 +155,18 @@ function DatasetImportForm({ file }: { file: PendingFile }) {
             <small className="hint">Compaction removes nodes that only shape a line. Routes and costs stay the same within the tolerance; the loaded dataset holds less memory.</small>
           </label>
         )}
+        <label className="field field-wide">
+          <span>Terrain heights (optional)</span>
+          <input
+            type="file"
+            accept=".tif,.tiff,.hgt,.asc"
+            onChange={(event) => {
+              const picked = event.target.files?.[0];
+              setDem(picked ? attachFile(picked) : null);
+            }}
+          />
+          <small className="hint">An elevation raster (GeoTIFF) that covers the area. With one, the Heights analysis works and routes report climb.</small>
+        </label>
         <fieldset className="field field-wide checks">
           <legend>Travel profiles</legend>
           <div className="checks-grid">
@@ -192,8 +205,16 @@ function FeedImportForm({ file }: { file: PendingFile }) {
   const [start, setStart] = useState(today);
   const [days, setDays] = useState(7);
   const [busy, setBusy] = useState(false);
+  // The loaded dataset, or the only stored one: its area is the region of the import.
+  const clipDataset = useStore((s) => s.workspace?.active?.dataset_id ?? (s.workspace?.datasets.length === 1 ? s.workspace.datasets[0].dataset_id : null));
+  const [clip, setClip] = useState(true);
+  const [marginM, setMarginM] = useState(2000);
+  const [trips, setTrips] = useState<"touching" | "inside" | "whole">("touching");
+  const [advanced, setAdvanced] = useState(false);
   useStore((s) => s.memoryLimit);
-  const check = checkImport("gtfs", file.size);
+  const clipping = clip && !!clipDataset;
+  // A clipped import reads the tables as streams and keeps the rows of the area.
+  const check = checkImport("gtfs", file.size, clipping ? 0.25 : 1);
   const nameTaken = existing.some((feed) => feed.feed_id === name);
   const nameValid = /^[a-z0-9][a-z0-9_-]*$/.test(name);
   const blocked = busy || !nameValid || nameTaken || !/^\d{4}-\d{2}-\d{2}$/.test(start) || days < 1 || check.verdict.kind === "too-large";
@@ -204,7 +225,7 @@ function FeedImportForm({ file }: { file: PendingFile }) {
         event.preventDefault();
         if (blocked) return;
         setBusy(true);
-        await importFeed({ fileName: file.name, name, serviceStart: start, serviceDays: days });
+        await importFeed({ fileName: file.name, name, serviceStart: start, serviceDays: days, clip: clipping ? { dataset: clipDataset!, bufferM: marginM, trips } : null });
         setBusy(false);
       }}
     >
@@ -234,7 +255,42 @@ function FeedImportForm({ file }: { file: PendingFile }) {
           <input type="number" min={1} max={60} step={1} value={days} onChange={(event) => setDays(Number(event.target.value))} />
         </label>
       </div>
-      <p className="hint">Only the chosen days are read, which keeps memory down. Pick days the feed's calendar covers.</p>
+      {clipDataset && (
+        <div className="fields">
+          <label className="check field-wide">
+            <input type="checkbox" checked={clip} onChange={(event) => setClip(event.target.checked)} />
+            <span>Keep only the area of {clipDataset}</span>
+          </label>
+          {clip && (
+            <div className="group field-wide">
+              <button type="button" className="group-head" aria-expanded={advanced} onClick={() => setAdvanced(!advanced)}>
+                <Icon name={advanced ? "chevron-down" : "chevron-right"} size={14} />
+                <span>Advanced</span>
+              </button>
+              {advanced && (
+                <div className="fields">
+                  <label className="field">
+                    <span>Margin around the area (m)</span>
+                    <input type="number" min={0} max={200000} step={500} value={marginM} onChange={(event) => setMarginM(Number(event.target.value))} />
+                  </label>
+                  <label className="field field-wide">
+                    <span>Trips that leave the area</span>
+                    <select value={trips} onChange={(event) => setTrips(event.target.value as typeof trips)}>
+                      <option value="touching">Keep the part in the area and one stop outside</option>
+                      <option value="inside">Keep only the stops in the area</option>
+                      <option value="whole">Keep all stops of the trip</option>
+                    </select>
+                  </label>
+                </div>
+              )}
+            </div>
+          )}
+        </div>
+      )}
+      <p className="hint">
+        Only the chosen days are read, which keeps memory down. Pick days the feed's calendar covers.
+        {clipping ? " A national feed is cut to the area while it is read, so it does not have to fit in memory whole." : ""}
+      </p>
       <Estimate check={check} subject="timetable" />
       {!hasDataset && <p className="hint">Open a street network as well: transit routes walk to and from stops on it.</p>}
       <button type="submit" className="btn btn-primary" disabled={blocked}>
@@ -348,14 +404,10 @@ function Stored() {
   const workspace = useStore((s) => s.workspace);
   const service = useStore((s) => s.service);
   const [templates, setTemplates] = useState<ProfileTemplate[]>([]);
-  const [storage, setStorage] = useState<{ usedBytes: number; quotaBytes: number } | null>(null);
   const [busy, setBusy] = useState(false);
   useEffect(() => {
     void profileTemplates().then(setTemplates).catch(() => undefined);
   }, []);
-  useEffect(() => {
-    void storageEstimate().then(setStorage);
-  }, [workspace]);
   if (!workspace) return null;
   const active = workspace.active;
   const loadedModes = new Set(workspace.profiles.filter((profile) => profile.active).map((profile) => profile.mode));
@@ -454,11 +506,12 @@ function Stored() {
           ))}
         </ul>
       </section>
-      {storage && storage.quotaBytes > 0 && (
-        <p className="hint section">
-          {formatBytes(storage.usedBytes)} of this browser's storage is used by stored data; it allows about {formatBytes(storage.quotaBytes)}.
-        </p>
-      )}
+      <div className="groups">
+        <TrafficSets />
+        <IndoorSites />
+        <DemandLayers />
+        <Storage />
+      </div>
     </>
   );
 }

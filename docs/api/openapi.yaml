@@ -3483,7 +3483,10 @@ paths:
       description: |
         Starts a background job that imports a GTFS zip file or directory.
         The service window starts at `service_start` and has `service_days`
-        days.
+        days. `clip` keeps a part of the feed: the trips that call in a
+        region, or the trips of some agencies, route types or routes. The
+        job `result` then has a `clip` report with the rows read and kept of
+        each GTFS file.
       requestBody:
         required: true
         content:
@@ -11691,6 +11694,69 @@ components:
         service_days:
           type: integer
           default: 7
+        clip:
+          $ref: '#/components/schemas/TransitClipRequest'
+    TransitClipRequest:
+      type: object
+      additionalProperties: false
+      description: |
+        Keeps a part of a GTFS feed. One of `dataset`, `bbox` and `polygon`
+        gives the region. Without a region, the filters apply to the whole
+        feed. The service window of the import is also a filter.
+      properties:
+        dataset:
+          type: string
+          description: |
+            Id of an imported street dataset. The region is the set of grid
+            cells that hold nodes of the dataset.
+        admin_area:
+          type: string
+          description: |
+            With `dataset`: only the nodes in this country or state. An ISO
+            code (`NL`, `NL-GR`) or a name. The dataset must have
+            administrative areas.
+        bbox:
+          type: array
+          items: {type: number}
+          minItems: 4
+          maxItems: 4
+          description: '`[west, south, east, north]` in degrees.'
+        polygon:
+          type: object
+          description: GeoJSON with `Polygon` or `MultiPolygon` geometry (a geometry, a feature or a feature collection).
+        buffer_m:
+          type: number
+          minimum: 0
+          maximum: 200000
+          default: 2000
+          description: Margin around the region in metres.
+        trips:
+          type: string
+          enum: [touching, inside, whole]
+          default: touching
+          description: |
+            The stop times kept of a trip that calls in the region.
+            `touching`: from the first call in the region to the last, with
+            the calls outside the region between them and `outside_stops`
+            calls on each side. `inside`: only the calls in the region.
+            `whole`: all calls.
+        outside_stops:
+          type: integer
+          minimum: 0
+          default: 1
+          description: Calls kept outside the region on each side of a `touching` trip.
+        agencies:
+          type: array
+          items: {type: string}
+          description: '`agency_id` values to keep. Empty keeps all.'
+        route_types:
+          type: array
+          items: {type: integer}
+          description: GTFS `route_type` values to keep. Empty keeps all.
+        routes:
+          type: array
+          items: {type: string}
+          description: '`route_id` values to keep. Empty keeps all.'
     ActivateRequest:
       type: object
       required: [dataset_id, default_profile]

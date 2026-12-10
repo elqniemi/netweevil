@@ -238,8 +238,15 @@ fn load_overlay_csv_rows(path: &Path) -> Result<Vec<BTreeMap<String, String>>> {
 }
 
 fn load_overlay_parquet_rows(path: &Path) -> Result<Vec<BTreeMap<String, String>>> {
+    // A WASI file cannot be cloned, which the reader does: read it whole there.
+    #[cfg(not(target_family = "wasm"))]
     let file = fs::File::open(path)
         .with_context(|| format!("opening temporal overlay Parquet {}", path.display()))?;
+    #[cfg(target_family = "wasm")]
+    let file = bytes::Bytes::from(
+        fs::read(path)
+            .with_context(|| format!("opening temporal overlay Parquet {}", path.display()))?,
+    );
     let reader = ParquetRecordBatchReaderBuilder::try_new(file)?.build()?;
     let mut rows = Vec::new();
     for batch in reader {

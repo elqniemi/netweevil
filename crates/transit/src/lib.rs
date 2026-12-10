@@ -7,6 +7,7 @@
 
 mod backward;
 mod bounds;
+mod clip;
 pub mod editor;
 mod fare_engine;
 mod fare_import;
@@ -16,6 +17,7 @@ mod fusion;
 mod gtfs;
 mod legs;
 mod model;
+mod region;
 mod router;
 mod runtime;
 mod service_area;
@@ -26,6 +28,10 @@ mod timetable_time;
 mod transfer_pack;
 mod transfer_rules;
 
+pub use clip::{
+    DEFAULT_CLIP_BUFFER_M, DEFAULT_CLIP_OUTSIDE_STOPS, GtfsClipOptions, GtfsClipReport,
+    GtfsClipTable, GtfsTripPolicy, clip_gtfs, import_gtfs_clipped,
+};
 pub use editor::{
     GTFS_SCENARIO_SCHEMA_VERSION, GtfsScenario, ScenarioAgency, ScenarioBuildOptions,
     ScenarioHeadwayWindow, ScenarioLine, ScenarioLineStop, ScenarioService, ScenarioStop,
@@ -61,6 +67,7 @@ pub use model::{
     TransitTrip, TransitWalkingGeometry, load_transit_request,
 };
 pub use model::{TransitCatchmentMode, TransitIsochroneFeature};
+pub use region::GtfsRegion;
 pub use router::{PreparedTransitRouter, execute_transit_route};
 pub use runtime::StreetTimeEstimator;
 pub use service_area::execute_transit_service_area;

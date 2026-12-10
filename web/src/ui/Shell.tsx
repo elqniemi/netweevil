@@ -1,6 +1,7 @@
+import { clickTarget, setClickTarget, useMapEdit } from "../state/mapEdit";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { formatBytes } from "../engine/budget";
-import { currentBudget, deviceMemoryGib, engine, setMemoryLimit } from "../state/engine";
+import { automaticMemoryLimit, currentBudget, deviceMemoryGib, engine, measureMemory, memoryProbe, setMemoryLimit } from "../state/engine";
 import { shareUrl } from "../state/share";
 import { clearAll, resolvedTheme, setState, useStore, type Basemap, type Theme } from "../state/store";
 import { GROUP_LABELS, GROUP_ORDER, TOOLS } from "../tools/catalog";
@@ -235,7 +236,6 @@ export function Settings() {
   const open = useStore((s) => s.settingsOpen);
   const theme = useStore((s) => s.theme);
   const basemap = useStore((s) => s.basemap);
-  const memoryLimit = useStore((s) => s.memoryLimit);
   const pool = useStore((s) => s.pool);
   const version = useStore((s) => s.engineVersion);
   const dialog = useRef<HTMLDivElement | null>(null);
@@ -245,8 +245,6 @@ export function Settings() {
   if (!open) return null;
   const close = () => setState({ settingsOpen: false });
   const budget = currentBudget();
-  const device = deviceMemoryGib();
-  const choices = [1, 1.5, 2, 3, 4, 6, 8, 12, 16, 24, 32, 48, 64, 96, 128].map((gib) => gib * GIB);
   return (
     <div className="scrim" onMouseDown={(event) => event.target === event.currentTarget && close()}>
       <div className="dialog" role="dialog" aria-label="Settings" ref={dialog} onKeyDown={(event) => event.key === "Escape" && close()}>
@@ -275,21 +273,7 @@ export function Settings() {
                 <option value="osm">OpenStreetMap</option>
               </select>
             </label>
-            <label className="field field-wide">
-              <span>Memory limit</span>
-              <select value={memoryLimit ?? ""} onChange={(event) => setMemoryLimit(event.target.value === "" ? null : Number(event.target.value))}>
-                <option value="">Automatic ({formatBytes(currentBudgetDefault())})</option>
-                {choices.map((bytes) => (
-                  <option key={bytes} value={bytes}>
-                    {formatBytes(bytes)}
-                  </option>
-                ))}
-              </select>
-              <small className="hint">
-                The most memory imports and analyses may use together. Jobs that would need more are refused before they start, or stopped without affecting the page.
-                {device !== null ? ` This browser reports ${device >= 8 ? "8 GB or more" : `${device} GB`} of device memory.` : " This browser does not report the device's memory, so the automatic limit is cautious."} Browsers report at most 8 GB, so on a larger computer choose a higher limit here. One task holds at most 4 GB; a limit above that lets more workers run side by side on the loaded dataset.
-              </small>
-            </label>
+            <MemoryLimit />
           </div>
           {pool && (
             <dl className="pairs">
@@ -323,9 +307,55 @@ export function Settings() {
   );
 }
 
-function currentBudgetDefault(): number {
+/** The memory limit: automatic from the probe, or any number of gigabytes the user types. */
+function MemoryLimit() {
+  const memoryLimit = useStore((s) => s.memoryLimit);
+  useStore((s) => s.probeRevision);
+  const [text, setText] = useState(() => (memoryLimit === null ? "" : String(Math.round((memoryLimit / GIB) * 100) / 100)));
+  const [measuring, setMeasuring] = useState(false);
   const device = deviceMemoryGib();
-  return Math.max(GIB, (device ?? 4) * GIB * 0.5);
+  const probe = memoryProbe();
+  const automatic = automaticMemoryLimit();
+  const typed = text.trim() === "" ? null : Number(text.replace(",", "."));
+  const invalid = typed !== null && !(Number.isFinite(typed) && typed >= 0.25);
+  const cores = navigator.hardwareConcurrency || 2;
+  const apply = (value: string) => {
+    setText(value);
+    const number = value.trim() === "" ? null : Number(value.replace(",", "."));
+    if (number === null) setMemoryLimit(null);
+    else if (Number.isFinite(number) && number >= 0.25) setMemoryLimit(Math.round(number * GIB));
+  };
+  return (
+    <div className="field field-wide">
+      <label htmlFor="memory-limit">Memory limit (GB)</label>
+      <input id="memory-limit" type="text" inputMode="decimal" value={text} placeholder={`automatic: ${formatBytes(automatic)}`} aria-invalid={invalid} onChange={(event) => apply(event.target.value)} />
+      {invalid && <small className="hint hint-error">A number of gigabytes, at least 0.25. Leave it empty for the automatic limit.</small>}
+      <small className="hint">
+        The most memory imports and analyses may use together. Jobs that would need more are refused before they start, or stopped without affecting the page.{" "}
+        {device !== null ? `This browser reports ${device >= 8 ? "8 GB or more" : `${device} GB`} of device memory; browsers report at most 8 GB.` : "This browser does not report the device's memory."}{" "}
+        {probe
+          ? probe.stoppedBy === "target"
+            ? `A test at start got the ${formatBytes(probe.committedBytes)} it asked for.`
+            : `A test at start got ${formatBytes(probe.committedBytes)} of the ${formatBytes(probe.targetBytes)} it asked for${probe.stoppedBy === "slow" ? " before the system slowed down" : ""}, and the automatic limit follows that.`
+          : "The memory test has not run yet."}{" "}
+        On a computer with more memory type a higher number; there is no upper bound. One task holds at most 4 GB, so a higher limit is used by more workers side by side: up to {Math.max(1, cores - 1)} on this computer's {cores} cores, each holding the loaded dataset.
+      </small>
+      <div className="row-actions">
+        <button
+          type="button"
+          className="btn btn-quiet btn-small"
+          disabled={measuring}
+          onClick={async () => {
+            setMeasuring(true);
+            await measureMemory(true);
+            setMeasuring(false);
+          }}
+        >
+          {measuring ? "Testing" : "Test memory again"}
+        </button>
+      </div>
+    </div>
+  );
 }
 
 // --- Map overlays ---------------------------------------------------------------------------
@@ -355,6 +385,19 @@ export function HoverCard() {
 
 export function AreaBanner() {
   const area = useStore((s) => s.area);
+  useMapEdit();
+  const target = clickTarget();
+  if (!area?.active && target) {
+    return (
+      <div className="banner" role="status">
+        <Icon name="pin" />
+        <span>{target.instruction}</span>
+        <button type="button" className="btn btn-quiet btn-small" onClick={() => setClickTarget(null)}>
+          Done
+        </button>
+      </div>
+    );
+  }
   if (!area?.active) return null;
   return (
     <div className="banner" role="status">

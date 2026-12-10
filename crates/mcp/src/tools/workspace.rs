@@ -194,7 +194,8 @@ pub(crate) fn import_transit_tool() -> Tool {
         name: "import_transit_feed",
         title: "Import a GTFS transit feed",
         description: "Imports a GTFS zip file for a window of service days. Trips outside the window \
-                      cannot be planned. Call `activate_workspace` afterwards to load the feed.",
+                      cannot be planned. `clip` keeps only the trips of a region, for a national \
+                      feed. Call `activate_workspace` afterwards to load the feed.",
         input_schema: object_schema(
             &["source", "name", "service_start"],
             json!({
@@ -202,6 +203,23 @@ pub(crate) fn import_transit_tool() -> Tool {
                 "name": {"type": "string", "description": "New feed id."},
                 "service_start": {"type": "string", "description": "First date, `YYYY-MM-DD`."},
                 "service_days": {"type": "integer", "minimum": 1, "maximum": 366, "description": "Default 7."},
+                "clip": {
+                    "type": "object",
+                    "description": "Keeps a part of the feed. Use it for a national feed and a street dataset of one region: `{\"dataset\": \"<dataset id>\"}` keeps the trips that call in the area of that dataset. Give one region (`dataset`, `bbox` or `polygon`), or only filters.",
+                    "properties": {
+                        "dataset": {"type": "string", "description": "Id of an imported street dataset. The region is the area that its nodes cover."},
+                        "admin_area": {"type": "string", "description": "With `dataset`: only the part in this country or state, an ISO code such as `NL-GR` or a name."},
+                        "bbox": {"type": "array", "items": {"type": "number"}, "minItems": 4, "maxItems": 4, "description": "`[west, south, east, north]` in degrees."},
+                        "polygon": {"type": "object", "description": "GeoJSON with Polygon or MultiPolygon geometry."},
+                        "buffer_m": {"type": "number", "minimum": 0, "description": "Margin around the region in metres. Default 2000."},
+                        "trips": {"type": "string", "enum": ["touching", "inside", "whole"], "description": "Stop times kept of a trip that calls in the region. `touching` (default): from the first to the last call in the region plus `outside_stops` calls on each side. `inside`: only calls in the region. `whole`: all calls."},
+                        "outside_stops": {"type": "integer", "minimum": 0, "description": "Calls kept outside the region on each side of a `touching` trip. Default 1."},
+                        "agencies": {"type": "array", "items": {"type": "string"}, "description": "`agency_id` values to keep."},
+                        "route_types": {"type": "array", "items": {"type": "integer"}, "description": "GTFS `route_type` values to keep."},
+                        "routes": {"type": "array", "items": {"type": "string"}, "description": "`route_id` values to keep."}
+                    },
+                    "additionalProperties": false
+                },
                 "wait_seconds": wait_schema(300)
             }),
         ),
@@ -218,7 +236,11 @@ fn import_transit(ctx: &ToolContext, args: Value) -> ToolFuture<'_> {
         let file = stage(ctx, text(&args, "source").unwrap_or(""))?;
         let mut body = Map::new();
         body.insert("source".to_string(), json!(file.name));
-        copy_fields(&args, &mut body, &["name", "service_start", "service_days"]);
+        copy_fields(
+            &args,
+            &mut body,
+            &["name", "service_start", "service_days", "clip"],
+        );
         let wait = integer(&args, "wait_seconds").unwrap_or(300);
         let mut out = run_job(
             ctx,

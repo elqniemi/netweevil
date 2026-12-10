@@ -28,6 +28,11 @@ serde.workspace = true
 serde_json.workspace = true
 serde_yaml.workspace = true
 
+# WASI files cannot be cloned, which the Parquet reader does with a `File`;
+# the wasm build reads the file into memory instead.
+[target.'cfg(target_family = "wasm")'.dependencies]
+bytes = "1"
+
 [dev-dependencies]
 arrow-array.workspace = true
 netweevil-query = { path = "../query" }

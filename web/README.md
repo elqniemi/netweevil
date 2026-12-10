@@ -19,11 +19,22 @@ pnpm build                      # static site in dist/
 - `src/tools`: the analyses and their forms. `registry.ts` is a copy of the
   console's tool registry; `catalog.ts` selects from it and adds the tools
   only this app has.
+- `src/editors`: the forms of request documents. A form is described by a
+  list of field specifications (`schema.ts`, `specs/`) over the JSON
+  document; `defs.ts` names the documents that have one. The console edits
+  the same documents with hand-written panels, so a field added to the API
+  is added here in the specification of its document.
+- `src/panels`: panels that are not a request form: traffic sets, indoor
+  sites, demand, storage, cell layers and the GTFS editor. The cell layers
+  and the GTFS editor do less than the console's panels (no brush, no
+  surge view, no drawing of lines along the map).
 - `src/ui`, `src/map`: the interface and the map.
 - `src/styles/tokens.css`: every colour, size, radius and duration.
 - `public/sample`: the sample extract and its attribution.
-- `e2e/fixtures`: the GeoPackage network of the import test, its mapping
-  and the script that writes it.
+- `e2e/fixtures`: the GeoPackage files of the tests (a network with its
+  mapping, and points with districts), the script that writes them, and an
+  indoor site. The Overture test reads the file named in
+  `NETWEEVIL_OVERTURE_FILE` and is skipped without it.
 
 The engine build needs the WASI SDK (`WASI_SDK_PATH`), because SQLite is
 compiled from C for the module.

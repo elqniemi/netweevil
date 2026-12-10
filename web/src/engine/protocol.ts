@@ -63,9 +63,21 @@ export interface MatrixStreamMessage {
   rowsPerChunk: number;
   /** File name under the exports directory. */
   fileName: string;
+  /** Only these origins, `[start, end)`; all of them when absent. */
+  rows?: [number, number];
+  /** Leave out the header line: the file is a later part of a matrix. */
+  noHeader?: boolean;
 }
 
-export type WorkerRequest = InitMessage | CallMessage | OpMessage | MountMessage | UnmountMessage | RescanMessage | MatrixStreamMessage;
+/** Joins part files of the exports directory into one and removes the parts. */
+export interface JoinFilesMessage {
+  type: "join-files";
+  id: number;
+  parts: string[];
+  fileName: string;
+}
+
+export type WorkerRequest = InitMessage | CallMessage | OpMessage | MountMessage | UnmountMessage | RescanMessage | MatrixStreamMessage | JoinFilesMessage;
 
 export interface ReadyMessage {
   type: "ready";

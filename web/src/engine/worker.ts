@@ -11,6 +11,7 @@ import type {
   FatalKind,
   InitMessage,
   MatrixStreamMessage,
+  JoinFilesMessage,
   OpMessage,
   WorkerRequest,
   WorkerResponse,
@@ -276,7 +277,8 @@ async function handleMatrixStream(message: MatrixStreamMessage): Promise<void> {
   await refresh();
   const started = performance.now();
   const envelope = message.request as { request: { origins: { points: unknown[] } } } & Record<string, unknown>;
-  const origins = envelope.request.origins.points;
+  const [first, last] = message.rows ?? [0, envelope.request.origins.points.length];
+  const origins = envelope.request.origins.points.slice(first, last);
   const root = await navigator.storage.getDirectory();
   const state = await root.getDirectoryHandle(STATE_DIR, { create: true });
   const exportsDir = await state.getDirectoryHandle(EXPORTS_PATH.slice(STATE_PATH.length + 1), { create: true });
@@ -295,7 +297,7 @@ async function handleMatrixStream(message: MatrixStreamMessage): Promise<void> {
   let failure: { status: number; body: unknown } | null = null;
   try {
     handle.truncate(0);
-    append("origin_id,destination_id,status,distance_m,travel_time_s,generalized_cost\n");
+    if (!message.noHeader) append("origin_id,destination_id,status,distance_m,travel_time_s,generalized_cost\n");
     for (let start = 0; start < origins.length; start += message.rowsPerChunk) {
       const chunk = {
         ...envelope,
@@ -342,6 +344,44 @@ async function handleMatrixStream(message: MatrixStreamMessage): Promise<void> {
   jsonReply(message.id, 200, { file_name: message.fileName, bytes: offset, cells, succeeded, failed, preview }, engineMs);
 }
 
+/** Appends the part files to one file, in order, and removes them. */
+async function handleJoinFiles(message: JoinFilesMessage): Promise<void> {
+  const root = await navigator.storage.getDirectory();
+  const state = await root.getDirectoryHandle(STATE_DIR, { create: true });
+  const exportsDir = await state.getDirectoryHandle(EXPORTS_PATH.slice(STATE_PATH.length + 1), { create: true });
+  const open = async (name: string, create: boolean) => {
+    const file = await exportsDir.getFileHandle(name, { create });
+    return (file as unknown as { createSyncAccessHandle(): Promise<SyncHandle> }).createSyncAccessHandle();
+  };
+  const target = await open(message.fileName, true);
+  let offset = 0;
+  try {
+    target.truncate(0);
+    const buffer = new Uint8Array(4 * 1024 * 1024);
+    for (const part of message.parts) {
+      const source = await open(part, false);
+      try {
+        const size = source.getSize();
+        for (let at = 0; at < size; ) {
+          const read = source.read(buffer, { at });
+          if (read <= 0) break;
+          target.write(buffer.subarray(0, read), { at: offset });
+          offset += read;
+          at += read;
+        }
+      } finally {
+        source.close();
+      }
+      await exportsDir.removeEntry(part).catch(() => undefined);
+    }
+    target.flush();
+  } finally {
+    target.close();
+  }
+  stale = true;
+  jsonReply(message.id, 200, { file_name: message.fileName, bytes: offset });
+}
+
 async function handle(message: WorkerRequest): Promise<void> {
   if (message.type === "init") {
     await start(message);
@@ -356,6 +396,9 @@ async function handle(message: WorkerRequest): Promise<void> {
         break;
       case "matrix-stream":
         await handleMatrixStream(message);
+        break;
+      case "join-files":
+        await handleJoinFiles(message);
         break;
       case "mount":
         vfs.mount(`${UPLOADS_PATH}/${message.name}`, new BlobBacking(message.file), { persist: false });

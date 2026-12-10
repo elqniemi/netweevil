@@ -62,6 +62,127 @@ The console import endpoint is `POST /v1/workspace/transit/import` with
 `{source, name, service_start, service_days}`. `source` is the name of a file
 in `.netweevil/uploads/`. The endpoint starts a job.
 
+### Import a part of a feed
+
+A national feed is much larger than the street dataset of one province. The
+import can keep only the trips that call in a region. The filter reads the
+GTFS files as streams and holds ids in memory, so the cost of the import
+follows the size of the region and not the size of the feed.
+
+```bash
+netweevil transit import datasets/gtfs-nl.zip \
+  --name ovapi_groningen \
+  --service-start 2026-12-14 \
+  --clip-dataset groningen
+```
+
+Give one region:
+
+| Flag | API field | Region |
+| --- | --- | --- |
+| `--clip-dataset <DATASET>` | `clip.dataset` | The area of an imported street dataset: the grid cells that hold nodes of the dataset |
+| `--clip-admin-area <AREA>` | `clip.admin_area` | With the dataset: only its nodes in this country or state (`NL`, `NL-GR` or a name). The dataset must have administrative areas |
+| `--bbox <W,S,E,N>` | `clip.bbox` | A box in degrees |
+| `--polygon <FILE>` | `clip.polygon` | The `Polygon` and `MultiPolygon` geometry of a GeoJSON file. The API takes the GeoJSON object |
+
+These options change what the region keeps:
+
+| Flag | API field | Default | Meaning |
+| --- | --- | --- | --- |
+| `--buffer-m` | `clip.buffer_m` | 2000 | Margin around the region in metres. A stop is in the region when it is in the area or at most this far from it |
+| `--trips` | `clip.trips` | `touching` | Which stop times of a trip stay. See below |
+| `--outside-stops` | `clip.outside_stops` | 1 | With `touching`: calls kept outside the region on each side of a trip |
+| `--agency` | `clip.agencies` | all | `agency_id` to keep. Repeat the flag |
+| `--route-type` | `clip.route_types` | all | GTFS `route_type` to keep. Repeat the flag |
+| `--route` | `clip.routes` | all | `route_id` to keep. Repeat the flag |
+
+The filters work together and also work without a region. The service window
+of the import is always a filter: trips of services that do not run in the
+window are not read. An id that the feed does not have is an error.
+
+The cell of a dataset region is 250 m, or a quarter of the margin when that
+is larger. The edge of the region is exact to one cell.
+
+A trip stays when one or more of its calls are at a stop in the region.
+`--trips` sets which of its stop times stay:
+
+| Policy | Stop times kept |
+| --- | --- |
+| `touching` | From the first call in the region to the last call in the region. Calls outside the region between those two stay, so a trip that leaves the region and comes back is one trip. `--outside-stops` more calls stay on each side |
+| `inside` | Only the calls in the region. A trip that leaves the region and comes back runs directly between the two calls on each side of the gap, with the times of the feed |
+| `whole` | All calls of the trip |
+
+A trip with fewer than two kept calls is dropped. A shortened trip gets new
+`stop_sequence` values from 1. Its arrival and departure times do not change.
+When the feed has blank times that the import interpolates, the filter
+writes the interpolated times to the kept calls, so the times are those of
+the full feed.
+
+Journeys between two points in the region are the journeys of the full feed
+when all their rides and transfers are at kept calls. With `touching` and
+one call outside, a journey that changes vehicles at the first stop outside
+the region stays possible. A journey that rides to a stop farther outside
+the region and comes back on another trip is not possible. Use a larger
+margin, more `--outside-stops`, or `--trips whole` when such journeys
+matter. `whole` keeps all rides of the trips that call in the region, but
+not trips that run only outside the region.
+
+The filter keeps the other tables consistent with the kept stop times:
+
+- Stops: the stops of kept stop times, their parent stations, and the
+  entrances, nodes and boarding areas of kept stations. Pathways stay when
+  both ends stay. Levels stay when a kept stop uses them.
+- Routes, agencies, `calendar.txt` and `calendar_dates.txt`: the rows that
+  kept trips use. Services of `timeframes.txt` stay. With a service window,
+  calendar rows are cut to the window.
+- Shapes: the shapes of kept trips. The shape of shortened trips is cut to
+  the kept calls, with one more point on each side. The filter uses
+  `shape_dist_traveled` when the stop times and the shape have it, and the
+  stop positions otherwise. A shape that an unshortened trip uses stays
+  whole.
+- Transfers: rows whose stops, routes and trips all stay.
+- Frequencies: rows of kept trips. When a trip loses its first calls, the
+  start and end time move by the running time to the first kept call.
+- Fares V1: rules of dropped routes and of zones without a kept stop go. A
+  fare goes when it had rules and lost them all, or when its agency goes.
+- Fares V2: `stop_areas.txt` and `route_networks.txt` rows of kept stops and
+  routes. An area that loses all its stops and a network that loses all its
+  routes go, with the leg rules that name them and the transfer rules of
+  leg groups that lose all their rules. Fare products stay.
+- `translations.txt` and `attributions.txt`: rows of kept records. Rows for
+  stop times get the new `stop_sequence`.
+- `feed_info.txt`: the feed dates are cut to the service window.
+- `block_id` does not change. The vehicle of a block still serves the kept
+  calls in the same order.
+
+The import prints the rows read and kept of each file. The job result of the
+API has the same numbers in `clip`. `examples/api/transit_import_clip.json`
+is a request body. In the console, the transit step of Setup has the box
+"Keep only the area of dataset", on by default when a dataset is loaded. The
+margin and the trip policy are under Advanced.
+
+### Write a filtered GTFS file
+
+`netweevil transit clip` writes the filtered feed as a GTFS zip file for use
+in other software. It takes the same region and filter flags.
+
+```bash
+netweevil transit clip datasets/gtfs-nl.zip \
+  --out datasets/gtfs-groningen.zip \
+  --bbox 6.1,52.8,7.3,53.6 \
+  --service-start 2026-12-14 --service-days 14
+```
+
+Without `--service-start`, all service dates stay. With it, only services
+that run in the window stay, and the calendars and the feed dates are cut to
+the window. Files that the filter does not know are copied unchanged.
+Optional files that keep no row are left out. `--json` prints the report as
+JSON.
+
+`stop_times.txt` is read one time when the rows of each trip are together in
+the file. When they are not, the filter reads the file two times and says so
+in the report.
+
 ## Plan a journey
 
 === "CLI"

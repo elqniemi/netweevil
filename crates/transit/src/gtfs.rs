@@ -252,7 +252,7 @@ pub(crate) struct GtfsFiles {
 }
 
 impl GtfsFiles {
-    fn names() -> [&'static str; 19] {
+    pub(crate) fn names() -> [&'static str; 19] {
         [
             "agency.txt",
             "stops.txt",
@@ -680,13 +680,13 @@ fn parse_connections(
 }
 
 #[derive(Debug, Clone, Copy)]
-struct StopTimeRow {
-    stop_index: u32,
-    sequence: u32,
-    arrival_s: Option<u32>,
-    departure_s: Option<u32>,
-    pickup_allowed: bool,
-    drop_off_allowed: bool,
+pub(crate) struct StopTimeRow {
+    pub(crate) stop_index: u32,
+    pub(crate) sequence: u32,
+    pub(crate) arrival_s: Option<u32>,
+    pub(crate) departure_s: Option<u32>,
+    pub(crate) pickup_allowed: bool,
+    pub(crate) drop_off_allowed: bool,
 }
 
 fn parse_pickup_drop_off(raw: Option<&str>) -> Result<bool> {
@@ -701,7 +701,7 @@ fn parse_pickup_drop_off(raw: Option<&str>) -> Result<bool> {
 /// Fills GTFS non-timepoint rows by linearly interpolating between successive
 /// timed rows. The HK feed has explicit first/last stop times and blank
 /// interiors; multiple timing points and endpoint dwell times are retained.
-fn interpolate_stop_times(trip_id: &str, rows: &mut [StopTimeRow]) -> Result<()> {
+pub(crate) fn interpolate_stop_times(trip_id: &str, rows: &mut [StopTimeRow]) -> Result<()> {
     if rows.is_empty() {
         return Ok(());
     }
@@ -920,7 +920,7 @@ pub(crate) fn parse_iso_date(raw: &str) -> Result<Date> {
     .with_context(|| format!("invalid date '{raw}'"))
 }
 
-fn parse_gtfs_date(raw: &str) -> Result<Date> {
+pub(crate) fn parse_gtfs_date(raw: &str) -> Result<Date> {
     if raw.len() != 8 {
         bail!("invalid GTFS date '{raw}', expected YYYYMMDD");
     }

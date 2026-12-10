@@ -515,11 +515,13 @@ can be within the cutoff. The second pass computes the cost of these pairs
 on the profile. A smaller cutoff and fewer candidates give smaller layers.
 The mode report has `candidate_pairs`, `pairs` and the time of each pass.
 
-For a national GTFS feed, clip the feed to the study area before the
-import. `scripts/clip_gtfs.py` keeps the trips that call in a bounding box:
+For a national GTFS feed, import only the study area. `--clip-dataset`
+keeps the trips that call in the area of a street dataset. See
+[Import a part of a feed](transit.md#import-a-part-of-a-feed).
 
 ```bash
-python3 scripts/clip_gtfs.py gtfs-nl.zip gtfs-groningen.zip --bbox 6.1,52.8,7.3,53.6
+netweevil transit import gtfs-nl.zip --name ovapi_groningen \
+  --service-start 2026-12-14 --clip-dataset groningen
 ```
 
 ## See also

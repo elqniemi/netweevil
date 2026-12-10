@@ -55,6 +55,7 @@ mod tiles;
 mod trace_matching;
 mod traffic;
 mod transit;
+pub mod transit_clip;
 mod transit_directions;
 mod trip;
 mod vrp;

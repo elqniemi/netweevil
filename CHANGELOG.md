@@ -37,8 +37,16 @@ All notable changes to NetWeevil are in this file.
   Fares V2 or V1 of the feed, or a fare model). The money of a pair is the
   fare of its fastest journey. The reduced `fare` (`flat`, `per_boarding`)
   stays for feeds without fare data.
-- `scripts/clip_gtfs.py` clips a GTFS feed to a bounding box before the
-  import.
+- GTFS import of a part of a feed. `netweevil transit import` takes
+  `--clip-dataset`, `--clip-admin-area`, `--bbox`, `--polygon`, `--buffer-m`,
+  `--trips touching|inside|whole`, `--outside-stops`, `--agency`,
+  `--route-type` and `--route`. `POST /v1/workspace/transit/import` and the
+  MCP tool `import_transit_feed` take the same options in `clip`. The filter
+  reads the feed as streams and keeps stops, stations, pathways, calendars,
+  shapes, transfers, frequencies, fares and translations consistent. The
+  console has the box "Keep only the area of dataset" in the transit step.
+- `netweevil transit clip` writes the filtered feed as a GTFS zip file. It
+  replaces `scripts/clip_gtfs.py`, which is removed.
 - Vehicle routing on the street network. `POST /v1/vrp` and
   `netweevil analyze vrp` assign jobs and shipments to a fleet and order the
   stops of each route. The service builds travel time, distance and money
@@ -89,6 +97,29 @@ All notable changes to NetWeevil are in this file.
   before they start, and a job that runs out of memory stops alone. Results
   for the same data and request equal the native ones. See the guide
   "Browser app" for hosting, limits and what the browser build leaves out.
+- Browser app, second pass. Request documents are edited as a form or as
+  JSON, in sync and checked while typing: the vehicle routing problem, the
+  location-allocation request, the cost model on every analysis that takes
+  one, scenarios, avoid areas, timed values, constraints, snap filters,
+  profile changes, live traffic updates and GTFS scenarios. Tables take
+  rows by typing, pasting, files (CSV, GeoJSON, GeoPackage, GeoParquet) and
+  map clicks. New panels: live traffic and traffic sets, demand from map
+  data and from own areas or points, indoor sites with indoor and
+  door-to-door routes, cell layers with painting, the GTFS editor, heights
+  with a height file at import, storage (sizes, delete, persistent
+  storage). A GTFS import keeps only the area of the dataset by default.
+  A matrix, an OD batch, an accessibility run, a service area with
+  overlapping origins and an area sequence are shared among the workers
+  that hold the dataset. The memory limit is tested on the device and can
+  be set to any number of gigabytes. Imports show their steps and leave
+  nothing behind when interrupted. VRPLIB and Solomon files are solved on
+  their own distances; plans export as VROOM, CSV, GeoJSON and `.sol`, and
+  OD, routes, service areas, accessibility and snapping as Parquet, Arrow
+  and CSV. See the guide "Browser app" for what is still left out.
+- Overture GeoParquet files compressed with Snappy or Zstandard are read
+  (`netweevil-ingest` now builds the two codecs); before, only
+  uncompressed files were. The WebAssembly build reads a Parquet file into
+  memory first, because a WASI file handle cannot be cloned.
 - Browser app: GeoPackage networks import with their mapping file (the
   module now contains SQLite, built with the WASI SDK); the import form
   offers compaction (1 m or 5 m); vehicle routing sends the request of

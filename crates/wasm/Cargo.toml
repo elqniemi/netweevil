@@ -19,6 +19,7 @@ flate2.workspace = true
 netweevil-api = { path = "../api" }
 netweevil-core = { path = "../core" }
 netweevil-demand = { path = "../demand" }
+netweevil-fleetplan = { path = "../fleetplan" }
 netweevil-h3 = { path = "../h3" }
 netweevil-ingest = { path = "../ingest" }
 netweevil-persist = { path = "../persist" }

@@ -649,7 +649,7 @@ pub(crate) async fn simulation_export(
     let crs = if needs_crs { Some(crs()?) } else { None };
 
     // The exports walk every trajectory: keep them off the async threads.
-    tokio::task::spawn_blocking(move || -> Result<Response, ApiError> {
+    crate::rt::spawn_blocking(move || -> Result<Response, ApiError> {
         const XML: &str = "application/xml; charset=utf-8";
         const CSV: &str = "text/csv; charset=utf-8";
         let trajectories = || {
