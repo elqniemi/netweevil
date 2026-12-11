@@ -2,7 +2,8 @@
 //! Every call answers with the new version, what the operations did and what
 //! differs from the state before.
 
-use std::sync::Arc;
+use std::collections::VecDeque;
+use std::sync::{Arc, Mutex, PoisonError};
 
 use axum::extract::{Path, Query, State};
 use axum::http::header;
@@ -72,6 +73,42 @@ impl Append {
     }
 }
 
+/// Networks of the edit states that an editor used last. A cursor that
+/// snaps and the next change both start from one of them.
+#[derive(Default)]
+pub(crate) struct EditStates(Mutex<VecDeque<(String, Arc<StreetState>)>>);
+
+impl EditStates {
+    const KEPT: usize = 4;
+
+    /// The network of a list of operations of the log `id`.
+    fn evaluate(
+        &self,
+        dataset: &EditedDataset<'_>,
+        id: &str,
+        operations: &[Value],
+    ) -> Result<Arc<StreetState>, ScenarioError> {
+        let key = format!("{id} {}", json!(operations));
+        let kept = || self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        {
+            let mut kept = kept();
+            if let Some(index) = kept.iter().position(|(known, _)| *known == key) {
+                let found = kept.remove(index).expect("the index is in the list");
+                let network = found.1.clone();
+                kept.push_back(found);
+                return Ok(network);
+            }
+        }
+        let network = Arc::new(dataset.evaluate(operations, id)?);
+        let mut kept = kept();
+        if kept.len() == Self::KEPT {
+            kept.pop_front();
+        }
+        kept.push_back((key, network.clone()));
+        Ok(network)
+    }
+}
+
 /// Runs `work` with the loaded dataset on a worker thread.
 async fn with_dataset<T: Send + 'static>(
     state: &ApiState,
@@ -105,16 +142,17 @@ async fn append(
     step: Step,
     options: Append,
 ) -> Result<Json<Value>, ApiError> {
-    let answer = with_dataset(state, move |store, _, dataset| {
+    let answer = with_dataset(state, move |store, runtime, dataset| {
         let log = EditLog { store, id: &id };
         let limit = options.max_differences.unwrap_or(DIFFERENCES);
-        answer_step(&log, dataset, &step, &options, limit).map_err(Into::into)
+        answer_step(&log, &runtime.edit_states, dataset, &step, &options, limit).map_err(Into::into)
     });
     Ok(Json(answer.await?))
 }
 
 fn answer_step(
     log: &EditLog<'_>,
+    networks: &EditStates,
     dataset: &EditedDataset<'_>,
     step: &Step,
     options: &Append,
@@ -135,8 +173,8 @@ fn answer_step(
             return Ok(json!({}));
         }
         let before = log.state(&log.latest()?)?;
-        let old = dataset.evaluate(&before.operations, log.id)?;
-        let new = dataset.evaluate(&state.operations, log.id)?;
+        let old = networks.evaluate(dataset, log.id, &before.operations)?;
+        let new = networks.evaluate(dataset, log.id, &state.operations)?;
         let made = &new.operations[new.operations.len() - own..];
         Ok(json!({
             "operations": made,
@@ -308,14 +346,15 @@ struct CompareQuery {
 /// The network of a state of a log.
 fn evaluated(
     log: &EditLog<'_>,
+    networks: &EditStates,
     dataset: &EditedDataset<'_>,
     state: Option<&str>,
-) -> Result<(EditState, StreetState), ScenarioError> {
+) -> Result<(EditState, Arc<StreetState>), ScenarioError> {
     let state = match state {
         Some("base") => EditState::default(),
         state => log.state(&log.find(state)?)?,
     };
-    let network = dataset.evaluate(&state.operations, log.id)?;
+    let network = networks.evaluate(dataset, log.id, &state.operations)?;
     Ok((state, network))
 }
 
@@ -324,11 +363,11 @@ async fn compare(
     Path(id): Path<String>,
     Query(query): Query<CompareQuery>,
 ) -> Result<Response, ApiError> {
-    let found: StateDifference = with_dataset(&state, move |store, _, dataset| {
+    let found: StateDifference = with_dataset(&state, move |store, runtime, dataset| {
         let log = EditLog { store, id: &id };
         let from = query.from.as_deref().unwrap_or("base");
-        let (_, old) = evaluated(&log, dataset, Some(from))?;
-        let (_, new) = evaluated(&log, dataset, query.to.as_deref())?;
+        let (_, old) = evaluated(&log, &runtime.edit_states, dataset, Some(from))?;
+        let (_, new) = evaluated(&log, &runtime.edit_states, dataset, query.to.as_deref())?;
         let limit = query.max_items.unwrap_or(DIFFERENCES);
         Ok(difference(&old, &new, names(dataset), limit))
     })
@@ -367,9 +406,10 @@ async fn get_file(
     Path(id): Path<String>,
     Query(query): Query<FileQuery>,
 ) -> Result<Response, ApiError> {
-    with_dataset(&state, move |store, _, dataset| {
+    with_dataset(&state, move |store, runtime, dataset| {
         let log = EditLog { store, id: &id };
-        let (state, network) = evaluated(&log, dataset, query.state.as_deref())?;
+        let (state, network) =
+            evaluated(&log, &runtime.edit_states, dataset, query.state.as_deref())?;
         Ok(match query.format {
             FileFormat::Geojson => {
                 geojson_response(&geojson::to_geojson(&network, &state.operations))
@@ -414,7 +454,7 @@ async fn read_file(
         document,
         options,
     } = request;
-    let answer = with_dataset(&state, move |store, _, dataset| {
+    let answer = with_dataset(&state, move |store, runtime, dataset| {
         let log = EditLog { store, id: &id };
         let mut notes = (Vec::new(), 0);
         let operations = match (format, text, document) {
@@ -448,7 +488,7 @@ async fn read_file(
         }
         let limit = options.max_differences.unwrap_or(DIFFERENCES);
         let step = Step::Import(operations);
-        let mut body = answer_step(&log, dataset, &step, &options, limit)?;
+        let mut body = answer_step(&log, &runtime.edit_states, dataset, &step, &options, limit)?;
         body["not_imported"] = notes.0.into();
         body["ignored"] = notes.1.into();
         Ok(body)
@@ -478,14 +518,16 @@ async fn snap(
     Path(id): Path<String>,
     Json(request): Json<SnapRequest>,
 ) -> Result<Json<Value>, ApiError> {
-    let found = with_dataset(&state, move |store, _, dataset| {
+    let found = with_dataset(&state, move |store, runtime, dataset| {
         let log = EditLog { store, id: &id };
         let wanted = request.state.as_ref().map(state_text).transpose()?;
         let state = match wanted {
             Some(wanted) => log.state(&log.find(Some(&wanted))?)?,
             None => log.state(&log.latest()?)?,
         };
-        let network = dataset.evaluate(&state.operations, log.id)?;
+        let network = runtime
+            .edit_states
+            .evaluate(dataset, log.id, &state.operations)?;
         let at = [request.lon, request.lat];
         Ok(json!(nearest(
             &network,

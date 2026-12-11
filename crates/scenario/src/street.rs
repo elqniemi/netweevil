@@ -294,8 +294,10 @@ impl StreetState {
         let origin = |index: u32| changes.changes[index as usize].origin.clone();
         let mut edited = evaluator.edited;
         edited.pieces = evaluator.progress.pieces;
+        let mut patch = evaluator.builder.build().map_err(ScenarioError::internal)?;
+        patch.set_hierarchy_builder(netweevil_ingest::extended_acceleration);
         Ok(Self {
-            patch: evaluator.builder.build().map_err(ScenarioError::internal)?,
+            patch,
             profiles: evaluator.profiles,
             has_time_rules: evaluator.has_time_rules,
             applied: evaluator.applied,

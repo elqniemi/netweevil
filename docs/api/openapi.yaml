@@ -1638,6 +1638,462 @@ paths:
         '404':
           $ref: '#/components/responses/NotFound'
 
+  /v1/planner/edits/{id}/changes:
+    post:
+      tags: [Scenario planner]
+      operationId: changeEdits
+      summary: Add operations to an edit log
+      description: |
+        Adds one entry to the log: the operations of one user action. The first
+        call makes the log. The operations are checked on the loaded dataset
+        with the edits that hold already. A mistake gives status `400` with
+        `code: invalid_edit`, `operation` (its number in the state) and
+        `operation_id`. With `dry_run`, nothing is stored.
+      parameters:
+        - $ref: '#/components/parameters/PlannerIdPath'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              allOf:
+                - $ref: '#/components/schemas/EditAppendMembers'
+                - type: object
+                  required: [operations]
+                  properties:
+                    operations:
+                      type: array
+                      minItems: 1
+                      items:
+                        $ref: '#/components/schemas/EditOperation'
+            example:
+              expected_version: 0
+              operations:
+                - id: deck
+                  op: add_edge
+                  points: [[6.58736, 53.23043], [6.58911, 53.23136]]
+                  name: Kraanvogelbrug
+                  structure: bridge
+                  set: {highway: residential, max_speed_kph: 30}
+      responses:
+        '200':
+          description: What the step changed.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/EditStepResult'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '503':
+          $ref: '#/components/responses/SetupMode'
+
+  /v1/planner/edits/{id}/undo:
+    post:
+      tags: [Scenario planner]
+      operationId: undoEdits
+      summary: Take back the last change
+      description: |
+        Adds an entry whose state is the one before the last change.
+        Status `409` when there is nothing to undo.
+      parameters:
+        - $ref: '#/components/parameters/PlannerIdPath'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              allOf:
+                - $ref: '#/components/schemas/EditAppendMembers'
+      responses:
+        '200':
+          description: What the step changed.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/EditStepResult'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '503':
+          $ref: '#/components/responses/SetupMode'
+
+  /v1/planner/edits/{id}/redo:
+    post:
+      tags: [Scenario planner]
+      operationId: redoEdits
+      summary: Put back the change that the last undo took away
+      description: |
+        Adds an entry. Status `409` when there is nothing to redo.
+      parameters:
+        - $ref: '#/components/parameters/PlannerIdPath'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              allOf:
+                - $ref: '#/components/schemas/EditAppendMembers'
+      responses:
+        '200':
+          description: What the step changed.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/EditStepResult'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '503':
+          $ref: '#/components/responses/SetupMode'
+
+  /v1/planner/edits/{id}/goto:
+    post:
+      tags: [Scenario planner]
+      operationId: gotoEdits
+      summary: Return to an earlier state
+      description: |
+        Adds an entry whose state is that of an earlier entry.
+      parameters:
+        - $ref: '#/components/parameters/PlannerIdPath'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              allOf:
+                - $ref: '#/components/schemas/EditAppendMembers'
+                - type: object
+                  required: [state]
+                  properties:
+                    state: {type: [string, integer], description: Number or name of an entry.}
+      responses:
+        '200':
+          description: What the step changed.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/EditStepResult'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '503':
+          $ref: '#/components/responses/SetupMode'
+
+  /v1/planner/edits/{id}/names:
+    post:
+      tags: [Scenario planner]
+      operationId: nameEdits
+      summary: Name a state
+      description: |
+        Gives the state of an entry a name. A later name with the same text
+        moves the name.
+      parameters:
+        - $ref: '#/components/parameters/PlannerIdPath'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              allOf:
+                - $ref: '#/components/schemas/EditAppendMembers'
+                - type: object
+                  required: [name]
+                  properties:
+                    name: {type: string}
+                    state: {type: [string, integer], description: Number or name of an entry. The newest state when absent.}
+      responses:
+        '200':
+          description: What the step changed.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/EditStepResult'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '503':
+          $ref: '#/components/responses/SetupMode'
+
+  /v1/planner/edits/{id}/history:
+    get:
+      tags: [Scenario planner]
+      operationId: getEditHistory
+      summary: List the changes of an edit log
+      description: |
+        Sends all entries, the newest first. `holds` tells if the operations of
+        the entry are in the newest state.
+      parameters:
+        - $ref: '#/components/parameters/PlannerIdPath'
+      responses:
+        '200':
+          description: The history.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/EditHistory'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+  /v1/planner/edits/{id}/state:
+    get:
+      tags: [Scenario planner]
+      operationId: getEditState
+      summary: Get the operations of a state
+      description: |
+        Sends the operations that hold in a state, as one flat list.
+      parameters:
+        - $ref: '#/components/parameters/PlannerIdPath'
+        - name: state
+          in: query
+          description: Number or name of an entry. The newest state when absent.
+          schema: {type: string}
+      responses:
+        '200':
+          description: The state.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [version, operations]
+                properties:
+                  version: {type: integer}
+                  topology: {type: string, description: The dataset build that the ids belong to.}
+                  operations:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/EditOperation'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+  /v1/planner/edits/{id}/compare:
+    get:
+      tags: [Scenario planner]
+      operationId: compareEditStates
+      summary: Compare two states
+      description: |
+        Lists the edges, nodes and turn restrictions that are added, removed or
+        changed between two states. Without `from`, it compares with the dataset.
+      parameters:
+        - $ref: '#/components/parameters/PlannerIdPath'
+        - name: from
+          in: query
+          description: Number or name of an entry. The dataset without edits when absent.
+          schema: {type: string}
+        - name: to
+          in: query
+          description: Number or name of an entry. The newest state when absent.
+          schema: {type: string}
+        - name: format
+          in: query
+          schema: {type: string, enum: [json, geojson], default: json}
+        - name: max_items
+          in: query
+          description: Listed items. The counts are always complete.
+          schema: {type: integer, minimum: 0}
+      responses:
+        '200':
+          description: The differences.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/EditDifference'
+            application/geo+json:
+              schema:
+                type: object
+                additionalProperties: true
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '503':
+          $ref: '#/components/responses/SetupMode'
+
+  /v1/planner/edits/{id}/file:
+    get:
+      tags: [Scenario planner]
+      operationId: exportEdits
+      summary: Write a state as a change file
+      description: |
+        `osm_change` gives an OSM change file against the source data of the
+        dataset. `geojson` gives one feature for each operation. The header
+        `x-netweevil-not-exported` lists, as a JSON array, the edits that OSM
+        data cannot hold, such as added costs.
+      parameters:
+        - $ref: '#/components/parameters/PlannerIdPath'
+        - name: format
+          in: query
+          schema: {type: string, enum: [osm_change, geojson], default: osm_change}
+        - name: state
+          in: query
+          description: Number or name of an entry. The newest state when absent.
+          schema: {type: string}
+      responses:
+        '200':
+          description: The file.
+          headers:
+            x-netweevil-not-exported:
+              description: JSON array of texts.
+              schema: {type: string}
+          content:
+            application/xml:
+              schema: {type: string}
+            application/geo+json:
+              schema:
+                type: object
+                additionalProperties: true
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '503':
+          $ref: '#/components/responses/SetupMode'
+    post:
+      tags: [Scenario planner]
+      operationId: importEdits
+      summary: Read a change file into the log
+      description: |
+        Adds one entry with the operations of an osmChange or GeoJSON file.
+        Objects of an osmChange file that are not streets are counted in
+        `ignored`. Changes that the log cannot express are in `not_imported`.
+      parameters:
+        - $ref: '#/components/parameters/PlannerIdPath'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              allOf:
+                - $ref: '#/components/schemas/EditAppendMembers'
+                - type: object
+                  required: [format]
+                  properties:
+                    format: {type: string, enum: [osm_change, geojson]}
+                    text: {type: string, description: The text of the file.}
+                    document: {type: object, additionalProperties: true, description: A GeoJSON document in place of `text`.}
+      responses:
+        '200':
+          description: What the step changed.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/EditStepResult'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '503':
+          $ref: '#/components/responses/SetupMode'
+
+  /v1/planner/edits/{id}/snap:
+    post:
+      tags: [Scenario planner]
+      operationId: snapToEdits
+      summary: Find the nodes and streets near a position
+      description: |
+        For the cursor of a map editor. The answer is for a state of the log. An
+        id without a log gives the dataset. New nodes and edges have a `ref`,
+        which operations use in place of an id.
+      parameters:
+        - $ref: '#/components/parameters/PlannerIdPath'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [lon, lat]
+              additionalProperties: false
+              properties:
+                lon: {type: number}
+                lat: {type: number}
+                radius_m: {type: number, default: 25, exclusiveMinimum: 0}
+                state: {type: [string, integer], description: Number or name of an entry. The newest state when absent.}
+      responses:
+        '200':
+          description: At most 10 nodes and 10 streets, the nearest first.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [nodes, edges]
+                properties:
+                  nodes:
+                    type: array
+                    items: {type: object, additionalProperties: true}
+                  edges:
+                    type: array
+                    items: {type: object, additionalProperties: true}
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '503':
+          $ref: '#/components/responses/SetupMode'
+
+  /v1/planner/edits/{id}/apply:
+    post:
+      tags: [Scenario planner]
+      operationId: applyEdits
+      summary: Put the edits into the dataset
+      description: |
+        Starts a job that updates the loaded dataset with the newest state of
+        the log and loads the result. The state of the dataset before is saved.
+        The state of the log is empty afterwards. Edits that OSM data cannot
+        hold give an error, unless `partial` is true. The `result` of the job
+        has `state_before`, `topology`, `change_file`, `not_exported`, the
+        counts `nodes`, `ways` and `relations`, and the `version` of the log.
+      parameters:
+        - $ref: '#/components/parameters/PlannerIdPath'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              properties:
+                expected_version: {type: integer}
+                author: {type: string}
+                comment: {type: string}
+                partial: {type: boolean, default: false}
+      responses:
+        '200':
+          description: The job has started.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/JobStarted'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '503':
+          $ref: '#/components/responses/SetupMode'
+
   /v1/planner/import:
     post:
       tags: [Scenario planner]
@@ -1665,7 +2121,7 @@ paths:
                     items:
                       type: object
                       properties:
-                        kind: {type: string, enum: [part, scenario, plan]}
+                        kind: {type: string, enum: [part, scenario, plan, edits]}
                         id: {type: string}
                         version: {type: integer}
                         state: {type: string, enum: [added, kept]}
@@ -1689,7 +2145,7 @@ paths:
               type: object
               additionalProperties: false
               properties:
-                kind: {type: string, enum: [part, scenario, plan], default: scenario}
+                kind: {type: string, enum: [part, scenario, plan, edits], default: scenario}
                 id: {type: string, description: Reference to a stored document.}
                 document:
                   $ref: '#/components/schemas/PlannerDocument'
@@ -1792,6 +2248,11 @@ paths:
                         - $ref: '#/components/schemas/ScenarioFacts'
                         - type: object
                           properties:
+                            operations:
+                              type: array
+                              description: What each operation of a `network_edit` change did.
+                              items:
+                                $ref: '#/components/schemas/EditOperationReport'
                             timed:
                               type: array
                               items: {type: string}
@@ -3791,6 +4252,68 @@ paths:
         '500':
           $ref: '#/components/responses/InternalError'
 
+  /v1/workspace/datasets/{dataset_id}/states:
+    get:
+      tags: [Workspace]
+      operationId: listDatasetStates
+      summary: List the saved states of a dataset
+      description: |
+        Sends the states that a dataset had before edits were applied to it.
+      parameters:
+        - $ref: '#/components/parameters/DatasetIdPath'
+      responses:
+        '200':
+          description: The states, the oldest first.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [dataset_id, states]
+                properties:
+                  dataset_id: {type: string}
+                  topology: {type: string, description: Topology bundle of the present state.}
+                  states:
+                    type: array
+                    items:
+                      type: object
+                      required: [state, saved_at, reason, present]
+                      properties:
+                        state: {type: integer}
+                        saved_at: {type: string}
+                        reason: {type: string}
+                        topology: {type: string}
+                        present: {type: boolean, description: The dataset has this state now.}
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+  /v1/workspace/datasets/{dataset_id}/states/{state}/restore:
+    post:
+      tags: [Workspace]
+      operationId: restoreDatasetState
+      summary: Make a saved state the present one
+      description: |
+        Starts a job. The present state is saved first. When the dataset is
+        loaded, the job also reloads the service.
+      parameters:
+        - $ref: '#/components/parameters/DatasetIdPath'
+        - name: state
+          in: path
+          required: true
+          schema: {type: integer, minimum: 1}
+      responses:
+        '200':
+          description: The job has started.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/JobStarted'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+
   /v1/workspace/datasets/{dataset_id}/update:
     post:
       tags: [Workspace]
@@ -4807,7 +5330,7 @@ components:
       in: path
       required: true
       description: Kind of document.
-      schema: {type: string, enum: [parts, scenarios, plans]}
+      schema: {type: string, enum: [parts, scenarios, plans, edits]}
     PlannerIdPath:
       name: id
       in: path
@@ -5050,10 +5573,10 @@ components:
           $ref: '#/components/schemas/PlanOptions'
     PlannerDocument:
       type: object
-      description: A part, a scenario or a plan.
+      description: A part, a scenario, a plan or an entry of an edit log.
       required: [id]
       properties:
-        schema: {type: string, enum: [netweevil.part/1, netweevil.scenario/1, netweevil.plan/1]}
+        schema: {type: string, enum: [netweevil.part/1, netweevil.scenario/1, netweevil.plan/1, netweevil.edits/1]}
         id: {type: string}
         label: {type: string}
         version: {type: integer}
@@ -5062,7 +5585,7 @@ components:
       type: object
       required: [kind, id, version, versions]
       properties:
-        kind: {type: string, enum: [part, scenario, plan]}
+        kind: {type: string, enum: [part, scenario, plan, edits]}
         id: {type: string}
         label: {type: string}
         version: {type: integer}
@@ -5082,6 +5605,171 @@ components:
           type: array
           items:
             $ref: '#/components/schemas/PlannerDocument'
+    EditOperation:
+      type: object
+      description: One action on the network. `docs/concepts/scenarios.md` lists the members of each `op`.
+      required: [op]
+      properties:
+        id: {type: string, description: Name for what the operation makes. The log gives one when absent.}
+        op:
+          type: string
+          enum: [add_node, add_edge, split_edge, move_node, reshape_edge, reconnect_edge, join_nodes, delete_edge, delete_node, add_reverse, set_edge, set_node, turn, link_indoor]
+        note: {type: string}
+      additionalProperties: true
+    EditAppendMembers:
+      type: object
+      description: Members of each request that adds an entry to an edit log.
+      properties:
+        expected_version: {type: integer, minimum: 0, description: The version that the client saw. Another newest version gives status `409`.}
+        author: {type: string}
+        comment: {type: string}
+        dry_run: {type: boolean, default: false, description: Check and answer without storing.}
+        max_differences: {type: integer, default: 1000}
+    EditOperationReport:
+      type: object
+      required: [change, operation, op]
+      properties:
+        change: {type: string}
+        operation: {type: integer, description: 'Number in the list of operations, from 1.'}
+        id: {type: string}
+        op: {type: string}
+        nodes:
+          type: array
+          description: New nodes.
+          items: {type: integer}
+        edges:
+          type: array
+          description: New edges. Their ids hold for this state only.
+          items: {type: integer}
+        removed_edges:
+          type: array
+          items: {type: integer}
+        snapped:
+          type: array
+          description: How each position joined the network.
+          items:
+            type: object
+            properties:
+              point: {type: integer, description: 'Number of the point in the operation, from 1.'}
+              to: {type: string, enum: [node, edge, none]}
+              node: {type: integer}
+              edge: {type: integer}
+              distance_m: {type: number}
+        warnings:
+          type: array
+          items: {type: string}
+    EditDifference:
+      type: object
+      properties:
+        edges:
+          type: object
+          properties:
+            added: {type: integer}
+            removed: {type: integer}
+            changed: {type: integer}
+        nodes:
+          type: object
+          properties:
+            added: {type: integer}
+            removed: {type: integer}
+            changed: {type: integer}
+        turns:
+          type: object
+          properties:
+            added: {type: integer}
+            removed: {type: integer}
+            changed: {type: integer}
+        edge_items:
+          type: array
+          description: Directed edges.
+          items:
+            type: object
+            properties:
+              state: {type: string, enum: [added, removed, changed]}
+              edge: {type: integer, description: Absent for a new edge.}
+              name: {type: string}
+              highway: {type: string}
+              length_m: {type: number}
+              changes: {type: object, additionalProperties: true, description: Old and new value of each property.}
+              line:
+                type: array
+                items: {type: array, items: {type: number}}
+        node_items:
+          type: array
+          description: Junctions.
+          items:
+            type: object
+            properties:
+              state: {type: string, enum: [added, removed, changed]}
+              node: {type: integer}
+              changes: {type: object, additionalProperties: true}
+              at: {type: array, items: {type: number}}
+        turn_items:
+          type: array
+          description: Turn restrictions.
+          items:
+            type: object
+            properties:
+              state: {type: string, enum: [added, removed, changed]}
+              rule: {type: string, enum: [ban, only]}
+              at: {type: array, items: {type: number}}
+              relation: {type: integer}
+        truncated: {type: boolean}
+    EditStepResult:
+      type: object
+      required: [id, version, action, stored, can_undo, can_redo]
+      properties:
+        id: {type: string}
+        version: {type: integer}
+        action: {type: string, enum: [edit, import, undo, redo, goto, name, apply]}
+        stored: {type: boolean}
+        operation_ids:
+          type: array
+          items: {type: string}
+        operations:
+          type: array
+          items:
+            $ref: '#/components/schemas/EditOperationReport'
+        difference:
+          $ref: '#/components/schemas/EditDifference'
+        can_undo: {type: boolean}
+        can_redo: {type: boolean}
+        not_imported:
+          type: array
+          description: After an import, the changes that the log cannot express.
+          items: {type: string}
+        ignored: {type: integer, description: 'After an import, the number of objects that are not streets.'}
+    EditHistory:
+      type: object
+      required: [id, version, can_undo, can_redo, entries]
+      properties:
+        id: {type: string}
+        version: {type: integer}
+        can_undo: {type: boolean}
+        can_redo: {type: boolean}
+        entries:
+          type: array
+          items:
+            type: object
+            required: [version, action, holds]
+            properties:
+              version: {type: integer}
+              action: {type: string, enum: [edit, import, undo, redo, goto, name, apply]}
+              operations: {type: object, additionalProperties: {type: integer}, description: Number of operations of each kind.}
+              holds: {type: boolean}
+              entry: {type: integer, description: The entry that the step is about.}
+              names:
+                type: array
+                items: {type: string}
+              applied:
+                type: object
+                properties:
+                  dataset_id: {type: string}
+                  topology: {type: string}
+                  state_before: {type: integer}
+              author: {type: string}
+              created_at: {type: string}
+              comment: {type: string}
     ScenarioFacts:
       type: object
       required: [id, key, changed_edges]
@@ -5210,13 +5898,22 @@ components:
         code:
           type: string
           description: Stable name of a planner error.
-          enum: [invalid_scenario, scenario_not_found, version_conflict, conflicting_changes, not_supported_yet, scenario_failed]
+          enum: [invalid_scenario, invalid_edit, scenario_not_found, version_conflict, conflicting_changes, not_supported_yet, scenario_failed]
         engine:
           type: string
           description: With `not_supported_yet`, the engine that cannot use the scenario.
         change_kind:
           type: string
           description: With `not_supported_yet`, the kind of change.
+        change_id:
+          type: string
+          description: With `invalid_edit`, the change or the edit log.
+        operation:
+          type: integer
+          description: With `invalid_edit`, the number of the operation, from 1.
+        operation_id:
+          type: string
+          description: With `invalid_edit`, the id of the operation.
     AnalysisDiagnostic:
       type: object
       required: [code, severity, message]

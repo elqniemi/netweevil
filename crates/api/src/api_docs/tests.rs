@@ -8,6 +8,8 @@ use super::*;
 const LIB_SOURCE: &str = include_str!("../lib.rs");
 /// The routes of the planner, merged into `router()`.
 const PLANNER_SOURCE: &str = include_str!("../planner/documents.rs");
+/// The routes of the edit logs, merged into those of the planner.
+const EDITS_SOURCE: &str = include_str!("../planner/edits.rs");
 const METHODS: [&str; 5] = ["get", "post", "put", "delete", "patch"];
 
 fn spec() -> Value {
@@ -26,7 +28,15 @@ fn router_operations() -> BTreeSet<String> {
     let planner = PLANNER_SOURCE
         .find("\nfn kind_of(")
         .expect("the planner routes come first");
-    let body = format!("{}{}", &body[..end], &PLANNER_SOURCE[..planner]);
+    let edits = EDITS_SOURCE
+        .find("\n}\n")
+        .expect("the edit routes come first");
+    let body = format!(
+        "{}{}{}",
+        &body[..end],
+        &PLANNER_SOURCE[..planner],
+        &EDITS_SOURCE[..edits]
+    );
     let mut operations = BTreeSet::new();
     for segment in body.split(".route(").skip(1) {
         let path = string_literal(segment).expect("every .route( starts with a path literal");

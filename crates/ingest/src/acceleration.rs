@@ -177,6 +177,23 @@ pub(crate) fn patch_edge_order(
     })
 }
 
+/// The hierarchy of `topology`, whose first edges are those that `base` was
+/// built for, in the order of `base`. The edges after them go next to their
+/// neighbours.
+pub fn extended_acceleration(
+    topology: &TopologyBundle,
+    base: &DatasetAccelerationBundle,
+) -> Result<DatasetAccelerationBundle> {
+    let states = RoadStates::new(topology);
+    let mut ranks = vec![None; topology.edge_count()];
+    for (known, &rank) in ranks.iter_mut().zip(base.edge_rank.iter()) {
+        *known = Some(rank);
+    }
+    let order = patch_edge_order(&states, &ranks)?.order;
+    let topology_id = base.source_topology_bundle_id.clone();
+    build_with_order(&states.graph, topology_id, order, &mut |_| {})
+}
+
 /// Builds the CCH bundle of `graph` contracted in `edge_order`.
 pub(crate) fn build_with_order(
     graph: &StateGraph,

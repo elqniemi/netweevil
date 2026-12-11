@@ -158,6 +158,8 @@ pub(crate) struct ServiceRuntime {
     pub(crate) traffic: Option<Arc<crate::traffic::TrafficRuntime>>,
     /// Prepared networks of recent scenarios on this one.
     pub(crate) scenarios: crate::planner::ScenarioCache,
+    /// Networks of the edit states that were used last.
+    pub(crate) edit_states: crate::planner::EditStates,
     /// What this network changes, when it belongs to a scenario.
     pub(crate) scenario: Option<Arc<crate::planner::ScenarioNetwork>>,
 }
@@ -195,6 +197,7 @@ impl ServiceRuntime {
             elevation: Arc::clone(&self.elevation),
             traffic: self.traffic.clone(),
             scenarios: crate::planner::ScenarioCache::default(),
+            edit_states: Default::default(),
             scenario: Some(scenario),
         })
     }
@@ -553,6 +556,7 @@ pub(crate) fn load_service_runtime(
         elevation: Arc::default(),
         traffic: traffic.map(Arc::new),
         scenarios: crate::planner::ScenarioCache::from_env()?,
+        edit_states: Default::default(),
         scenario: None,
     })
 }

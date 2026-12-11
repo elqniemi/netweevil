@@ -43,6 +43,7 @@ use crate::error::ApiError;
 use crate::state::{ApiState, ServiceRuntime};
 
 pub(crate) use documents::routes;
+pub(crate) use edits::EditStates;
 pub(crate) use network::{ScenarioCache, ScenarioEngine, ScenarioNetwork};
 
 /// Facts about the scenario of a response that is not JSON.

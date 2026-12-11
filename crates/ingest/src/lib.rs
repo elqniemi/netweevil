@@ -38,6 +38,7 @@ mod update;
 mod vehicle_tags;
 mod wkb;
 
+pub use acceleration::extended_acceleration;
 pub use audit::{
     AttributeDrift, AttributeSchemaDrift, DatasetAuditReport, EdgeAttributeLinkDrift,
     GeometryDrift, GeometrySegment, audit_geopackage_dataset,

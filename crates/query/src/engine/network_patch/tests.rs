@@ -321,11 +321,10 @@ fn new_edges_join_the_engine_as_in_one_built_with_them() {
     ];
     builder.turn_restrictions().push(ban);
     let patch = builder.build().expect("patch builds");
-    let hierarchy = patch
-        .extended_hierarchy(&bundle)
-        .expect("room for new states")
-        .hierarchy
-        .clone();
+    let NewStates::Above(above) = patch.extended_hierarchy(&bundle) else {
+        panic!("room for new states");
+    };
+    let hierarchy = above.hierarchy.clone();
     let built = fresh(patch.topology(), &hierarchy);
     let engine = base
         .patched_for_test(&profile(), &patch)

@@ -79,6 +79,7 @@ pub(crate) fn test_runtime(topology: TopologyBundle, document: ProfileDocument) 
         elevation: Arc::default(),
         traffic: None,
         scenarios: crate::planner::ScenarioCache::from_env().unwrap(),
+        edit_states: Default::default(),
         scenario: None,
     }
 }

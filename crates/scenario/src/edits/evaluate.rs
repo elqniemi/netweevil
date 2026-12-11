@@ -332,7 +332,7 @@ impl Run<'_, '_> {
         // New nodes without a street yet.
         for (index, node) in self.draft.nodes.iter().enumerate() {
             let id = self.draft.base_nodes() + index as u32;
-            if self.draft.edges_at(id).is_empty() {
+            if distance_m(point, node.point) <= radius_m && self.draft.edges_at(id).is_empty() {
                 consider(id, node.point);
             }
         }
@@ -466,13 +466,17 @@ impl Run<'_, '_> {
     /// zone of a new one.
     fn closest_dataset_node(&self, point: Point) -> Option<u32> {
         let index = self.draft.base.spatial_index.as_ref()?;
+        let narrow = point.1.to_radians().cos();
         [200.0, 2_000.0, 20_000.0].into_iter().find_map(|radius| {
             index
                 .nodes_around(around([point.0, point.1], radius))
-                .min_by(|&a, &b| {
-                    let distance = |node| distance_m(point, self.draft.node_point(node));
-                    distance(a).total_cmp(&distance(b))
+                .map(|node| {
+                    let there = &self.draft.base.nodes[node as usize];
+                    let (x, y) = ((there.lon() - point.0) * narrow, there.lat() - point.1);
+                    (x * x + y * y, node)
                 })
+                .min_by(|a, b| a.0.total_cmp(&b.0))
+                .map(|(_, node)| node)
         })
     }
 

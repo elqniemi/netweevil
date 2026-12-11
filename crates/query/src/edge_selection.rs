@@ -104,6 +104,12 @@ pub fn edges_in_box(topology: &TopologyBundle, area: [f64; 4]) -> Vec<u32> {
     ];
     let mut edges = index
         .nodes_around(reach)
+        // The cells of the index are larger than the reach.
+        .filter(|&node| {
+            let node = &topology.nodes[node as usize];
+            (reach[0]..=reach[2]).contains(&node.lon())
+                && (reach[1]..=reach[3]).contains(&node.lat())
+        })
         .flat_map(|node| topology.edges_from(node))
         .chain(topology.long_edges())
         .copied()

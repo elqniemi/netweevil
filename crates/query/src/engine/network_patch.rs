@@ -3,13 +3,15 @@
 //! A [`NetworkPatch`] lists what differs: attributes, flags and time rules
 //! of edges, turn restrictions, factors on the metric, and with a
 //! [`TopologyExtension`] new edges and nodes and edges with another shape.
-//! Edge and node indexes stay those of the base, and new ones follow. [`PreparedRoutingEngine::with_network_patch`]
-//! compiles the profile again for the listed edges, changes the search graph
-//! in place (`patched_graph`), re-customizes the hierarchy arcs that can
-//! reach a change (`recustomize`) and gives new edges the highest ranks
-//! (`new_states`). The result equals an engine over a dataset
-//! with the same changes, and it costs time and memory for the changes only
-//! as long as the base arrays are mapped files.
+//! Edge and node indexes stay those of the base, and new ones follow.
+//! [`PreparedRoutingEngine::with_network_patch`] compiles the profile again
+//! for the listed edges, changes the search graph in place
+//! (`patched_graph`), re-customizes the hierarchy arcs that can reach a
+//! change (`recustomize`) and gives new edges the highest ranks
+//! (`new_states`). With many new edges it builds the hierarchy again
+//! ([`NetworkPatch::set_hierarchy_builder`]). The result equals an engine
+//! over a dataset with the same changes, and it costs time and memory for
+//! the changes only as long as the base arrays are mapped files.
 
 use std::collections::BTreeMap;
 use std::sync::{Arc, OnceLock};
@@ -230,6 +232,7 @@ impl NetworkPatchBuilder {
             edges,
             reshaped: self.reshaped,
             new_states: OnceLock::new(),
+            hierarchy_builder: None,
             turns_changed,
             adjustments,
         })
@@ -264,7 +267,35 @@ pub struct NetworkPatch {
     adjustments: Vec<EdgeAdjustment>,
     /// The hierarchy of the base, by its key, with states for the new edges.
     /// All profiles of a dataset share the hierarchy.
-    new_states: OnceLock<(u64, Option<Arc<HierarchyExtension>>)>,
+    new_states: OnceLock<(u64, NewStates)>,
+    /// Builds a hierarchy for the extended network, see
+    /// [`NetworkPatch::set_hierarchy_builder`].
+    hierarchy_builder: Option<HierarchyBuilder>,
+}
+
+/// Makes the hierarchy of a network from the one of the dataset, whose
+/// edges are the first ones of the network.
+pub type HierarchyBuilder =
+    fn(&TopologyBundle, &DatasetAccelerationBundle) -> Result<DatasetAccelerationBundle>;
+
+/// How the hierarchy gets the new edges of a patch.
+#[derive(Clone)]
+enum NewStates {
+    /// The patch has no new edges.
+    None,
+    /// They stand above the hierarchy of the dataset, whose weights serve.
+    Above(Arc<HierarchyExtension>),
+    /// A hierarchy of their own, whose weights are all computed.
+    Rebuilt(Arc<DatasetAccelerationBundle>),
+    /// There is no hierarchy for them; the searches are exact without it.
+    Missing,
+}
+
+/// New edges above which a hierarchy is built for them. All new edges above
+/// the hierarchy have arcs to each other, so their cost grows with the
+/// square of their number, and the cost of a build with the dataset.
+fn new_edges_above(edge_count: usize) -> usize {
+    ((edge_count as f64).sqrt() / 2.0) as usize
 }
 
 impl NetworkPatch {
@@ -303,6 +334,7 @@ impl NetworkPatch {
             turns_changed: false,
             adjustments: self.adjustments.clone(),
             new_states: OnceLock::new(),
+            hierarchy_builder: None,
         }
     }
 
@@ -317,13 +349,35 @@ impl NetworkPatch {
             || self.topology.nodes.len() != self.base.nodes.len()
     }
 
-    /// The base hierarchy `source` with states for the new edges. `None`
-    /// when it has no room for them.
-    fn extended_hierarchy(
-        &self,
-        source: &Arc<DatasetAccelerationBundle>,
-    ) -> Option<Arc<HierarchyExtension>> {
+    /// Sets what builds the hierarchy of a network with many new edges.
+    /// Without it, all new edges stand above the hierarchy of the dataset.
+    pub fn set_hierarchy_builder(&mut self, builder: HierarchyBuilder) {
+        self.hierarchy_builder = Some(builder);
+    }
+
+    /// The hierarchy `source` of the dataset with states for the new edges.
+    fn extended_hierarchy(&self, source: &Arc<DatasetAccelerationBundle>) -> NewStates {
+        let new_edges = self.topology.edge_count() - self.base.edge_count();
+        if new_edges == 0 {
+            return NewStates::None;
+        }
+        let rebuild = || match self
+            .hierarchy_builder
+            .map(|build| build(&self.topology, source))
+        {
+            Some(Ok(hierarchy)) => NewStates::Rebuilt(Arc::new(hierarchy)),
+            Some(Err(error)) => {
+                tracing::warn!(%error, "no hierarchy for the changed network");
+                NewStates::Missing
+            }
+            None => NewStates::Missing,
+        };
         let build = || {
+            if self.hierarchy_builder.is_some()
+                && new_edges > new_edges_above(self.base.edge_count())
+            {
+                return rebuild();
+            }
             let first = self.first_new_edge();
             let topology = &self.topology;
             let known = |edges: &[u32]| {
@@ -342,7 +396,11 @@ impl NetworkPatch {
                     )
                 })
                 .collect::<Vec<_>>();
-            HierarchyExtension::new(source, &links).map(Arc::new)
+            match HierarchyExtension::new(source, &links) {
+                Some(extension) => NewStates::Above(Arc::new(extension)),
+                // There is no room for them in the arrays.
+                None => rebuild(),
+            }
         };
         let (key, extension) = self
             .new_states
@@ -446,12 +504,17 @@ impl PreparedRoutingEngine {
         let mut transitions = touched_transitions(&topology, base_graph, &changes.changed[..known]);
         transitions.extend(changes.banned.iter().chain(&changes.allowed));
 
-        let new_states = base_acceleration
-            .filter(|_| patch.topology.edge_count() > self.topology.edge_count())
-            .map(|base| patch.extended_hierarchy(&base.source));
+        let new_states = base_acceleration.map_or(NewStates::None, |base| {
+            patch.extended_hierarchy(&base.source)
+        });
+        let rebuilt = matches!(new_states, NewStates::Rebuilt(_));
+        let above = match &new_states {
+            NewStates::Above(extension) => Some(extension.clone()),
+            _ => None,
+        };
         let acceleration = match (base_acceleration, &new_states) {
-            (None, _) | (_, Some(None)) => None,
-            (Some(base), None) if changes.is_empty() => {
+            (None, _) | (_, NewStates::Missing) => None,
+            (Some(base), NewStates::None) if changes.is_empty() => {
                 let mut graph =
                     base.patched(base.source.clone(), metrics.clone(), base.ranked.clone());
                 graph.patched_from = Some(PatchedFrom {
@@ -462,12 +525,12 @@ impl PreparedRoutingEngine {
                 });
                 Some(graph)
             }
-            (Some(base), new_states) if changes.changed.len() <= partial_limit => {
+            (Some(base), _) if !rebuilt && changes.changed.len() <= partial_limit => {
                 let from = PatchedFrom {
                     base: base.clone(),
                     topology: self.topology.clone(),
                     transitions: transitions.as_slice().into(),
-                    new_states: new_states.clone().flatten(),
+                    new_states: above,
                 };
                 // Weights that do not fit leave the engine on exact search, as
                 // a full customization does.
@@ -483,7 +546,8 @@ impl PreparedRoutingEngine {
             (Some(base), new_states) => {
                 preparation = PatchPreparation::Customized;
                 let source = match new_states {
-                    Some(Some(new_states)) => new_states.hierarchy.clone(),
+                    NewStates::Above(extension) => extension.hierarchy.clone(),
+                    NewStates::Rebuilt(hierarchy) => hierarchy.clone(),
                     _ => base.source.clone(),
                 };
                 let weights =
@@ -529,9 +593,18 @@ impl PreparedRoutingEngine {
         }
         private_bytes += match preparation {
             PatchPreparation::Shared => 0,
-            PatchPreparation::Customized => base_acceleration.map_or(0, |base| {
-                (base.source.upward_head.len() + base.source.downward_tail.len()) * 4
-            }),
+            PatchPreparation::Customized => {
+                let arcs = |source: &DatasetAccelerationBundle| {
+                    (source.upward_head.len() + source.downward_tail.len()) * 4
+                };
+                match &new_states {
+                    // Its arcs and weights, and its offsets and order.
+                    NewStates::Rebuilt(hierarchy) => {
+                        arcs(hierarchy) * 5 / 2 + hierarchy.state_count() * 20
+                    }
+                    _ => base_acceleration.map_or(0, |base| arcs(&base.source)),
+                }
+            }
             // A changed weight dirties a page; arcs of one edge lie close.
             _ => transitions.len() * 3 * 4096,
         };
