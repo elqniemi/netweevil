@@ -134,12 +134,12 @@ OSM imports also keep vehicle restrictions (see
 
 ### Bundle format
 
-Imports write `.bin` bundles in the sectioned format (`NWSECB08`: lossless
-column encodings plus deflate, and raw arrays that the engine maps without
-copying). The reader rejects a bundle in another format with a message to
-re-import. Topology and acceleration bundles of earlier builds with this
-format still load; a new import writes the smaller layout that
-[Bundle format](../concepts/state-layout.md#bundle-format) describes.
+Imports write `.bin` bundles in the sectioned format (`NWSECB09`): raw
+arrays that the engine maps and reads in place, and encoded sections for
+small and rarely read data. See
+[Bundle format](../concepts/state-layout.md#bundle-format). The reader
+rejects a bundle in another format with a message to re-import. Bundles of
+builds before this format need a new import and a new compile.
 
 Each profile change compiles a new metric bundle. To remove old files:
 
@@ -499,9 +499,7 @@ What differs from the uncompacted network:
   shorter than 30 m between a junction and a shape node. Guidance treats
   such an edge as part of the junction.
 
-`dataset update` keeps the mode and the tolerance of the dataset. The
-topology bundle of a junction dataset has the tag `topology_v3`. A build
-from before this mode cannot read it. Other datasets keep their format.
+`dataset update` keeps the mode and the tolerance of the dataset.
 
 #### Check a junction dataset
 

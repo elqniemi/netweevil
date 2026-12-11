@@ -469,7 +469,8 @@ and clean-up. They do what the matching CLI commands do.
   all cores inside one request.
 - **Memory-mapped files.** Bundles are read into memory, so a loaded
   dataset counts fully against the limit, once per worker that holds it.
-  Native builds map the files.
+  The engine uses the arrays in that one copy of each file. Native builds
+  map the files.
 - **More than 16 GB in one task** (an import, a loaded dataset or a single
   request), and more than 4 GB on a site built without the 64-bit engine.
 - **Some changes to a running simulation.** The app sends the speed factor

@@ -17,15 +17,11 @@ use netweevil_persist::{
 const TOPOLOGY_SECTIONS: &[&str] = &[
     "tag",
     "header (names, restrictions, regions)",
-    "node longitudes",
-    "node latitudes",
-    "node elevations",
-    "node spatial index",
-    "edge tails",
-    "edge heads",
-    "edge lengths",
-    "edge temporal rules",
-    "edge flags",
+    "nodes",
+    "node grid header",
+    "node grid cells",
+    "node grid ids",
+    "edges",
     "edge way ids",
     "edge ascents",
     "edge descents",
@@ -37,33 +33,29 @@ const TOPOLOGY_SECTIONS: &[&str] = &[
     "vehicle restrictions",
     "vehicle restriction edges",
     "vehicle restriction rows",
-    "node first out (raw)",
-    "node edge order (raw)",
-    "edge transition first out (raw)",
-    "edge transition edges (raw)",
+    "node first out",
+    "node edge order",
+    "edge transition first out",
+    "edge transition edges",
     "node components",
+    "edge components",
 ];
 
 const ACCELERATION_SECTIONS: &[&str] = &[
     "tag",
     "header",
-    "edge order (raw)",
-    "edge rank (raw)",
-    "upward first out (raw)",
-    "upward head (raw)",
-    "downward first in (raw)",
-    "downward tail (raw)",
-    "downward first out (raw)",
-    "downward head (raw)",
+    "offset width flag",
+    "edge order",
+    "edge rank",
+    "upward first out",
+    "upward head",
+    "downward first in",
+    "downward tail",
+    "downward first out",
+    "downward head",
 ];
 
-const PROFILE_SECTIONS: &[&str] = &[
-    "tag",
-    "header",
-    "edge positions",
-    "edge metric table",
-    "edge metric index",
-];
+const PROFILE_SECTIONS: &[&str] = &["tag", "header", "edge metrics"];
 
 fn megabytes(bytes: u64) -> f64 {
     bytes as f64 / (1 << 20) as f64
@@ -119,7 +111,11 @@ fn main() -> Result<()> {
             }
             row("routing edges", edges, 20);
             row("edge way ids", layers.source_way_ids.len(), 8);
-            row("edge ascents and descents", edges * 2, 4);
+            row(
+                "edge ascents and descents",
+                layers.ascent_m.len() + layers.descent_m.len(),
+                4,
+            );
             row("edge feature rows", layers.feature_rows.len(), 4);
             row("edge source directions", layers.source_directions.len(), 1);
             row(
@@ -129,18 +125,14 @@ fn main() -> Result<()> {
             );
             row("edge name index", layers.name_indexes.len(), 4);
             let ebt = &bundle.edge_based_topology;
-            row("node first out (mapped)", ebt.node_first_out.len(), 4);
-            row("node edge order (mapped)", ebt.node_edge_order.len(), 4);
+            row("node first out", ebt.node_first_out.len(), 4);
+            row("node edge order", ebt.node_edge_order.len(), 4);
             row(
-                "edge transition first out (mapped)",
+                "edge transition first out",
                 ebt.edge_transition_first_out.len(),
                 4,
             );
-            row(
-                "edge transition edges (mapped)",
-                ebt.edge_transition_edges.len(),
-                4,
-            );
+            row("edge transition edges", ebt.edge_transition_edges.len(), 4);
             row("node components", bundle.node_component_ids.len(), 4);
             row("edge components", bundle.edge_component_ids.len(), 4);
             row("node admin areas", bundle.regions.node_admin_area.len(), 4);
@@ -154,7 +146,7 @@ fn main() -> Result<()> {
         } else if tag.starts_with("acceleration") {
             print_sections(path, ACCELERATION_SECTIONS)?;
             let bundle = read_acceleration_bundle(path)?;
-            println!("  loaded (all mapped):");
+            println!("  loaded:");
             row("edge order and rank", bundle.edge_order.len() * 2, 4);
             row(
                 "offsets (3 arrays)",
@@ -182,30 +174,51 @@ fn main() -> Result<()> {
             }
             if let Some(acceleration) = &bundle.acceleration {
                 for (name, weights) in [
-                    ("cost upward weights (mapped)", &acceleration.upward_weight),
+                    ("cost upward weights", &acceleration.upward_weight),
+                    ("cost downward weights", &acceleration.downward_weight),
+                    ("time upward weights", &acceleration.time_upward_weight),
+                    ("time downward weights", &acceleration.time_downward_weight),
                     (
-                        "cost downward weights (mapped)",
-                        &acceleration.downward_weight,
-                    ),
-                    (
-                        "time upward weights (mapped)",
-                        &acceleration.time_upward_weight,
-                    ),
-                    (
-                        "time downward weights (mapped)",
-                        &acceleration.time_downward_weight,
-                    ),
-                    (
-                        "distance upward weights (mapped)",
+                        "distance upward weights",
                         &acceleration.distance_upward_weight,
                     ),
                     (
-                        "distance downward weights (mapped)",
+                        "distance downward weights",
                         &acceleration.distance_downward_weight,
                     ),
                 ] {
                     row(name, weights.len(), 4);
                 }
+            }
+            if let Some(graph) = bundle.routing_graph() {
+                for (name, array) in [
+                    ("outgoing offsets", &graph.first_out),
+                    ("outgoing edges", &graph.edge_order),
+                    ("incoming offsets", &graph.incoming_first_out),
+                    ("incoming edges", &graph.incoming_edge_order),
+                    ("transition offsets", &graph.transition_first_out),
+                    ("transition edges", &graph.transition_edges),
+                    (
+                        "reverse transition offsets",
+                        &graph.reverse_transition_first_out,
+                    ),
+                    ("reverse transition edges", &graph.reverse_transition_edges),
+                    (
+                        "reverse transition positions",
+                        &graph.reverse_transition_forward,
+                    ),
+                    ("snapping tree edges", &graph.tree_edges),
+                ] {
+                    row(name, array.values.len(), 4);
+                }
+                row("edge costs", graph.edge_costs.values.len(), 8);
+                row("transition costs", graph.transition_costs.values.len(), 8);
+                row("snapping tree nodes", graph.tree_nodes.values.len(), 48);
+                row(
+                    "turn time classes",
+                    graph.turn_second_classes.values.len(),
+                    1,
+                );
             }
         }
     }
