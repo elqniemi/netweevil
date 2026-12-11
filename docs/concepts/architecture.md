@@ -35,139 +35,176 @@ the API give the same result for the same request.
 | `crates/client` | `netweevil-client` | Blocking client of the JSON and Arrow endpoints. |
 | `crates/api` | `netweevil-api` | The Axum HTTP API and the embedded web console. |
 | `crates/cli` | `netweevil-cli` | The `netweevil` binary. |
+| `crates/demand` | `netweevil-demand` | Demand distribution and land use inputs. |
+| `crates/wasm` | `netweevil-wasm` | WebAssembly entry point for the browser engine. |
 
 ## Crate dependencies
 
 The diagram shows the direct dependencies in the `[dependencies]` section of
 each `Cargo.toml` file. An arrow points from a crate to a crate that it
-uses. Development dependencies are not shown.
+uses. Development dependencies are not shown. A test compares this diagram
+and the crate table with the `Cargo.toml` files, so a new dependency between
+crates needs a new arrow here.
 
 ```mermaid
 graph TD
-    cli[netweevil-cli]
     api[netweevil-api]
-    mcp[netweevil-mcp]
-    ingest[netweevil-ingest]
-    report[netweevil-report]
-    simulate[netweevil-simulate]
-    persist[netweevil-persist]
-    query[netweevil-query]
-    profile[netweevil-profile]
-    transit[netweevil-transit]
-    patterns[netweevil-transit-patterns]
-    feeds[netweevil-feeds]
-    fetch[netweevil-fetch]
-    feedstore[netweevil-feedstore]
-    network[netweevil-transit-network]
-    edits[netweevil-transit-edits]
-    site[netweevil-site]
-    indoor[netweevil-indoor]
-    h3[netweevil-h3]
-    columnar[netweevil-columnar]
+    cli[netweevil-cli]
     client[netweevil-client]
+    columnar[netweevil-columnar]
     core[netweevil-core]
+    demand[netweevil-demand]
+    facility[netweevil-facility]
+    feeds[netweevil-feeds]
+    feedstore[netweevil-feedstore]
+    fetch[netweevil-fetch]
+    fleetplan[netweevil-fleetplan]
+    h3[netweevil-h3]
+    indoor[netweevil-indoor]
+    ingest[netweevil-ingest]
+    mcp[netweevil-mcp]
+    persist[netweevil-persist]
+    profile[netweevil-profile]
+    query[netweevil-query]
+    report[netweevil-report]
+    scenario[netweevil-scenario]
+    simulate[netweevil-simulate]
+    site[netweevil-site]
+    siting[netweevil-siting]
+    transit[netweevil-transit]
+    transit-edits[netweevil-transit-edits]
+    transit-network[netweevil-transit-network]
+    transit-patterns[netweevil-transit-patterns]
+    vrp[netweevil-vrp]
+    wasm[netweevil-wasm]
 
+    api --> columnar
+    api --> core
+    api --> demand
+    api --> feeds
+    api --> feedstore
+    api --> fleetplan
+    api --> h3
+    api --> ingest
+    api --> mcp
+    api --> persist
+    api --> profile
+    api --> query
+    api --> report
+    api --> scenario
+    api --> simulate
+    api --> site
+    api --> siting
+    api --> transit
+    api --> transit-edits
+    api --> transit-network
+    api --> transit-patterns
     cli --> api
     cli --> client
     cli --> columnar
+    cli --> core
+    cli --> demand
+    cli --> feeds
+    cli --> feedstore
+    cli --> fetch
+    cli --> fleetplan
     cli --> h3
     cli --> ingest
-    cli --> report
-    cli --> simulate
     cli --> persist
-    cli --> query
     cli --> profile
-    cli --> transit
-    cli --> patterns
-    cli --> feeds
-    cli --> fetch
-    cli --> feedstore
-    cli --> network
-    cli --> edits
+    cli --> query
+    cli --> report
+    cli --> scenario
+    cli --> simulate
     cli --> site
-    cli --> core
-
-    api --> mcp
-    api --> ingest
-    api --> simulate
-    api --> persist
-    api --> query
-    api --> profile
-    api --> transit
-    api --> patterns
-    api --> feeds
-    api --> feedstore
-    api --> network
-    api --> edits
-    api --> site
-    api --> h3
-    api --> columnar
-    api --> core
-
-    patterns --> transit
-
+    cli --> siting
+    cli --> transit
+    cli --> transit-edits
+    cli --> transit-network
+    cli --> transit-patterns
+    client --> columnar
+    client --> query
+    columnar --> query
+    demand --> core
+    demand --> h3
+    demand --> ingest
+    feedstore --> core
     feedstore --> feeds
     feedstore --> fetch
     feedstore --> persist
     feedstore --> transit
-    feedstore --> patterns
-    feedstore --> network
-    feedstore --> core
-
-    network --> transit
-    network --> fetch
-
-    edits --> network
-    edits --> transit
-    edits --> query
-    edits --> profile
-    edits --> ingest
-
-    mcp --> persist
-    client --> columnar
-    client --> query
-    columnar --> query
-
-    ingest --> persist
-    ingest --> indoor
-    ingest --> h3
-    ingest --> core
-
+    feedstore --> transit-network
+    feedstore --> transit-patterns
+    fleetplan --> h3
+    fleetplan --> profile
+    fleetplan --> query
+    fleetplan --> vrp
     h3 --> core
-    query --> h3
-
-    site --> persist
-    site --> query
-    site --> profile
-    site --> transit
-    site --> indoor
-    site --> core
-
-    report --> persist
-    report --> query
-    report --> profile
-    report --> core
-
-    persist --> query
-    persist --> profile
+    ingest --> core
+    ingest --> h3
+    ingest --> indoor
+    ingest --> persist
+    mcp --> persist
     persist --> core
-
-    simulate --> query
-    simulate --> profile
-    simulate --> h3
-    simulate --> core
-
-    query --> profile
-    query --> core
-
+    persist --> profile
+    persist --> query
     profile --> core
+    query --> core
+    query --> h3
+    query --> profile
+    report --> columnar
+    report --> core
+    report --> persist
+    report --> profile
+    report --> query
+    report --> scenario
+    scenario --> core
+    scenario --> h3
+    scenario --> ingest
+    scenario --> persist
+    scenario --> query
+    scenario --> transit-network
+    simulate --> core
+    simulate --> h3
+    simulate --> profile
+    simulate --> query
+    site --> core
+    site --> indoor
+    site --> persist
+    site --> profile
+    site --> query
+    site --> transit
+    siting --> facility
+    siting --> h3
+    siting --> query
+    siting --> transit
+    siting --> transit-network
+    transit-edits --> ingest
+    transit-edits --> profile
+    transit-edits --> query
+    transit-edits --> transit
+    transit-edits --> transit-network
+    transit-network --> fetch
+    transit-network --> transit
+    transit-patterns --> core
+    transit-patterns --> transit
+    wasm --> api
+    wasm --> core
+    wasm --> demand
+    wasm --> feeds
+    wasm --> feedstore
+    wasm --> fleetplan
+    wasm --> h3
+    wasm --> ingest
+    wasm --> persist
+    wasm --> profile
+    wasm --> report
+    wasm --> site
 ```
 
 Some properties of the graph:
 
-- `netweevil-core` has no workspace dependencies. All crates except
-  `netweevil-transit`, `netweevil-indoor`, `netweevil-feeds` and
-  `netweevil-fetch` use it.
+- `netweevil-core` has no workspace dependencies.
 - `netweevil-feeds` and `netweevil-fetch` have no workspace dependencies.
   Only `netweevil-fetch` uses the network, and its native transport is not in
   the browser build.
