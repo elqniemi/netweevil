@@ -125,6 +125,35 @@ impl TransitFeedArgs {
         })
     }
 
+    /// The feeds as a request body names them, with their ids resolved
+    /// (catalogue references fetched first), for a request through the API.
+    pub(crate) fn request_body(
+        &self,
+        paths: &WorkspacePaths,
+        dates: &[&str],
+    ) -> Result<(serde_json::Value, Vec<String>)> {
+        let store = NetworkStore::new(paths.transit_networks_dir());
+        let mut selection = self.selection()?;
+        let host = edit_host(paths);
+        let edits = host.store.choose(&selection.edits)?;
+        let mut resolved = selection.clone();
+        if let Some(of_edit) = unchosen_feeds(&selection, &edits) {
+            resolved = of_edit;
+        }
+        let ids = resolved.resolve(
+            |set| store.feeds_of_set(set),
+            |name| self.offline.resolve_all(paths, &[name.to_owned()], dates),
+        )?;
+        if !selection.feed_ids.is_empty() {
+            selection.feed_ids = ids.clone();
+        }
+        if let [one] = selection.feed_ids.as_slice() {
+            selection.feed_id = Some(one.clone());
+            selection.feed_ids.clear();
+        }
+        Ok((serde_json::to_value(selection)?, ids))
+    }
+
     /// Opens the feeds for requests at `dates`; a catalogue feed that the
     /// workspace does not have for these dates is fetched first. `modes` are
     /// those of the requests.

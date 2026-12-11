@@ -574,6 +574,10 @@ pub(crate) struct ScenarioBatchArgs {
 pub(crate) struct TransitRouteArgs {
     #[command(flatten)]
     feeds: crate::transit_network::TransitFeedArgs,
+    /// `--scenario` and `--plan` run on the street dataset of
+    /// `--street-dataset` with the profile of `--street-profile`.
+    #[command(flatten)]
+    planner: PlannerArgs,
     /// Transit route request (JSON).
     #[arg(long)]
     request: PathBuf,
@@ -598,6 +602,10 @@ pub(crate) struct TransitRouteArgs {
 pub(crate) struct TransitBatchArgs {
     #[command(flatten)]
     feeds: crate::transit_network::TransitFeedArgs,
+    /// `--scenario` and `--plan` run on the street dataset of
+    /// `--street-dataset` with the profile of `--street-profile`.
+    #[command(flatten)]
+    planner: PlannerArgs,
     /// Transit batch file (JSON) with a `requests` list.
     #[arg(long)]
     requests: PathBuf,
@@ -1207,8 +1215,53 @@ pub(crate) fn analyze_scenario_batch(
     Ok(())
 }
 
+/// A transit analysis with `--scenario` or `--plan`, through the endpoint
+/// in this process.
+#[allow(clippy::too_many_arguments)]
+fn transit_on_scenario(
+    paths: &WorkspacePaths,
+    planner: &PlannerArgs,
+    street_dataset: &Option<String>,
+    street_profile: &Option<PathBuf>,
+    analysis: &str,
+    out: Option<&Path>,
+    feed_ids: Vec<String>,
+    body: serde_json::Value,
+) -> Result<()> {
+    let (Some(dataset), Some(profile)) = (street_dataset, street_profile) else {
+        anyhow::bail!(
+            "--scenario and --plan of a transit analysis run on a street dataset: give --street-dataset and --street-profile"
+        );
+    };
+    let profiles = [profile.clone()];
+    let call = Call {
+        dataset,
+        profiles: &profiles,
+        analysis,
+        traffic: None,
+        out,
+    };
+    crate::planner::run_transit(planner, paths, &call, feed_ids, body)?;
+    Ok(())
+}
+
 pub(crate) fn analyze_transit_route(paths: &WorkspacePaths, args: TransitRouteArgs) -> Result<()> {
     let mut request = load_transit_request(&args.request)?;
+    if args.planner.scenario.is_some() || args.planner.plan.is_some() {
+        args.fares.apply(&mut request)?;
+        let (mut body, feed_ids) = args.feeds.request_body(paths, &[&request.time.datetime])?;
+        body["request"] = serde_json::to_value(&request)?;
+        return transit_on_scenario(
+            paths,
+            &args.planner,
+            &args.street_dataset,
+            &args.street_profile,
+            "transit-route",
+            args.out.as_deref(),
+            feed_ids,
+            body,
+        );
+    }
     let router = args
         .feeds
         .open(paths, &[&request.time.datetime], Some(&request.modes))?;
@@ -1263,6 +1316,24 @@ pub(crate) fn analyze_transit_route(paths: &WorkspacePaths, args: TransitRouteAr
 
 pub(crate) fn analyze_transit_batch(paths: &WorkspacePaths, args: TransitBatchArgs) -> Result<()> {
     let mut document = load_transit_batch(&args.requests)?;
+    if args.planner.scenario.is_some() || args.planner.plan.is_some() {
+        for request in &mut document.requests {
+            args.fares.apply(request)?;
+        }
+        let dates = request_dates(&document.requests);
+        let (mut body, feed_ids) = args.feeds.request_body(paths, &dates)?;
+        body["requests"] = serde_json::to_value(&document.requests)?;
+        return transit_on_scenario(
+            paths,
+            &args.planner,
+            &args.street_dataset,
+            &args.street_profile,
+            "transit-batch",
+            args.out.as_deref(),
+            feed_ids,
+            body,
+        );
+    }
     let routed = document
         .requests
         .iter()

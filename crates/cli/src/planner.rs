@@ -95,6 +95,90 @@ impl PlannerArgs {
     }
 }
 
+/// A transit analysis with `--scenario` or `--plan`. It goes through the
+/// endpoint in this process, with the feeds `feed_ids` and those that the
+/// `feeds` changes of the documents add. Writes the response, or the plan
+/// result, as JSON. `false` without either option.
+pub(crate) fn run_transit(
+    planner: &PlannerArgs,
+    paths: &WorkspacePaths,
+    target: &Call<'_>,
+    mut feed_ids: Vec<String>,
+    mut body: Value,
+) -> Result<bool> {
+    let (document, member) = match (&planner.scenario, &planner.plan) {
+        (Some(scenario), _) => (read_document(scenario)?, "scenario"),
+        (None, Some(plan)) => (read_document(plan)?, "plan"),
+        (None, None) => return Ok(false),
+    };
+    added_feeds(&document, &mut feed_ids);
+    feed_ids.sort();
+    feed_ids.dedup();
+    let (default, others) = target.profiles.split_first().context(
+        "a transit analysis on a scenario runs on a street dataset: give --street-dataset and --street-profile",
+    )?;
+    let service = Service::open(&ServiceOptions {
+        root: paths.root.clone(),
+        dataset_id: Some(target.dataset.to_string()),
+        default_profile: Some(default.clone()),
+        profiles: others.to_vec(),
+        transit_feeds: feed_ids,
+        ..Default::default()
+    })?;
+    if member == "plan" {
+        run_plan_on(&service, paths, target, &document, body)?;
+        return Ok(true);
+    }
+    body["scenario"] = document;
+    let uri = format!("/v1/{}", target.analysis);
+    let bytes = call(&service, "POST", &uri, Some(&body))?;
+    let response = serde_json::from_slice::<Value>(&bytes).context("reading the response")?;
+    let facts = &response["scenario"];
+    println!(
+        "scenario {}: {} changed edges",
+        facts["id"], facts["changed_edges"]
+    );
+    for member in ["inactive", "not_applicable", "warnings"] {
+        for note in facts[member].as_array().into_iter().flatten() {
+            println!("{}: {note}", member.replace('_', " "));
+        }
+    }
+    let out = target.out.map(Path::to_path_buf).unwrap_or_else(|| {
+        let id = facts["id"].as_str().unwrap_or("scenario");
+        paths
+            .runs_dir
+            .join(format!("{}-{id}.json", target.analysis))
+    });
+    if let Some(parent) = out.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    std::fs::write(&out, bytes).with_context(|| format!("writing {}", out.display()))?;
+    println!("result written to {}", out.display());
+    Ok(true)
+}
+
+/// Feeds that the `feeds` changes written out in `document` add.
+fn added_feeds(document: &Value, feeds: &mut Vec<String>) {
+    match document {
+        Value::Object(members) => {
+            if members.get("kind").and_then(Value::as_str) == Some("feeds") {
+                for member in ["add", "replace"] {
+                    let ids = members.get(member).and_then(Value::as_array);
+                    feeds.extend(
+                        ids.into_iter()
+                            .flatten()
+                            .filter_map(Value::as_str)
+                            .map(str::to_owned),
+                    );
+                }
+            }
+            members.values().for_each(|value| added_feeds(value, feeds));
+        }
+        Value::Array(items) => items.iter().for_each(|item| added_feeds(item, feeds)),
+        _ => {}
+    }
+}
+
 /// The engine of a profile on the network of `--scenario`, or `None` without
 /// one. Tells on the terminal what the scenario changes.
 pub(crate) fn engine_on_scenario(profile_id: &str) -> Result<Option<EngineOnScenario>> {
@@ -209,6 +293,19 @@ fn run_analysis(
     paths: &WorkspacePaths,
     target: &Call<'_>,
     plan: &Value,
+    body: Value,
+) -> Result<()> {
+    let traffic = target.traffic.map(str::to_string);
+    let service = open(paths, target.dataset, target.profiles, traffic)?;
+    run_plan_on(&service, paths, target, plan, body)
+}
+
+/// [`run_analysis`] on a service that is open.
+fn run_plan_on(
+    service: &Service,
+    paths: &WorkspacePaths,
+    target: &Call<'_>,
+    plan: &Value,
     mut body: Value,
 ) -> Result<()> {
     if let Some(out) = target.out {
@@ -218,13 +315,11 @@ fn run_analysis(
             out.display()
         );
     }
-    let traffic = target.traffic.map(str::to_string);
-    let service = open(paths, target.dataset, target.profiles, traffic)?;
     body["plan"] = plan.clone();
     // Reports and exports of the result draw maps.
     body["plan_options"] = json!({ "geometry": true });
     let uri = format!("/v1/{}", target.analysis);
-    let bytes = call(&service, "POST", &uri, Some(&body))?;
+    let bytes = call(service, "POST", &uri, Some(&body))?;
     let result = PlanResult::from_slice(&bytes)?;
     print_figures(&result);
     let out = target.out.map(Path::to_path_buf).unwrap_or_else(|| {
@@ -428,11 +523,11 @@ pub(crate) enum ScenarioCommand {
         #[arg(long)]
         edges: bool,
     },
-    /// Make a planner document from an overlay, a scenario batch, a study or
-    /// a simulation scenario.
+    /// Make a planner document from an overlay, a scenario batch, a study, a
+    /// simulation scenario or a GTFS editor scenario.
     Convert {
-        /// Overlay file, `scenario-batch` request, `experiment` study or
-        /// simulation scenario.
+        /// Overlay file, `scenario-batch` request, `experiment` study,
+        /// simulation scenario or GTFS editor scenario.
         file: PathBuf,
         /// A simulation scenario that becomes a scenario of the plan, with
         /// what it changes of the first file. Repeat it for more.
@@ -554,6 +649,14 @@ pub(crate) fn scenario_command(paths: &WorkspacePaths, command: ScenarioCommand)
             let bundle = read_file(&file)?;
             let service = documents(paths)?;
             let imported = call_json(&service, "POST", "/v1/planner/import", Some(&bundle))?;
+            for edit in imported["timetable_edits"].as_array().into_iter().flatten() {
+                println!(
+                    "{} timetable edit '{}' version {}",
+                    edit["state"].as_str().unwrap_or_default(),
+                    edit["edit_id"].as_str().unwrap_or_default(),
+                    edit["version"]
+                );
+            }
             for document in imported["documents"].as_array().into_iter().flatten() {
                 println!(
                     "{} {} '{}' version {}",
@@ -665,9 +768,12 @@ fn convert(
         json!({ "scenario_batch": batch, "profile_id": profile_id })
     } else if is_overlay(&document) {
         json!({ "overlay": document })
+    } else if document.get("scenario_id").is_some() {
+        // A scenario of the GTFS editor becomes a timetable edit.
+        json!({ "gtfs_scenario": document })
     } else {
         bail!(
-            "{} is not an overlay, a scenario batch, a study or a simulation scenario",
+            "{} is not an overlay, a scenario batch, a study, a simulation scenario or a GTFS editor scenario",
             file.display()
         );
     };
