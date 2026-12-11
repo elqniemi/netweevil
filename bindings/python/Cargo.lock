@@ -1385,6 +1385,7 @@ dependencies = [
  "netweevil-site",
  "netweevil-siting",
  "netweevil-transit",
+ "netweevil-transit-edits",
  "netweevil-transit-network",
  "netweevil-transit-patterns",
  "rayon",
@@ -1739,6 +1740,23 @@ dependencies = [
  "chrono-tz",
  "csv",
  "rayon",
+ "serde",
+ "serde_json",
+ "time",
+ "zip",
+]
+
+[[package]]
+name = "netweevil-transit-edits"
+version = "0.4.0-alpha"
+dependencies = [
+ "anyhow",
+ "bincode",
+ "netweevil-ingest",
+ "netweevil-profile",
+ "netweevil-query",
+ "netweevil-transit",
+ "netweevil-transit-network",
  "serde",
  "serde_json",
  "time",

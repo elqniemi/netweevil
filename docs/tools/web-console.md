@@ -579,8 +579,13 @@ The list of stored edits imports an edit, a scenario of the GTFS editor, or
 the difference of two loaded feeds as an edit. **Use** and **Use in transit
 tools** put an edit into the **Timetable edits** field of Transit route,
 Transit directions and Transit reach; the transit modes of
-Location-allocation have the same field. A request has `edits` only when
-the field names an edit. Edits are stored in `.netweevil/transit_edits/`.
+Location-allocation have the same field. The field offers the edits made
+for the feed, the feeds or the feed set that the tool uses; one request can
+carry a feed set, edits and live data together. A request has `edits` only
+when the field names an edit. Edits are stored in `.netweevil/transit_edits/`.
+
+**Feeds**, **Timetables** and **Profiles** open in place of the tool panel.
+One of them is open at a time: opening one closes the others.
 
 ## Indoor tools
 

@@ -799,29 +799,33 @@ graph TD
     api --> profile
     api --> transit
     api --> patterns
-    api --> network
-    api --> edits
-    edits --> network
-    edits --> transit
-    edits --> query
-    edits --> profile
-    edits --> ingest
-    network --> transit
-    patterns --> transit
     api --> feeds
     api --> feedstore
+    api --> network
+    api --> edits
+    api --> site
+    api --> h3
+    api --> columnar
+    api --> core
+
+    patterns --> transit
+
     feedstore --> feeds
     feedstore --> fetch
     feedstore --> persist
     feedstore --> transit
     feedstore --> patterns
     feedstore --> network
-    network --> fetch
     feedstore --> core
-    api --> site
-    api --> h3
-    api --> columnar
-    api --> core
+
+    network --> transit
+    network --> fetch
+
+    edits --> network
+    edits --> transit
+    edits --> query
+    edits --> profile
+    edits --> ingest
 
     mcp --> persist
     client --> columnar
@@ -1005,6 +1009,12 @@ The crate `netweevil-persist` defines the layout. The type
     │   ├── credentials.toml           # Your keys, readable only by you
     │   ├── downloads/<feed_id>.json   # Download record of a catalogue feed
     │   └── files/<feed_id>.gtfs.zip   # Files for catalog: references and API jobs
+    ├── transit-networks/
+    │   ├── feed-sets.json             # Named feed sets
+    │   ├── realtime-sources.json      # GTFS Realtime sources, readable only by you
+    │   ├── link-corrections.json      # Corrections of the links between feeds
+    │   ├── link-tables.json           # Index of the routed link tables
+    │   └── links-<dataset>-<profile>-<feed>-<feed>.bin  # Routed walks between two feeds
     ├── transit_edits/
     │   └── <edit_id>/<version>.json   # Timetable edit, one file for each version
     ├── gtfs_scenarios/
@@ -1082,6 +1092,7 @@ flowchart LR
 | `bundles/metrics/` | `profile compile` | The per-edge metrics, the CCH weights and the search arrays of a compiled profile. |
 | `transit_feeds/`, `bundles/transit/` | `transit import`, `transit transfers build` | Transit feed manifests, timetables and transfer tables. |
 | `transit_catalog/` | `transit catalog update`, `transit fetch`, `catalog:` references | The updated feed catalogue, download records and downloaded files. `transit fetch` keeps its zip files in `datasets/` of the workspace. See [Transit feed catalogue](../guides/transit-catalogue.md). |
+| `transit-networks/` | `transit feed-set`, `transit realtime add`, `transit links correct`, `transit links build`, the feed sets and links of the API | Feed sets, live data sources, link corrections and routed link tables for journeys over several feeds. Each file is absent until it is needed. See [Transit feeds](transit-feeds.md). |
 | `transit_edits/` | `transit edit save`, `PUT /v1/transit-edits/{edit_id}` | Timetable edits. A stored version does not change. See [Timetable edits](transit-edits.md#storage). |
 | `bundles/tracks/` | `transit edit tracks` | Rail tracks of a dataset, for new lines that follow rail. |
 | `traffic/`, `bundles/traffic/` | `traffic import` | Historical traffic speeds. |
@@ -14655,8 +14666,13 @@ The list of stored edits imports an edit, a scenario of the GTFS editor, or
 the difference of two loaded feeds as an edit. **Use** and **Use in transit
 tools** put an edit into the **Timetable edits** field of Transit route,
 Transit directions and Transit reach; the transit modes of
-Location-allocation have the same field. A request has `edits` only when
-the field names an edit. Edits are stored in `.netweevil/transit_edits/`.
+Location-allocation have the same field. The field offers the edits made
+for the feed, the feeds or the feed set that the tool uses; one request can
+carry a feed set, edits and live data together. A request has `edits` only
+when the field names an edit. Edits are stored in `.netweevil/transit_edits/`.
+
+**Feeds**, **Timetables** and **Profiles** open in place of the tool panel.
+One of them is open at a time: opening one closes the others.
 
 ## Indoor tools
 
@@ -15390,6 +15406,11 @@ map area and time, variants shown together on the map, stacked edits, the
 report of each change, vehicles and vehicle kilometres, and a journey with
 and without the edit. "As an edit" converts a scenario of the GTFS editor.
 
+The **Timetable edits** field of the transit tools offers the edits made
+for the feed, the feeds or the feed set that the tool uses. The timetable
+editor, the transit feeds panel and the profile creator open in place of the
+tool panel, one at a time.
+
 Edits are kept in this browser's storage with the dataset. Export them as
 JSON to keep a copy; the list of edits imports them again. "Build and load
 as a separate feed" writes the edited feed and loads it next to the others.
@@ -15995,16 +16016,18 @@ are not comparable with the table above, which is from an older version.
 
 | Part | Size | Compressed (gzip) |
 | --- | --- | --- |
-| Engine module, after `wasm-opt -O3` | 21.8 MB | 7.9 MB |
-| Engine module, as the compiler made it | 28.8 MB | not measured |
+| Engine module, after `wasm-opt -O3` | 35.2 MB | 12.5 MB |
+| Engine module, as the compiler made it | 46.6 MB | not measured |
 | 64-bit engine module, after `wasm-opt -O3` (optional) | 32.2 MB; the default module of the same source is 30.5 MB | not measured |
 | Map library | 1,054 kB | 285 kB |
-| App script | 435 kB | 135 kB |
-| Styles | 96 kB | 15 kB |
+| App script | 682 kB | 211 kB |
+| Styles | 118 kB | 19 kB |
 | Sample extract | 0.4 MB | already compressed |
 | Feed catalogue, loaded on first use | 342 kB | already compressed |
 
-The whole site is 23.8 MB on disk. `wasm-opt` made the module a quarter
+The engine, app and style sizes are of the build of 2026-12-11 with the
+transit feeds and the timetable editor; the 64-bit row is older. The whole
+site is 39.1 MB on disk. `wasm-opt` made the module a quarter
 smaller and did not change the timings beyond their spread: the import took
 43.8 s with it and 44.6 to 45.4 s without. The build script took 20 min 48 s
 on the loaded machine, most of it in `wasm-opt`; `NETWEEVIL_SKIP_WASM_OPT=1`

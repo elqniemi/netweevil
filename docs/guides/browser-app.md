@@ -239,6 +239,11 @@ map area and time, variants shown together on the map, stacked edits, the
 report of each change, vehicles and vehicle kilometres, and a journey with
 and without the edit. "As an edit" converts a scenario of the GTFS editor.
 
+The **Timetable edits** field of the transit tools offers the edits made
+for the feed, the feeds or the feed set that the tool uses. The timetable
+editor, the transit feeds panel and the profile creator open in place of the
+tool panel, one at a time.
+
 Edits are kept in this browser's storage with the dataset. Export them as
 JSON to keep a copy; the list of edits imports them again. "Build and load
 as a separate feed" writes the edited feed and loads it next to the others.
@@ -844,16 +849,18 @@ are not comparable with the table above, which is from an older version.
 
 | Part | Size | Compressed (gzip) |
 | --- | --- | --- |
-| Engine module, after `wasm-opt -O3` | 21.8 MB | 7.9 MB |
-| Engine module, as the compiler made it | 28.8 MB | not measured |
+| Engine module, after `wasm-opt -O3` | 35.2 MB | 12.5 MB |
+| Engine module, as the compiler made it | 46.6 MB | not measured |
 | 64-bit engine module, after `wasm-opt -O3` (optional) | 32.2 MB; the default module of the same source is 30.5 MB | not measured |
 | Map library | 1,054 kB | 285 kB |
-| App script | 435 kB | 135 kB |
-| Styles | 96 kB | 15 kB |
+| App script | 682 kB | 211 kB |
+| Styles | 118 kB | 19 kB |
 | Sample extract | 0.4 MB | already compressed |
 | Feed catalogue, loaded on first use | 342 kB | already compressed |
 
-The whole site is 23.8 MB on disk. `wasm-opt` made the module a quarter
+The engine, app and style sizes are of the build of 2026-12-11 with the
+transit feeds and the timetable editor; the 64-bit row is older. The whole
+site is 39.1 MB on disk. `wasm-opt` made the module a quarter
 smaller and did not change the timings beyond their spread: the import took
 43.8 s with it and 44.6 to 45.4 s without. The build script took 20 min 48 s
 on the loaded machine, most of it in `wasm-opt`; `NETWEEVIL_SKIP_WASM_OPT=1`
