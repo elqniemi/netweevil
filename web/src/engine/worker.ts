@@ -252,7 +252,8 @@ async function handleCall(message: CallMessage | OpMessage): Promise<void> {
     const body = message.body === undefined ? null : typeof message.body === "string" ? encoder.encode(message.body) : new Uint8Array(message.body);
     result = callEngine(message.method, message.path, body, body === null ? null : (message.contentType ?? "application/json"));
   } else {
-    result = takeReply(engine.nw_op(...putText(message.name), ...putText(message.body)));
+    const body = typeof message.body === "string" ? encoder.encode(message.body) : new Uint8Array(message.body);
+    result = takeReply(engine.nw_op(...putText(message.name), ...put(body)));
   }
   const engineMs = performance.now() - started;
   await settle();

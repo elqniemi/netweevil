@@ -38,6 +38,8 @@ import { TrafficStatus } from "../panels/TrafficStatus";
 import { IndoorPicker } from "../panels/IndoorPicker";
 import { CellsPanel } from "../panels/CellsPanel";
 import { GtfsEditorPanel } from "../panels/GtfsEditorPanel";
+import { FeedChoiceControl } from "../editors/transit/FeedChoiceControl";
+import { useFeedChoice } from "../editors/transit/host";
 
 function coordinate(point: InputPoint, digits = 5): string {
   return `${point.lat.toFixed(digits)}, ${point.lon.toFixed(digits)}`;
@@ -480,6 +482,12 @@ export function ToolPanel() {
             </label>
           </div>
         )}
+        {service && FEED_CHOICE_TOOLS.has(tool.id) && service.loaded_transit_feeds.length > 0 && (
+          <div className="fields">
+            <FeedChoiceControl call={feedCall} loaded={service.loaded_transit_feeds.map((feed) => feed.feed_id)} feedId={feedId} />
+            <PageLiveData />
+          </div>
+        )}
         {service && tool.group === "indoor" && <IndoorPicker tool={tool.id} />}
         {tool.input === "routes" && <RoutesEditor tool={tool} />}
         {tool.input === "slots" && tool.slots.length > 0 && (
@@ -555,4 +563,19 @@ export function ToolPanel() {
 export function runCurrentTool(): void {
   const state = getState();
   if (state.service && !state.running) void runTool(state.tool, { fit: true });
+}
+
+/** The transit tools that take several feeds and live data. */
+const FEED_CHOICE_TOOLS = new Set<string>(["transit_route", "transit_directions", "transit_service_area"]);
+
+const feedCall = async <T,>(method: "GET" | "POST" | "PUT" | "DELETE", path: string, body?: unknown): Promise<T> => (await engine().call<T>(method, path, body)).data;
+
+/** Starts the page's reading of live data when a tool asks for live data. */
+function PageLiveData() {
+  const realtime = useFeedChoice().realtime;
+  useEffect(() => {
+    if (realtime === "off") return;
+    void import("../state/feedJobs").then(({ livePoller }) => (livePoller.running() ? undefined : livePoller.start(livePoller.intervalS()))).catch(() => undefined);
+  }, [realtime]);
+  return null;
 }

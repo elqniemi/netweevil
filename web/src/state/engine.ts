@@ -464,7 +464,7 @@ const IMPORT_LOCK = "netweevil-import";
  * running import has written bundles that no manifest names yet, and the
  * cleanup below must not take them for leftovers.
  */
-async function whileImporting<T>(work: () => Promise<T>): Promise<T> {
+export async function whileImporting<T>(work: () => Promise<T>): Promise<T> {
   if (!navigator.locks) return work();
   return navigator.locks.request(IMPORT_LOCK, { mode: "shared" }, work);
 }

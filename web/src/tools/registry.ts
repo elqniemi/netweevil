@@ -1,6 +1,8 @@
 import type { EditorId } from "../editors/defs";
 import type { InputPoint, ResponseFormat, RouteInput, ToolId } from "../state/store";
 import type { ServiceInfo } from "../api/types";
+import { getFeedChoice } from "../editors/transit/host";
+import { choiceProblem, withFeedChoice } from "../editors/transit/model";
 import { DEFAULT_TRANSIT_MODES, TRANSIT_MODE_OPTIONS, transitModeSelection } from "../state/transitModes";
 import { parseClock } from "./clock";
 
@@ -1291,9 +1293,9 @@ const transitRouteTool: ToolDef = {
       },
       ...(maxRoutes > 1 ? { alternatives: { max_routes: maxRoutes, max_time_ratio: num(form, "alt_max_time_ratio") ?? 1.5 } } : {}),
     };
-    return body;
+    return withFeedChoice(body, getFeedChoice());
   },
-  ready: (ctx) => (!ctx.feedId ? "Load a transit feed in Setup first" : needRoute(ctx)),
+  ready: (ctx) => (!ctx.feedId ? "Load a transit feed in Setup first" : (choiceProblem(getFeedChoice()) ?? needRoute(ctx))),
 };
 
 const transitDirectionsTool: ToolDef = {
@@ -1344,7 +1346,7 @@ const transitServiceAreaTool: ToolDef = {
     };
     const maxStops = num(form, "max_stops");
     if (maxStops !== undefined) returns.max_stops = maxStops;
-    return {
+    return withFeedChoice({
       feed_id: ctx.feedId ?? "",
       request: {
         analysis_id: str(form, "analysis_id") ?? "console_transit_reach",
@@ -1355,9 +1357,9 @@ const transitServiceAreaTool: ToolDef = {
         max_travel_time_s: num(form, "max_travel_time_s") ?? 1800,
         returns,
       },
-    };
+    }, getFeedChoice());
   },
-  ready: (ctx) => (!ctx.feedId ? "Load a transit feed in Setup first" : needPoints(ctx, "origins", 1, "origin")),
+  ready: (ctx) => (!ctx.feedId ? "Load a transit feed in Setup first" : (choiceProblem(getFeedChoice()) ?? needPoints(ctx, "origins", 1, "origin"))),
 };
 
 const simulationTool: ToolDef = {

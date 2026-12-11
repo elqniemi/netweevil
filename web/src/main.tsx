@@ -10,6 +10,7 @@ import { getState, setState } from "./state/store";
 import "./styles/tokens.css";
 import "./styles/app.css";
 import "./styles/view3d.css";
+import "./editors/transit/transit.css";
 
 applySharedLink();
 createRoot(document.getElementById("root")!).render(

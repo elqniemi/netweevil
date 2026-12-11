@@ -1,4 +1,6 @@
 import { openProfiles } from "../editors/profile/host";
+import { openTransitFeeds } from "../editors/transit/host";
+import type { FeedOrigin } from "../editors/transit/model";
 import { useEffect, useRef, useState } from "react";
 import { formatBytes, type FeedTimetable } from "../engine/budget";
 import {
@@ -530,6 +532,12 @@ function Stored() {
                   {fmtNumber(feed.stop_count)} stops · {fmtNumber(feed.trip_count)} trips · from {feed.service_start_date}, {feed.service_days} {feed.service_days === 1 ? "day" : "days"}
                   {feed.timetable === "patterns" && " · stored as trip patterns"}
                 </span>
+                {(feed as { origin?: FeedOrigin }).origin && (
+                  <span className="meta">
+                    catalog:{(feed as { origin?: FeedOrigin }).origin!.catalog_id} · licence {(feed as { origin?: FeedOrigin }).origin!.license}
+                    {(feed as { origin?: FeedOrigin }).origin!.attribution ? ` · ${(feed as { origin?: FeedOrigin }).origin!.attribution}` : ""}
+                  </span>
+                )}
               </div>
               {feed.loaded ? (
                 <button type="button" className="btn btn-quiet btn-small" disabled={busy || !active} onClick={() => run(() => changeSelection({ transit_feeds: active!.transit_feeds.filter((id) => id !== feed.feed_id) }))}>
@@ -544,6 +552,14 @@ function Stored() {
             </li>
           ))}
         </ul>
+        <div className="row-actions">
+          <button type="button" className="btn btn-small" onClick={() => openTransitFeeds("catalog")}>
+            Feed catalogue
+          </button>
+          <button type="button" className="btn btn-quiet btn-small" disabled={workspace.transit_feeds.length === 0} onClick={() => openTransitFeeds("feeds")}>
+            Feeds, sets, links and live data
+          </button>
+        </div>
       </section>
       <div className="groups">
         <TrafficSets />

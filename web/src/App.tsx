@@ -12,8 +12,10 @@ import { AreaBanner, CommandPalette, HoverCard, JobsPanel, Settings, TopBar, use
 import { ToolPanel, runCurrentTool } from "./ui/ToolPanel";
 import { getState } from "./state/store";
 import { useProfilesOpen } from "./editors/profile/host";
+import { useTransitFeedsOpen } from "./editors/transit/host";
 
 // Loaded when first opened, so it stays out of the first paint.
+const TransitFeedsPanel = lazy(() => import("./panels/TransitFeedsPanel").then((m) => ({ default: m.TransitFeedsPanel })));
 const ProfileCreatorPanel = lazy(() => import("./panels/ProfileCreatorPanel").then((m) => ({ default: m.ProfileCreatorPanel })));
 
 function Sidebar() {
@@ -158,6 +160,7 @@ export function App() {
   const dropping = useFileDrop();
   const updateReady = useStore((s) => s.updateReady);
   const profilesOpen = useProfilesOpen();
+  const feedsOpen = useTransitFeedsOpen();
   return (
     <div className="app">
       <a className="skip-link" href="#panel">
@@ -169,6 +172,10 @@ export function App() {
           {profilesOpen ? (
             <Suspense fallback={null}>
               <ProfileCreatorPanel />
+            </Suspense>
+          ) : feedsOpen ? (
+            <Suspense fallback={null}>
+              <TransitFeedsPanel />
             </Suspense>
           ) : (
             <Sidebar />
