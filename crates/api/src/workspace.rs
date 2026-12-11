@@ -1197,6 +1197,7 @@ pub(crate) fn write_transit_feed(
             .filter(|stop| stop.binding.is_some())
             .count() as u64,
         transfer_tables: Vec::new(),
+        origin: None,
     };
     write_json(
         paths

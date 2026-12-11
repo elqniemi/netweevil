@@ -995,6 +995,75 @@ fn agency_route_type_and_route_filters_work_without_a_region() {
 }
 
 #[test]
+fn agency_names_are_kept_or_dropped_and_unknown_names_are_noted() {
+    let named = |keep: &[&str], drop: &[&str]| {
+        let options = GtfsClipOptions {
+            keep_agency_names: strings(keep),
+            drop_agency_names: strings(drop),
+            ..GtfsClipOptions::default()
+        };
+        clip(&corridor(), &options)
+    };
+    let of_x = named(&["Other"], &[]);
+    assert_eq!(of_x.column("trips.txt", "trip_id"), strings(&["T2"]));
+    let without_x = named(&[], &["Other", "Closed Ltd"]);
+    assert_eq!(
+        without_x.column("agency.txt", "agency_name"),
+        strings(&["Fixture"])
+    );
+    assert_eq!(without_x.column("trips.txt", "trip_id"), strings(&["T1"]));
+    assert!(without_x.report.notes[0].contains("Closed Ltd"));
+}
+
+#[test]
+fn shapes_can_be_left_out() {
+    let mut options = GtfsClipOptions::default();
+    let feed = shaped(true);
+    assert!(clip(&feed, &options).has("shapes.txt"));
+    options.drop_shapes = true;
+    let clipped = clip(&feed, &options);
+    assert!(!clipped.has("shapes.txt"));
+    assert!(
+        clipped
+            .column("trips.txt", "shape_id")
+            .iter()
+            .all(String::is_empty)
+    );
+}
+
+#[test]
+fn a_calendar_is_extended_only_on_request() {
+    // After the last date of the calendar, 30 June.
+    let mut options = GtfsClipOptions {
+        service_start_date: Some("2026-07-06".to_string()),
+        service_days: Some(7),
+        ..GtfsClipOptions::default()
+    };
+    assert!(try_clip(&calendars(), &options).is_err());
+    options.extend_calendar = true;
+    let clipped = clip(&calendars(), &options);
+    // WEEK and OFF end earlier than the feed does.
+    assert_eq!(clipped.column("trips.txt", "trip_id"), strings(&["T3"]));
+    assert_eq!(
+        clipped.column("calendar.txt", "end_date"),
+        strings(&["20260712"])
+    );
+    assert!(clipped.report.notes[0].contains("not from the publisher"));
+    let dir = calendars().write_dir();
+    let (bundle, _) = import_gtfs_clipped(
+        &dir,
+        TransitImportOptions {
+            service_start_date: "2026-07-06".to_string(),
+            ..import_options()
+        },
+        &options,
+    )
+    .unwrap();
+    std::fs::remove_dir_all(dir).unwrap();
+    assert_eq!(bundle.trips.len(), 1);
+}
+
+#[test]
 fn a_region_and_an_agency_filter_work_together() {
     let mut both = options(GtfsTripPolicy::Whole, 0);
     both.agencies = strings(&["X"]);

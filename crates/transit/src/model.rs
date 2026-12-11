@@ -100,6 +100,9 @@ pub struct TransitFeedManifest {
     pub bound_stop_count: u64,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub transfer_tables: Vec<TransitTransferTableManifest>,
+    /// Only for a feed of the feed catalogue.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub origin: Option<crate::origin::TransitFeedOrigin>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

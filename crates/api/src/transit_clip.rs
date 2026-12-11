@@ -134,11 +134,10 @@ impl TransitClipRequest {
             region,
             trips: self.trips.unwrap_or_default(),
             outside_stops: self.outside_stops.unwrap_or(DEFAULT_CLIP_OUTSIDE_STOPS),
-            service_start_date: None,
-            service_days: None,
             agencies: self.agencies.clone(),
             route_types: self.route_types.clone(),
             routes: self.routes.clone(),
+            ..GtfsClipOptions::default()
         })
     }
 

@@ -529,6 +529,7 @@ pub(crate) fn transit_import(paths: &WorkspacePaths, args: TransitImportArgs) ->
             .as_ref()
             .map_or(0, |summary| summary.bound_stop_count as u64),
         transfer_tables: Vec::new(),
+        origin: None,
     };
     let manifest_path = paths
         .transit_feeds_dir
