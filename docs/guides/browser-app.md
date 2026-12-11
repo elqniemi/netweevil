@@ -107,7 +107,8 @@ request, the cost model on every analysis that takes one, closed and
 slowed roads of a scenario, avoid areas, timed values per road, limits on
 cost components, trade-off routes, snap filters, changes to a profile,
 live traffic updates and the GTFS scenario. A whole profile document given
-with a request ("Inline profile document") is JSON only.
+with a request ("Inline profile document") is JSON only; the
+[profile creator](#profile-creator) has forms for profiles that are saved.
 
 Tables of places take rows by typing, by pasting from a spreadsheet, from
 a file (CSV, GeoJSON, and points of a GeoPackage or GeoParquet file) and by
@@ -119,6 +120,49 @@ form. A VRPLIB or Solomon file is solved on the distances the file defines:
 the app shows its vehicle types and clients as a table that can be edited,
 and the result as a table without a map, because such a file has no places
 on the globe.
+
+### Profile creator
+
+"Create or edit profiles" in the Data panel, or "Create or edit travel
+profiles" in the search, opens the profile creator. It makes and changes
+[travel profiles](../concepts/profiles.md) without writing YAML by hand. The
+[web console](../tools/web-console.md#profile-creator) has the same panel.
+
+The panel starts from a template, from any profile file ("Copy and
+change"), from an empty profile or from a YAML file you load. It then shows
+the profile as a form, as YAML, or both. You can change either side and the
+other follows. A change in the form keeps the comments of the YAML. While
+the YAML has a syntax error, the form waits and the panel names the line.
+
+1. Set the name and the id. Requests use the id, and the file gets its name.
+2. In **Roads** and **Surfaces, smoothness and tolls**, set the speed or a
+   speed factor per class. Clear the first box of a row to keep the profile
+   off that class.
+3. In **Special rules**, add rules with several conditions, such as gravel
+   on tracks, or rules on other attributes.
+4. Under **Add to this profile**, add the optional parts, such as turn
+   penalties, ferries, vehicle size, the steepest grade or facilities. Each
+   has a line that says what it does. **Remove** takes a part out again.
+5. Read the problems above the form. The engine checks each change. A problem
+   is also shown at its field, and a click on it opens the section. An
+   attribute that the loaded dataset does not have gives a warning.
+6. In **Try a route**, place a start and an end. The panel runs the edited
+   profile and the profile it started from, and shows both routes on the map
+   with time and distance. Nothing is saved for this. Another profile or
+   template can take the place of the second one.
+7. Choose **Save**, or **Save and use** to also load the profile with the
+   dataset and select it in the analyses. A profile that is already loaded
+   keeps its earlier version in the analyses until you choose **Save and
+   use**.
+
+A profile with a changed id is saved as a second profile. **Duplicate**,
+**Download** and **Delete** are below the form. The list of profiles has
+**Export all**, which writes one YAML file with all your profiles. **Load
+YAML file** reads that file again, here or in the web console; it does not
+replace profiles that exist.
+
+Profiles are kept in the browser's private storage, with the datasets.
+Export them to keep a copy or to move them to another computer.
 
 ### Traffic
 

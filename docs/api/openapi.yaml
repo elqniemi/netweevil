@@ -4138,6 +4138,40 @@ paths:
                 items:
                   $ref: '#/components/schemas/ProfileTemplate'
 
+  /v1/workspace/profile-check:
+    post:
+      tags: [Workspace]
+      operationId: checkProfile
+      summary: Check a profile without saving it
+      description: |
+        Parses and validates a profile YAML document and sends every problem
+        with the path of the value that it concerns. The service does not
+        save and does not compile the profile. A profile with problems also
+        gives a 200 response.
+
+        An issue of severity `error` stops the use of the profile. A
+        `warning` is a key that has no effect, or an attribute that the
+        loaded dataset does not have.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ProfileCheckRequest'
+      responses:
+        '200':
+          description: The issues and the document with its default values.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProfileCheckResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '415':
+          $ref: '#/components/responses/UnsupportedMediaType'
+        '422':
+          $ref: '#/components/responses/UnprocessableBody'
+
   /v1/workspace/profiles:
     post:
       tags: [Workspace]
@@ -13767,6 +13801,55 @@ components:
         overwrite:
           type: boolean
           default: false
+    ProfileCheckRequest:
+      type: object
+      required: [yaml]
+      properties:
+        yaml:
+          type: string
+          description: The profile document as YAML.
+    ProfileCheckResponse:
+      type: object
+      required: [valid, issues, document, dataset]
+      properties:
+        valid:
+          type: boolean
+          description: True when no issue has the severity `error`.
+        issues:
+          type: array
+          items:
+            $ref: '#/components/schemas/ProfileCheckIssue'
+        document:
+          type: [object, 'null']
+          additionalProperties: true
+          description: |
+            The profile document with all default values. Null when the YAML
+            does not parse. `profile` of a request takes it as it is.
+        dataset:
+          type: [object, 'null']
+          description: The loaded dataset. Null when no dataset is loaded.
+          required: [dataset_id, attributes]
+          properties:
+            dataset_id: {type: string}
+            attributes:
+              type: array
+              items: {type: string}
+              description: Attribute names that `match` blocks and component expressions can use besides the built-in keys.
+    ProfileCheckIssue:
+      type: object
+      required: [severity, path, message]
+      properties:
+        severity:
+          type: string
+          enum: [error, warning]
+        path:
+          type: string
+          description: Path of the value, for example `speed_rules[2].speed_kph`. Empty for the document as a whole.
+        message: {type: string}
+        line:
+          type: integer
+          description: Line in the YAML text, from 1. Only for a document that does not parse.
+        column: {type: integer}
     ProfileFileContent:
       type: object
       required: [path, file_name, yaml]

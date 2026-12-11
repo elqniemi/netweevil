@@ -52,85 +52,12 @@ pub struct ProfileDocument {
 }
 
 impl ProfileDocument {
+    /// The first problem [`ProfileDocument::issues`] finds, as an error.
     pub fn validate(&self) -> Result<()> {
-        if self.profile.id.trim().is_empty() {
-            bail!("profile.id must not be empty");
+        match self.issues().into_iter().next() {
+            Some(issue) => bail!(issue.message),
+            None => Ok(()),
         }
-        if self.profile.defaults_pack.trim().is_empty() {
-            bail!("profile.defaults_pack must not be empty");
-        }
-        if self.cost.distance_weight < 0.0 || self.cost.time_weight < 0.0 {
-            bail!("cost weights must be non-negative");
-        }
-        for (index, rule) in self.speed_rules.iter().enumerate() {
-            if rule.r#match.tags.is_empty() {
-                bail!("speed_rules[{index}] must contain at least one match tag");
-            }
-            if rule.speed_kph <= 0.0 {
-                bail!("speed_rules[{index}] speed_kph must be > 0");
-            }
-        }
-        for (index, rule) in self.exclude_rules.iter().enumerate() {
-            if rule.r#match.tags.is_empty() {
-                bail!("exclude_rules[{index}] must contain at least one match tag");
-            }
-        }
-        for (index, factor) in self.factors.iter().enumerate() {
-            if factor.r#match.tags.is_empty() {
-                bail!("factors[{index}] must contain at least one match tag");
-            }
-            if factor.speed_factor <= 0.0 {
-                bail!("factors[{index}] speed_factor must be > 0");
-            }
-        }
-        if let Some(slope_model) = &self.slope_model {
-            slope_model.validate()?;
-        }
-        self.facilities.validate()?;
-        for (name, component) in &self.components {
-            if name.trim().is_empty() {
-                bail!("component names must not be empty");
-            }
-            if component.expression.trim().is_empty() {
-                bail!("component '{name}' must contain a non-empty expression");
-            }
-            if !component.weight.is_finite() || component.weight < 0.0 {
-                bail!("component '{name}' weight must be finite and non-negative");
-            }
-        }
-        if !self.temporal.max_wait_s.is_finite() || self.temporal.max_wait_s < 0.0 {
-            bail!("temporal.max_wait_s must be finite and non-negative");
-        }
-        let destination_only_penalty_s = self.preferences.destination_only_penalty_s;
-        if !destination_only_penalty_s.is_finite() || destination_only_penalty_s < 0.0 {
-            bail!("preferences.destination_only_penalty_s must be finite and non-negative");
-        }
-        for (name, value) in [
-            (
-                "border_crossing_penalty_s",
-                self.preferences.border_crossing_penalty_s,
-            ),
-            (
-                "border_crossing_time_s",
-                self.preferences.border_crossing_time_s,
-            ),
-        ] {
-            if !value.is_finite() || value < 0.0 {
-                bail!("preferences.{name} must be finite and non-negative");
-            }
-        }
-        if let Some(max_grade) = self.preferences.max_grade {
-            let (uphill, downhill) = max_grade.limits();
-            for (name, limit) in [("uphill", uphill), ("downhill", downhill)] {
-                if limit.is_some_and(|limit| !limit.is_finite() || limit < 0.0) {
-                    bail!("preferences.max_grade {name} limit must be finite and non-negative");
-                }
-            }
-        }
-        if let Some(vehicle) = &self.vehicle {
-            vehicle.validate().map_err(anyhow::Error::msg)?;
-        }
-        Ok(())
     }
 }
 
@@ -251,54 +178,6 @@ pub enum SlopeModelConfig {
     Piecewise { points: Vec<SlopePoint> },
 }
 
-impl SlopeModelConfig {
-    fn validate(&self) -> Result<()> {
-        match self {
-            Self::Tobler {
-                exponent,
-                optimal_gradient,
-                min_speed_factor,
-                max_speed_factor,
-            } => {
-                if !exponent.is_finite() || *exponent <= 0.0 {
-                    bail!("slope_model.exponent must be finite and > 0");
-                }
-                if !optimal_gradient.is_finite() {
-                    bail!("slope_model.optimal_gradient must be finite");
-                }
-                if !min_speed_factor.is_finite()
-                    || !max_speed_factor.is_finite()
-                    || *min_speed_factor <= 0.0
-                    || *max_speed_factor < *min_speed_factor
-                {
-                    bail!("slope_model speed-factor bounds must be finite, positive, and ordered");
-                }
-            }
-            Self::Piecewise { points } => {
-                if points.is_empty() {
-                    bail!("piecewise slope_model must contain at least one point");
-                }
-                let mut previous = f64::NEG_INFINITY;
-                for (index, point) in points.iter().enumerate() {
-                    if !point.gradient.is_finite()
-                        || !point.speed_factor.is_finite()
-                        || point.speed_factor <= 0.0
-                    {
-                        bail!(
-                            "slope_model.points[{index}] must contain a finite gradient and a positive finite speed_factor"
-                        );
-                    }
-                    if point.gradient <= previous {
-                        bail!("piecewise slope_model gradients must be strictly increasing");
-                    }
-                    previous = point.gradient;
-                }
-            }
-        }
-        Ok(())
-    }
-}
-
 fn default_tobler_exponent() -> f64 {
     3.5
 }
@@ -338,21 +217,6 @@ impl Default for FacilityConfig {
             attribute: default_facility_attribute(),
             classes: BTreeMap::new(),
         }
-    }
-}
-
-impl FacilityConfig {
-    fn validate(&self) -> Result<()> {
-        if !self.classes.is_empty() && self.attribute.trim().is_empty() {
-            bail!("facilities.attribute must not be empty when classes are configured");
-        }
-        for (class, cost) in &self.classes {
-            if class.trim().is_empty() {
-                bail!("facility class names must not be empty");
-            }
-            cost.validate(class)?;
-        }
-        Ok(())
     }
 }
 
@@ -403,71 +267,6 @@ pub enum FacilityCost {
         #[serde(default)]
         boarding_penalty_s: f64,
     },
-}
-
-impl FacilityCost {
-    fn validate(&self, class: &str) -> Result<()> {
-        let positive = |name: &str, value: f64| -> Result<()> {
-            if !value.is_finite() || value <= 0.0 {
-                bail!("facility class '{class}' {name} must be finite and > 0");
-            }
-            Ok(())
-        };
-        let non_negative = |name: &str, value: f64| -> Result<()> {
-            if !value.is_finite() || value < 0.0 {
-                bail!("facility class '{class}' {name} must be finite and non-negative");
-            }
-            Ok(())
-        };
-        match self {
-            Self::Stairs {
-                vertical_speed_mps,
-                boarding_penalty_s,
-                burden_per_vertical_m,
-                burden_component,
-            } => {
-                positive("vertical_speed_mps", *vertical_speed_mps)?;
-                non_negative("boarding_penalty_s", *boarding_penalty_s)?;
-                non_negative("burden_per_vertical_m", *burden_per_vertical_m)?;
-                if *burden_per_vertical_m > 0.0 && burden_component.trim().is_empty() {
-                    bail!("facility class '{class}' burden_component must not be empty");
-                }
-            }
-            Self::Escalator {
-                conveyor_speed_mps,
-                walking_speed_mps,
-                boarding_penalty_s,
-            }
-            | Self::Travelator {
-                conveyor_speed_mps,
-                walking_speed_mps,
-                boarding_penalty_s,
-            } => {
-                positive("conveyor_speed_mps", *conveyor_speed_mps)?;
-                non_negative("walking_speed_mps", *walking_speed_mps)?;
-                non_negative("boarding_penalty_s", *boarding_penalty_s)?;
-            }
-            Self::Lift {
-                wait_s,
-                vertical_speed_mps,
-                wait_component,
-            } => {
-                non_negative("wait_s", *wait_s)?;
-                positive("vertical_speed_mps", *vertical_speed_mps)?;
-                if wait_component.trim().is_empty() {
-                    bail!("facility class '{class}' wait_component must not be empty");
-                }
-            }
-            Self::Ramp {
-                speed_factor,
-                boarding_penalty_s,
-            } => {
-                positive("speed_factor", *speed_factor)?;
-                non_negative("boarding_penalty_s", *boarding_penalty_s)?;
-            }
-        }
-        Ok(())
-    }
 }
 
 fn default_stair_vertical_speed() -> f64 {

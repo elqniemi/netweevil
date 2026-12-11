@@ -46,6 +46,7 @@ mod locate;
 mod location_allocation;
 mod mcp;
 mod network;
+mod profile_check;
 mod rt;
 mod simulation;
 mod simulation_session;
@@ -369,6 +370,10 @@ fn router(state: ApiState, console_dir: Option<&Path>) -> Router {
         .route(
             "/v1/workspace/profile-templates",
             get(workspace::profile_templates),
+        )
+        .route(
+            "/v1/workspace/profile-check",
+            post(profile_check::profile_check_handler),
         )
         .route("/v1/workspace/profiles", post(workspace::create_profile))
         .route(

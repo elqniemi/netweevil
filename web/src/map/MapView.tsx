@@ -125,8 +125,8 @@ function addLayers(map: MapLibreMap, dark: boolean) {
   add({ id: "sim-agents", type: "circle", source: "sim-agents", paint: { "circle-radius": ["interpolate", ["linear"], ["zoom"], 10, 2, 15, 4.5], "circle-color": ["get", "_color"], "circle-stroke-color": casing, "circle-stroke-width": 0.75 } });
   add({ id: "area-fill", type: "fill", source: "area", paint: { "fill-color": "#0e7c86", "fill-opacity": 0.1 } });
   add({ id: "area-line", type: "line", source: "area", paint: { "line-color": dark ? "#3fb5bf" : "#0e7c86", "line-width": 1.5, "line-dasharray": [3, 2] } });
-  add({ id: "edit-areas-fill", type: "fill", source: "edit-areas", paint: { "fill-color": ["get", "color"], "fill-opacity": 0.16 } });
-  add({ id: "edit-areas-line", type: "line", source: "edit-areas", paint: { "line-color": ["get", "color"], "line-width": 1.5 } });
+  add({ id: "edit-areas-fill", type: "fill", source: "edit-areas", filter: isPolygon, paint: { "fill-color": ["get", "color"], "fill-opacity": 0.16 } });
+  add({ id: "edit-areas-line", type: "line", source: "edit-areas", layout: { "line-join": "round", "line-cap": "round" }, paint: { "line-color": ["get", "color"], "line-width": ["coalesce", ["get", "width"], 1.5] } });
   add({ id: "inputs-halo", type: "circle", source: "inputs", paint: { "circle-radius": ["case", ["==", ["get", "small"], 1], 7, 11], "circle-color": casing, "circle-opacity": 0.95 } });
   add({ id: "inputs-point", type: "circle", source: "inputs", paint: { "circle-radius": ["case", ["==", ["get", "small"], 1], 5, 9], "circle-color": ["get", "color"] } });
   add({
@@ -188,6 +188,7 @@ function editAreas(): FeatureCollection {
   const features: Feature[] = [];
   for (const [, layer] of editLayers()) {
     for (const polygon of layer.polygons ?? []) features.push({ type: "Feature", id: features.length, geometry: { type: "Polygon", coordinates: polygon }, properties: { color: editColor(layer.color) } });
+    for (const line of layer.lines ?? []) features.push({ type: "Feature", id: features.length, geometry: { type: "LineString", coordinates: line.coordinates }, properties: { color: line.color, width: line.width } });
   }
   return { type: "FeatureCollection", features };
 }

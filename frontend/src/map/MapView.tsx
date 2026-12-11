@@ -127,6 +127,7 @@ function inputFeatures(tool: ToolId, routes: RouteInput[]): FeatureCollection {
     const color = editColor(layer.color);
     const small = layer.points.length > 40 ? 1 : 0;
     for (const polygon of layer.polygons ?? []) features.push({ type: "Feature", id: id++, geometry: { type: "Polygon", coordinates: polygon }, properties: { color } });
+    for (const line of layer.lines ?? []) features.push({ type: "Feature", id: id++, geometry: { type: "LineString", coordinates: line.coordinates }, properties: { color: line.color, width: line.width } });
     layer.points.forEach((point, index) => {
       features.push({
         type: "Feature",
@@ -397,8 +398,17 @@ function addLayers(map: MapLibreMap) {
     id: "inputs-guide",
     type: "line",
     source: INPUT_SOURCE,
-    filter: ["any", ["==", ["geometry-type"], "LineString"], ["==", ["geometry-type"], "Polygon"]],
+    filter: ["all", ["!", ["has", "width"]], ["any", ["==", ["geometry-type"], "LineString"], ["==", ["geometry-type"], "Polygon"]]],
     paint: { "line-color": ["get", "color"], "line-width": 1.5, "line-dasharray": [2, 2], "line-opacity": 0.8 },
+  });
+  // Routes an editor compares; each brings its own width.
+  map.addLayer({
+    id: "inputs-line",
+    type: "line",
+    source: INPUT_SOURCE,
+    filter: ["has", "width"],
+    layout: { "line-join": "round", "line-cap": "round" },
+    paint: { "line-color": ["get", "color"], "line-width": ["get", "width"] },
   });
   map.addLayer({
     id: "inputs-halo",

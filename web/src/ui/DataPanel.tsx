@@ -1,3 +1,4 @@
+import { openProfiles } from "../editors/profile/host";
 import { useEffect, useRef, useState } from "react";
 import { formatBytes, type FeedTimetable } from "../engine/budget";
 import {
@@ -489,6 +490,11 @@ function Stored() {
                   <span className="item-title">{profile.profile_id}</span>
                   {profile.profile_id === service.default_profile_id && <span className="meta">default</span>}
                 </div>
+                {workspace.profiles.some((file) => file.active && file.profile_id === profile.profile_id) && (
+                  <button type="button" className="btn btn-quiet btn-small" aria-label={`Edit ${profile.profile_id}`} onClick={() => openProfiles({ kind: "file", path: workspace.profiles.find((file) => file.active && file.profile_id === profile.profile_id)!.path })}>
+                    Edit
+                  </button>
+                )}
               </li>
             ))}
           </ul>
@@ -504,6 +510,14 @@ function Stored() {
           )}
         </section>
       )}
+      <section className="section">
+        {!(active && service) && <h2 className="section-title">Travel profiles</h2>}
+        <div className="row-actions">
+          <button type="button" className="btn btn-small" onClick={() => openProfiles({ kind: "list" })}>
+            Create or edit profiles
+          </button>
+        </div>
+      </section>
       <section className="section">
         <h2 className="section-title">Timetables</h2>
         {workspace.transit_feeds.length === 0 && <p className="placeholder">None stored. Add a GTFS zip to route by public transport.</p>}

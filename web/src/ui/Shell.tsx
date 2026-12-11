@@ -1,3 +1,4 @@
+import { closeProfiles, openProfiles, profilesOpen } from "../editors/profile/host";
 import { setCellBrush, useCellBrush } from "../state/cellBrush";
 import { clickTarget, setClickTarget, useMapEdit } from "../state/mapEdit";
 import { useEffect, useMemo, useRef, useState } from "react";
@@ -43,12 +44,12 @@ export function TopBar() {
   const [copied, setCopied] = useState(false);
   return (
     <header className="topbar">
-      <button type="button" className="icon-btn" aria-label={sidebarOpen ? "Hide the side panel" : "Show the side panel"} aria-pressed={sidebarOpen} onClick={() => setState({ sidebarOpen: !sidebarOpen })}>
+      <button type="button" className="icon-btn" aria-label={sidebarOpen ? "Hide the side panel" : "Show the side panel"} aria-pressed={sidebarOpen} onClick={() => (profilesOpen() ? closeProfiles() : setState({ sidebarOpen: !sidebarOpen }))}>
         <Icon name="panel" />
       </button>
       <span className="wordmark">NetWeevil</span>
       {service && (
-        <button type="button" className="dataset-chip" title="Stored data" onClick={() => setState({ panel: "data", sidebarOpen: true })}>
+        <button type="button" className="dataset-chip" title="Stored data" onClick={() => { closeProfiles(); setState({ panel: "data", sidebarOpen: true }); }}>
           <Icon name="layers" size={14} />
           <span className="dataset-name">{service.dataset.dataset_id}</span>
         </button>
@@ -133,6 +134,7 @@ function commands(): Command[] {
   }
   const action = (id: string, label: string, run: () => void) => list.push({ id, label, group: "Actions", run });
   action("data", "Open stored data and imports", () => setState({ panel: "data", sidebarOpen: true }));
+  action("profiles", "Create or edit travel profiles", () => openProfiles());
   action("jobs", "Show jobs", () => setState({ jobsOpen: true }));
   action("settings", "Open settings", () => setState({ settingsOpen: true }));
   action("clear", "Remove all points and the result", clearAll);
@@ -166,6 +168,7 @@ export function CommandPalette() {
   const choose = (command: Command | undefined) => {
     if (!command) return;
     close();
+    if (command.id.startsWith("tool:") || command.id === "data") closeProfiles();
     command.run();
     // Keyboard users continue in the panel the command opened.
     if (command.id.startsWith("tool:") || command.id === "data") {
