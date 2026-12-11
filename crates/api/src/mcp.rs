@@ -14,7 +14,6 @@ use netweevil_persist::{WorkspacePaths, read_workspace_config};
 use tokio::sync::watch;
 use tracing::{info, warn};
 
-use crate::simulation::SimulationRegistry;
 use crate::state::{ApiServeOptions, ApiState, Workspace, load_service_runtime};
 
 /// How `api serve` offers the MCP endpoint.
@@ -80,10 +79,7 @@ pub async fn serve_mcp_stdio(
         None => read_workspace_config(&paths).context("reading .netweevil/workspace.json")?,
     };
     let workspace = Arc::new(Workspace::new(paths.clone(), None));
-    let state = ApiState {
-        workspace: workspace.clone(),
-        simulations: Arc::new(SimulationRegistry::default()),
-    };
+    let state = ApiState::new(workspace.clone());
     let rest = crate::router(state, None);
     let (tx, rx) = watch::channel(match selection {
         Some(_) => LoadState::Loading,

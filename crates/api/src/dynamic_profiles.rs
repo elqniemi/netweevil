@@ -8,6 +8,8 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Instant;
 
 use anyhow::{Context, Result, bail};
+use netweevil_core::{DatasetAccelerationBundle, TopologyBundle};
+use netweevil_persist::manifest::DatasetManifest;
 use netweevil_profile::{ProfileDocument, compile_profile_bundle_with_acceleration};
 use netweevil_query::PreparedRoutingEngine;
 use serde_json::Value;
@@ -238,40 +240,63 @@ fn compile_on_pool(
     compile_engine(service, document).map_err(ApiError::from_execution_error)
 }
 
-fn compile_engine(
+/// The engine of a profile document on the network of `service`. On the
+/// network of a scenario the document compiles on the changed topology, and
+/// the factors of the scenario follow.
+pub(crate) fn compile_engine(
     service: &ServiceRuntime,
     document: &ProfileDocument,
 ) -> Result<PreparedRoutingEngine> {
-    let topology_ref = service
-        .dataset_manifest
+    let engine = compile_static_engine(service, document)?;
+    match &service.scenario {
+        Some(scenario) => scenario.adjusted(engine, document),
+        None => Ok(engine),
+    }
+}
+
+fn compile_static_engine(
+    service: &ServiceRuntime,
+    document: &ProfileDocument,
+) -> Result<PreparedRoutingEngine> {
+    compile_on(
+        &service.topology,
+        &service.dataset_manifest,
+        service.profiles[&service.default_profile_id]
+            .dataset_acceleration
+            .clone(),
+        document,
+    )
+}
+
+/// Compiles a profile for a whole topology, with the hierarchy of the
+/// dataset.
+pub(crate) fn compile_on(
+    topology: &Arc<TopologyBundle>,
+    manifest: &DatasetManifest,
+    acceleration: Option<Arc<DatasetAccelerationBundle>>,
+    document: &ProfileDocument,
+) -> Result<PreparedRoutingEngine> {
+    let topology_ref = manifest
         .topology_bundle
         .as_ref()
         .context("dataset is missing its topology bundle")?;
-    let acceleration = service.profiles[&service.default_profile_id]
-        .dataset_acceleration
-        .clone();
     let metrics = compile_profile_bundle_with_acceleration(
         document,
-        &service.topology,
+        topology,
         topology_ref.bundle_id.clone(),
-        service
-            .dataset_manifest
+        manifest
             .acceleration_bundle
             .as_ref()
             .zip(acceleration.as_ref())
             .map(|(reference, bundle)| (bundle.as_ref(), reference.bundle_id.clone())),
     )?;
     // No manifests or bundles are written for request-defined profiles.
-    PreparedRoutingEngine::new(
-        Arc::clone(&service.topology),
-        Arc::new(metrics),
-        acceleration,
-    )
+    PreparedRoutingEngine::new(Arc::clone(topology), Arc::new(metrics), acceleration)
 }
 
 /// Objects merge recursively; arrays and scalar values replace the old value.
 /// Null is a literal value, useful for clearing an optional slope model.
-fn merge_overrides(base: &mut Value, overrides: Value) {
+pub(crate) fn merge_overrides(base: &mut Value, overrides: Value) {
     match (base, overrides) {
         (Value::Object(base), Value::Object(overrides)) => {
             for (key, value) in overrides {
@@ -282,7 +307,7 @@ fn merge_overrides(base: &mut Value, overrides: Value) {
     }
 }
 
-fn parse_document(raw: Value) -> Result<ProfileDocument> {
+pub(crate) fn parse_document(raw: Value) -> Result<ProfileDocument> {
     let document: ProfileDocument =
         serde_json::from_value(raw.clone()).context("invalid profile")?;
     // Reject misspelled override fields before compiling the profile.

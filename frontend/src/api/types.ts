@@ -243,7 +243,7 @@ export interface JobRecord {
   job_id: string;
   kind: string;
   label: string;
-  state: "running" | "done" | "failed";
+  state: "running" | "done" | "failed" | "cancelled";
   stage: string;
   message: string;
   percent?: number;

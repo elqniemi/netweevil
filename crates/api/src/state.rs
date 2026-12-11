@@ -69,11 +69,33 @@ impl ApiServeOptions {
 pub(crate) struct ApiState {
     pub(crate) workspace: Arc<Workspace>,
     pub(crate) simulations: Arc<SimulationRegistry>,
+    /// Set while a request runs on a scenario: the network it uses in place
+    /// of the loaded one (see `planner`).
+    scenario_runtime: Option<Arc<ServiceRuntime>>,
 }
 
 impl ApiState {
+    pub(crate) fn new(workspace: Arc<Workspace>) -> Self {
+        Self {
+            workspace,
+            simulations: Arc::new(SimulationRegistry::default()),
+            scenario_runtime: None,
+        }
+    }
+
+    /// This state with `runtime` as the network of its requests.
+    pub(crate) fn on_scenario(&self, runtime: Arc<ServiceRuntime>) -> Self {
+        Self {
+            scenario_runtime: Some(runtime),
+            ..self.clone()
+        }
+    }
+
     /// The loaded network, or a 503 telling the caller to finish setup.
     pub(crate) fn runtime(&self) -> Result<Arc<ServiceRuntime>, ApiError> {
+        if let Some(runtime) = &self.scenario_runtime {
+            return Ok(Arc::clone(runtime));
+        }
         self.workspace.runtime().ok_or_else(|| {
             ApiError::unavailable(
                 "no dataset is loaded; open Setup in the console or POST /v1/workspace/activate",
@@ -121,7 +143,7 @@ pub(crate) struct ServiceRuntime {
     pub(crate) active: WorkspaceConfig,
     pub(crate) dataset_manifest: DatasetManifest,
     pub(crate) topology: Arc<TopologyBundle>,
-    pub(crate) edge_names: OnceLock<Arc<EdgeNameBundle>>,
+    pub(crate) edge_names: Arc<OnceLock<Arc<EdgeNameBundle>>>,
     pub(crate) routing_workers: Arc<Semaphore>,
     pub(crate) default_profile_id: String,
     pub(crate) profiles: BTreeMap<String, LoadedProfile>,
@@ -131,12 +153,48 @@ pub(crate) struct ServiceRuntime {
     pub(crate) capabilities: ServiceCapabilities,
     pub(crate) engine: EngineDescription,
     /// The dataset's elevation raster, opened on the first height query.
-    pub(crate) elevation: OnceLock<Result<Option<Arc<ElevationSampler>>, String>>,
+    pub(crate) elevation: Arc<OnceLock<Result<Option<Arc<ElevationSampler>>, String>>>,
     /// Historical and live traffic for the motorized profiles.
-    pub(crate) traffic: Option<crate::traffic::TrafficRuntime>,
+    pub(crate) traffic: Option<Arc<crate::traffic::TrafficRuntime>>,
+    /// Prepared networks of recent scenarios on this one.
+    pub(crate) scenarios: crate::planner::ScenarioCache,
+    /// What this network changes, when it belongs to a scenario.
+    pub(crate) scenario: Option<Arc<crate::planner::ScenarioNetwork>>,
 }
 
 impl ServiceRuntime {
+    /// This network with the profiles and the topology of a scenario.
+    pub(crate) fn derived(
+        &self,
+        topology: Arc<TopologyBundle>,
+        profiles: BTreeMap<String, LoadedProfile>,
+        scenario: Arc<crate::planner::ScenarioNetwork>,
+    ) -> Result<Self> {
+        Ok(Self {
+            workspace_root: self.workspace_root.clone(),
+            active: self.active.clone(),
+            dataset_manifest: self.dataset_manifest.clone(),
+            topology,
+            edge_names: Arc::clone(&self.edge_names),
+            routing_workers: Arc::clone(&self.routing_workers),
+            default_profile_id: self.default_profile_id.clone(),
+            profiles,
+            dynamic_profiles: DynamicProfileCache::from_env()?,
+            transit_feeds: RwLock::new(
+                self.transit_feeds
+                    .read()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .clone(),
+            ),
+            capabilities: service_capabilities(),
+            engine: self.engine,
+            elevation: Arc::clone(&self.elevation),
+            traffic: self.traffic.clone(),
+            scenarios: crate::planner::ScenarioCache::default(),
+            scenario: Some(scenario),
+        })
+    }
+
     /// The stored DEM raster, or `None` when the dataset was imported
     /// without one.
     pub(crate) fn elevation_sampler(&self) -> Result<Option<Arc<ElevationSampler>>, String> {
@@ -196,8 +254,32 @@ pub(crate) struct LoadedProfile {
     pub(crate) source_path: PathBuf,
     pub(crate) document: ProfileDocument,
     pub(crate) manifest: CompiledProfileManifest,
-    pub(crate) engine: Arc<PreparedRoutingEngine>,
+    pub(crate) engine: ProfileEngine,
     pub(crate) dataset_acceleration: Option<Arc<DatasetAccelerationBundle>>,
+}
+
+/// The engine of a profile: ready, or made from the engine of the base
+/// network when a request of a scenario first uses it.
+pub(crate) enum ProfileEngine {
+    Ready(Arc<PreparedRoutingEngine>),
+    Scenario(crate::planner::ScenarioEngine),
+}
+
+impl From<Arc<PreparedRoutingEngine>> for ProfileEngine {
+    fn from(engine: Arc<PreparedRoutingEngine>) -> Self {
+        Self::Ready(engine)
+    }
+}
+
+impl std::ops::Deref for ProfileEngine {
+    type Target = Arc<PreparedRoutingEngine>;
+
+    fn deref(&self) -> &Self::Target {
+        match self {
+            Self::Ready(engine) => engine,
+            Self::Scenario(engine) => engine.ready(),
+        }
+    }
 }
 
 pub(crate) struct LoadedTransitFeed {
@@ -456,7 +538,7 @@ pub(crate) fn load_service_runtime(
         active: selection.clone(),
         dataset_manifest,
         topology,
-        edge_names: OnceLock::new(),
+        edge_names: Arc::default(),
         routing_workers,
         default_profile_id,
         profiles: loaded_profiles,
@@ -464,8 +546,10 @@ pub(crate) fn load_service_runtime(
         transit_feeds: RwLock::new(loaded_transit_feeds),
         capabilities: service_capabilities(),
         engine,
-        elevation: OnceLock::new(),
-        traffic,
+        elevation: Arc::default(),
+        traffic: traffic.map(Arc::new),
+        scenarios: crate::planner::ScenarioCache::from_env()?,
+        scenario: None,
     })
 }
 
@@ -648,7 +732,7 @@ fn load_or_compile_profile(
         source_path: profile_path.to_path_buf(),
         document,
         manifest,
-        engine,
+        engine: engine.into(),
         dataset_acceleration,
     })
 }

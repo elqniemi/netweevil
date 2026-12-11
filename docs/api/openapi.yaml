@@ -34,6 +34,21 @@ info:
     Analysis responses use one envelope: `{"service": {...}, "result": {...}}`.
     The `service` object identifies the dataset, the profile and the engine.
 
+    ## Scenarios and plans
+
+    Every street analysis accepts `scenario` or `plan` next to `request`.
+    The value is a reference (`id` or `id@version`) or a document.
+
+    - With `scenario`, the analysis runs on the changed network. The response
+      is the normal response with the member `scenario` at the start.
+    - With `plan`, the response is a `PlanResult`: the baseline, each
+      scenario, the differences and the indicators.
+
+    Arrow operations, `GET /v1/h3/network` and the tiles take a reference in
+    the query parameter `scenario` or `plan`. All other operations that use a
+    network answer a scenario with status `501` and the code
+    `not_supported_yet`.
+
     ## Errors
 
     Errors from the service have the body `{"error": "...", "diagnostics": [...]}`.
@@ -77,6 +92,8 @@ tags:
     description: Routes for a fleet of vehicles that serve jobs and shipments.
   - name: Network analysis
     description: Edge betweenness and scenario batches that compare network changes.
+  - name: Scenario planner
+    description: Parts, scenarios and plans, and runs of a plan. Every street analysis also accepts the members `scenario` or `plan`.
   - name: Transit
     description: GTFS transit routes, transit directions, transit service areas and feed data.
   - name: Traffic
@@ -290,7 +307,9 @@ paths:
         content:
           application/json:
             schema:
-              $ref: '#/components/schemas/RouteExecutionRequest'
+              allOf:
+                - $ref: '#/components/schemas/RouteExecutionRequest'
+                - $ref: '#/components/schemas/PlannerMembers'
             examples:
               basic:
                 summary: Route with geometry and segment rows
@@ -416,7 +435,9 @@ paths:
         content:
           application/json:
             schema:
-              $ref: '#/components/schemas/BarebonesRouteExecutionRequest'
+              allOf:
+                - $ref: '#/components/schemas/BarebonesRouteExecutionRequest'
+                - $ref: '#/components/schemas/PlannerMembers'
             examples:
               summary:
                 summary: Totals only
@@ -477,7 +498,9 @@ paths:
         content:
           application/json:
             schema:
-              $ref: '#/components/schemas/BarebonesBatchExecutionRequest'
+              allOf:
+                - $ref: '#/components/schemas/BarebonesBatchExecutionRequest'
+                - $ref: '#/components/schemas/PlannerMembers'
             example:
               request:
                 pairs:
@@ -530,7 +553,9 @@ paths:
         content:
           application/json:
             schema:
-              $ref: '#/components/schemas/DirectionsExecutionRequest'
+              allOf:
+                - $ref: '#/components/schemas/DirectionsExecutionRequest'
+                - $ref: '#/components/schemas/PlannerMembers'
             example:
               request:
                 route_id: groningen_directions
@@ -583,7 +608,9 @@ paths:
         content:
           application/json:
             schema:
-              $ref: '#/components/schemas/WaypointsExecutionRequest'
+              allOf:
+                - $ref: '#/components/schemas/WaypointsExecutionRequest'
+                - $ref: '#/components/schemas/PlannerMembers'
             example:
               profile_id: car_north_nl_2026_05
               request:
@@ -645,7 +672,9 @@ paths:
         content:
           application/json:
             schema:
-              $ref: '#/components/schemas/TripExecutionRequest'
+              allOf:
+                - $ref: '#/components/schemas/TripExecutionRequest'
+                - $ref: '#/components/schemas/PlannerMembers'
             example:
               request:
                 trip_id: groningen_deliveries
@@ -762,7 +791,9 @@ paths:
         content:
           application/json:
             schema:
-              $ref: '#/components/schemas/LocationAllocationExecutionRequest'
+              allOf:
+                - $ref: '#/components/schemas/LocationAllocationExecutionRequest'
+                - $ref: '#/components/schemas/PlannerMembers'
             example:
               request:
                 analysis_id: clinics
@@ -865,7 +896,9 @@ paths:
           application/json:
             schema:
               oneOf:
-                - $ref: '#/components/schemas/VrpExecutionRequest'
+                - allOf:
+                    - $ref: '#/components/schemas/VrpExecutionRequest'
+                    - $ref: '#/components/schemas/PlannerMembers'
                 - $ref: '#/components/schemas/VroomProblem'
             example:
               request:
@@ -945,7 +978,9 @@ paths:
         content:
           application/json:
             schema:
-              $ref: '#/components/schemas/TraceMatchExecutionRequest'
+              allOf:
+                - $ref: '#/components/schemas/TraceMatchExecutionRequest'
+                - $ref: '#/components/schemas/PlannerMembers'
             example:
               profile_id: car_north_nl_2026_05
               request:
@@ -1001,7 +1036,9 @@ paths:
         content:
           application/json:
             schema:
-              $ref: '#/components/schemas/LocateExecutionRequest'
+              allOf:
+                - $ref: '#/components/schemas/LocateExecutionRequest'
+                - $ref: '#/components/schemas/PlannerMembers'
             example:
               profile_id: car_north_nl_2026_05
               request:
@@ -1045,7 +1082,9 @@ paths:
         content:
           application/json:
             schema:
-              $ref: '#/components/schemas/ExpansionExecutionRequest'
+              allOf:
+                - $ref: '#/components/schemas/ExpansionExecutionRequest'
+                - $ref: '#/components/schemas/PlannerMembers'
             example:
               profile_id: car_research_v1
               request:
@@ -1089,7 +1128,9 @@ paths:
         content:
           application/json:
             schema:
-              $ref: '#/components/schemas/OdExecutionRequest'
+              allOf:
+                - $ref: '#/components/schemas/OdExecutionRequest'
+                - $ref: '#/components/schemas/PlannerMembers'
             example:
               request:
                 pairs:
@@ -1144,7 +1185,9 @@ paths:
         content:
           application/json:
             schema:
-              $ref: '#/components/schemas/MatrixExecutionRequest'
+              allOf:
+                - $ref: '#/components/schemas/MatrixExecutionRequest'
+                - $ref: '#/components/schemas/PlannerMembers'
             example:
               request:
                 origins:
@@ -1204,7 +1247,9 @@ paths:
         content:
           application/json:
             schema:
-              $ref: '#/components/schemas/ServiceAreaExecutionRequest'
+              allOf:
+                - $ref: '#/components/schemas/ServiceAreaExecutionRequest'
+                - $ref: '#/components/schemas/PlannerMembers'
             example:
               request:
                 analysis_id: groningen_service_area_demo
@@ -1258,7 +1303,9 @@ paths:
         content:
           application/json:
             schema:
-              $ref: '#/components/schemas/ServiceAreaSequenceExecutionRequest'
+              allOf:
+                - $ref: '#/components/schemas/ServiceAreaSequenceExecutionRequest'
+                - $ref: '#/components/schemas/PlannerMembers'
             example:
               request:
                 sequence_id: groningen_morning
@@ -1314,7 +1361,9 @@ paths:
         content:
           application/json:
             schema:
-              $ref: '#/components/schemas/AccessibilityExecutionRequest'
+              allOf:
+                - $ref: '#/components/schemas/AccessibilityExecutionRequest'
+                - $ref: '#/components/schemas/PlannerMembers'
             example:
               request:
                 origins:
@@ -1362,7 +1411,9 @@ paths:
         content:
           application/json:
             schema:
-              $ref: '#/components/schemas/BetweennessExecutionRequest'
+              allOf:
+                - $ref: '#/components/schemas/BetweennessExecutionRequest'
+                - $ref: '#/components/schemas/PlannerMembers'
             example:
               request:
                 analysis_id: hk_example_vertical_criticality
@@ -1465,6 +1516,368 @@ paths:
           $ref: '#/components/responses/InternalError'
         '503':
           $ref: '#/components/responses/SetupMode'
+
+  /v1/planner/{kind}:
+    get:
+      tags: [Scenario planner]
+      operationId: listPlannerDocuments
+      summary: List parts, scenarios or plans
+      description: |
+        Sends the newest version of each stored document, without its content.
+      parameters:
+        - $ref: '#/components/parameters/PlannerKindPath'
+      responses:
+        '200':
+          description: The documents.
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/PlannerDocumentSummary'
+        '404':
+          $ref: '#/components/responses/NotFound'
+    post:
+      tags: [Scenario planner]
+      operationId: savePlannerDocument
+      summary: Save a new version of a document
+      description: |
+        Stores the document as the next version. Versions are never changed.
+        A document without `base` gets the loaded dataset as its base.
+        With `expected_version`, the operation gives status `409` when another
+        version was saved in the meantime. Use `0` for a new document.
+      parameters:
+        - $ref: '#/components/parameters/PlannerKindPath'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [document]
+              additionalProperties: false
+              properties:
+                document:
+                  $ref: '#/components/schemas/PlannerDocument'
+                expected_version: {type: integer, minimum: 0}
+                author: {type: string}
+                comment: {type: string}
+      responses:
+        '201':
+          description: The stored document, with its version.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PlannerDocument'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+
+  /v1/planner/{kind}/{id}:
+    get:
+      tags: [Scenario planner]
+      operationId: getPlannerDocument
+      summary: Get a document
+      description: |
+        Sends the stored document.
+      parameters:
+        - $ref: '#/components/parameters/PlannerKindPath'
+        - $ref: '#/components/parameters/PlannerIdPath'
+        - $ref: '#/components/parameters/PlannerVersion'
+      responses:
+        '200':
+          description: The document.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PlannerDocument'
+        '404':
+          $ref: '#/components/responses/NotFound'
+    delete:
+      tags: [Scenario planner]
+      operationId: deletePlannerDocument
+      summary: Delete a document
+      description: |
+        Deletes all versions. A document that other documents use gives status
+        `409`, unless `force` is true.
+      parameters:
+        - $ref: '#/components/parameters/PlannerKindPath'
+        - $ref: '#/components/parameters/PlannerIdPath'
+        - name: force
+          in: query
+          schema: {type: boolean, default: false}
+      responses:
+        '204':
+          description: The document is deleted.
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+
+  /v1/planner/{kind}/{id}/export:
+    get:
+      tags: [Scenario planner]
+      operationId: exportPlannerDocument
+      summary: Export a document with everything it uses
+      description: |
+        Sends one JSON file with the document and all documents that it refers to.
+      parameters:
+        - $ref: '#/components/parameters/PlannerKindPath'
+        - $ref: '#/components/parameters/PlannerIdPath'
+        - $ref: '#/components/parameters/PlannerVersion'
+      responses:
+        '200':
+          description: The bundle.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PlannerBundle'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+  /v1/planner/import:
+    post:
+      tags: [Scenario planner]
+      operationId: importPlannerDocuments
+      summary: Import an exported file
+      description: |
+        Stores the documents of a bundle. Versions are those of this workspace.
+        A document that is equal to the stored one is kept.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PlannerBundle'
+      responses:
+        '200':
+          description: The imported documents.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  documents:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        kind: {type: string, enum: [part, scenario, plan]}
+                        id: {type: string}
+                        version: {type: integer}
+                        state: {type: string, enum: [added, kept]}
+        '400':
+          $ref: '#/components/responses/BadRequest'
+
+  /v1/planner/check:
+    post:
+      tags: [Scenario planner]
+      operationId: checkPlannerDocument
+      summary: Compare a document with the loaded dataset
+      description: |
+        Examines if each change still finds the same edges after an update of
+        the dataset. With `migrate`, the response has the documents with the new
+        edge ids. With `save`, these are stored as new versions.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              properties:
+                kind: {type: string, enum: [part, scenario, plan], default: scenario}
+                id: {type: string, description: Reference to a stored document.}
+                document:
+                  $ref: '#/components/schemas/PlannerDocument'
+                migrate: {type: boolean, default: false}
+                save: {type: boolean, default: false}
+                author: {type: string}
+      responses:
+        '200':
+          description: The report.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [status, documents]
+                properties:
+                  status: {type: string, description: The worst status of all changes.}
+                  dataset_id: {type: string}
+                  topology: {type: string}
+                  documents:
+                    type: array
+                    items: {type: object, additionalProperties: true}
+                  migrated:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/PlannerDocument'
+                  saved:
+                    type: array
+                    items: {type: object, additionalProperties: true}
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '503':
+          $ref: '#/components/responses/SetupMode'
+
+  /v1/planner/convert:
+    post:
+      tags: [Scenario planner]
+      operationId: convertToPlannerDocument
+      summary: Make a planner document from an older document
+      description: |
+        Give `overlay` (a temporal overlay) to get a scenario, or
+        `scenario_batch` (the `request` of `POST /v1/scenario-batch`) to get a
+        plan. The document is not stored.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              properties:
+                overlay: {type: object, additionalProperties: true}
+                scenario_batch: {type: object, additionalProperties: true}
+                profile_id: {type: string}
+      responses:
+        '200':
+          description: The scenario or the plan.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PlannerDocument'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+
+  /v1/planner/resolve:
+    post:
+      tags: [Scenario planner]
+      operationId: resolvePlannerDocument
+      summary: Show what scenarios change
+      description: |
+        Applies a scenario, or each scenario of a plan, to the street network
+        and reports the changed edges, the conflicts and the warnings. No
+        analysis runs.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              properties:
+                scenario:
+                  $ref: '#/components/schemas/ScenarioChoice'
+                plan:
+                  $ref: '#/components/schemas/PlanChoice'
+                edges: {type: boolean, default: false, description: List the ids of the changed edges.}
+      responses:
+        '200':
+          description: One report for each scenario.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  scenarios:
+                    type: array
+                    items:
+                      allOf:
+                        - $ref: '#/components/schemas/ScenarioFacts'
+                        - type: object
+                          properties:
+                            timed:
+                              type: array
+                              items: {type: string}
+                            edges:
+                              type: array
+                              items: {type: integer}
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '503':
+          $ref: '#/components/responses/SetupMode'
+
+  /v1/plans/run:
+    post:
+      tags: [Scenario planner]
+      operationId: runPlan
+      summary: Run a plan as a job
+      description: |
+        Starts a job that runs one analysis, or all `analyses` of the plan.
+        The job reports each scenario as progress. `DELETE
+        /v1/workspace/jobs/{job_id}` stops it. The `result` of the job has the
+        `run_id`, and for each analysis a `url` with the complete result and a
+        `summary` with the indicators.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [plan]
+              additionalProperties: false
+              properties:
+                plan:
+                  $ref: '#/components/schemas/PlanChoice'
+                analysis:
+                  type: string
+                  description: Path of an endpoint without `/v1/`, such as `matrix`.
+                request:
+                  type: object
+                  description: The complete body of that endpoint.
+                  additionalProperties: true
+                plan_options:
+                  $ref: '#/components/schemas/PlanOptions'
+      responses:
+        '200':
+          description: The job has started.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/JobStarted'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '503':
+          $ref: '#/components/responses/SetupMode'
+
+  /v1/plans/runs/{run_id}/{analysis_id}:
+    get:
+      tags: [Scenario planner]
+      operationId: getPlanRunResult
+      summary: Get a result of a plan run
+      description: |
+        Sends the `PlanResult` of one analysis. An Arrow analysis gives an Arrow
+        IPC stream with the scenario id in the first column.
+      parameters:
+        - name: run_id
+          in: path
+          required: true
+          schema: {type: string}
+        - name: analysis_id
+          in: path
+          required: true
+          schema: {type: string}
+      responses:
+        '200':
+          description: The result.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PlanResult'
+            application/vnd.apache.arrow.stream:
+              schema: {type: string, contentEncoding: binary}
+        '404':
+          $ref: '#/components/responses/NotFound'
 
   /v1/transit-route:
     post:
@@ -1958,6 +2371,8 @@ paths:
         The service sends an error when the dataset covers more than 250000
         cells at the resolution.
       parameters:
+        - $ref: '#/components/parameters/ScenarioReference'
+        - $ref: '#/components/parameters/PlanReference'
         - name: resolution
           in: query
           required: true
@@ -2389,7 +2804,9 @@ paths:
         content:
           application/json:
             schema:
-              $ref: '#/components/schemas/NetworkEdgesRequest'
+              allOf:
+                - $ref: '#/components/schemas/NetworkEdgesRequest'
+                - $ref: '#/components/schemas/PlannerMembers'
             example:
               bbox: [6.55, 53.21, 6.58, 53.23]
               profile_id: car_research_v1
@@ -2426,6 +2843,7 @@ paths:
         The header `x-netweevil-truncated` is `true` when the tile has more
         than 100000 features and the service removed some.
       parameters:
+        - $ref: '#/components/parameters/ScenarioReference'
         - name: z
           in: path
           required: true
@@ -3219,6 +3637,30 @@ paths:
                 $ref: '#/components/schemas/JobRecord'
         '404':
           $ref: '#/components/responses/NotFound'
+    delete:
+      tags: [Workspace]
+      operationId: cancelJob
+      summary: Stop a background job
+      description: |
+        Asks a job to stop. Plan runs can stop; they end before the next
+        scenario and get the state `cancelled`. Other jobs give status `409`.
+      parameters:
+        - name: job_id
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        '200':
+          description: The job, which stops soon.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/JobRecord'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
 
   /v1/workspace/uploads:
     post:
@@ -4067,6 +4509,8 @@ paths:
         `netweevil:destination_count`, `netweevil:dataset_id` and
         `netweevil:profile_id`.
       parameters:
+        - $ref: '#/components/parameters/ScenarioReference'
+        - $ref: '#/components/parameters/PlanReference'
         - $ref: '#/components/parameters/TableFormat'
         - name: layout
           in: query
@@ -4128,6 +4572,8 @@ paths:
         and each block is sent as one record batch. Closing the connection
         stops the work before the next block.
       parameters:
+        - $ref: '#/components/parameters/ScenarioReference'
+        - $ref: '#/components/parameters/PlanReference'
         - $ref: '#/components/parameters/TableFormat'
         - name: geometry
           in: query
@@ -4194,6 +4640,8 @@ paths:
         the JSON endpoint for them. Requests that are answered with traffic
         speeds (a departure time on a profile with traffic) are refused.
       parameters:
+        - $ref: '#/components/parameters/ScenarioReference'
+        - $ref: '#/components/parameters/PlanReference'
         - $ref: '#/components/parameters/TableFormat'
       requestBody:
         required: true
@@ -4234,6 +4682,8 @@ paths:
         `format=parquet` returns GeoParquet. Requests that are answered
         with traffic speeds are refused.
       parameters:
+        - $ref: '#/components/parameters/ScenarioReference'
+        - $ref: '#/components/parameters/PlanReference'
         - $ref: '#/components/parameters/TableFormat'
       requestBody:
         required: true
@@ -4270,6 +4720,8 @@ paths:
         `nearest_travel_time_s`, `origin_snap_distance_m`, `error`, and one
         `count_within_<threshold>_s` column per threshold.
       parameters:
+        - $ref: '#/components/parameters/ScenarioReference'
+        - $ref: '#/components/parameters/PlanReference'
         - $ref: '#/components/parameters/TableFormat'
       requestBody:
         required: true
@@ -4308,6 +4760,8 @@ paths:
         `snapped = false` and nulls. `POST /v1/locate` gives every candidate
         and the edge attributes.
       parameters:
+        - $ref: '#/components/parameters/ScenarioReference'
+        - $ref: '#/components/parameters/PlanReference'
         - $ref: '#/components/parameters/TableFormat'
       requestBody:
         required: true
@@ -4338,6 +4792,34 @@ paths:
 
 components:
   parameters:
+    ScenarioReference:
+      name: scenario
+      in: query
+      description: Reference to a stored scenario (`id` or `id@version`). The analysis runs on its network.
+      schema: {type: string}
+    PlanReference:
+      name: plan
+      in: query
+      description: Reference to a stored plan. The result has the baseline and each scenario.
+      schema: {type: string}
+    PlannerKindPath:
+      name: kind
+      in: path
+      required: true
+      description: Kind of document.
+      schema: {type: string, enum: [parts, scenarios, plans]}
+    PlannerIdPath:
+      name: id
+      in: path
+      required: true
+      description: Id of the document.
+      schema: {type: string}
+      example: korrebrug_closed
+    PlannerVersion:
+      name: version
+      in: query
+      description: Version of the document. The newest when absent.
+      schema: {type: integer, minimum: 1}
     TableFormat:
       name: format
       in: query
@@ -4518,6 +5000,198 @@ components:
 
   schemas:
     # ------------------------------------------------------------------
+    # Scenario planner
+    # ------------------------------------------------------------------
+    ScenarioChoice:
+      description: A reference (`id` or `id@version`) or a scenario document. `docs/concepts/scenarios.md` describes the document.
+      oneOf:
+        - type: string
+        - type: object
+          additionalProperties: true
+      example:
+        id: bridge_closed
+        changes:
+          - kind: close
+            where: {near: {lon: 6.5746, lat: 53.2308, radius_m: 40}}
+    PlanChoice:
+      description: A reference (`id` or `id@version`) or a plan document.
+      oneOf:
+        - type: string
+        - type: object
+          additionalProperties: true
+      example:
+        id: options
+        scenarios: [bridge_closed, speed_30]
+    PlanOptions:
+      type: object
+      additionalProperties: false
+      properties:
+        responses:
+          type: boolean
+          default: true
+          description: Put the complete response of each scenario in the result.
+        max_differences:
+          type: integer
+          default: 1000
+          description: Listed items for each scenario. The counts always cover all items.
+        conflicts:
+          type: string
+          enum: [last_wins, error]
+          description: In place of the policy of the plan.
+    PlannerMembers:
+      type: object
+      description: Members for the scenario planner. Give `scenario` or `plan`, not both.
+      properties:
+        scenario:
+          $ref: '#/components/schemas/ScenarioChoice'
+        plan:
+          $ref: '#/components/schemas/PlanChoice'
+        plan_options:
+          $ref: '#/components/schemas/PlanOptions'
+    PlannerDocument:
+      type: object
+      description: A part, a scenario or a plan.
+      required: [id]
+      properties:
+        schema: {type: string, enum: [netweevil.part/1, netweevil.scenario/1, netweevil.plan/1]}
+        id: {type: string}
+        label: {type: string}
+        version: {type: integer}
+      additionalProperties: true
+    PlannerDocumentSummary:
+      type: object
+      required: [kind, id, version, versions]
+      properties:
+        kind: {type: string, enum: [part, scenario, plan]}
+        id: {type: string}
+        label: {type: string}
+        version: {type: integer}
+        versions:
+          type: array
+          items: {type: integer}
+        author: {type: string}
+        created_at: {type: string}
+        comment: {type: string}
+        dataset_id: {type: string}
+    PlannerBundle:
+      type: object
+      required: [schema, documents]
+      properties:
+        schema: {type: string, enum: [netweevil.planner-bundle/1]}
+        documents:
+          type: array
+          items:
+            $ref: '#/components/schemas/PlannerDocument'
+    ScenarioFacts:
+      type: object
+      required: [id, key, changed_edges]
+      properties:
+        id: {type: string}
+        label: {type: string}
+        version: {type: integer}
+        key: {type: string, description: Equal keys stand for equal networks.}
+        at: {type: string}
+        changed_edges: {type: integer}
+        changes:
+          type: array
+          items:
+            type: object
+            properties:
+              change: {type: string}
+              kind: {type: string}
+              edges: {type: integer}
+              turns: {type: integer}
+        conflicts:
+          type: array
+          items:
+            type: object
+            properties:
+              property: {type: string}
+              edges: {type: integer}
+              winner: {type: string}
+              loser: {type: string}
+        inactive:
+          type: array
+          description: Changes whose time limits do not hold for this request.
+          items: {type: string}
+        not_applicable:
+          type: array
+          description: Changes of other engines.
+          items: {type: string}
+        warnings:
+          type: array
+          items: {type: string}
+    PlanScenarioResult:
+      type: object
+      required: [id, status, scenario]
+      properties:
+        id: {type: string}
+        label: {type: string}
+        status: {type: integer, description: HTTP status of the analysis on this network.}
+        scenario:
+          $ref: '#/components/schemas/ScenarioFacts'
+        difference:
+          type: object
+          description: The items of both results, matched by identity.
+          properties:
+            compared: {type: integer}
+            changed: {type: integer}
+            unchanged: {type: integer}
+            gained: {type: integer, description: Items that only the scenario reaches.}
+            lost: {type: integer, description: Items that only the baseline reaches.}
+            items_omitted: {type: integer}
+            items:
+              type: array
+              items:
+                type: object
+                properties:
+                  key: {type: object, additionalProperties: true}
+                  state: {type: string, enum: [changed, gained, lost]}
+                  baseline: {type: object, additionalProperties: true}
+                  scenario: {type: object, additionalProperties: true}
+                  change: {type: object, additionalProperties: true}
+        error:
+          $ref: '#/components/schemas/ErrorResponse'
+        response:
+          type: object
+          description: The normal response of the analysis.
+          additionalProperties: true
+    PlanResult:
+      type: object
+      required: [plan, baseline, scenarios, indicators]
+      properties:
+        plan:
+          type: object
+          properties:
+            id: {type: string}
+            label: {type: string}
+            version: {type: integer}
+            analysis: {type: string}
+        baseline:
+          $ref: '#/components/schemas/PlanScenarioResult'
+        scenarios:
+          type: array
+          items:
+            $ref: '#/components/schemas/PlanScenarioResult'
+        indicators:
+          type: array
+          items:
+            type: object
+            properties:
+              name: {type: string}
+              unit: {type: string}
+              better: {type: string, enum: [lower, higher, '']}
+              baseline: {type: [number, 'null']}
+              values:
+                type: array
+                items:
+                  type: object
+                  properties:
+                    scenario: {type: string}
+                    value: {type: [number, 'null']}
+                    change: {type: [number, 'null']}
+                    change_percent: {type: [number, 'null']}
+    # ------------------------------------------------------------------
     # Errors and GeoJSON
     # ------------------------------------------------------------------
     ErrorResponse:
@@ -4533,6 +5207,16 @@ components:
           description: Structured causes of an analysis failure. Absent when empty.
           items:
             $ref: '#/components/schemas/AnalysisDiagnostic'
+        code:
+          type: string
+          description: Stable name of a planner error.
+          enum: [invalid_scenario, scenario_not_found, version_conflict, conflicting_changes, not_supported_yet, scenario_failed]
+        engine:
+          type: string
+          description: With `not_supported_yet`, the engine that cannot use the scenario.
+        change_kind:
+          type: string
+          description: With `not_supported_yet`, the kind of change.
     AnalysisDiagnostic:
       type: object
       required: [code, severity, message]
@@ -10507,6 +11191,12 @@ components:
           $ref: '#/components/schemas/CellSource'
         surge_supply:
           $ref: '#/components/schemas/CellSource'
+        scenario:
+          $ref: '#/components/schemas/ScenarioChoice'
+        plan:
+          $ref: '#/components/schemas/PlanChoice'
+        plan_options:
+          $ref: '#/components/schemas/PlanOptions'
     DispatchResponse:
       type: object
       required: [dataset_id, profile_id, result]
@@ -11451,7 +12141,7 @@ components:
         label: {type: string}
         state:
           type: string
-          enum: [running, done, failed]
+          enum: [running, done, failed, cancelled]
         stage: {type: string}
         message: {type: string}
         percent: {type: number}

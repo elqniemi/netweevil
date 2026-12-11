@@ -6,6 +6,8 @@ use serde_yaml::Value;
 use super::*;
 
 const LIB_SOURCE: &str = include_str!("../lib.rs");
+/// The routes of the planner, merged into `router()`.
+const PLANNER_SOURCE: &str = include_str!("../planner/documents.rs");
 const METHODS: [&str; 5] = ["get", "post", "put", "delete", "patch"];
 
 fn spec() -> Value {
@@ -21,7 +23,10 @@ fn router_operations() -> BTreeSet<String> {
     let end = body
         .find("console::attach_console")
         .expect("router() attaches the console after its routes");
-    let body = &body[..end];
+    let planner = PLANNER_SOURCE
+        .find("\nfn kind_of(")
+        .expect("the planner routes come first");
+    let body = format!("{}{}", &body[..end], &PLANNER_SOURCE[..planner]);
     let mut operations = BTreeSet::new();
     for segment in body.split(".route(").skip(1) {
         let path = string_literal(segment).expect("every .route( starts with a path literal");
@@ -42,7 +47,7 @@ fn string_literal(segment: &str) -> Option<String> {
 }
 
 /// Method routers (`get(`, `.post(`, `axum::routing::delete(`) in one
-/// `.route(...)` call; handler names such as `get_job(` do not match.
+/// `.route(...)` call, and the method of a `planned(` analysis; handler names such as `get_job(` do not match.
 fn route_methods(segment: &str) -> Vec<&'static str> {
     let bytes = segment.as_bytes();
     let mut methods = Vec::new();
@@ -60,6 +65,11 @@ fn route_methods(segment: &str) -> Vec<&'static str> {
             }
             from = at + needle.len();
         }
+    }
+    if segment.contains("planned(&state, ") {
+        let get = ["Analysis::H3Network", "Analysis::Tiles"];
+        let get = get.iter().any(|analysis| segment.contains(analysis));
+        methods.push(if get { "get" } else { "post" });
     }
     methods
 }

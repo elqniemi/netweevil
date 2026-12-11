@@ -1,0 +1,371 @@
+//! Scenarios and plans through the router, on a small grid of streets. The
+//! proof is a second dataset: the same grid built with the change in it.
+
+use std::sync::Arc;
+
+use axum::body::Body;
+use axum::http::{Request, StatusCode, header};
+use netweevil_core::{AccessMask, EdgeId, TemporalRule, TemporalRuleSet};
+use netweevil_query::testing::{DirectedEdge, acceleration, edge, topology};
+use serde_json::{Value, json};
+use tower::ServiceExt;
+
+use super::SCENARIO_HEADER;
+use crate::dynamic_profiles::compile_engine;
+use crate::state::ApiState;
+use crate::state::test_support::test_runtime;
+
+const COLUMNS: u32 = 6;
+const ROWS: u32 = 5;
+
+/// Two-way streets. Row `r` is way `100 + r`, column `c` is way `200 + c`.
+fn grid() -> Vec<DirectedEdge> {
+    let mut edges = Vec::new();
+    let mut street = |a: u32, b: u32, way: i64, length: u32| {
+        for (from, to, direction) in [(a, b, 1), (b, a, -1)] {
+            let mut edge = edge(edges.len() as u32, from, to, way, length);
+            edge.source_direction = direction;
+            edge.access_mask =
+                AccessMask::new(AccessMask::CAR | AccessMask::BICYCLE | AccessMask::FOOT);
+            edges.push(edge);
+        }
+    };
+    for row in 0..ROWS {
+        for column in 0..COLUMNS {
+            let node = row * COLUMNS + column;
+            if column + 1 < COLUMNS {
+                street(node, node + 1, 100 + i64::from(row), 70 + 3 * row);
+            }
+            if row + 1 < ROWS {
+                street(node, node + COLUMNS, 200 + i64::from(column), 111);
+            }
+        }
+    }
+    edges
+}
+
+fn api(edges: &[DirectedEdge], rules: Vec<TemporalRuleSet>) -> ApiState {
+    let nodes = (0..COLUMNS * ROWS)
+        .map(|id| {
+            let (row, column) = (id / COLUMNS, id % COLUMNS);
+            (
+                6.5 + f64::from(column) * 0.001,
+                53.2 + f64::from(row) * 0.001,
+            )
+        })
+        .collect::<Vec<_>>();
+    let mut topology = topology(&nodes, edges);
+    topology.temporal_rule_sets = rules;
+    let document = netweevil_profile::load_profile(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../examples/profiles/car_research_v1.yml"
+    ))
+    .unwrap();
+    let mut hierarchy = acceleration(&topology);
+    Arc::make_mut(&mut hierarchy).source_topology_bundle_id =
+        netweevil_core::CacheBundleId::new("test-topology");
+    let mut runtime = test_runtime(topology, document.clone());
+    runtime.dataset_manifest.acceleration_bundle = Some(netweevil_persist::manifest::BundleRef {
+        bundle_id: netweevil_core::CacheBundleId::new("test-cch"),
+        path: "unused".into(),
+    });
+    let profile_id = runtime.default_profile_id.clone();
+    runtime
+        .profiles
+        .get_mut(&profile_id)
+        .unwrap()
+        .dataset_acceleration = Some(hierarchy);
+    let engine = Arc::new(compile_engine(&runtime, &document).unwrap());
+    runtime.profiles.get_mut(&profile_id).unwrap().engine = engine.into();
+    let names = netweevil_core::EdgeNameBundle::default();
+    assert!(runtime.edge_names.set(Arc::new(names)).is_ok());
+    ApiState::for_test(Arc::new(runtime))
+}
+
+struct Answer {
+    status: StatusCode,
+    headers: axum::http::HeaderMap,
+    body: Vec<u8>,
+}
+
+impl Answer {
+    fn json(&self) -> Value {
+        serde_json::from_slice(&self.body)
+            .unwrap_or_else(|_| panic!("{}", String::from_utf8_lossy(&self.body)))
+    }
+}
+
+async fn call(state: &ApiState, method: &str, path: &str, body: &Value) -> Answer {
+    let request = Request::builder()
+        .method(method)
+        .uri(path)
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from(if body.is_null() {
+            String::new()
+        } else {
+            body.to_string()
+        }))
+        .unwrap();
+    let response = crate::router(state.clone(), None)
+        .oneshot(request)
+        .await
+        .unwrap();
+    let (parts, body) = response.into_parts();
+    let body = axum::body::to_bytes(body, usize::MAX).await.unwrap();
+    Answer {
+        status: parts.status,
+        headers: parts.headers,
+        body: body.to_vec(),
+    }
+}
+
+fn with(request: &Value, member: &str, value: Value) -> Value {
+    let mut request = request.clone();
+    request[member] = value;
+    request
+}
+
+/// One request for each kind of street search.
+fn requests() -> Vec<(&'static str, Value)> {
+    let point = |id: &str, column: f64, row: f64| json!({"id": id, "lon": 6.5 + column * 0.001, "lat": 53.2 + row * 0.001});
+    let points = |prefix: &str, places: &[(f64, f64)]| {
+        let points = places.iter().enumerate();
+        json!({"points": points
+            .map(|(index, (column, row))| point(&format!("{prefix}{index}"), *column, *row))
+            .collect::<Vec<_>>()})
+    };
+    let origins = points("o", &[(0.2, 2.0), (1.0, 0.3), (3.0, 3.6)]);
+    let destinations = points("d", &[(4.7, 2.0), (5.0, 0.0), (2.0, 4.0)]);
+    let snap = json!({"max_distance_m": 30});
+    let route = json!({"request": {
+        "route_id": "r", "origin": point("a", 0.2, 2.0), "destination": point("b", 4.7, 2.0),
+        "snap": snap, "returns": {"geometry": "full", "segments": true}
+    }});
+    vec![
+        ("/v1/route", route.clone()),
+        ("/v1/directions", route),
+        (
+            "/v1/matrix",
+            json!({"request": {"origins": origins, "destinations": destinations}}),
+        ),
+        (
+            "/v1/service-area",
+            json!({"request": {
+                "analysis_id": "s", "origins": [point("a", 2.0, 2.0)], "snap": snap,
+                "thresholds": [{"limit": 20.0, "metric": "travel_time_s"}]
+            }}),
+        ),
+        (
+            "/v1/accessibility",
+            json!({"request": {
+                "origins": origins, "thresholds_s": [30.0], "max_travel_time_s": 60.0,
+                "categories": [{"category_id": "c", "destinations": destinations}]
+            }}),
+        ),
+    ]
+}
+
+#[tokio::test]
+async fn an_empty_scenario_gives_the_bytes_of_the_baseline() {
+    let state = api(&grid(), Vec::new());
+    for (path, request) in requests() {
+        let plain = call(&state, "POST", path, &request).await;
+        let text = String::from_utf8_lossy(&plain.body).into_owned();
+        assert_eq!(plain.status, StatusCode::OK, "{path}: {text}");
+        assert!(!plain.headers.contains_key(SCENARIO_HEADER));
+
+        let plan = json!({"id": "p", "scenarios": [{"id": "empty"}]});
+        let planned = call(&state, "POST", path, &with(&request, "plan", plan)).await;
+        let status = planned.status;
+        let planned = String::from_utf8(planned.body).unwrap();
+        assert_eq!(status, StatusCode::OK, "{path}: {planned}");
+        assert_eq!(planned.matches(&text).count(), 2, "{path}: {planned}");
+
+        let scenario = json!({"id": "empty"});
+        let one = call(&state, "POST", path, &with(&request, "scenario", scenario)).await;
+        let one = String::from_utf8(one.body).unwrap();
+        assert!(one.ends_with(&text[1..]), "{path}");
+    }
+}
+
+/// The result on the scenario is the result on a dataset with the change.
+#[tokio::test]
+async fn changes_give_the_result_of_a_rebuilt_dataset() {
+    let modify = |change: &dyn Fn(&mut DirectedEdge)| {
+        let mut edges = grid();
+        edges.iter_mut().for_each(change);
+        edges
+    };
+    // The middle of the street of row 2, both directions.
+    let closed =
+        |edge: &DirectedEdge| edge.source_way_id == 102 && edge.from.0.min(edge.to.0) == 14;
+    let ids = grid()
+        .iter()
+        .filter(|edge| closed(edge))
+        .map(|edge| edge.edge_id.0)
+        .collect::<Vec<_>>();
+    assert_eq!(ids.len(), 2);
+    let cases = [
+        (
+            json!([{"kind": "close", "where": {"edges": ids}}]),
+            modify(&|edge| {
+                if closed(edge) {
+                    edge.access_mask = AccessMask::new(0);
+                }
+            }),
+        ),
+        (
+            json!([{"kind": "set_edges", "where": {"features": [102, 201]},
+                    "set": {"max_speed_kph": 10}}]),
+            modify(&|edge| {
+                if [102, 201].contains(&edge.source_way_id) {
+                    edge.max_speed_kph = Some(10.0);
+                }
+            }),
+        ),
+    ];
+    let base = api(&grid(), Vec::new());
+    for (changes, edges) in cases {
+        let rebuilt = api(&edges, Vec::new());
+        let scenario = json!({"id": "changed", "changes": changes});
+        for (path, request) in requests() {
+            let before = call(&base, "POST", path, &request).await;
+            let expected = call(&rebuilt, "POST", path, &request).await;
+            let found = call(
+                &base,
+                "POST",
+                path,
+                &with(&request, "scenario", scenario.clone()),
+            )
+            .await;
+            assert_eq!(found.status, StatusCode::OK, "{path}");
+            let mut found = found.json();
+            let info = found.as_object_mut().unwrap().remove("scenario").unwrap();
+            assert_eq!(info["id"], "changed");
+            assert!(info["changed_edges"].as_u64().unwrap() > 0, "{info}");
+            assert_eq!(found, expected.json(), "{path} {changes}");
+            assert_ne!(found, before.json(), "{path} shows the change");
+        }
+    }
+}
+
+/// A closure with hours is a rule on the edge, as an import makes it from
+/// the tags: it binds requests with a time inside the hours.
+#[tokio::test]
+async fn a_timed_closure_equals_a_rule_in_the_dataset() {
+    let mut edges = grid();
+    let mut ids = Vec::new();
+    for edge in &mut edges {
+        if edge.source_way_id == 102 {
+            edge.temporal_rule_id = Some(0);
+            ids.push(edge.edge_id);
+        }
+    }
+    let rule = serde_json::from_value::<TemporalRule>(json!({
+        "day_mask": 0b1_1111, "intervals": [{"start_minute": 420, "end_minute": 540}],
+        "effect": "closed"
+    }))
+    .unwrap();
+    let rebuilt = api(&edges, vec![TemporalRuleSet { rules: vec![rule] }]);
+    let base = api(&grid(), Vec::new());
+    let when = json!({"days": ["weekdays"], "hours": ["07:00-09:00"]});
+    let scenario = json!({"id": "school", "changes": [
+        {"kind": "close", "where": {"edges": ids.iter().map(|id: &EdgeId| id.0).collect::<Vec<_>>()},
+         "when": when}
+    ]});
+    let (path, request) = requests().swap_remove(0);
+    for (time, differs) in [
+        ("2026-12-14T08:00:00+01:00", true),
+        ("2026-12-14T12:00:00+01:00", false),
+    ] {
+        let mut request = request.clone();
+        request["request"]["departure_time"] = time.into();
+        let plain = call(&base, "POST", path, &request).await.json();
+        let expected = call(&rebuilt, "POST", path, &request).await.json();
+        let asked = with(&request, "scenario", scenario.clone());
+        let found = call(&base, "POST", path, &asked).await.json();
+        assert!(plain["result"].is_object(), "{plain}");
+        assert_eq!(found["result"], expected["result"], "{time}");
+        assert_eq!(found["result"] != plain["result"], differs, "{time}");
+    }
+}
+
+#[tokio::test]
+async fn stored_plans_run_as_jobs_and_report_differences() {
+    let state = api(&grid(), Vec::new());
+    let closure = json!({"document": {"id": "bridge", "changes": [
+        {"kind": "close", "where": {"features": [102]}, "except_modes": ["foot"]}
+    ]}, "expected_version": 0});
+    let saved = call(&state, "POST", "/v1/planner/parts", &closure).await;
+    assert_eq!(saved.status, StatusCode::CREATED, "{}", saved.json());
+    let again = call(&state, "POST", "/v1/planner/parts", &closure).await;
+    assert_eq!(again.status, StatusCode::CONFLICT);
+    assert_eq!(again.json()["code"], "version_conflict");
+
+    let scenario = json!({"document": {"id": "closed", "parts": ["bridge"]}});
+    let saved = call(&state, "POST", "/v1/planner/scenarios", &scenario).await;
+    assert_eq!(saved.status, StatusCode::CREATED, "{}", saved.json());
+    let matrix = requests().swap_remove(2).1;
+    let plan = json!({"document": {
+        "id": "works", "scenarios": ["closed", {"id": "same", "parts": ["bridge"]}],
+        "analyses": [{"id": "times", "analysis": "matrix", "request": matrix}]
+    }});
+    let saved = call(&state, "POST", "/v1/planner/plans", &plan).await;
+    assert_eq!(saved.status, StatusCode::CREATED, "{}", saved.json());
+    let used = call(&state, "DELETE", "/v1/planner/parts/bridge", &Value::Null).await;
+    assert_eq!(used.status, StatusCode::CONFLICT);
+
+    let started = call(&state, "POST", "/v1/plans/run", &json!({"plan": "works"})).await;
+    assert_eq!(started.status, StatusCode::OK, "{}", started.json());
+    let path = format!(
+        "/v1/workspace/jobs/{}",
+        started.json()["job_id"].as_str().unwrap()
+    );
+    let job = loop {
+        let job = call(&state, "GET", &path, &Value::Null).await.json();
+        if job["state"] != "running" {
+            break job;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+    };
+    assert_eq!(job["state"], "done", "{job}");
+    let late = call(&state, "DELETE", &path, &Value::Null).await;
+    assert_eq!(late.status, StatusCode::CONFLICT);
+
+    let url = job["result"]["analyses"][0]["url"].as_str().unwrap();
+    let stored = call(&state, "GET", url, &Value::Null).await.json();
+    let direct = call(
+        &state,
+        "POST",
+        "/v1/matrix",
+        &with(&matrix, "plan", json!("works")),
+    )
+    .await;
+    assert_eq!(stored, direct.json());
+    let scenarios = stored["scenarios"].as_array().unwrap();
+    assert_eq!(scenarios.len(), 2);
+    assert_eq!(scenarios[0]["response"], scenarios[1]["response"]);
+    assert!(scenarios[0]["difference"]["changed"].as_u64().unwrap() > 0);
+    assert_eq!(stored["indicators"][1]["name"], "mean_travel_time_s");
+}
+
+#[tokio::test]
+async fn engines_without_scenarios_say_so() {
+    let state = api(&grid(), Vec::new());
+    let refused = call(
+        &state,
+        "POST",
+        "/v1/transit-route",
+        &json!({"feed_id": "f", "request": {}, "scenario": {"id": "x"}}),
+    )
+    .await;
+    assert_eq!(refused.status, StatusCode::NOT_IMPLEMENTED);
+    assert_eq!(refused.json()["code"], "not_supported_yet");
+    assert_eq!(refused.json()["engine"], "transit");
+
+    let (path, request) = requests().swap_remove(0);
+    let edit = json!({"id": "x", "changes": [{"kind": "network_edit", "operations": []}]});
+    let refused = call(&state, "POST", path, &with(&request, "scenario", edit)).await;
+    assert_eq!(refused.status, StatusCode::NOT_IMPLEMENTED);
+    assert_eq!(refused.json()["change_kind"], "network_edit");
+}

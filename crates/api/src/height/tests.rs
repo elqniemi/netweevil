@@ -146,7 +146,7 @@ async fn the_endpoint_samples_the_dataset_raster() {
         path: path.display().to_string(),
     });
     // The first request cached the absence of a raster.
-    runtime.elevation = std::sync::OnceLock::new();
+    runtime.elevation = std::sync::OnceLock::new().into();
     let state = ApiState::for_test(service);
     let Json(response) = height_handler(
         State(state),

@@ -94,11 +94,7 @@ impl PlanHost for RuntimeHost {
             .profiles
             .get(profile_id)
             .ok_or_else(|| anyhow!("unknown profile_id '{profile_id}'"))?;
-        let router = self
-            .runtime
-            .traffic
-            .as_ref()
-            .and_then(|traffic| traffic.service.router(profile_id));
+        let router = crate::traffic::profile_router(&self.runtime, profile_id);
         if let (Some(at), Some(router)) = (at, router) {
             let (engine, selection) = router
                 .engine_at(at, true)

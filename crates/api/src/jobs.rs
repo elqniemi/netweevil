@@ -16,6 +16,7 @@ pub(crate) enum JobState {
     Running,
     Done,
     Failed,
+    Cancelled,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -41,6 +42,8 @@ pub(crate) struct JobRecord {
 pub(crate) struct JobRegistry {
     jobs: Mutex<BTreeMap<String, JobRecord>>,
     counter: AtomicU64,
+    /// Jobs that can stop, and whether they were asked to.
+    stops: Mutex<BTreeMap<String, bool>>,
 }
 
 /// Progress handle passed into the blocking closure of a job.
@@ -67,6 +70,14 @@ impl JobHandle {
             job.message = message.to_string();
             job.percent = percent;
         });
+    }
+}
+
+impl JobHandle {
+    /// Whether `DELETE /v1/workspace/jobs/{id}` asked the job to stop. Only
+    /// jobs of [`spawn_async_job`] can be asked.
+    pub(crate) fn cancelled(&self) -> bool {
+        self.registry.0.jobs.is_cancelled(&self.job_id)
     }
 }
 
@@ -106,6 +117,11 @@ impl JobRegistry {
     }
 
     pub(crate) fn finish(&self, job_id: &str, outcome: Result<Value, String>) {
+        let stopped = self.is_cancelled(job_id) && outcome.is_err();
+        self.stops
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(job_id);
         self.update(job_id, |job| {
             job.finished_at = Some(now_rfc3339().unwrap_or_default());
             job.percent = Some(100.0);
@@ -115,6 +131,11 @@ impl JobRegistry {
                     job.stage = "Complete".to_string();
                     job.result = Some(result);
                 }
+                Err(error) if stopped => {
+                    job.state = JobState::Cancelled;
+                    job.stage = "Cancelled".to_string();
+                    job.message = error;
+                }
                 Err(error) => {
                     job.state = JobState::Failed;
                     job.stage = "Failed".to_string();
@@ -123,6 +144,28 @@ impl JobRegistry {
                 }
             }
         });
+    }
+
+    /// Asks a running job to stop. `None` for an unknown job, `false` for one
+    /// that has ended or cannot stop.
+    pub(crate) fn cancel(&self, job_id: &str) -> Option<bool> {
+        let job = self.get(job_id)?;
+        if job.state != JobState::Running {
+            return Some(false);
+        }
+        let mut stops = self.stops.lock().unwrap_or_else(|e| e.into_inner());
+        let Some(stop) = stops.get_mut(job_id) else {
+            return Some(false);
+        };
+        *stop = true;
+        drop(stops);
+        self.update(job_id, |job| job.message = "Stopping".to_string());
+        Some(true)
+    }
+
+    fn is_cancelled(&self, job_id: &str) -> bool {
+        let stops = self.stops.lock().unwrap_or_else(|e| e.into_inner());
+        stops.get(job_id).copied().unwrap_or(false)
     }
 
     pub(crate) fn get(&self, job_id: &str) -> Option<JobRecord> {
@@ -176,5 +219,41 @@ where
         let outcome = work(handle).map_err(|error| format!("{error:#}"));
         workspace.jobs.finish(&id, outcome);
     });
+    job_id
+}
+
+/// Runs a future as a tracked job that can be cancelled. Native builds return
+/// the job id at once; a wasm build has no other thread and returns when the
+/// job has ended.
+pub(crate) async fn spawn_async_job<F, Fut>(
+    workspace: Arc<crate::state::Workspace>,
+    kind: &str,
+    label: &str,
+    work: F,
+) -> String
+where
+    F: FnOnce(JobHandle) -> Fut,
+    Fut: Future<Output = anyhow::Result<Value>> + Send + 'static,
+{
+    let job_id = workspace.jobs.start(kind, label);
+    workspace
+        .jobs
+        .stops
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .insert(job_id.clone(), false);
+    let work = work(JobHandle {
+        registry: Arc::new(JobRegistryRef(Arc::clone(&workspace))),
+        job_id: job_id.clone(),
+    });
+    let id = job_id.clone();
+    let run = async move {
+        let outcome = work.await.map_err(|error| format!("{error:#}"));
+        workspace.jobs.finish(&id, outcome);
+    };
+    #[cfg(not(target_family = "wasm"))]
+    tokio::spawn(run);
+    #[cfg(target_family = "wasm")]
+    run.await;
     job_id
 }

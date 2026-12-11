@@ -84,10 +84,10 @@ pub(crate) fn state() -> ApiState {
         2,
     )
     .unwrap();
-    runtime.traffic = Some(TrafficRuntime {
+    runtime.traffic = Some(Arc::new(TrafficRuntime {
         service: Arc::new(service),
         worker: OnceLock::new(),
-    });
+    }));
     ApiState::for_test(Arc::new(runtime))
 }
 

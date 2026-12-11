@@ -11,10 +11,7 @@ impl ApiState {
         let paths = WorkspacePaths::discover(root).expect("temp workspace");
         let workspace = Workspace::new(paths, None);
         workspace.set_runtime(Some(service));
-        Self {
-            workspace: Arc::new(workspace),
-            simulations: Arc::new(SimulationRegistry::default()),
-        }
+        Self::new(Arc::new(workspace))
     }
 }
 
@@ -58,7 +55,7 @@ pub(crate) fn test_runtime(topology: TopologyBundle, document: ProfileDocument) 
             }
         },
         topology,
-        edge_names: OnceLock::new(),
+        edge_names: Arc::default(),
         routing_workers: Arc::new(Semaphore::new(1)),
         default_profile_id: profile_id.clone(),
         profiles: BTreeMap::from([(
@@ -72,14 +69,16 @@ pub(crate) fn test_runtime(topology: TopologyBundle, document: ProfileDocument) 
                     "created_at": "test", "bundle": {"bundle_id": "test", "path": "unused"}
                 }))
                 .unwrap(),
-                engine,
+                engine: engine.into(),
                 dataset_acceleration: None,
             },
         )]),
         dynamic_profiles: DynamicProfileCache::from_env().unwrap(),
         transit_feeds: RwLock::new(BTreeMap::new()),
         capabilities: service_capabilities(),
-        elevation: OnceLock::new(),
+        elevation: Arc::default(),
         traffic: None,
+        scenarios: crate::planner::ScenarioCache::from_env().unwrap(),
+        scenario: None,
     }
 }

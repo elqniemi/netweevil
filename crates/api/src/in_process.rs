@@ -12,7 +12,6 @@ use netweevil_ingest::ElevationSampler;
 use netweevil_persist::WorkspacePaths;
 use tower::ServiceExt;
 
-use crate::simulation::SimulationRegistry;
 use crate::state::{ApiState, Workspace};
 
 /// One progress report of a workspace job (import, activation, build).
@@ -74,10 +73,7 @@ impl InProcessApi {
             .build()
             .context("creating the in-process API runtime")?;
         let workspace = Arc::new(Workspace::new(paths, None));
-        let state = ApiState {
-            workspace: Arc::clone(&workspace),
-            simulations: Arc::new(SimulationRegistry::default()),
-        };
+        let state = ApiState::new(Arc::clone(&workspace));
         Ok(Self {
             router: crate::router(state.clone(), None)
                 .merge(crate::simulation_session::router(state)),

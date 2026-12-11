@@ -22,7 +22,6 @@ use tower::ServiceExt;
 
 use crate::arrow::{self, parse_json};
 use crate::error::ApiError;
-use crate::simulation::SimulationRegistry;
 use crate::state::{ApiState, Workspace, load_service_runtime, resolve_profile};
 
 /// What to load when a [`Service`] opens.
@@ -137,10 +136,7 @@ impl Service {
             .as_ref()
             .map(|selection| load_service_runtime(&paths, selection, None, |_| {}))
             .transpose()?;
-        let state = ApiState {
-            workspace: Arc::new(Workspace::new(paths, runtime)),
-            simulations: Arc::new(SimulationRegistry::default()),
-        };
+        let state = ApiState::new(Arc::new(Workspace::new(paths, runtime)));
         let router = crate::router(state.clone(), None);
         let runtime = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(2)
@@ -213,6 +209,17 @@ impl Service {
             Arc::clone(&profile.engine),
             profile.document.profile.id.clone(),
         ))
+    }
+
+    /// The engine of a loaded profile on the network of a scenario:
+    /// `scenario` is a reference to a stored one, or the document.
+    pub fn engine_on_scenario(
+        &self,
+        scenario: &serde_json::Value,
+        profile_id: &str,
+    ) -> Result<crate::EngineOnScenario, ServiceError> {
+        let made = crate::planner::engine_on(&self.state, scenario, profile_id);
+        Ok(self.runtime().block_on(made)?)
     }
 
     /// Answers one API request through the router, without a socket.

@@ -46,6 +46,7 @@ mod locate;
 mod location_allocation;
 mod mcp;
 mod network;
+mod planner;
 mod rt;
 mod simulation;
 mod simulation_session;
@@ -63,7 +64,6 @@ mod vrp;
 mod waypoints;
 mod workspace;
 
-use simulation::SimulationRegistry;
 use state::{ApiState, Workspace, load_service_runtime};
 
 pub use console::embedded_console_available;
@@ -72,6 +72,7 @@ pub use in_process::{
 };
 pub use mcp::{McpServeOptions, serve_mcp_stdio};
 pub use netweevil_mcp::McpConfig;
+pub use planner::EngineOnScenario;
 pub use state::ApiServeOptions;
 
 /// Where the built web console is looked for when `--console-dir` is not
@@ -122,10 +123,7 @@ pub async fn serve_with_mcp(
         }
     });
 
-    let state = ApiState {
-        workspace: Arc::new(Workspace::new(paths.clone(), runtime)),
-        simulations: Arc::new(SimulationRegistry::default()),
-    };
+    let state = ApiState::new(Arc::new(Workspace::new(paths.clone(), runtime)));
     let app = router(state, console_dir.as_deref());
     let app = mcp::mount(app, &paths, options.bind, mcp);
 
@@ -167,6 +165,9 @@ pub async fn serve_with_mcp(
 }
 
 fn router(state: ApiState, console_dir: Option<&Path>) -> Router {
+    use netweevil_scenario::Engine;
+    use netweevil_scenario::compare::Analysis;
+    use planner::{not_planned, planned};
     let mut router = Router::new()
         .route("/healthz", get(handlers::healthz))
         .route("/readyz", get(handlers::readyz))
@@ -178,31 +179,37 @@ fn router(state: ApiState, console_dir: Option<&Path>) -> Router {
         )
         .route("/v1/profiles", get(handlers::list_profiles))
         .route("/v1/profiles/{profile_id}", get(handlers::get_profile))
-        .route("/v1/route", post(handlers::route_handler))
+        .route("/v1/route", planned(&state, Analysis::Route))
         .route(
             "/v1/route/barebones",
-            post(barebones::barebones_route_handler),
+            planned(&state, Analysis::BarebonesRoute),
         )
         .route(
             "/v1/route/barebones/batch",
-            post(barebones::barebones_batch_handler),
+            planned(&state, Analysis::BarebonesBatch),
         )
-        .route("/v1/directions", post(handlers::directions_handler))
-        .route("/v1/match", post(trace_matching::trace_match_handler))
-        .route("/v1/locate", post(locate::locate_handler))
+        .route("/v1/directions", planned(&state, Analysis::Directions))
+        .route("/v1/match", planned(&state, Analysis::Match))
+        .route("/v1/locate", planned(&state, Analysis::Locate))
         .route(
             "/v1/location-allocation",
-            post(location_allocation::location_allocation_handler),
+            planned(&state, Analysis::LocationAllocation),
         )
-        .route("/v1/vrp", post(vrp::vrp_handler))
-        .route("/v1/expansion", post(expansion::expansion_handler))
+        .route("/v1/vrp", planned(&state, Analysis::Vrp))
+        .route("/v1/expansion", planned(&state, Analysis::Expansion))
         .route("/v1/height", post(height::height_handler))
-        .route("/v1/waypoints", post(waypoints::waypoints_handler))
-        .route("/v1/trip", post(trip::trip_handler))
-        .route("/v1/transit-route", post(transit::transit_route_handler))
+        .route("/v1/waypoints", planned(&state, Analysis::Waypoints))
+        .route("/v1/trip", planned(&state, Analysis::Trip))
+        .route(
+            "/v1/transit-route",
+            not_planned(Engine::Transit, post(transit::transit_route_handler)),
+        )
         .route(
             "/v1/transit-directions",
-            post(transit_directions::transit_directions_handler),
+            not_planned(
+                Engine::Transit,
+                post(transit_directions::transit_directions_handler),
+            ),
         )
         .route(
             "/v1/transit-feeds/{feed_id}/station-geometry",
@@ -210,12 +217,15 @@ fn router(state: ApiState, console_dir: Option<&Path>) -> Router {
         )
         .route(
             "/v1/transit-service-area",
-            post(transit::transit_service_area_handler),
+            not_planned(Engine::Transit, post(transit::transit_service_area_handler)),
         )
-        .route("/v1/od", post(handlers::od_handler))
-        .route("/v1/matrix", post(handlers::matrix_handler))
-        .route("/v1/accessibility", post(handlers::accessibility_handler))
-        .route("/v1/service-area", post(handlers::service_area_handler))
+        .route("/v1/od", planned(&state, Analysis::Od))
+        .route("/v1/matrix", planned(&state, Analysis::Matrix))
+        .route(
+            "/v1/accessibility",
+            planned(&state, Analysis::Accessibility),
+        )
+        .route("/v1/service-area", planned(&state, Analysis::ServiceArea))
         .route("/v1/traffic", get(traffic::traffic_status))
         .route(
             "/v1/traffic/live",
@@ -223,11 +233,11 @@ fn router(state: ApiState, console_dir: Option<&Path>) -> Router {
         )
         .route(
             "/v1/service-area-sequence",
-            post(handlers::service_area_sequence_handler),
+            planned(&state, Analysis::ServiceAreaSequence),
         )
-        .route("/v1/betweenness", post(handlers::betweenness_handler))
+        .route("/v1/betweenness", planned(&state, Analysis::Betweenness))
         .route("/v1/scenario-batch", post(handlers::scenario_batch_handler))
-        .route("/v1/h3/network", get(h3::h3_network_handler))
+        .route("/v1/h3/network", planned(&state, Analysis::H3Network))
         .route("/v1/h3/aggregate", post(h3::h3_aggregate_handler))
         .route(
             "/v1/demand/distribute",
@@ -248,9 +258,9 @@ fn router(state: ApiState, console_dir: Option<&Path>) -> Router {
             post(h3::layers::paint_layer),
         )
         .route("/v1/h3/surge", post(h3::layers::surge_handler))
-        .route("/v1/dispatch", post(h3::layers::dispatch_handler))
-        .route("/v1/network/edges", post(network::network_edges_handler))
-        .route("/v1/tiles/{z}/{x}/{tile}", get(tiles::network_tile_handler))
+        .route("/v1/dispatch", planned(&state, Analysis::Dispatch))
+        .route("/v1/network/edges", planned(&state, Analysis::NetworkEdges))
+        .route("/v1/tiles/{z}/{x}/{tile}", planned(&state, Analysis::Tiles))
         .route(
             "/v1/simulation",
             get(simulation::list_simulations).post(simulation::create_simulation),
@@ -298,7 +308,10 @@ fn router(state: ApiState, console_dir: Option<&Path>) -> Router {
         // Workspace setup: where data lives, uploads, imports, profiles, activation.
         .route("/v1/workspace", get(workspace::workspace_info))
         .route("/v1/workspace/jobs", get(workspace::list_jobs))
-        .route("/v1/workspace/jobs/{job_id}", get(workspace::get_job))
+        .route(
+            "/v1/workspace/jobs/{job_id}",
+            get(workspace::get_job).delete(workspace::cancel_job),
+        )
         .route(
             "/v1/workspace/uploads",
             post(workspace::upload_file).layer(DefaultBodyLimit::disable()),
@@ -383,37 +396,48 @@ fn router(state: ApiState, console_dir: Option<&Path>) -> Router {
             "/v1/indoor/sites/{site_id}/geojson",
             get(indoor::site_geojson_handler),
         )
-        .route("/v1/indoor/route", post(indoor::indoor_route_handler))
-        .route("/v1/door-to-door/route", post(indoor::door_to_door_handler))
+        .route(
+            "/v1/indoor/route",
+            not_planned(Engine::Indoor, post(indoor::indoor_route_handler)),
+        )
+        .route(
+            "/v1/door-to-door/route",
+            not_planned(Engine::DoorToDoor, post(indoor::door_to_door_handler)),
+        )
         .route(
             "/v1/arrow/matrix",
-            post(arrow::arrow_matrix_handler).layer(DefaultBodyLimit::max(arrow::ARROW_BODY_LIMIT)),
+            planned(&state, Analysis::ArrowMatrix)
+                .layer(DefaultBodyLimit::max(arrow::ARROW_BODY_LIMIT)),
         )
         .route(
             "/v1/arrow/routes",
-            post(arrow::arrow_routes_handler).layer(DefaultBodyLimit::max(arrow::ARROW_BODY_LIMIT)),
+            planned(&state, Analysis::ArrowRoutes)
+                .layer(DefaultBodyLimit::max(arrow::ARROW_BODY_LIMIT)),
         )
         .route(
             "/v1/arrow/od",
-            post(arrow::arrow_od_handler).layer(DefaultBodyLimit::max(arrow::ARROW_BODY_LIMIT)),
+            planned(&state, Analysis::ArrowOd)
+                .layer(DefaultBodyLimit::max(arrow::ARROW_BODY_LIMIT)),
         )
         .route(
             "/v1/arrow/service-area",
-            post(arrow::arrow_service_area_handler),
+            planned(&state, Analysis::ArrowServiceArea),
         )
         .route(
             "/v1/arrow/accessibility",
-            post(arrow::arrow_accessibility_handler)
+            planned(&state, Analysis::ArrowAccessibility)
                 .layer(DefaultBodyLimit::max(arrow::ARROW_BODY_LIMIT)),
         )
         .route(
             "/v1/arrow/snap",
-            post(arrow::arrow_snap_handler).layer(DefaultBodyLimit::max(arrow::ARROW_BODY_LIMIT)),
+            planned(&state, Analysis::ArrowSnap)
+                .layer(DefaultBodyLimit::max(arrow::ARROW_BODY_LIMIT)),
         )
         .route("/openapi.yaml", get(api_docs::openapi_yaml))
         .route("/docs", get(api_docs::swagger_ui))
         .route("/llms.txt", get(mcp::llms_txt))
         .route("/llms-full.txt", get(mcp::llms_full_txt));
+    router = router.merge(planner::routes());
     router = console::attach_console(router, console_dir);
     router
         .layer(CorsLayer::permissive())

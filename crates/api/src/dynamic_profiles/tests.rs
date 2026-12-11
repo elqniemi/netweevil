@@ -103,7 +103,7 @@ fn fixture() -> Arc<ServiceRuntime> {
         .profiles
         .get_mut(&state.default_profile_id)
         .unwrap()
-        .engine = prepared;
+        .engine = prepared.into();
     service
 }
 

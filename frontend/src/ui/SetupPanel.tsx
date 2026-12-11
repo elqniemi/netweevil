@@ -90,7 +90,7 @@ export function JobProgress({ job }: { job: JobRecord | undefined }) {
     <div className={`job job-${job.state}`}>
       <div className="job-head">
         <span className="job-label">{job.label}</span>
-        {job.state === "failed" ? <span className="pill pill-error">Failed</span> : <span className="muted">{job.state === "done" ? "Done" : "Running"}</span>}
+        {job.state === "failed" ? <span className="pill pill-error">Failed</span> : <span className="muted">{job.state === "done" ? "Done" : job.state === "cancelled" ? "Cancelled" : "Running"}</span>}
         <span className="muted">{job.stage}</span>
       </div>
       {job.state === "running" && (

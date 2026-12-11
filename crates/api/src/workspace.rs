@@ -370,6 +370,20 @@ pub(crate) async fn get_job(
         .ok_or_else(|| ApiError::not_found(format!("unknown job '{job_id}'")))
 }
 
+/// `DELETE /v1/workspace/jobs/{job_id}`: asks a job to stop.
+pub(crate) async fn cancel_job(
+    State(state): State<ApiState>,
+    AxumPath(job_id): AxumPath<String>,
+) -> Result<Json<JobRecord>, ApiError> {
+    match state.workspace.jobs.cancel(&job_id) {
+        Some(true) => get_job(State(state), AxumPath(job_id)).await,
+        Some(false) => Err(ApiError::conflict(format!(
+            "job '{job_id}' has ended or cannot be cancelled"
+        ))),
+        None => Err(ApiError::not_found(format!("unknown job '{job_id}'"))),
+    }
+}
+
 #[derive(Debug, Serialize)]
 pub(crate) struct JobStarted {
     pub(crate) job_id: String,

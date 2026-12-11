@@ -172,6 +172,11 @@ impl WorkspacePaths {
                 "Routing profiles created in the console, as editable YAML files.",
             ),
             entry(
+                "planner",
+                &self.state_dir.join("planner"),
+                "Parts, scenarios and plans of the scenario planner: one JSON file per version.",
+            ),
+            entry(
                 "compiled_profiles",
                 &self.compiled_profiles_dir,
                 "Manifests of profiles compiled against a dataset (rebuilt automatically when a profile changes).",
