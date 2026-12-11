@@ -221,6 +221,12 @@ impl DatasetAccelerationBundle {
                 self.downward_head.len(),
             ),
         ] {
+            if let CsrOffsets::Split { first, end } = first {
+                if first.len() != states + 1 || end.len() != states {
+                    return Err(format!("CCH {name} rows do not match the states"));
+                }
+                continue;
+            }
             if first.len() != states + 1
                 || first.get(0) != Some(0)
                 || first.get(states) != Some(entries)
@@ -228,7 +234,9 @@ impl DatasetAccelerationBundle {
                 return Err(format!("CCH {name} offsets do not address their arcs"));
             }
         }
-        if self.downward_tail.len() != self.downward_head.len() {
+        if self.downward_first_in.is_contiguous()
+            && self.downward_tail.len() != self.downward_head.len()
+        {
             return Err("CCH downward arc indexes differ in length".to_string());
         }
         Ok(())
@@ -310,6 +318,14 @@ fn downward_rows_by_tail(
 pub enum CsrOffsets {
     Narrow(Column<u32>),
     Wide(Column<u64>),
+    /// Row starts and row ends apart, for a hierarchy whose longer rows
+    /// moved behind the others ([`crate::HierarchyExtension`]). `first` has
+    /// one value more than there are rows; the last one is not used. Never
+    /// stored in a bundle.
+    Split {
+        first: Column<u32>,
+        end: Column<u32>,
+    },
 }
 
 impl CsrOffsets {
@@ -359,7 +375,13 @@ impl CsrOffsets {
         match self {
             Self::Narrow(offsets) => offsets.len(),
             Self::Wide(offsets) => offsets.len(),
+            Self::Split { first, .. } => first.len(),
         }
+    }
+
+    /// Whether every row ends where the next one starts.
+    pub fn is_contiguous(&self) -> bool {
+        !matches!(self, Self::Split { .. })
     }
 
     pub fn is_empty(&self) -> bool {
@@ -377,6 +399,7 @@ impl CsrOffsets {
         match self {
             Self::Narrow(offsets) => offsets[index] as usize,
             Self::Wide(offsets) => offsets[index] as usize,
+            Self::Split { first, .. } => first[index] as usize,
         }
     }
 
@@ -391,6 +414,7 @@ impl CsrOffsets {
         match self {
             Self::Narrow(offsets) => offsets[row] as usize..offsets[row + 1] as usize,
             Self::Wide(offsets) => offsets[row] as usize..offsets[row + 1] as usize,
+            Self::Split { first, end } => first[row] as usize..end[row] as usize,
         }
     }
 
@@ -403,7 +427,12 @@ impl CsrOffsets {
 /// Offsets compare by value, whatever their width.
 impl PartialEq for CsrOffsets {
     fn eq(&self, other: &Self) -> bool {
-        self.len() == other.len() && (0..self.len()).all(|index| self.at(index) == other.at(index))
+        self.len() == other.len()
+            && if self.is_contiguous() && other.is_contiguous() {
+                (0..self.len()).all(|index| self.at(index) == other.at(index))
+            } else {
+                (0..self.len().saturating_sub(1)).all(|row| self.range(row) == other.range(row))
+            }
     }
 }
 

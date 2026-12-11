@@ -280,7 +280,7 @@ pub fn build_sim_network(
     }
 
     // Edge transitions: prefer the bundle's precomputed turn table.
-    let ebt = &topology.edge_based_topology;
+    let ebt = topology.contiguous_adjacency();
     let (trans_first, trans_edges) = if ebt.edge_transition_first_out.len() == edge_count + 1 {
         (
             ebt.edge_transition_first_out.to_vec(),

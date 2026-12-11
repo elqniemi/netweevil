@@ -12,8 +12,8 @@ use netweevil_core::{
     CompiledAcceleration, CompiledCostComponent, CompiledEdgeMetric, CompiledProfileBundle,
     CompiledTemporalProfile, CompiledTemporalRules, CompiledTurnCostConfig,
     CompiledVehicleExclusions, DatasetAccelerationBundle,
-    EDGE_FLAG_TEMPORAL_MATERIALIZED_DIRECTION, NO_FEATURE_ROW, RoadClass, TemporalEffect,
-    TemporalRule, TemporalRuleSet, TopologyBundle,
+    EDGE_FLAG_TEMPORAL_MATERIALIZED_DIRECTION, EdgeBasedTopology, NO_FEATURE_ROW, RoadClass,
+    TemporalEffect, TemporalRule, TemporalRuleSet, TopologyBundle,
 };
 
 use crate::components::{ParsedCostComponent, parse_component_expression};
@@ -828,7 +828,6 @@ impl<'a> CostBaseArcs<'a> {
         {
             return CCH_WEIGHT_INFINITY;
         }
-        let transitions = &self.topology.edge_based_topology;
         let (topology, metrics) = (self.topology, self.metrics);
         let cost = |tail, head| match self.metric {
             None => cost_base_weight(
@@ -842,8 +841,8 @@ impl<'a> CostBaseArcs<'a> {
             }
             Some(ServiceAreaMetric::Distance) => distance_base_weight(topology)(tail, head),
         };
-        transitions.edge_transition_edges[transitions.edge_transition_first_out[tail] as usize
-            ..transitions.edge_transition_first_out[tail + 1] as usize]
+        topology
+            .edges_after(tail)
             .iter()
             .filter(|&&next| next as usize == head)
             .map(|_| cost(tail, head))
@@ -907,7 +906,11 @@ fn customization_shapes_match(
     bundle.validate().is_ok()
         && bundle.state_count() == edge_count
         && edge_metrics.len() == edge_count
-        && topology.edge_based_topology.edge_transition_first_out.len() == edge_count + 1
+        && topology
+            .contiguous_adjacency()
+            .edge_transition_first_out
+            .len()
+            == edge_count + 1
 }
 
 fn turn_penalty(
@@ -1191,7 +1194,7 @@ impl<'a> TransitionArcs<'a> {
     /// Arc of every transition, aligned with `edge_transition_edges`, for
     /// customizing more than one metric.
     fn table(&self, topology: &TopologyBundle) -> Vec<ArcRef> {
-        let transitions = &topology.edge_based_topology;
+        let transitions = topology.contiguous_adjacency();
         let mut arcs = vec![NO_ARC; transitions.edge_transition_edges.len()];
         let first_out = &transitions.edge_transition_first_out;
         let mut blocks = Vec::new();
@@ -1206,7 +1209,7 @@ impl<'a> TransitionArcs<'a> {
         blocks.into_par_iter().for_each(|(edges, block)| {
             let block_start = first_out[edges.start] as usize;
             for edge_index in edges {
-                let range = transition_range(topology, edge_index);
+                let range = transition_range(transitions, edge_index);
                 let row = range.start - block_start;
                 self.for_each(
                     edge_index,
@@ -1220,8 +1223,8 @@ impl<'a> TransitionArcs<'a> {
 }
 
 /// Positions of the transitions out of `edge_index`.
-fn transition_range(topology: &TopologyBundle, edge_index: usize) -> std::ops::Range<usize> {
-    let first_out = &topology.edge_based_topology.edge_transition_first_out;
+fn transition_range(transitions: &EdgeBasedTopology, edge_index: usize) -> std::ops::Range<usize> {
+    let first_out = &transitions.edge_transition_first_out;
     first_out[edge_index] as usize..first_out[edge_index + 1] as usize
 }
 
@@ -1250,8 +1253,17 @@ fn elimination_tasks(bundle: &DatasetAccelerationBundle) -> EliminationTasks {
     // The upward arcs are stored by tail. Their tails by head are listed
     // for one block of middles at a time, so the list stays small.
     let mut upward_in = vec![0_u32; states];
-    for &head in bundle.upward_head.iter() {
-        upward_in[head as usize] += 1;
+    if bundle.upward_first_out.is_contiguous() {
+        for &head in bundle.upward_head.iter() {
+            upward_in[head as usize] += 1;
+        }
+    } else {
+        // Rows that moved leave entries behind that belong to no row.
+        for tail in 0..states {
+            for &head in &bundle.upward_head[bundle.upward_range(tail)] {
+                upward_in[head as usize] += 1;
+            }
+        }
     }
     let block_arcs = (bundle.upward_head.len() / TREE_BLOCKS).clamp(1 << 16, 1 << 30);
     let mut tails = Vec::new();
@@ -1381,12 +1393,12 @@ impl CustomizationTables {
         base_weight: impl Fn(usize, usize) -> f64 + Sync,
         on_progress: impl FnMut(usize),
     ) -> MetricWeights {
-        let transitions = &topology.edge_based_topology;
+        let transitions = topology.contiguous_adjacency();
         let weights = SharedWeights::new(bundle);
         (0..topology.edge_count())
             .into_par_iter()
             .for_each(|edge_index| {
-                for transition in transition_range(topology, edge_index) {
+                for transition in transition_range(transitions, edge_index) {
                     let arc = self.transition_arc[transition];
                     if arc != NO_ARC {
                         let next = transitions.edge_transition_edges[transition] as usize;
@@ -1413,13 +1425,13 @@ fn customize_once(
 ) -> MetricWeights {
     let (weights, tasks) = rayon::join(
         || {
-            let transitions = &topology.edge_based_topology;
+            let transitions = topology.contiguous_adjacency();
             let arcs = TransitionArcs::new(bundle, topology, edge_metrics, mode_bit);
             let weights = SharedWeights::new(bundle);
             (0..topology.edge_count())
                 .into_par_iter()
                 .for_each(|edge_index| {
-                    let range = transition_range(topology, edge_index);
+                    let range = transition_range(transitions, edge_index);
                     arcs.for_each(
                         edge_index,
                         &transitions.edge_transition_edges[range],

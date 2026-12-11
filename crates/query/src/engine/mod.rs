@@ -10,6 +10,7 @@ mod fallback;
 mod graph;
 mod many_to_many;
 mod network_patch;
+mod new_states;
 mod patched_graph;
 mod radix_heap;
 mod recustomize;
@@ -39,6 +40,7 @@ pub use network_patch::{
     EdgeAdjustment, EdgeEdit, NetworkPatch, NetworkPatchBuilder, PatchPreparation, PatchReport,
 };
 pub(crate) use network_patch::{GraphChanges, static_edge_cost};
+pub(crate) use new_states::customize_new_states;
 pub(crate) use radix_heap::*;
 pub(crate) use recustomize::*;
 pub(crate) use restricted_astar::*;

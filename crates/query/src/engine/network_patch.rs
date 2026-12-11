@@ -1,22 +1,24 @@
 //! Engines for a changed network, made from the engine of the base network.
 //!
 //! A [`NetworkPatch`] lists what differs: attributes, flags and time rules
-//! of edges, turn restrictions, and factors on the metric. Edge and node
-//! indexes stay those of the base. [`PreparedRoutingEngine::with_network_patch`]
+//! of edges, turn restrictions, factors on the metric, and with a
+//! [`TopologyExtension`] new edges and nodes and edges with another shape.
+//! Edge and node indexes stay those of the base, and new ones follow. [`PreparedRoutingEngine::with_network_patch`]
 //! compiles the profile again for the listed edges, changes the search graph
-//! in place (`patched_graph`) and re-customizes the hierarchy arcs that can
-//! reach a change (`recustomize`). The result equals an engine over a dataset
+//! in place (`patched_graph`), re-customizes the hierarchy arcs that can
+//! reach a change (`recustomize`) and gives new edges the highest ranks
+//! (`new_states`). The result equals an engine over a dataset
 //! with the same changes, and it costs time and memory for the changes only
 //! as long as the base arrays are mapped files.
 
 use std::collections::BTreeMap;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use anyhow::{Result, bail};
 use netweevil_core::{
-    CompiledEdgeMetric, CompiledProfileBundle, EDGE_FLAG_ROUNDABOUT,
-    EDGE_FLAG_TARGET_TRAFFIC_SIGNAL, EdgeProfileAttributes, TemporalRule, TemporalRuleSet,
-    TopologyBundle, TurnRestriction,
+    CompiledEdgeMetric, CompiledProfileBundle, DatasetAccelerationBundle, EDGE_FLAG_ROUNDABOUT,
+    EDGE_FLAG_TARGET_TRAFFIC_SIGNAL, EdgeProfileAttributes, HierarchyExtension, TemporalRule,
+    TemporalRuleSet, TopologyBundle, TopologyExtension, TurnRestriction,
 };
 use netweevil_profile::{ProfileDocument, compile_profile_edges};
 
@@ -68,7 +70,11 @@ pub struct EdgeEdit {
 
 /// Collects the changes of a [`NetworkPatch`].
 pub struct NetworkPatchBuilder {
+    dataset: Arc<TopologyBundle>,
+    /// The dataset with the extension, if there is one.
     base: Arc<TopologyBundle>,
+    /// Edges whose shape, length or neighbours changed, sorted.
+    reshaped: Vec<u32>,
     edits: BTreeMap<u32, EdgeEdit>,
     adjustments: Vec<EdgeAdjustment>,
     restrictions: Option<Vec<TurnRestriction>>,
@@ -77,13 +83,42 @@ pub struct NetworkPatchBuilder {
 impl NetworkPatchBuilder {
     pub fn new(base: Arc<TopologyBundle>) -> Self {
         Self {
+            dataset: base.clone(),
             base,
+            reshaped: Vec::new(),
             edits: BTreeMap::new(),
             adjustments: Vec::new(),
             restrictions: None,
         }
     }
 
+    /// Collects changes on the network that `extension` makes of `base`.
+    /// Edges of `extension` are edited like those of the dataset.
+    pub fn extended(base: Arc<TopologyBundle>, extension: &TopologyExtension) -> Self {
+        let mut builder = Self::new(base);
+        if extension.is_empty() {
+            return builder;
+        }
+        builder.base = Arc::new(builder.dataset.extended(extension));
+        let mut reshaped = extension
+            .remeasured
+            .iter()
+            .map(|(edge, _)| *edge)
+            .chain(extension.shapes.edges.iter().map(|(edge, _)| *edge))
+            .collect::<Vec<_>>();
+        for (node, _) in &extension.moved_nodes {
+            reshaped.extend_from_slice(builder.dataset.edges_from(*node));
+            reshaped.extend_from_slice(builder.dataset.edges_into(*node));
+        }
+        reshaped.sort_unstable();
+        reshaped.dedup();
+        reshaped.retain(|edge| (*edge as usize) < builder.dataset.edge_count());
+        builder.reshaped = reshaped;
+        builder
+    }
+
+    /// The network that the changes apply to: the dataset with the
+    /// extension.
     pub fn topology(&self) -> &Arc<TopologyBundle> {
         &self.base
     }
@@ -157,7 +192,11 @@ impl NetworkPatchBuilder {
         let restrictions = self
             .restrictions
             .filter(|restrictions| *restrictions != base.turn_restrictions);
-        let edges = changes.iter().map(|&(edge, ..)| edge).collect::<Vec<_>>();
+        let mut edges = changes.iter().map(|&(edge, ..)| edge).collect::<Vec<_>>();
+        edges.extend_from_slice(&self.reshaped);
+        edges.extend(self.dataset.edge_count() as u32..edge_count as u32);
+        edges.sort_unstable();
+        edges.dedup();
         let turns_changed = restrictions.is_some();
         let topology = if changes.is_empty() && !turns_changed {
             base.clone()
@@ -173,9 +212,11 @@ impl NetworkPatchBuilder {
             Arc::new(topology)
         };
         Ok(NetworkPatch {
-            base,
+            base: self.dataset,
             topology,
             edges,
+            reshaped: self.reshaped,
+            new_states: OnceLock::new(),
             turns_changed,
             adjustments,
         })
@@ -200,20 +241,32 @@ fn base_edit(base: &TopologyBundle, edge: u32) -> EdgeEdit {
 pub struct NetworkPatch {
     base: Arc<TopologyBundle>,
     topology: Arc<TopologyBundle>,
-    /// Edges with changed attributes, flags or rules, sorted.
+    /// Edges with changed attributes, flags, rules or shape, and new edges,
+    /// sorted.
     edges: Vec<u32>,
+    /// Edges of the base with another shape, sorted.
+    reshaped: Vec<u32>,
     turns_changed: bool,
     /// Sorted by edge.
     adjustments: Vec<EdgeAdjustment>,
+    /// The hierarchy of the base, by its key, with states for the new edges.
+    /// All profiles of a dataset share the hierarchy.
+    new_states: OnceLock<(u64, Option<Arc<HierarchyExtension>>)>,
 }
 
 impl NetworkPatch {
+    /// The network that the changes apply to.
+    pub fn base(&self) -> &Arc<TopologyBundle> {
+        &self.base
+    }
+
     /// The changed network.
     pub fn topology(&self) -> &Arc<TopologyBundle> {
         &self.topology
     }
 
-    /// Edges with changed attributes, flags or rules, sorted.
+    /// Edges with changed attributes, flags, rules or shape, and new edges,
+    /// sorted.
     pub fn edges(&self) -> &[u32] {
         &self.edges
     }
@@ -233,8 +286,58 @@ impl NetworkPatch {
             base: self.topology.clone(),
             topology: self.topology.clone(),
             edges: Vec::new(),
+            reshaped: Vec::new(),
             turns_changed: false,
             adjustments: self.adjustments.clone(),
+            new_states: OnceLock::new(),
+        }
+    }
+
+    /// Index of the first edge that the base does not have.
+    pub fn first_new_edge(&self) -> u32 {
+        self.base.edge_count() as u32
+    }
+
+    /// Whether the network has nodes or edges that the base does not have.
+    pub fn extends_network(&self) -> bool {
+        self.topology.edge_count() != self.base.edge_count()
+            || self.topology.nodes.len() != self.base.nodes.len()
+    }
+
+    /// The base hierarchy `source` with states for the new edges. `None`
+    /// when it has no room for them.
+    fn extended_hierarchy(
+        &self,
+        source: &Arc<DatasetAccelerationBundle>,
+    ) -> Option<Arc<HierarchyExtension>> {
+        let build = || {
+            let first = self.first_new_edge();
+            let topology = &self.topology;
+            let known = |edges: &[u32]| {
+                edges
+                    .iter()
+                    .copied()
+                    .filter(|&edge| edge < first && !topology.edge_is_deleted(edge as usize))
+                    .collect::<Vec<_>>()
+            };
+            let links = (first as usize..topology.edge_count())
+                .map(|edge| {
+                    let from = topology.routing_edge(edge).from.0;
+                    (
+                        known(topology.edges_into(from)),
+                        known(topology.edges_after(edge)),
+                    )
+                })
+                .collect::<Vec<_>>();
+            HierarchyExtension::new(source, &links).map(Arc::new)
+        };
+        let (key, extension) = self
+            .new_states
+            .get_or_init(|| (source.hierarchy_key, build()));
+        if *key == source.hierarchy_key {
+            extension.clone()
+        } else {
+            build()
         }
     }
 }
@@ -247,7 +350,8 @@ pub enum PatchPreparation {
     Shared,
     /// Arrays and weights were changed in place.
     Patched,
-    /// The search arrays were built again, because an edge or a turn opened.
+    /// The search arrays were built again, because many edges or turns
+    /// opened.
     RebuiltArrays,
     /// The hierarchy was customized in full, because many edges changed.
     Customized,
@@ -315,67 +419,77 @@ impl PreparedRoutingEngine {
             (self.topology.as_ref(), base_graph),
             (topology.as_ref(), metrics.as_ref()),
             &recosted,
-            patch.turns_changed,
+            patch,
         );
+        let extends = patch.extends_network();
+        // The arrays and the weights of the base still serve.
+        let shared = changes.is_empty() && !extends;
         let mut preparation = PatchPreparation::Patched;
         let base_acceleration = base_graph.acceleration.as_ref();
-        let mut transitions = touched_transitions(&topology, base_graph, &changes.changed);
+        // Turns into and out of new edges belong to the new states.
+        let known = changes
+            .changed
+            .partition_point(|&edge| edge < patch.first_new_edge());
+        let mut transitions = touched_transitions(&topology, base_graph, &changes.changed[..known]);
         transitions.extend(changes.banned.iter().chain(&changes.allowed));
 
-        let acceleration = match base_acceleration {
-            None => None,
-            Some(base) if changes.is_empty() => {
-                let mut graph = base.patched(metrics.clone(), base.ranked.clone(), None);
+        let new_states = base_acceleration
+            .filter(|_| patch.topology.edge_count() > self.topology.edge_count())
+            .map(|base| patch.extended_hierarchy(&base.source));
+        let acceleration = match (base_acceleration, &new_states) {
+            (None, _) | (_, Some(None)) => None,
+            (Some(base), None) if changes.is_empty() => {
+                let mut graph =
+                    base.patched(base.source.clone(), metrics.clone(), base.ranked.clone());
                 graph.patched_from = Some(PatchedFrom {
                     base: base.clone(),
                     topology: self.topology.clone(),
                     transitions: transitions.as_slice().into(),
+                    new_states: None,
                 });
                 Some(graph)
             }
-            Some(base) if changes.changed.len() <= partial_limit => {
-                let weights = recustomize_transitions(
-                    &topology,
-                    &metrics,
-                    None,
-                    base.source.as_ref(),
-                    base.ranked.weight_columns(),
-                    &transitions,
-                );
+            (Some(base), new_states) if changes.changed.len() <= partial_limit => {
+                let from = PatchedFrom {
+                    base: base.clone(),
+                    topology: self.topology.clone(),
+                    transitions: transitions.as_slice().into(),
+                    new_states: new_states.clone().flatten(),
+                };
                 // Weights that do not fit leave the engine on exact search, as
                 // a full customization does.
-                (!weights.overflow).then(|| {
-                    base.patched(
-                        metrics.clone(),
-                        base.ranked.with_weights(weights.upward, weights.downward),
-                        Some(PatchedFrom {
-                            base: base.clone(),
-                            topology: self.topology.clone(),
-                            transitions: transitions.as_slice().into(),
-                        }),
-                    )
-                })
+                from.weights(&topology, &metrics, None, base.ranked.weight_columns())
+                    .map(|(upward, downward)| {
+                        let source = from.hierarchy().clone();
+                        let ranked = RankedCch::new(source.clone(), upward, downward);
+                        let mut graph = base.patched(source, metrics.clone(), ranked);
+                        graph.patched_from = Some(from);
+                        graph
+                    })
             }
-            Some(base) => {
+            (Some(base), new_states) => {
                 preparation = PatchPreparation::Customized;
+                let source = match new_states {
+                    Some(Some(new_states)) => new_states.hierarchy.clone(),
+                    _ => base.source.clone(),
+                };
                 let weights =
-                    customize_loaded_metrics(&topology, &metrics, Some(base.source.as_ref()), None);
+                    customize_loaded_metrics(&topology, &metrics, Some(source.as_ref()), None);
                 build_acceleration_graph(
                     metrics.clone(),
                     weights,
-                    Some(base.source.clone()),
+                    Some(source),
                     topology.edge_count(),
                 )?
             }
         };
 
         let mut private_bytes = 0;
-        let mut graph = if changes.is_empty() {
+        let mut graph = if shared {
             preparation = PatchPreparation::Shared;
             base_graph.clone()
         } else {
-            let patched = changes
-                .opens_nothing()
+            let patched = (changes.opened.len() + changes.allowed.len() <= partial_limit)
                 .then(|| base_graph.patched(&topology, &metrics, &changes))
                 .flatten();
             match patched {
@@ -434,6 +548,11 @@ pub(crate) struct GraphChanges {
     pub(crate) banned: Vec<(u32, u32)>,
     pub(crate) allowed: Vec<(u32, u32)>,
     pub(crate) sequences_changed: bool,
+    /// Changed edges with another shape, sorted.
+    pub(crate) reshaped: Vec<u32>,
+    /// Every pairwise turn that is forbidden now, sorted, if an edge or a
+    /// turn opens.
+    pub(crate) forbidden: Vec<(u32, u32)>,
 }
 
 impl GraphChanges {
@@ -441,8 +560,9 @@ impl GraphChanges {
         (base_topology, base_graph): (&TopologyBundle, &RoutingGraph),
         (topology, metrics): (&TopologyBundle, &CompiledProfileBundle),
         recosted: &[(u32, CompiledEdgeMetric)],
-        turns_changed: bool,
+        patch: &NetworkPatch,
     ) -> Self {
+        let turns_changed = patch.turns_changed;
         let mode_bit = metrics.mode.access_bit();
         let turn_flags = EDGE_FLAG_ROUNDABOUT | EDGE_FLAG_TARGET_TRAFFIC_SIGNAL;
         let mut changes = Self {
@@ -452,11 +572,21 @@ impl GraphChanges {
             banned: Vec::new(),
             allowed: Vec::new(),
             sequences_changed: false,
+            reshaped: Vec::new(),
+            forbidden: Vec::new(),
         };
         for &(edge, old_metric) in recosted {
             let index = edge as usize;
-            let old = base_graph.edge_costs[index];
             let new = static_edge_cost(topology, metrics, index, mode_bit);
+            if index >= base_graph.edge_costs.len() {
+                if new.is_finite() {
+                    changes.changed.push(edge);
+                    changes.opened.push(edge);
+                }
+                continue;
+            }
+            let old = base_graph.edge_costs[index];
+            let reshaped = patch.reshaped.binary_search(&edge).is_ok();
             let (old_edge, new_edge) = (
                 base_topology.routing_edge(index),
                 topology.routing_edge(index),
@@ -473,7 +603,8 @@ impl GraphChanges {
                 .map(f64::to_bits);
             let usable = old.is_finite() || new.is_finite();
             if !usable
-                || (old.to_bits() == new.to_bits()
+                || (!reshaped
+                    && old.to_bits() == new.to_bits()
                     && old_time == new_time
                     && limited(base_topology) == limited(topology)
                     && old_edge.flags & turn_flags == new_edge.flags & turn_flags)
@@ -484,17 +615,18 @@ impl GraphChanges {
             match (old.is_finite(), new.is_finite()) {
                 (true, false) => changes.closed.push(edge),
                 (false, true) => changes.opened.push(edge),
+                (true, true) if reshaped => changes.reshaped.push(edge),
                 _ => {}
             }
         }
-        if turns_changed {
+        let collect = |topology| {
             let options = RoutingGraphBuildOptions::default();
-            let collect = |topology| {
-                let mut restrictions = StaticRestrictions::collect(topology, mode_bit, options);
-                restrictions.pairs.sort_unstable();
-                restrictions.pairs.dedup();
-                restrictions
-            };
+            let mut restrictions = StaticRestrictions::collect(topology, mode_bit, options);
+            restrictions.pairs.sort_unstable();
+            restrictions.pairs.dedup();
+            restrictions
+        };
+        if turns_changed {
             let (old, new) = (collect(base_topology), collect(topology));
             let missing = |from: &[(u32, u32)], list: &[(u32, u32)]| {
                 list.iter()
@@ -505,17 +637,31 @@ impl GraphChanges {
             changes.banned = missing(&old.pairs, &new.pairs);
             changes.allowed = missing(&new.pairs, &old.pairs);
             changes.sequences_changed = old.sequences != new.sequences;
+            changes.forbidden = new.pairs;
+        } else if !changes.opened.is_empty() {
+            changes.forbidden = collect(topology).pairs;
         }
         changes
     }
 
-    /// Whether the search arrays and the weights of the base still serve.
+    /// Whether no cost and no turn changed.
     fn is_empty(&self) -> bool {
         self.changed.is_empty() && self.banned.is_empty() && self.allowed.is_empty()
     }
 
-    fn opens_nothing(&self) -> bool {
-        self.opened.is_empty() && self.allowed.is_empty()
+    /// The snapping index of the base without the closed edges and with the
+    /// opened and reshaped ones.
+    pub(super) fn spatial_index(
+        &self,
+        base: &Arc<crate::edge_spatial_index::EdgeSpatialIndex>,
+        topology: &TopologyBundle,
+    ) -> Arc<crate::edge_spatial_index::EdgeSpatialIndex> {
+        if self.closed.is_empty() && self.opened.is_empty() && self.reshaped.is_empty() {
+            return base.clone();
+        }
+        let mut placed = [self.opened.as_slice(), &self.reshaped].concat();
+        placed.sort_unstable();
+        Arc::new(base.patched(topology, self.closed.clone(), placed))
     }
 }
 
@@ -565,6 +711,7 @@ fn patched_metrics(
         return Ok((metrics, Vec::new()));
     }
     let edge_count = patch.topology.edge_count();
+    let new_edges = edge_count - base.edge_metrics.len();
     let mut compiled = compile_profile_edges(profile, &patch.topology, &edges)?;
     for (name, _) in &compiled.components {
         if !metrics.components.iter().any(|known| known.name == *name) {
@@ -574,7 +721,7 @@ fn patched_metrics(
                 .push(netweevil_core::CompiledCostComponent {
                     name: name.clone(),
                     weight: 0.0,
-                    edge_values: netweevil_core::Column::share(vec![0.0; edge_count]),
+                    edge_values: netweevil_core::Column::share(vec![0.0; edge_count - new_edges]),
                     scales_with_travel_time: false,
                     overlay_name: None,
                     invert_overlay: false,
@@ -646,7 +793,9 @@ fn patched_metrics(
         }
     }
 
-    let mut edge_metrics = base.edge_metrics.private_copy();
+    let closed = CompiledEdgeMetric::new(None, None);
+    let mut edge_metrics = base.edge_metrics.private_copy_with_room(new_edges);
+    edge_metrics.extend_from_slice(&vec![closed; new_edges]);
     let mut old = Vec::with_capacity(edges.len());
     for (&edge, &metric) in edges.iter().zip(&compiled.metrics) {
         old.push((edge, edge_metrics[edge as usize]));
@@ -656,12 +805,14 @@ fn patched_metrics(
     for (component, row) in metrics.components.iter_mut().zip(&component_rows) {
         let values = row.map(|row| compiled.components[row].1.as_slice());
         let value = |position: usize| values.map_or(0.0, |values| values[position]);
-        let differs = edges
-            .iter()
-            .enumerate()
-            .any(|(position, &edge)| component.edge_values[edge as usize] != value(position));
+        let differs = new_edges > 0
+            || edges
+                .iter()
+                .enumerate()
+                .any(|(position, &edge)| component.edge_values[edge as usize] != value(position));
         if differs {
-            let mut column = component.edge_values.private_copy();
+            let mut column = component.edge_values.private_copy_with_room(new_edges);
+            column.extend_from_slice(&vec![0.0; new_edges]);
             for (position, &edge) in edges.iter().enumerate() {
                 column[edge as usize] = value(position);
             }

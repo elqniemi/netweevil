@@ -30,17 +30,26 @@ pub(crate) struct ScenarioNetwork {
 }
 
 impl ScenarioNetwork {
-    /// Applies the factors of the scenario to an engine that was compiled on
-    /// its topology.
-    pub(crate) fn adjusted(
+    /// The engine of a profile that the dataset has no engine for, with
+    /// `acceleration` as the hierarchy of the dataset.
+    pub(crate) fn compile(
         &self,
-        engine: PreparedRoutingEngine,
+        manifest: &DatasetManifest,
+        acceleration: Option<Arc<netweevil_core::DatasetAccelerationBundle>>,
         document: &ProfileDocument,
     ) -> Result<PreparedRoutingEngine> {
-        if self.street.patch.adjustments().is_empty() {
+        let patch = &self.street.patch;
+        if patch.extends_network() {
+            // The hierarchy has no states for new edges, so the profile
+            // compiles on the dataset and the changes follow.
+            let engine = compile_on(patch.base(), manifest, acceleration, document)?;
+            return engine.with_network_patch(document, patch);
+        }
+        let engine = compile_on(patch.topology(), manifest, acceleration, document)?;
+        if patch.adjustments().is_empty() {
             return Ok(engine);
         }
-        engine.with_network_patch(document, &self.street.patch.adjustments_only())
+        engine.with_network_patch(document, &patch.adjustments_only())
     }
 
     /// The router of a profile with the speeds of `loaded`.
@@ -102,9 +111,8 @@ impl ScenarioEngine {
         let patch = &self.network.street.patch;
         match &self.recompiled {
             Some((manifest, acceleration)) => {
-                let topology = patch.topology();
-                let engine = compile_on(topology, manifest, acceleration.clone(), &self.document)?;
-                self.network.adjusted(engine, &self.document)
+                self.network
+                    .compile(manifest, acceleration.clone(), &self.document)
             }
             None => self.base.with_network_patch(&self.document, patch),
         }

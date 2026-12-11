@@ -1916,6 +1916,7 @@ pub(crate) fn read_topology_sectioned(bytes: &BundleBytes, path: &Path) -> Resul
         node_edge_order: reader.read_raw()?,
         edge_transition_first_out: reader.read_raw()?,
         edge_transition_edges: reader.read_raw()?,
+        rows: Default::default(),
     };
     ensure_edge_based_topology(&edge_based_topology, node_count, edge_count)?;
     let node_component_ids = reader.read_raw()?;

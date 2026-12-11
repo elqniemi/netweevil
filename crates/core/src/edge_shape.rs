@@ -89,12 +89,86 @@ pub struct EdgeShapes {
     share: Column<f32>,
     /// Elevation per point, or empty when no interior point has one.
     z: Column<f32>,
+    /// Polylines that a change of the network after the import added.
+    #[serde(skip)]
+    changes: Option<std::sync::Arc<ShapeChanges>>,
+}
+
+/// Polylines apart from the columns of an [`EdgeShapes`]. Rows and points
+/// are numbered on from those of the columns.
+#[derive(Debug, Clone, Default, PartialEq)]
+struct ShapeChanges {
+    /// `(edge, raw row)` as in [`EdgeShapes::edge_rows`], sorted by edge.
+    edges: Vec<(u32, u32)>,
+    first_point: Vec<u32>,
+    points: Vec<ShapePoint>,
+}
+
+/// New geometry of some edges ([`EdgeShapes::changed`]).
+#[derive(Debug, Clone, Default)]
+pub struct EdgeShapeEdits {
+    /// Interior points of each polyline.
+    pub rows: Vec<Vec<ShapePoint>>,
+    /// Per edge its polyline in `rows` and whether the edge runs against
+    /// it, or `None` for a straight edge.
+    pub edges: Vec<(u32, Option<(u32, bool)>)>,
 }
 
 impl EdgeShapes {
     /// Whether no edge has interior geometry.
     pub fn is_empty(&self) -> bool {
-        self.lon_e7.is_empty()
+        self.lon_e7.is_empty() && self.changes.is_none()
+    }
+
+    /// The edges that [`Self::changed`] gave a polyline, ascending.
+    pub fn changed_edges(&self) -> impl Iterator<Item = u32> + '_ {
+        self.changes
+            .iter()
+            .flat_map(|changes| &changes.edges)
+            .filter(|(_, raw)| *raw != NO_SHAPE)
+            .map(|(edge, _)| *edge)
+    }
+
+    /// This table with other polylines for some edges. The columns stay
+    /// shared.
+    pub fn changed(&self, edits: &EdgeShapeEdits) -> Self {
+        if edits.edges.is_empty() {
+            return self.clone();
+        }
+        let mut changes = self.changes.as_deref().cloned().unwrap_or_default();
+        let base_rows = self.first_point.len().saturating_sub(1);
+        if changes.first_point.is_empty() {
+            changes.first_point.push(self.lon_e7.len() as u32);
+        }
+        let first_row = (base_rows + changes.first_point.len() - 1) as u32;
+        for row in &edits.rows {
+            // Stored like the columns, so that a position reads the same
+            // after the change is imported.
+            changes.points.extend(row.iter().map(|point| ShapePoint {
+                lon: (point.lon * E7).round() / E7,
+                lat: (point.lat * E7).round() / E7,
+                z: f64::from(point.z as f32),
+                share: f64::from(point.share.clamp(0.0, 1.0) as f32),
+            }));
+            changes
+                .first_point
+                .push((self.lon_e7.len() + changes.points.len()) as u32);
+        }
+        for &(edge, row) in &edits.edges {
+            let raw = row
+                .filter(|(row, _)| !edits.rows[*row as usize].is_empty())
+                .map_or(NO_SHAPE, |(row, reversed)| {
+                    (first_row + row) << 1 | u32::from(reversed)
+                });
+            match changes.edges.binary_search_by_key(&edge, |entry| entry.0) {
+                Ok(position) => changes.edges[position].1 = raw,
+                Err(position) => changes.edges.insert(position, (edge, raw)),
+            }
+        }
+        Self {
+            changes: Some(std::sync::Arc::new(changes)),
+            ..self.clone()
+        }
     }
 
     /// Number of polylines; a two-way edge has one.
@@ -116,6 +190,14 @@ impl EdgeShapes {
     /// The row of an edge and whether the edge runs against it.
     #[inline]
     pub fn edge_row(&self, edge_index: usize) -> Option<(u32, bool)> {
+        if let Some(changes) = &self.changes
+            && let Ok(position) = changes
+                .edges
+                .binary_search_by_key(&(edge_index as u32), |entry| entry.0)
+        {
+            let raw = changes.edges[position].1;
+            return (raw != NO_SHAPE).then_some((raw >> 1, raw & 1 == 1));
+        }
         match self.edge_rows.get(edge_index) {
             Some(&raw) if raw != NO_SHAPE => Some((raw >> 1, raw & 1 == 1)),
             _ => None,
@@ -124,11 +206,26 @@ impl EdgeShapes {
 
     #[inline]
     fn row_range(&self, row: u32) -> std::ops::Range<usize> {
-        self.first_point[row as usize] as usize..self.first_point[row as usize + 1] as usize
+        let row = row as usize;
+        if let Some(&end) = self.first_point.get(row + 1) {
+            return self.first_point[row] as usize..end as usize;
+        }
+        self.changed_row_range(row)
+    }
+
+    #[cold]
+    fn changed_row_range(&self, row: usize) -> std::ops::Range<usize> {
+        let changes = self.changes.as_ref().expect("edge shape row exists");
+        let row = row - self.first_point.len().saturating_sub(1);
+        changes.first_point[row] as usize..changes.first_point[row + 1] as usize
     }
 
     #[inline]
     fn point(&self, index: usize) -> ShapePoint {
+        if index >= self.lon_e7.len() {
+            let changes = self.changes.as_ref().expect("edge shape point exists");
+            return changes.points[index - self.lon_e7.len()];
+        }
         ShapePoint {
             lon: f64::from(self.lon_e7[index]) / E7,
             lat: f64::from(self.lat_e7[index]) / E7,
@@ -170,6 +267,7 @@ impl EdgeShapes {
             lat_e7,
             share,
             z,
+            changes: None,
         };
         shapes.validate_lengths(edge_count)?;
         Ok(shapes)

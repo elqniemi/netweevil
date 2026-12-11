@@ -12,9 +12,11 @@ pub mod column;
 pub mod dataset;
 pub mod edge_shape;
 pub mod elevation;
+pub mod extension;
 pub mod geo;
 pub mod graph;
 pub mod guidance;
+pub mod hierarchy_extension;
 pub mod local_frame;
 pub mod metrics;
 mod private_copy;
@@ -36,15 +38,16 @@ pub use attributes::{
 pub use column::{Column, ColumnMut, WeakColumn};
 pub use dataset::{BuildStage, CacheBundleId, DatasetId, SourceFormat, TravelMode};
 pub use edge_shape::{
-    EXACT_SHAPE_REACH_M, EdgePoint, EdgePoints, EdgeShapes, EdgeShapesBuilder,
+    EXACT_SHAPE_REACH_M, EdgePoint, EdgePoints, EdgeShapeEdits, EdgeShapes, EdgeShapesBuilder,
     GUIDANCE_HEADING_LOOKAHEAD_M, GUIDANCE_REVERSE_TURN_DEG, ShapePoint,
 };
 pub use elevation::{
     DemFormat, DemImportSummary, DemSourceInfo, ELEVATION_RASTER_SCHEMA_VERSION,
     ElevationRasterHeader, RasterCrs, RasterGrid, TopologyElevation,
 };
+pub use extension::{AddedEdge, AddedNode, AdjacencyRows, EdgeMeasures, TopologyExtension};
 pub use graph::{
-    AccessMask, ConnectedComponentKind, ConnectedComponentsMeta, DirectedEdge,
+    AccessMask, ConnectedComponentKind, ConnectedComponentsMeta, DirectedEdge, EDGE_FLAG_DELETED,
     EDGE_FLAG_INFERRED_BICYCLE_CONTRAFLOW, EDGE_FLAG_INFERRED_FOOT_REVERSE_ONEWAY,
     EDGE_FLAG_ROUNDABOUT, EDGE_FLAG_TARGET_TRAFFIC_SIGNAL,
     EDGE_FLAG_TEMPORAL_MATERIALIZED_DIRECTION, EdgeBasedTopology, EdgeId, EdgeProfileAttributes,
@@ -54,6 +57,7 @@ pub use graph::{
     TurnRestrictionCondition, TurnRestrictionKind,
 };
 pub use guidance::{EDGE_NAME_BUNDLE_SCHEMA_VERSION, EdgeGuidance, EdgeNameBundle};
+pub use hierarchy_extension::{ArcWeightColumns, HierarchyExtension};
 pub use local_frame::LocalFrame;
 pub use metrics::{
     CCH_WEIGHT_INFINITY, CCH_WEIGHT_OVERFLOW, CCH_WEIGHT_SCALE,

@@ -16,6 +16,10 @@ pub const EDGE_FLAG_INFERRED_BICYCLE_CONTRAFLOW: u32 = 1 << 3;
 /// it, but it is not part of the source feature's static travel direction.
 /// Static routing and static CCH customization must keep it gated.
 pub const EDGE_FLAG_TEMPORAL_MATERIALIZED_DIRECTION: u32 = 1 << 4;
+/// The edge was deleted by a change of the network after the import
+/// ([`crate::TopologyExtension`]). It keeps its index and stays closed for
+/// every mode; lists and maps of the network leave it out.
+pub const EDGE_FLAG_DELETED: u32 = 1 << 5;
 
 #[derive(
     Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, Default,
@@ -224,7 +228,7 @@ pub struct DirectedEdge {
 /// Sentinel of an absent [`RoutingEdge::temporal_rule_id`].
 const NO_TEMPORAL_RULE: u32 = u32::MAX;
 /// Sentinel of an absent edge name index.
-const NO_NAME: u32 = u32::MAX;
+pub(crate) const NO_NAME: u32 = u32::MAX;
 
 /// The per-edge fields searches read. Fields the searches do not read live
 /// in parallel columns of [`TopologyEdgeLayers`]; the edge id is the
@@ -384,7 +388,7 @@ pub struct TopologyEdgeLayers {
     /// place.
     profile_rows: Vec<EdgeProfileAttributes>,
     /// Per edge, its row in `profile_rows`.
-    profile_row_index: Column<u32>,
+    pub(crate) profile_row_index: Column<u32>,
     /// Per edge, its index into [`TopologyBundle::names`], or `u32::MAX`.
     pub name_indexes: Column<u32>,
     /// Sparse physical restrictions (height, weight, hazmat, ...) indexed
@@ -845,12 +849,20 @@ pub struct NodeSpatialIndex {
     pub node_ids: Column<u32>,
 }
 
+/// Adjacency of a topology. The four arrays hold the rows of the imported
+/// network. A topology with added edges ([`crate::TopologyExtension`]) keeps
+/// the arrays and lists its changed rows apart, so read rows with
+/// [`TopologyBundle::edges_from`] and [`TopologyBundle::edges_after`], and
+/// the arrays as a whole with [`TopologyBundle::contiguous_adjacency`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub struct EdgeBasedTopology {
     pub node_first_out: Column<u32>,
     pub node_edge_order: Column<u32>,
     pub edge_transition_first_out: Column<u32>,
     pub edge_transition_edges: Column<u32>,
+    /// What is derived from the arrays, and rows that differ from them.
+    #[serde(skip)]
+    pub rows: crate::extension::AdjacencyRows,
 }
 
 impl EdgeBasedTopology {
@@ -905,11 +917,22 @@ impl EdgeBasedTopology {
             node_edge_order: node_edge_order.into(),
             edge_transition_first_out: edge_transition_first_out.into(),
             edge_transition_edges: edge_transition_edges.into(),
+            rows: Default::default(),
         }
     }
 }
 
 impl NodeSpatialIndex {
+    /// The cell that lists a node at this position.
+    pub(crate) fn cell_at(&self, lon: f64, lat: f64) -> usize {
+        let along = |value: f64, min: f64, size: f64, count: u32| {
+            (((value - min) / size).floor() as i64).clamp(0, i64::from(count.saturating_sub(1)))
+                as usize
+        };
+        along(lat, self.bounds.min_lat, self.cell_height_deg, self.rows) * self.columns as usize
+            + along(lon, self.bounds.min_lon, self.cell_width_deg, self.columns)
+    }
+
     /// Uniform grid of roughly 750 m cells over the node bounds; each cell
     /// lists its node ids in node order.
     pub fn build(nodes: &[TopologyNode]) -> Option<Self> {

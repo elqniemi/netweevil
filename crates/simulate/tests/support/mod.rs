@@ -177,6 +177,7 @@ pub fn build_edge_based_topology(node_count: usize, edges: &[RoutingEdge]) -> Ed
         node_edge_order: node_edge_order.into(),
         edge_transition_first_out: edge_transition_first_out.into(),
         edge_transition_edges: edge_transition_edges.into(),
+        rows: Default::default(),
     }
 }
 

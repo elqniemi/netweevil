@@ -435,6 +435,7 @@ fn compiles_acceleration_weights_from_dataset_bundle() {
         node_edge_order: vec![0, 1].into(),
         edge_transition_first_out: vec![0, 1, 1].into(),
         edge_transition_edges: vec![1].into(),
+        rows: Default::default(),
     };
     let acceleration = DatasetAccelerationBundle::from_arcs(
         CacheBundleId::new("topology-test"),

@@ -247,25 +247,18 @@ pub(crate) fn compile_engine(
     service: &ServiceRuntime,
     document: &ProfileDocument,
 ) -> Result<PreparedRoutingEngine> {
-    let engine = compile_static_engine(service, document)?;
+    let acceleration = service.profiles[&service.default_profile_id]
+        .dataset_acceleration
+        .clone();
     match &service.scenario {
-        Some(scenario) => scenario.adjusted(engine, document),
-        None => Ok(engine),
+        Some(scenario) => scenario.compile(&service.dataset_manifest, acceleration, document),
+        None => compile_on(
+            &service.topology,
+            &service.dataset_manifest,
+            acceleration,
+            document,
+        ),
     }
-}
-
-fn compile_static_engine(
-    service: &ServiceRuntime,
-    document: &ProfileDocument,
-) -> Result<PreparedRoutingEngine> {
-    compile_on(
-        &service.topology,
-        &service.dataset_manifest,
-        service.profiles[&service.default_profile_id]
-            .dataset_acceleration
-            .clone(),
-        document,
-    )
 }
 
 /// Compiles a profile for a whole topology, with the hierarchy of the

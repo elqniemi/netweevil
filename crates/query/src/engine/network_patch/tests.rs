@@ -75,9 +75,20 @@ fn assert_same_engine(patched: &PreparedRoutingEngine, fresh: &PreparedRoutingEn
         left.acceleration.as_ref().expect("accelerated"),
         right.acceleration.as_ref().expect("accelerated"),
     );
+    // Rows that moved leave entries behind that no search reads.
+    let in_rows = |weights: Option<(&[u32], &[u32])>| {
+        let (upward, downward) = weights.expect("weights");
+        (0..left.source.state_count())
+            .flat_map(|rank| {
+                let up = upward[left.source.upward_range(rank)].iter();
+                up.chain(&downward[left.source.downward_range(rank)])
+            })
+            .copied()
+            .collect::<Vec<_>>()
+    };
     assert_eq!(
-        left.ranked.weight_vectors(),
-        right.ranked.weight_vectors(),
+        in_rows(Some(left.ranked.weights())),
+        in_rows(Some(right.ranked.weights())),
         "{case}: cost weights"
     );
     for kind in [
@@ -85,8 +96,8 @@ fn assert_same_engine(patched: &PreparedRoutingEngine, fresh: &PreparedRoutingEn
         ServiceAreaMetricKind::DistanceM,
     ] {
         assert_eq!(
-            left.metric_weights(kind, &patched.topology),
-            right.metric_weights(kind, topology),
+            in_rows(left.metric_weights(kind, &patched.topology)),
+            in_rows(right.metric_weights(kind, topology)),
             "{case}: {kind:?} weights"
         );
     }
@@ -158,7 +169,7 @@ fn a_patched_engine_equals_one_built_on_the_changed_network() {
         ),
         (
             "an opened street and an allowed turn",
-            PatchPreparation::RebuiltArrays,
+            PatchPreparation::Patched,
             Box::new(move |patch| {
                 patch.edge(14).attributes.access_mask = AccessMask::new(AccessMask::ALL);
                 patch.edge(15).attributes.access_mask = AccessMask::new(AccessMask::ALL);
@@ -226,4 +237,110 @@ fn factors_change_time_cost_and_components() {
         2.0 * base.metrics.components[0].edge_values[4]
     );
     assert_eq!(time(&engine, 5), time(&base, 5));
+}
+
+#[test]
+fn new_edges_join_the_engine_as_in_one_built_with_them() {
+    let (mut topology, metrics) = grid();
+    for edge in 0..topology.edge_count() {
+        topology.edge_layers.update_profile(edge, |attributes| {
+            attributes.highway = HighwayClass::Residential;
+            attributes.road_class = attributes.highway.road_class();
+            attributes.access_mask = AccessMask::new(AccessMask::ALL);
+        });
+    }
+    let (bundle, _) = build_test_cch(&topology, &metrics);
+    let topology = Arc::new(topology);
+    let base = fresh(&topology, &bundle);
+    let nodes = topology.nodes.len() as u32;
+    let measures = |length_m| netweevil_core::EdgeMeasures {
+        length_m,
+        ascent_m: 0.0,
+        descent_m: 0.0,
+        max_grades_permille: (0, 0),
+    };
+    let edge = |from: u32, to: u32, length_m| netweevil_core::AddedEdge {
+        routing: netweevil_core::RoutingEdge::new(
+            netweevil_core::NodeId(from),
+            netweevil_core::NodeId(to),
+            length_m,
+            None,
+            0,
+        ),
+        measures: measures(length_m),
+        attributes: topology.edge_profile(0),
+        source_way_id: -1,
+        source_direction: 1,
+        feature_row: netweevil_core::NO_FEATURE_ROW,
+        name_index: None,
+        vehicle_restrictions: Vec::new(),
+    };
+    let first = topology.nodes[0];
+    let last = topology.nodes[nodes as usize - 1];
+    let moved = topology.nodes[5];
+    let extension = TopologyExtension {
+        nodes: vec![netweevil_core::AddedNode {
+            node: netweevil_core::TopologyNode::new(
+                (first.lon() + last.lon()) / 2.0,
+                (first.lat() + last.lat()) / 2.0,
+                f64::NAN,
+            ),
+            near: None,
+        }],
+        // A street across the grid over a new node, both ways, and a one-way
+        // edge next to it.
+        edges: vec![
+            edge(0, nodes, 40),
+            edge(nodes, 0, 40),
+            edge(nodes, nodes - 1, 50),
+            edge(nodes - 1, nodes, 50),
+            edge(2, nodes, 30),
+        ],
+        moved_nodes: vec![(
+            5,
+            netweevil_core::TopologyNode::new(moved.lon() + 0.0004, moved.lat(), f64::NAN),
+        )],
+        remeasured: topology
+            .edges_from(5)
+            .iter()
+            .chain(topology.edges_into(5))
+            .map(|&edge| (edge, measures(90)))
+            .collect(),
+        shapes: Default::default(),
+    };
+    let mut builder = NetworkPatchBuilder::extended(topology.clone(), &extension);
+    let new = topology.edge_count() as u32;
+    // A deleted edge, a closed new one, a banned turn into the new street.
+    builder.edge(7).attributes.access_mask = AccessMask::default();
+    builder.edge(7).flags |= netweevil_core::EDGE_FLAG_DELETED;
+    builder.edge(new + 3).attributes.access_mask = AccessMask::default();
+    let mut ban = topology.turn_restrictions[0].clone();
+    ban.edge_path = vec![
+        netweevil_core::EdgeId(topology.edges_into(0)[0]),
+        netweevil_core::EdgeId(new),
+    ];
+    builder.turn_restrictions().push(ban);
+    let patch = builder.build().expect("patch builds");
+    let hierarchy = patch
+        .extended_hierarchy(&bundle)
+        .expect("room for new states")
+        .hierarchy
+        .clone();
+    let built = fresh(patch.topology(), &hierarchy);
+    let engine = base
+        .patched_for_test(&profile(), &patch)
+        .expect("patch applies");
+    let report = engine.patch_report().expect("report");
+    assert_eq!(report.preparation, PatchPreparation::Patched);
+    assert_eq!(report.opened_edges, 4);
+    assert_same_engine(&engine, &built, "new edges");
+    // Customized in full it is the same engine too.
+    let full = base
+        .with_network_patch_up_to(&profile(), &patch, 0)
+        .expect("patch applies");
+    assert_eq!(
+        full.patch_report().expect("report").preparation,
+        PatchPreparation::Customized
+    );
+    assert_same_engine(&full, &built, "new edges, customized");
 }

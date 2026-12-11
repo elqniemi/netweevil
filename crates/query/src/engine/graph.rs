@@ -2,7 +2,8 @@ use std::sync::Arc;
 
 use anyhow::{Result, bail};
 use netweevil_core::{
-    Column, CompiledProfileBundle, DatasetAccelerationBundle, RoutingGraphArrays, TopologyBundle,
+    Column, CompiledProfileBundle, DatasetAccelerationBundle, HierarchyExtension,
+    RoutingGraphArrays, TopologyBundle,
 };
 use rayon::prelude::*;
 
@@ -241,6 +242,52 @@ pub(crate) struct PatchedFrom {
     pub(crate) topology: Arc<TopologyBundle>,
     /// Transitions whose weights can differ (see `touched_transitions`).
     pub(crate) transitions: Arc<[(u32, u32)]>,
+    /// The hierarchy with the states of edges that the base does not have.
+    pub(crate) new_states: Option<Arc<HierarchyExtension>>,
+}
+
+impl PatchedFrom {
+    /// The hierarchy of the patched graph.
+    pub(crate) fn hierarchy(&self) -> &Arc<DatasetAccelerationBundle> {
+        match &self.new_states {
+            Some(new_states) => &new_states.hierarchy,
+            None => &self.base.source,
+        }
+    }
+
+    /// The weights of `metric` for the patched graph, whose network and
+    /// metrics are given, from those of the base graph. `None` when a weight
+    /// is too large to encode.
+    pub(crate) fn weights(
+        &self,
+        topology: &TopologyBundle,
+        metrics: &CompiledProfileBundle,
+        metric: Option<netweevil_profile::ServiceAreaMetric>,
+        base: (&Column<u32>, &Column<u32>),
+    ) -> ArcWeights {
+        let states = self.base.source.state_count() as u32;
+        let known = self
+            .transitions
+            .iter()
+            .copied()
+            .filter(|&(from, to)| from < states && to < states)
+            .collect::<Vec<_>>();
+        let weights =
+            recustomize_transitions(topology, metrics, metric, &self.base.source, base, &known);
+        if weights.overflow {
+            return None;
+        }
+        match &self.new_states {
+            None => Some((weights.upward, weights.downward)),
+            Some(new_states) => customize_new_states(
+                new_states,
+                topology,
+                metrics,
+                metric,
+                (&weights.upward, &weights.downward),
+            ),
+        }
+    }
 }
 
 type ArcWeights = Option<(Column<u32>, Column<u32>)>;
@@ -322,15 +369,7 @@ impl AccelerationGraph {
             if let Some(from) = &self.patched_from
                 && let Some(base) = from.base.metric_weight_columns(metric_kind, &from.topology)
             {
-                let weights = recustomize_transitions(
-                    topology,
-                    &self.metrics,
-                    Some(metric),
-                    &self.source,
-                    base,
-                    &from.transitions,
-                );
-                return (!weights.overflow).then_some((weights.upward, weights.downward));
+                return from.weights(topology, &self.metrics, Some(metric), base);
             }
             build_detached(|| {
                 netweevil_profile::customize_service_area_metric(
@@ -378,7 +417,7 @@ pub(crate) struct EdgeBasedTopologyView<'a> {
 pub(crate) fn edge_based_topology_view(
     topology: &TopologyBundle,
 ) -> Option<EdgeBasedTopologyView<'_>> {
-    let edge_topology = &topology.edge_based_topology;
+    let edge_topology = topology.contiguous_adjacency();
     let edge_count = topology.edge_count();
     if edge_topology.node_first_out.len() != topology.nodes.len() + 1
         || edge_topology.node_edge_order.len() != edge_count
@@ -454,6 +493,7 @@ pub(crate) fn build_edge_based_topology_fallback(
         node_edge_order: node_edge_order.into(),
         edge_transition_first_out: edge_transition_first_out.into(),
         edge_transition_edges: edge_transition_edges.into(),
+        rows: Default::default(),
     }
 }
 
@@ -1059,24 +1099,21 @@ impl RoutingGraph {
 }
 
 impl AccelerationGraph {
-    /// This hierarchy with the weights `ranked` of `metrics`. `patched_from`
-    /// tells how the deferred service-area weights follow from this graph's.
+    /// The graph of a network patch: the hierarchy `source`, this graph's or
+    /// an extension of it, with the weights `ranked` of `metrics`.
     pub(super) fn patched(
         &self,
+        source: Arc<DatasetAccelerationBundle>,
         metrics: Arc<CompiledProfileBundle>,
         ranked: RankedCch,
-        patched_from: Option<PatchedFrom>,
     ) -> Self {
         Self {
-            source: self.source.clone(),
+            unpack: UnpackTable::new(source.upward_head.len(), source.downward_tail.len()),
+            source,
             metrics,
             ranked,
             deferred_metric_weights: None,
-            patched_from,
-            unpack: UnpackTable::new(
-                self.source.upward_head.len(),
-                self.source.downward_tail.len(),
-            ),
+            patched_from: None,
             lower_bounds: std::sync::OnceLock::new(),
             temporal_bounds: std::sync::OnceLock::new(),
         }

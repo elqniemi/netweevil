@@ -63,7 +63,6 @@ pub(crate) fn touched_transitions(
     base_graph: &RoutingGraph,
     changed_edges: &[u32],
 ) -> Vec<(u32, u32)> {
-    let transitions = &topology.edge_based_topology;
     let mut touched = Vec::with_capacity(changed_edges.len() * 6);
     for &edge in changed_edges {
         let from = topology.routing_edge(edge as usize).from.0;
@@ -74,9 +73,8 @@ pub(crate) fn touched_transitions(
                 .map(|&previous| (previous, edge)),
         );
         touched.extend(
-            transitions.edge_transition_edges[transitions.edge_transition_first_out[edge as usize]
-                as usize
-                ..transitions.edge_transition_first_out[edge as usize + 1] as usize]
+            topology
+                .edges_after(edge as usize)
                 .iter()
                 .map(|&next| (edge, next)),
         );

@@ -57,6 +57,7 @@ pub(crate) fn state() -> ApiState {
             node_edge_order: vec![0, 2, 1].into(),
             edge_transition_first_out: vec![0, 1, 1, 1].into(),
             edge_transition_edges: vec![1].into(),
+            rows: Default::default(),
         },
         turn_restrictions: vec![],
         names: vec![],

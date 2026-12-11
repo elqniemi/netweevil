@@ -59,6 +59,7 @@ fn street() -> ApiState {
             // Straight on, and a U-turn at both ends.
             edge_transition_first_out: vec![0, 1, 2, 3, 4, 5, 6].into(),
             edge_transition_edges: vec![2, 0, 4, 1, 5, 3].into(),
+            rows: Default::default(),
         },
         turn_restrictions: vec![],
         names: vec![],

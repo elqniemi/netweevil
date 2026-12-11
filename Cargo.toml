@@ -57,6 +57,7 @@ arrow-json = "56.2.0"
 arrow-schema = "56.2.0"
 h3o = { version = "0.11.1", default-features = false, features = ["std"] }
 hex = "0.4.3"
+libc = "0.2.170"
 md5 = "0.8.0"
 memmap2 = "0.9.8"
 mime_guess = "2.0.5"

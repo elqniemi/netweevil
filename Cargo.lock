@@ -1505,6 +1505,7 @@ name = "netweevil-core"
 version = "0.4.0-alpha"
 dependencies = [
  "bytemuck",
+ "libc",
  "memmap2",
  "serde",
 ]
