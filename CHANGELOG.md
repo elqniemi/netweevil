@@ -18,6 +18,20 @@ All notable changes to NetWeevil are in this file.
 - `netweevil scenario` (list, show, save, delete, export, import, check,
   resolve, convert) and `netweevil plan run`. The API has the same under
   `/v1/planner`, and `POST /v1/plans/run` runs a plan as a job.
+- Scenario planner: signals and junction control. The change `signals` sets
+  plans (cycle, green share, phases, offset), priority for transit, stop,
+  give-way and roundabout control, and adds or removes signals. Routing and
+  both simulation engines use the same table.
+- Scenario planner: simulations. `POST /v1/simulation/run`, `POST
+  /v1/simulation`, simulation sessions and `simulate run` take `scenario`,
+  `plan` and several seeds. All scenarios run with the same agents. A plan
+  gives the differences of agents and links, and with several seeds the
+  spread and a paired test. The change `simulation` sets fleets, zones,
+  demand and settings. Runs without a scenario have the same results as
+  before.
+- `POST /v1/plans/run` takes `resume` and returns the `run_id`. `GET
+  /v1/plans/runs/{run_id}` lists the finished simulations of a run, and
+  `netweevil plan run --resume` continues one.
 - `DELETE /v1/workspace/jobs/{job_id}` cancels the job of a plan. Jobs have
   the new state `cancelled`.
 - Overlay files, `scenario-batch` requests and `experiment` studies convert

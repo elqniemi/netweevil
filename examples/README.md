@@ -18,7 +18,7 @@ Run all commands from the repository root. In a source checkout, use
 | [`hong-kong/`](hong-kong/) | API requests for the Hong Kong 3D walking and transit tutorial | [`hong-kong/README.md`](hong-kong/README.md) |
 | [`demand/`](demand/) | Synthetic district populations (GeoJSON, CSV with WKT) and a centre zone polygon for `demand distribute` and `demand zones` | [Demand data](../docs/guides/demand-data.md) |
 | [`ingest/`](ingest/) | GeoPackage mapping files for `dataset import --mapping` | [Datasets](../docs/guides/datasets.md) |
-| [`scenarios/`](scenarios/) | Scenario planner documents for Groningen (a closed bridge, a speed limit, a plan), and feature-state overlays for `--scenario` | [Scenario planner](../docs/guides/scenario-planner.md), [Multilayer temporal routing](../docs/guides/multilayer-temporal-routing.md) |
+| [`scenarios/`](scenarios/) | Scenario planner documents for Groningen (a closed bridge, a speed limit, a plan, and a plan with signals and a simulation), and feature-state overlays for `--scenario` | [Scenario planner](../docs/guides/scenario-planner.md), [Multilayer temporal routing](../docs/guides/multilayer-temporal-routing.md) |
 | [`temporal/`](temporal/) | A holiday calendar and a time-dependent overlay CSV | [Multilayer temporal routing](../docs/guides/multilayer-temporal-routing.md) |
 | [`traffic/`](traffic/) | Synthetic historical speed sets for Groningen, by road and by H3 cell | [Traffic](../docs/guides/traffic.md) |
 | [`transit/`](transit/) | Stop binding tables for `transit bindings apply` and `--stop-bindings` | [Transit](../docs/guides/transit.md) |
