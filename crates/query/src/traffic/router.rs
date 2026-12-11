@@ -16,9 +16,10 @@ use serde::Serialize;
 use time::OffsetDateTime;
 use time::format_description::well_known::Rfc3339;
 
+use super::overlay::bucket_speed;
 use super::{
-    FeatureEdgeIndex, HistoricalTraffic, LiveTrafficSnapshot, LiveTrafficUpdate, TemporalTraffic,
-    TrafficSpeedPolicy, bucket_edge_metrics, next_live_snapshot,
+    BoundOverlay, FeatureEdgeIndex, HistoricalTraffic, LiveTrafficSnapshot, LiveTrafficUpdate,
+    TemporalTraffic, TrafficOverlay, TrafficSpeedPolicy, bucket_edge_metrics, next_live_snapshot,
 };
 use crate::temporal::{
     EXACT_TEMPORAL_ROUTE_WARNING, GOAL_DIRECTED_TEMPORAL_ROUTE_WARNING, TemporalCandidatePath,
@@ -128,7 +129,8 @@ struct TrafficShared {
     topology: Arc<TopologyBundle>,
     historical: Option<Arc<HistoricalTraffic>>,
     feature_index: OnceLock<FeatureEdgeIndex>,
-    live: RwLock<Arc<LiveTrafficSnapshot>>,
+    /// Shared with the services of other historical sets.
+    live: Arc<RwLock<Arc<LiveTrafficSnapshot>>>,
     /// Serializes live updates and keeps the last swap report.
     writer: Mutex<Option<LiveSwapReport>>,
 }
@@ -165,7 +167,7 @@ impl TrafficService {
             topology,
             historical,
             feature_index: OnceLock::new(),
-            live: RwLock::new(Arc::new(LiveTrafficSnapshot::default())),
+            live: Arc::default(),
             writer: Mutex::new(None),
         });
         let routers = profiles
@@ -182,11 +184,40 @@ impl TrafficService {
                         cache: EngineCache::new(cache_entries),
                         conditional_turns: OnceLock::new(),
                         always_exact: false,
+                        scenario: None,
                     }),
                 ))
             })
             .collect();
         Ok(Self { shared, routers })
+    }
+
+    /// The same profiles and live updates with another historical set. Its
+    /// routers have their own bucket engines.
+    pub fn with_historical(
+        &self,
+        historical: &TrafficSpeedBundle,
+        cache_entries: usize,
+    ) -> Result<Self> {
+        let topology = Arc::clone(&self.shared.topology);
+        let profiles = self
+            .routers
+            .iter()
+            .map(|(profile_id, router)| (profile_id.clone(), Arc::clone(&router.base)));
+        let mut service = Self::new(topology, Some(historical), profiles, cache_entries)?;
+        let shared = Arc::new(TrafficShared {
+            topology: Arc::clone(&service.shared.topology),
+            historical: service.shared.historical.clone(),
+            feature_index: OnceLock::new(),
+            live: Arc::clone(&self.shared.live),
+            writer: Mutex::new(None),
+        });
+        for router in service.routers.values_mut() {
+            let router = Arc::get_mut(router).expect("the routers are new");
+            router.shared = Arc::clone(&shared);
+        }
+        service.shared = shared;
+        Ok(service)
     }
 
     pub fn historical(&self) -> Option<&HistoricalTraffic> {
@@ -358,6 +389,30 @@ pub struct TrafficRouter {
     conditional_turns: OnceLock<ConditionalTurns>,
     /// The network has time rules that the departure bucket does not hold.
     always_exact: bool,
+    /// Set on the network of a scenario.
+    scenario: Option<ScenarioTraffic>,
+}
+
+/// How the router of a scenario differs from the one it was made from.
+struct ScenarioTraffic {
+    parent: Arc<TrafficRouter>,
+    overlay: Arc<BoundOverlay>,
+    /// Edges whose metric can differ in a departure bucket; all when `None`.
+    changed: Option<Vec<u32>>,
+    turns_changed: bool,
+    ignore_live: bool,
+}
+
+/// What a scenario changes about the traffic of one profile, for
+/// [`TrafficRouter::on_scenario`].
+pub struct TrafficChanges<'a> {
+    pub overlay: Arc<TrafficOverlay>,
+    /// Edges with another profile metric, sorted; `None` when every edge can
+    /// differ.
+    pub edges: Option<&'a [u32]>,
+    pub turns_changed: bool,
+    /// Live updates do not apply.
+    pub ignore_live: bool,
 }
 
 enum TrafficPlan {
@@ -396,6 +451,51 @@ impl TrafficRouter {
             cache: EngineCache::new(cache_entries.max(1)),
             conditional_turns: OnceLock::new(),
             always_exact,
+            scenario: None,
+        }
+    }
+
+    /// This router for a scenario: [`Self::on_engine`] with changed speeds.
+    /// Its bucket engines are those of `parent`, patched at the edges that
+    /// differ, so the costly part of a bucket is made once for all
+    /// scenarios.
+    pub fn on_scenario(
+        parent: &Arc<TrafficRouter>,
+        engine: Arc<PreparedRoutingEngine>,
+        cache_entries: usize,
+        always_exact: bool,
+        changes: TrafficChanges<'_>,
+    ) -> Self {
+        let mut router = parent.on_engine(engine, cache_entries, always_exact);
+        let overlay = BoundOverlay::new(
+            changes.overlay,
+            &parent.shared.topology,
+            router.base.metrics().mode.access_bit(),
+            &parent.base.metrics().edge_metrics,
+            &router.base.metrics().edge_metrics,
+            changes.edges,
+        );
+        let changed = changes.edges.map(|edges| {
+            let mut edges = [edges, &overlay.edges()].concat();
+            edges.sort_unstable();
+            edges.dedup();
+            edges
+        });
+        router.scenario = Some(ScenarioTraffic {
+            parent: Arc::clone(parent),
+            overlay: Arc::new(overlay),
+            changed,
+            turns_changed: changes.turns_changed,
+            ignore_live: changes.ignore_live,
+        });
+        router
+    }
+
+    /// The live updates that count for this router.
+    fn live_snapshot(&self) -> Arc<LiveTrafficSnapshot> {
+        match &self.scenario {
+            Some(scenario) if scenario.ignore_live => Arc::default(),
+            _ => self.shared.live_snapshot(),
         }
     }
 
@@ -457,7 +557,7 @@ impl TrafficRouter {
 
     fn prepare(&self, departure: OffsetDateTime, use_live: bool) -> Result<Prepared> {
         let snapshot = if use_live {
-            self.shared.live_snapshot()
+            self.live_snapshot()
         } else {
             Arc::new(LiveTrafficSnapshot::default())
         };
@@ -497,6 +597,9 @@ impl TrafficRouter {
                 snapshot.version
             },
             active,
+            rules: self.scenario.as_ref().map_or_else(Vec::new, |scenario| {
+                scenario.overlay.active_rules(departure)
+            }),
         }
     }
 
@@ -508,8 +611,22 @@ impl TrafficRouter {
         let key = self.metric_key(departure, snapshot);
         let build_key = key.clone();
         self.cache.get_or_build(key, || {
-            self.base
-                .with_edge_metrics(Arc::new(self.bucket_metrics_for(&build_key, snapshot)))
+            let metrics = Arc::new(self.bucket_metrics_for(&build_key, snapshot, departure));
+            // Patching the bucket of the loaded network is worth it for a
+            // small part of the edges only.
+            if let Some(scenario) = &self.scenario
+                && let Some(edges) = &scenario.changed
+                && self.base.patches_hierarchy(edges.len())
+            {
+                let (bucket, _) = scenario.parent.prepare_with(departure, snapshot)?;
+                return bucket.with_changed_edges(
+                    self.base.topology_arc(),
+                    metrics,
+                    edges,
+                    scenario.turns_changed,
+                );
+            }
+            self.base.with_edge_metrics(metrics)
         })
     }
 
@@ -517,6 +634,7 @@ impl TrafficRouter {
         &self,
         key: &MetricKey,
         snapshot: &LiveTrafficSnapshot,
+        departure: OffsetDateTime,
     ) -> CompiledProfileBundle {
         let base = self.base.metrics();
         // Edges the profile's vehicle excludes get traffic speeds too, so a
@@ -530,15 +648,27 @@ impl TrafficRouter {
             unrestricted = metrics;
             &unrestricted
         };
-        let edge_metrics = bucket_edge_metrics(
+        let historical = self.shared.historical.as_deref();
+        let mut edge_metrics = bucket_edge_metrics(
             self.shared.topology.as_ref(),
             base,
-            self.shared.historical.as_deref(),
+            historical,
             key.bucket_class,
             snapshot,
             &key.active,
             self.policy,
         );
+        if let Some(scenario) = &self.scenario {
+            scenario.overlay.apply(
+                &mut edge_metrics,
+                self.shared.topology.as_ref(),
+                &base.edge_metrics,
+                base.turn_costs.cost_time_weight,
+                self.policy,
+                &key.rules,
+                |edge| bucket_speed(historical, key.bucket_class, snapshot, departure, edge),
+            );
+        }
         let mut hasher = std::collections::hash_map::DefaultHasher::new();
         key.hash(&mut hasher);
         let mut metrics = CompiledProfileBundle {
@@ -589,12 +719,12 @@ impl TrafficRouter {
         use_live: bool,
     ) -> CompiledProfileBundle {
         let snapshot = if use_live {
-            self.shared.live_snapshot()
+            self.live_snapshot()
         } else {
             Arc::new(LiveTrafficSnapshot::default())
         };
         let key = self.metric_key(departure, &snapshot);
-        self.bucket_metrics_for(&key, &snapshot)
+        self.bucket_metrics_for(&key, &snapshot, departure)
     }
 
     fn temporal_traffic(&self, snapshot: Option<Arc<LiveTrafficSnapshot>>) -> TemporalTraffic {
@@ -602,6 +732,10 @@ impl TrafficRouter {
             historical: self.shared.historical.clone(),
             live: snapshot,
             policy: self.policy,
+            overlay: self
+                .scenario
+                .as_ref()
+                .map(|scenario| Arc::clone(&scenario.overlay)),
         }
     }
 
@@ -645,7 +779,7 @@ impl TrafficRouter {
                 (route, selection)
             }
             TrafficPlan::TimeDependent { use_live } => {
-                let snapshot = use_live.then(|| self.shared.live_snapshot());
+                let snapshot = use_live.then(|| self.live_snapshot());
                 self.route_time_dependent(request, snapshot, edge_names)?
             }
         };
@@ -963,11 +1097,24 @@ fn elapsed_ms(started: Instant) -> f64 {
 
 /// Identifies one per-edge metric: the representative bucket and the live
 /// entries baked in. Equal keys produce identical engines.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 struct MetricKey {
     bucket_class: Option<u32>,
     live_version: u64,
     active: Vec<u32>,
+    /// Timed rules of a scenario that hold at the departure.
+    rules: Vec<u32>,
+}
+
+impl Hash for MetricKey {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        self.bucket_class.hash(state);
+        self.live_version.hash(state);
+        self.active.hash(state);
+        if !self.rules.is_empty() {
+            self.rules.hash(state);
+        }
+    }
 }
 
 type EngineSlot = Arc<OnceLock<Result<Arc<PreparedRoutingEngine>, String>>>;

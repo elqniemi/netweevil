@@ -33,6 +33,9 @@ pub struct EdgeAdjustment {
     pub edge: u32,
     /// `AccessMask` bits of the modes it applies to; `0` for all.
     pub modes: u16,
+    /// A traffic speed in place of the profile speed; cars, taxis and
+    /// motorcycles drive it, other modes drive at most their own speed.
+    pub traffic_speed_kph: Option<f64>,
     pub speed_factor: f64,
     pub cost_factor: f64,
     pub add_time_s: f64,
@@ -44,6 +47,7 @@ impl EdgeAdjustment {
         Self {
             edge,
             modes: 0,
+            traffic_speed_kph: None,
             speed_factor: 1.0,
             cost_factor: 1.0,
             add_time_s: 0.0,
@@ -113,7 +117,10 @@ impl NetworkPatchBuilder {
         for adjustment in &self.adjustments {
             let factors = [adjustment.speed_factor, adjustment.cost_factor];
             if adjustment.edge as usize >= edge_count
-                || factors.iter().any(|f| !f.is_finite() || *f <= 0.0)
+                || factors
+                    .iter()
+                    .chain(&adjustment.traffic_speed_kph)
+                    .any(|f| !f.is_finite() || *f <= 0.0)
                 || [adjustment.add_time_s, adjustment.add_cost]
                     .iter()
                     .any(|value| !value.is_finite())
@@ -213,6 +220,11 @@ impl NetworkPatch {
         &self.topology
     }
 
+    /// Whether the turn restrictions differ.
+    pub fn turns_changed(&self) -> bool {
+        self.turns_changed
+    }
+
     /// Edges with changed attributes, flags or rules, sorted.
     pub fn edges(&self) -> &[u32] {
         &self.edges
@@ -304,18 +316,61 @@ impl PreparedRoutingEngine {
         if !Arc::ptr_eq(&patch.base, &self.topology) {
             bail!("the network patch belongs to another dataset");
         }
-        let mode_bit = self.metrics.mode.access_bit();
-        let topology = patch.topology.clone();
         let (metrics, recosted) = patched_metrics(&self.metrics, profile, patch)?;
-        let metrics = Arc::new(metrics);
+        self.with_recosted_edges(
+            patch.topology.clone(),
+            Arc::new(metrics),
+            &recosted,
+            patch.turns_changed,
+            partial_limit,
+            started,
+        )
+    }
+
+    /// Whether a change of this many edges keeps most of the hierarchy.
+    pub(crate) fn patches_hierarchy(&self, changed_edges: usize) -> bool {
+        changed_edges <= self.topology.edge_count() / RECUSTOMIZE_SHARE
+    }
+
+    /// The engine of `metrics` on `topology`, which differ from those of
+    /// `self` at `edges` (sorted) and, with `turns_changed`, in the turn
+    /// restrictions. For metrics that another step made, such as the speeds
+    /// of a departure bucket on a changed network.
+    pub(crate) fn with_changed_edges(
+        &self,
+        topology: Arc<TopologyBundle>,
+        metrics: Arc<CompiledProfileBundle>,
+        edges: &[u32],
+        turns_changed: bool,
+    ) -> Result<Self> {
+        let started = std::time::Instant::now();
+        let recosted = edges
+            .iter()
+            .map(|&edge| (edge, self.metrics.edge_metrics[edge as usize]))
+            .collect::<Vec<_>>();
+        let limit = self.topology.edge_count() / RECUSTOMIZE_SHARE;
+        self.with_recosted_edges(topology, metrics, &recosted, turns_changed, limit, started)
+    }
+
+    /// `recosted` lists the edges that can differ, with their old metric.
+    fn with_recosted_edges(
+        &self,
+        topology: Arc<TopologyBundle>,
+        metrics: Arc<CompiledProfileBundle>,
+        recosted: &[(u32, CompiledEdgeMetric)],
+        turns_changed: bool,
+        partial_limit: usize,
+        started: std::time::Instant,
+    ) -> Result<Self> {
+        let mode_bit = metrics.mode.access_bit();
         register_topology(&topology);
 
         let base_graph = &self.default_routing_graph;
         let changes = GraphChanges::between(
             (self.topology.as_ref(), base_graph),
             (topology.as_ref(), metrics.as_ref()),
-            &recosted,
-            patch.turns_changed,
+            recosted,
+            turns_changed,
         );
         let mut preparation = PatchPreparation::Patched;
         let base_acceleration = base_graph.acceleration.as_ref();
@@ -615,7 +670,17 @@ fn patched_metrics(
         let (Some(time), Some(mut cost)) = (time, cost) else {
             continue;
         };
-        let new_time = (time / adjustment.speed_factor + adjustment.add_time_s).max(0.0);
+        let speed_factor = adjustment.speed_factor
+            * adjustment.traffic_speed_kph.map_or(1.0, |speed| {
+                crate::traffic::profile_speed_ratio(
+                    &patch.topology,
+                    base.mode,
+                    adjustment.edge as usize,
+                    time,
+                    speed,
+                )
+            });
+        let new_time = (time / speed_factor + adjustment.add_time_s).max(0.0);
         cost += (new_time - time) * base.turn_costs.cost_time_weight;
         for (component, row) in metrics.components.iter().zip(&component_rows) {
             let Some(row) = row.filter(|_| component.scales_with_travel_time) else {
@@ -625,7 +690,7 @@ fn patched_metrics(
                 Some(at) => &mut compiled.vehicle.component_values[row][at],
                 None => &mut compiled.components[row].1[position],
             };
-            let scaled = f64::from(*value) / adjustment.speed_factor;
+            let scaled = f64::from(*value) / speed_factor;
             let multiplier = if component.overlay_name.is_some() && !component.invert_overlay {
                 0.0
             } else {
