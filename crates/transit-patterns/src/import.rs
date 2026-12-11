@@ -23,13 +23,13 @@ use super::{
     Header, LONG_SHAPE, MODES, PatternTimetable, RULE_DESTINATION, RULE_ORIGIN, SCHEMA_VERSION,
     STOP_MASK, StoredRule,
 };
-use crate::clip::{GtfsClipOptions, GtfsClipReport, clip_gtfs};
-use crate::feed::TransitTimetableLayout;
-use crate::gtfs::{
+use netweevil_transit::TransitTimetableLayout;
+use netweevil_transit::internals::{
     StopTimeRow, interpolate_stop_times, parse_gtfs_date, parse_gtfs_time, parse_iso_date,
     parse_pickup_drop_off,
 };
-use crate::model::{TransitFeedManifest, TransitMode};
+use netweevil_transit::{GtfsClipOptions, GtfsClipReport, clip_gtfs};
+use netweevil_transit::{TransitFeedManifest, TransitMode};
 
 /// Longest calendar that is imported without an explicit service window.
 pub const MAX_AUTOMATIC_SERVICE_DAYS: u32 = 1100;
@@ -156,7 +156,7 @@ fn import(source: &Path, options: &PatternImportOptions) -> Result<PatternTimeta
     let timezone = read_timezone(&mut feed)?;
     let mut calendar = read_calendar(&mut feed, options)?;
     let (time_origin_unix_s, day_offsets_s) =
-        crate::timetable_time::service_time_basis(&timezone, &calendar.dates)?;
+        netweevil_transit::internals::service_time_basis(&timezone, &calendar.dates)?;
 
     let mut timetable = PatternTimetable {
         header: Header {
@@ -201,7 +201,7 @@ fn import(source: &Path, options: &PatternImportOptions) -> Result<PatternTimeta
         timetable
             .header
             .import_diagnostics
-            .push(crate::transfer_rules::TIMED_TRANSFER_DIAGNOSTIC.to_string());
+            .push(netweevil_transit::internals::TIMED_TRANSFER_DIAGNOSTIC.to_string());
     }
     let mut stop_flags = vec![0_u8; stops.points.len()];
     for rule in &rules.restrictive {

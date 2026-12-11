@@ -500,25 +500,25 @@ impl<'a> TransitRuntime<'a> {
 }
 
 #[derive(Debug, Clone, Copy)]
-pub(crate) struct StopCandidate {
-    pub(crate) stop_index: u32,
-    pub(crate) distance_m: f64,
+pub struct StopCandidate {
+    pub stop_index: u32,
+    pub distance_m: f64,
     /// `Some` for a precomputed network transfer; `None` means derive a
     /// straight-line walking time from `distance_m` at request time.
-    pub(crate) transfer_time_s: Option<u32>,
+    pub transfer_time_s: Option<u32>,
     /// Index of the precomputed transfer in its packed table, whose path is
     /// materialized only when a returned leg uses it.
-    pub(crate) network_transfer: Option<u32>,
+    pub network_transfer: Option<u32>,
 }
 
 /// Best street-mode connection between a point and a stop, picked across the
 /// requested access or egress modes.
 #[derive(Debug, Clone)]
-pub(crate) struct StreetCandidate {
-    pub(crate) stop_index: u32,
-    pub(crate) time_s: u32,
-    pub(crate) mode: AccessMode,
-    pub(crate) network_path: Option<TransitStreetPath>,
+pub struct StreetCandidate {
+    pub stop_index: u32,
+    pub time_s: u32,
+    pub mode: AccessMode,
+    pub network_path: Option<TransitStreetPath>,
 }
 
 pub(crate) fn best_street_candidates(
@@ -541,7 +541,7 @@ pub(crate) fn best_street_candidates(
 
 /// [`best_street_candidates`] for any store of stops: `nearby` lists the
 /// stops within a distance of the point, `stop_record` gives one stop.
-pub(crate) fn best_street_candidates_of<'a>(
+pub fn best_street_candidates_of<'a>(
     nearby: impl Fn(f64) -> Vec<StopCandidate>,
     stop_record: impl Fn(u32) -> std::borrow::Cow<'a, TransitStop>,
     street_estimator: Option<&dyn StreetTimeEstimator>,

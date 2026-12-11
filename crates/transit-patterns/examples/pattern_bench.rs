@@ -22,9 +22,11 @@ use std::time::Instant;
 
 use anyhow::{Context, Result, bail};
 use netweevil_transit::{
-    PatternImportOptions, PatternTimetable, PatternTransitRouter, PreparedTransitRouter,
-    TransitOutcome, TransitRouteRequest, TransitRouteResult, import_gtfs_patterns,
+    PreparedTransitRouter, TransitOutcome, TransitRouteRequest, TransitRouteResult,
     read_transit_bundle,
+};
+use netweevil_transit_patterns::{
+    PatternImportOptions, PatternTimetable, PatternTransitRouter, import_gtfs_patterns,
 };
 
 fn main() -> Result<()> {

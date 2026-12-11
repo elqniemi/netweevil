@@ -5,16 +5,16 @@ use anyhow::{Context, Result};
 use super::raptor::Ride;
 use super::router::{PatternTransitRouter, WalkSet};
 use super::{LONG_SHAPE, PatternTimetable, STOP_MASK};
-use crate::legs::{
+use netweevil_transit::internals::StreetCandidate;
+use netweevil_transit::internals::{
     build_transit_route_stop_segments, build_transit_route_stops, coalesce_transit_legs,
     nearest_shape_point_indexes, shape_geometry_between_stops, shape_visit,
     street_geometry_if_requested, summarize_legs, transit_geometry_requested,
 };
-use crate::model::{
+use netweevil_transit::{
     TransitLeg, TransitLegType, TransitOutcome, TransitRouteRequest, TransitRouteResult,
     TransitShape,
 };
-use crate::runtime::StreetCandidate;
 
 /// A leg on foot or by another street mode, without its end points.
 fn street_leg(leg_type: TransitLegType, departure_s: u32, time_s: u32) -> TransitLeg {
@@ -137,7 +137,7 @@ impl PatternTransitRouter {
                     from_name: name(at),
                     to_id: id(board),
                     to_name: name(board),
-                    street_mode: Some(crate::model::AccessMode::Walk),
+                    street_mode: Some(netweevil_transit::AccessMode::Walk),
                     geometry: street_geometry_if_requested(
                         request,
                         network_path.as_ref(),

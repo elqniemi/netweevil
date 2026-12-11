@@ -16,15 +16,18 @@ use netweevil_query::{
     LabeledPoint, PreparedRoutingEngine, RouteRequest, SnapOptions, SnappedPoint,
 };
 use netweevil_transit::{
-    GtfsClipOptions, GtfsClipReport, GtfsTripPolicy, PatternImportOptions, PatternTimetable,
-    StreetTimeEstimator, TransitBundle, TransitFareModel, TransitFareObjective, TransitFareSource,
-    TransitFeedManifest, TransitFeedRouter, TransitImportOptions, TransitRouteRequest, TransitStop,
-    TransitStopBindingTarget, TransitStreetPath, TransitTimetableLayout,
-    TransitTransferBuildOptions, TransitTransferTableManifest, apply_transit_stop_bindings,
-    build_packed_transit_transfer_table, clip_gtfs, import_gtfs, import_gtfs_clipped,
-    import_gtfs_patterns, load_transit_stop_bindings, read_packed_transit_transfer_table,
-    read_transit_bundle, remove_other_layout_bundle, transit_import_summary,
+    GtfsClipOptions, GtfsClipReport, GtfsTripPolicy, StreetTimeEstimator, TransitBundle,
+    TransitFareModel, TransitFareObjective, TransitFareSource, TransitFeedManifest,
+    TransitImportOptions, TransitRouteRequest, TransitStop, TransitStopBindingTarget,
+    TransitStreetPath, TransitTimetableLayout, TransitTransferBuildOptions,
+    TransitTransferTableManifest, apply_transit_stop_bindings, build_packed_transit_transfer_table,
+    clip_gtfs, import_gtfs, import_gtfs_clipped, load_transit_stop_bindings,
+    read_packed_transit_transfer_table, read_transit_bundle, transit_import_summary,
     write_packed_transit_transfer_table, write_transit_bundle,
+};
+use netweevil_transit_patterns::{
+    PatternImportOptions, PatternTimetable, TransitFeedRouter, import_gtfs_patterns,
+    remove_other_layout_bundle,
 };
 
 #[derive(Subcommand, Debug)]

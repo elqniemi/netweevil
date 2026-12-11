@@ -5,7 +5,6 @@ mod fares;
 mod fixtures;
 mod import;
 mod network;
-mod patterns;
 mod routing;
 mod service_area;
 mod timezones;

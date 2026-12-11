@@ -13,12 +13,12 @@ mod fare_engine;
 mod fare_import;
 mod fare_model;
 mod fare_search;
-mod feed;
 mod fusion;
 mod gtfs;
+#[doc(hidden)]
+pub mod internals;
 mod legs;
 mod model;
-mod patterns;
 mod region;
 mod router;
 mod runtime;
@@ -47,7 +47,6 @@ pub use fare_model::{
     TransitFareTimeframe, TransitFareTransferPolicy, TransitFareTransferRule, TransitFares,
     TransitFaresV1, TransitFaresV2, TransitJourneyFare, TransitStreetCost, TransitZoneFare,
 };
-pub use feed::{TransitFeedRouter, TransitTimetableLayout, remove_other_layout_bundle};
 pub use fusion::{
     apply_transit_stop_bindings, build_packed_transit_transfer_table, build_transit_transfer_table,
     load_transit_stop_bindings, network_transfer, read_packed_transit_transfer_table,
@@ -65,15 +64,12 @@ pub use model::{
     TransitServiceAreaResult, TransitServiceAreaReturnOptions, TransitServiceAreaSegment,
     TransitServiceAreaStop, TransitShape, TransitStop, TransitStopBinding,
     TransitStopBindingSummary, TransitStopBindingTable, TransitStopBindingTarget,
-    TransitStreetAccessModel, TransitStreetPath, TransitTimeContext, TransitTransferBuildOptions,
-    TransitTransferRule, TransitTransferTable, TransitTransferTableManifest, TransitTransferType,
-    TransitTrip, TransitWalkingGeometry, load_transit_request,
+    TransitStreetAccessModel, TransitStreetPath, TransitTimeContext, TransitTimetableLayout,
+    TransitTransferBuildOptions, TransitTransferRule, TransitTransferTable,
+    TransitTransferTableManifest, TransitTransferType, TransitTrip, TransitWalkingGeometry,
+    load_transit_request,
 };
 pub use model::{TransitCatchmentMode, TransitIsochroneFeature};
-pub use patterns::{
-    MAX_AUTOMATIC_SERVICE_DAYS, PatternImportOptions, PatternImportSummary, PatternTimetable,
-    PatternTransitRouter, import_gtfs_patterns,
-};
 pub use region::GtfsRegion;
 pub use router::{PreparedTransitRouter, execute_transit_route};
 pub use runtime::StreetTimeEstimator;

@@ -17,6 +17,7 @@ the API give the same result for the same request.
 | `crates/site` | `netweevil-site` | Indoor sites placed on the globe: site storage, the site cache, indoor routes in WGS84, site GeoJSON and door-to-door routes. |
 | `crates/h3` | `netweevil-h3` | H3 cell layers: cell sets with mixed resolutions, point aggregation, coverage and network summaries. |
 | `crates/transit` | `netweevil-transit` | GTFS import, street access (walk, bicycle, car) and transit routing. |
+| `crates/transit-patterns` | `netweevil-transit-patterns` | The pattern timetable: a second timetable layout and router for very large feeds. |
 | `crates/simulate` | `netweevil-simulate` | Agent-based traffic simulation. |
 | `crates/facility` | `netweevil-facility` | The location-allocation solver: p-median, coverage, p-center, fixed-cost, attendance and market share problems on sparse cost matrices. It has no routing. |
 | `crates/siting` | `netweevil-siting` | Location-allocation on the engines: demand and candidate inputs, street and transit cost layers, mode combination, and tables for GeoJSON, CSV and GeoPackage. |
@@ -47,6 +48,7 @@ graph TD
     query[netweevil-query]
     profile[netweevil-profile]
     transit[netweevil-transit]
+    patterns[netweevil-transit-patterns]
     site[netweevil-site]
     indoor[netweevil-indoor]
     h3[netweevil-h3]
@@ -65,6 +67,7 @@ graph TD
     cli --> query
     cli --> profile
     cli --> transit
+    cli --> patterns
     cli --> site
     cli --> core
 
@@ -75,6 +78,8 @@ graph TD
     api --> query
     api --> profile
     api --> transit
+    api --> patterns
+    patterns --> transit
     api --> site
     api --> h3
     api --> columnar

@@ -18,9 +18,8 @@ use netweevil_persist::{
 };
 use netweevil_profile::{ProfileDocument, compile_profile_metrics_with_progress, load_profile};
 use netweevil_query::PreparedRoutingEngine;
-use netweevil_transit::{
-    TransitFeedManifest, TransitFeedRouter, read_packed_transit_transfer_table,
-};
+use netweevil_transit::{TransitFeedManifest, read_packed_transit_transfer_table};
+use netweevil_transit_patterns::TransitFeedRouter;
 use serde::Serialize;
 use tokio::sync::Semaphore;
 use tracing::info;

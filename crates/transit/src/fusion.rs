@@ -429,7 +429,7 @@ pub(crate) fn index_transit_transfer_table(
 }
 
 /// [`index_transit_transfer_table`] for any store of stops.
-pub(crate) fn index_transit_transfers(
+pub fn index_transit_transfers(
     feed_id: &str,
     stop_count: usize,
     stop_by_id: impl Fn(&str) -> Option<u32>,

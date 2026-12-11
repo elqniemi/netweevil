@@ -1040,7 +1040,7 @@ fn select_transit_final_candidate(
     Ok(None)
 }
 
-pub(crate) fn unreachable_transit_route_diagnostic(
+pub fn unreachable_transit_route_diagnostic(
     request: &TransitRouteRequest,
     found_candidate: bool,
 ) -> String {

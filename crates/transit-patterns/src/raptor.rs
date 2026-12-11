@@ -24,7 +24,7 @@ use super::{
     DROP_OFF, PICKUP, Pattern, PatternTimetable, RULE_DESTINATION, RULE_ORIGIN, STOP_MASK,
     StoredRule,
 };
-use crate::model::TransitModeOptions;
+use netweevil_transit::TransitModeOptions;
 
 const UNREACHED: u32 = u32::MAX;
 

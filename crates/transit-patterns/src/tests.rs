@@ -3,7 +3,7 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use super::fixtures::*;
+use crate::fixtures::*;
 use crate::*;
 
 /// A feed written as a GTFS directory, removed when dropped.

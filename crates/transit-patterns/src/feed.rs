@@ -1,65 +1,18 @@
 //! An imported feed with either timetable layout.
 
 use std::borrow::Cow;
-use std::fmt;
 use std::path::Path;
 use std::sync::Arc;
 
 use anyhow::{Context, Result};
-use serde::{Deserialize, Serialize};
 
-use crate::gtfs::read_transit_bundle;
-use crate::model::{
-    TransitBundle, TransitFeedManifest, TransitRoute, TransitRouteRequest, TransitRouteResult,
-    TransitServiceAreaRequest, TransitServiceAreaResult,
+use crate::{PatternTimetable, PatternTransitRouter};
+use netweevil_transit::{
+    PackedTransitTransferTable, PreparedTransitRouter, StreetTimeEstimator, TransitBundle,
+    TransitFeedManifest, TransitRoute, TransitRouteRequest, TransitRouteResult,
+    TransitServiceAreaRequest, TransitServiceAreaResult, TransitTimetableLayout,
+    read_transit_bundle,
 };
-use crate::patterns::{PatternTimetable, PatternTransitRouter};
-use crate::router::PreparedTransitRouter;
-use crate::runtime::StreetTimeEstimator;
-use crate::transfer_pack::PackedTransitTransferTable;
-
-/// How the timetable of an imported feed is stored.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum TransitTimetableLayout {
-    /// One record per ride between two calls and service date, in memory.
-    /// Supports every feature.
-    #[default]
-    Connections,
-    /// Trip patterns with every time stored once for the whole calendar,
-    /// read in place from the file. For very large feeds and long calendars.
-    Patterns,
-}
-
-impl TransitTimetableLayout {
-    pub fn is_default(&self) -> bool {
-        *self == Self::default()
-    }
-
-    /// Bundle file name of a feed in this layout.
-    pub fn bundle_file_name(self, feed_id: &str) -> String {
-        match self {
-            Self::Connections => format!("transit-{feed_id}.bin"),
-            Self::Patterns => format!("transit-{feed_id}.patterns"),
-        }
-    }
-
-    pub fn other(self) -> Self {
-        match self {
-            Self::Connections => Self::Patterns,
-            Self::Patterns => Self::Connections,
-        }
-    }
-}
-
-impl fmt::Display for TransitTimetableLayout {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter.write_str(match self {
-            Self::Connections => "connections",
-            Self::Patterns => "patterns",
-        })
-    }
-}
 
 /// The router of a feed, whichever its layout.
 #[derive(Clone)]

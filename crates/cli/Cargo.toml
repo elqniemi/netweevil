@@ -38,6 +38,7 @@ netweevil-site = { path = "../site" }
 netweevil-fleetplan = { path = "../fleetplan" }
 netweevil-siting = { path = "../siting" }
 netweevil-transit = { path = "../transit" }
+netweevil-transit-patterns = { path = "../transit-patterns" }
 serde.workspace = true
 serde_json.workspace = true
 time.workspace = true

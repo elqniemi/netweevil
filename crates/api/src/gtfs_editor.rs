@@ -16,10 +16,11 @@ use axum::response::{IntoResponse, Response};
 use netweevil_persist::manifest::now_rfc3339;
 use netweevil_persist::{WorkspacePaths, list_json_files, read_json, write_json};
 use netweevil_transit::{
-    GtfsScenario, PatternTransitRouter, ScenarioBuildOptions, ScenarioSummary, TransitBundle,
-    TransitFeedManifest, TransitRoutePattern, TransitStop, TransitTimetableLayout,
-    build_scenario_bundle, read_transit_bundle, route_patterns, write_gtfs_zip,
+    GtfsScenario, ScenarioBuildOptions, ScenarioSummary, TransitBundle, TransitFeedManifest,
+    TransitRoutePattern, TransitStop, TransitTimetableLayout, build_scenario_bundle,
+    read_transit_bundle, route_patterns, write_gtfs_zip,
 };
+use netweevil_transit_patterns::PatternTransitRouter;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tracing::info;

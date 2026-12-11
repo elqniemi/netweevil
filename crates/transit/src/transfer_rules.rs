@@ -5,7 +5,7 @@ use csv::StringRecord;
 
 use crate::model::{TransitBundle, TransitConnection, TransitTransferRule, TransitTransferType};
 
-pub(crate) const TIMED_TRANSFER_DIAGNOSTIC: &str = "GTFS timed transfers use scheduled departure times; vehicle holding guarantees are not simulated";
+pub const TIMED_TRANSFER_DIAGNOSTIC: &str = "GTFS timed transfers use scheduled departure times; vehicle holding guarantees are not simulated";
 
 fn required(headers: &StringRecord, name: &str) -> Result<usize> {
     headers

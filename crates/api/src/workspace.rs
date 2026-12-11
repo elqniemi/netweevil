@@ -27,10 +27,11 @@ use netweevil_persist::{
 };
 use netweevil_profile::{ProfileDocument, load_profile};
 use netweevil_transit::{
-    GtfsClipReport, PatternImportOptions, TransitBundle, TransitFeedManifest, TransitImportOptions,
-    TransitTimetableLayout, import_gtfs, import_gtfs_clipped, import_gtfs_patterns,
-    transit_import_summary, write_transit_bundle,
+    GtfsClipReport, TransitBundle, TransitFeedManifest, TransitImportOptions,
+    TransitTimetableLayout, import_gtfs, import_gtfs_clipped, transit_import_summary,
+    write_transit_bundle,
 };
+use netweevil_transit_patterns::{PatternImportOptions, import_gtfs_patterns};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 #[cfg(not(target_family = "wasm"))]

@@ -16,8 +16,6 @@ bytemuck.workspace = true
 csv.workspace = true
 chrono.workspace = true
 chrono-tz.workspace = true
-memmap2.workspace = true
-netweevil-core = { path = "../core" }
 rayon.workspace = true
 serde.workspace = true
 serde_json.workspace = true

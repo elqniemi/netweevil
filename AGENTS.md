@@ -21,7 +21,8 @@ The main production surfaces are:
 - `crates/indoor`: indoor and surface routing: navmesh walks, edge networks, portals, verticals and POIs across levels.
 - `crates/site`: indoor sites placed on the globe: storage, cache, indoor routes in WGS84, site GeoJSON, door-to-door composition with street routing.
 - `crates/h3`: H3 cell layers: mixed-resolution cell sets, point aggregation, coverage, network summaries. Cells resolve at import or setup time only.
-- `crates/transit`: GTFS import and street-access (walk/bicycle/car) plus transit routing. `src/patterns/` is the alternative timetable layout and router for very large feeds.
+- `crates/transit`: GTFS import and street-access (walk/bicycle/car) plus transit routing.
+- `crates/transit-patterns`: the alternative timetable layout and router for very large feeds. It is a crate of its own so that it does not change how the compiler optimizes the engine in `crates/transit`.
 - `crates/simulate`: agent-based traffic simulation.
 - `crates/facility`: the location-allocation solver: p-median, coverage, p-center, fixed-cost, attendance and market share problems on sparse cost matrices. It has no routing.
 - `crates/siting`: location-allocation on the engines: demand and candidate inputs, street and transit cost layers, mode combination, and tables for GeoJSON, CSV and GeoPackage.

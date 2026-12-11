@@ -8,13 +8,13 @@ use rayon::prelude::*;
 
 use super::raptor::{Search, StopTime};
 use super::router::{PatternTransitRouter, WalkSet};
-use crate::model::{
+use netweevil_transit::StreetTimeEstimator;
+use netweevil_transit::internals::{
+    STOPS_LIMIT_ADVICE, ensure_transit_service_area_output_room, geometry_point_count,
+};
+use netweevil_transit::{
     AccessMode, TransitCatchmentMode, TransitOutcome, TransitPoint, TransitServiceAreaRequest,
     TransitServiceAreaResult, TransitServiceAreaStop, TransitStop, TransitStreetAccessModel,
-};
-use crate::runtime::StreetTimeEstimator;
-use crate::service_area::{
-    STOPS_LIMIT_ADVICE, ensure_transit_service_area_output_room, geometry_point_count,
 };
 
 /// What one origin reaches.
@@ -26,7 +26,7 @@ struct Reached {
 }
 
 impl PatternTransitRouter {
-    /// See [`crate::PreparedTransitRouter::execute_service_area_with_street_estimator`].
+    /// See [`netweevil_transit::PreparedTransitRouter::execute_service_area_with_street_estimator`].
     pub fn execute_service_area_with_street_estimator(
         &self,
         request: &TransitServiceAreaRequest,
@@ -53,8 +53,10 @@ impl PatternTransitRouter {
         } else {
             request.modes.validated_access_modes()?
         };
-        let anchor_s =
-            crate::timetable_time::request_time_seconds(&self.frame, &request.time.datetime)?;
+        let anchor_s = netweevil_transit::internals::request_time_seconds(
+            &self.frame,
+            &request.time.datetime,
+        )?;
         let reached = request
             .origins
             .par_iter()

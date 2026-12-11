@@ -16,9 +16,10 @@
 //!
 //! The router ([`raptor`]) runs rounds over patterns (RAPTOR; Delling, Pajor
 //! and Werneck 2012), one round per boarding, with the boarding, transfer and
-//! slack rules of the connection engine in `router.rs` and `backward.rs`.
+//! slack rules of the connection engine, `netweevil_transit`.
 
 mod build;
+mod feed;
 mod file;
 mod import;
 mod intern;
@@ -32,11 +33,12 @@ use bytemuck::{Pod, Zeroable};
 use netweevil_core::Column;
 use serde::{Deserialize, Serialize};
 
-use crate::model::{
+use netweevil_transit::{
     TransitMode, TransitRoute, TransitStop, TransitStopBindingSummary, TransitStopBindingTable,
     TransitStopBindingTarget,
 };
 
+pub use feed::{TransitFeedRouter, remove_other_layout_bundle};
 pub use import::{
     MAX_AUTOMATIC_SERVICE_DAYS, PatternImportOptions, PatternImportSummary, import_gtfs_patterns,
 };
@@ -347,7 +349,7 @@ impl PatternTimetable {
 
     /// A bundle with every stop of the feed and no timetable: what transfer
     /// table builds and street estimators read of a feed.
-    pub fn stops_bundle(&self) -> crate::model::TransitBundle {
+    pub fn stops_bundle(&self) -> netweevil_transit::TransitBundle {
         let mut bundle = self.frame();
         bundle.stops = (0..self.stop_count() as u32)
             .map(|stop| self.stop(stop))
@@ -356,9 +358,9 @@ impl PatternTimetable {
     }
 
     /// A bundle with the identity and service window of the feed only.
-    fn frame(&self) -> crate::model::TransitBundle {
-        crate::model::TransitBundle {
-            schema_version: crate::model::TRANSIT_BUNDLE_SCHEMA_VERSION,
+    fn frame(&self) -> netweevil_transit::TransitBundle {
+        netweevil_transit::TransitBundle {
+            schema_version: netweevil_transit::TRANSIT_BUNDLE_SCHEMA_VERSION,
             feed_id: self.header.feed_id.clone(),
             source_label: self.header.source_label.clone(),
             service_dates: self.header.service_dates.clone(),
@@ -382,7 +384,7 @@ impl PatternTimetable {
         table: &TransitStopBindingTable,
     ) -> Result<TransitStopBindingSummary> {
         let mut bundle = self.stops_bundle();
-        let summary = crate::fusion::apply_transit_stop_bindings(&mut bundle, table)?;
+        let summary = netweevil_transit::apply_transit_stop_bindings(&mut bundle, table)?;
         self.header.bindings = bundle
             .stops
             .into_iter()
@@ -468,3 +470,17 @@ impl PatternTimetable {
         self.day_sets[word] >> (day % 64) & 1 != 0
     }
 }
+
+#[cfg(test)]
+use netweevil_transit::*;
+/// The fixtures name their feed type by its path in `netweevil-transit`.
+#[cfg(test)]
+mod gtfs {
+    pub(crate) use netweevil_transit::internals::{GtfsFiles, build_bundle_from_files};
+}
+#[cfg(test)]
+#[path = "../../transit/src/tests/fixtures.rs"]
+#[allow(dead_code)]
+mod fixtures;
+#[cfg(test)]
+mod tests;

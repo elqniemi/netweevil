@@ -10,18 +10,18 @@ use rayon::prelude::*;
 
 use super::raptor::{Scratch, Search};
 use super::{PatternTimetable, STORED_WALK_RADIUS_M};
-use crate::fusion::index_transit_transfers;
-use crate::legs::{haversine_m, seconds_for_distance, transit_leg_minimums_enabled};
-use crate::model::{
+use netweevil_transit::internals::index_transit_transfers;
+use netweevil_transit::internals::unreachable_transit_route_diagnostic;
+use netweevil_transit::internals::{StopCandidate, StreetCandidate, best_street_candidates_of};
+use netweevil_transit::internals::{
+    haversine_m, seconds_for_distance, transit_leg_minimums_enabled,
+};
+use netweevil_transit::{
     AccessMode, TransitBundle, TransitModeOptions, TransitOutcome, TransitPoint,
     TransitRouteRequest, TransitRouteResult, TransitRouteSummary, TransitServiceAreaRequest,
     TransitServiceAreaResult, TransitStreetPath,
 };
-use crate::router::unreachable_transit_route_diagnostic;
-use crate::runtime::{
-    StopCandidate, StreetCandidate, StreetTimeEstimator, best_street_candidates_of,
-};
-use crate::transfer_pack::PackedTransitTransferTable;
+use netweevil_transit::{PackedTransitTransferTable, StreetTimeEstimator};
 
 /// Vehicles may run this far past the end of the search window (before its
 /// start for arrive-by), as in the connection engine.
@@ -30,7 +30,7 @@ const WINDOW_TAIL_S: u32 = 6 * 60 * 60;
 const GRID_CELL_DEGREES: f64 = 0.01;
 
 /// Routes requests over a [`PatternTimetable`]. It answers the same requests
-/// as [`crate::PreparedTransitRouter`] with the same boarding, transfer and
+/// as [`netweevil_transit::PreparedTransitRouter`] with the same boarding, transfer and
 /// slack rules, except for the features listed in [`Self::unsupported`].
 pub struct PatternTransitRouter {
     pub(super) timetable: Arc<PatternTimetable>,
@@ -100,7 +100,7 @@ impl PatternTransitRouter {
         self.execute_route_with_street_estimator(request, None)
     }
 
-    /// See [`crate::PreparedTransitRouter::execute_route_with_street_estimator`].
+    /// See [`netweevil_transit::PreparedTransitRouter::execute_route_with_street_estimator`].
     pub fn execute_route_with_street_estimator(
         &self,
         request: &TransitRouteRequest,
@@ -126,8 +126,10 @@ impl PatternTransitRouter {
         let walks = self.walks_for(&request.modes)?;
         let access_modes = request.modes.validated_access_modes()?;
         let egress_modes = request.modes.validated_egress_modes()?;
-        let time_s =
-            crate::timetable_time::request_time_seconds(&self.frame, &request.time.datetime)?;
+        let time_s = netweevil_transit::internals::request_time_seconds(
+            &self.frame,
+            &request.time.datetime,
+        )?;
         let window_s = request.time.search_window_s;
         let arrive_by = request.time.arrive_by;
 
