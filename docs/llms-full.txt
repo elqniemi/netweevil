@@ -2129,7 +2129,7 @@ engines read it from one table of the patched topology.
 
 | Member | Meaning |
 | --- | --- |
-| `where` | The junctions: `nodes` (node ids of the base), or the members of a [selector](#selectors). With a selector, the junctions are those that a chosen edge enters. With `area`, `within` and `near` they are those inside the place |
+| `where` | The junctions: `nodes` (node ids of the base, or the ids of operations, see [Control and network edits](#control-and-network-edits)), or the members of a [selector](#selectors). With a selector, the junctions are those that a chosen edge enters. With `area`, `within` and `near` they are those inside the place |
 | `approaches` | A selector. Only these approaches (edges that enter the junction) change |
 | `control` | `signals`, `priority`, `stop`, `all_way_stop`, `roundabout` or `none` |
 | `major` | With `priority` and `stop`: a selector of the approaches that do not wait. Default: the approaches of the highest road class, or none when all have the same class |
@@ -2156,6 +2156,45 @@ wait is 6.1 s. A plan in a `signals` change thus changes both the routes and
 the simulation. The settings `traffic.signal_cycle_s` and
 `traffic.signal_green_share` of a simulation document change only the
 simulation, and only signals without an own plan.
+
+### Control and network edits
+
+A `signals` change and a `network_edit` change work together in one scenario.
+A `signals` change sees the streets that exist at its place in the order.
+
+- `nodes` also takes the `id` of an earlier operation: a new junction, the
+  junction of a split, or the node that an operation names. `"road"` stands
+  for all nodes of the points of that operation, and `"road/2"` for the
+  second point.
+- `refs` in `where`, `approaches`, `major` and in a phase chooses the edges of
+  an operation. Places, classes and names also cover new streets.
+
+```json
+[{"kind": "network_edit", "operations": [
+   {"id": "cut", "op": "split_edge", "edge": 185698, "share": 0.5},
+   {"id": "road", "op": "add_edge", "points": [{"ref": "cut"}, {"node": 46598}],
+    "set": {"highway": "residential"}}]},
+ {"kind": "signals", "where": {"nodes": ["cut"]}, "control": "signals",
+  "plan": {"phases": [{"green_s": 20, "approaches": {"refs": ["road"]}},
+                      {"green_s": 40}]}}]
+```
+
+The control of a junction follows a later edit of its streets:
+
+| Edit | Control |
+| --- | --- |
+| A street is split | The piece that enters the junction keeps it. The new junction has none |
+| A street is removed | Its approach goes out of the table |
+| Two streets become one | The second one gives its control |
+| A street is added to the junction, or an end of a street goes there | It gets the control of the signal approach with the shortest mean wait. Without signals, it gets the control of the approach that waits least among those that wait |
+| `set_node` with `traffic_signal` | `false` takes the signals away. `true` adds a default signal where there is none |
+
+A new approach of a junction with phases is thus green together with another
+street. Put the `signals` change after the edit to give it a phase.
+
+A plan belongs to a scenario. `apply` writes an edit log into the dataset:
+the traffic lights of `add_node` and `set_node`, and not the plans. The
+lights that the dataset has stay.
 
 ### Simulation changes
 
@@ -2193,6 +2232,7 @@ A selector chooses directed street edges. Its members are combined with
 | Member | Chooses |
 | --- | --- |
 | `edges` | Edge ids of the base. They are only stable for one build of the dataset |
+| `refs` | Edges that an operation of an earlier network edit made: its `id`, or `id/number` for one edge |
 | `features` | Source feature ids (OSM way ids) |
 | `area` | A GeoJSON Polygon or MultiPolygon. An edge is in the area when a part of it is |
 | `within` | As `area`, but the whole edge must be inside |
@@ -2207,7 +2247,7 @@ A selector chooses directed street edges. Its members are combined with
 | `direction` | `forward`, `backward` relative to the source geometry |
 | `except` | A selector of edges to leave out |
 
-A selector needs `edges`, `features`, `area`, `within`, `near`, `names`,
+A selector needs `edges`, `refs`, `features`, `area`, `within`, `near`, `names`,
 `attributes`, or `all: true`. The other members only filter. A selector that matches no edge is a warning in the report of
 the scenario. It is an error when `required` is true.
 
@@ -2540,6 +2580,14 @@ control apply from this one state.
 - **A run alone equals the run in a plan** with an unchanged baseline.
 - **Figures** are means over the seeds. `difference` matches agents by
   seed, fleet and number. `edges` matches links by edge id.
+- **Other streets.** Edges of the base have one id in all scenarios. The edges
+  of a new street follow them. A new link with traffic is `gained`, and a
+  removed one is `lost`. A split street is `lost`, and its pieces are `gained`.
+  The ids of new edges have no meaning between two scenarios.
+- **Draws of new links.** A new link or signal has random numbers of its own,
+  and does not change those of the others. A piece of a split street is a new
+  link. When the split street ends at a signal without a plan, the start of
+  its cycle is thus another one.
 - **`spread`** has one entry for each figure when there is more than one
   seed: mean, standard deviation, and a paired t test of scenario and
   baseline, seed by seed. A change is `significant` when its p-value is below
@@ -2685,7 +2733,7 @@ the two end points. `POST /v1/planner/check` compares a document with the
 loaded dataset and reports for each change: the edges it matches now, edge
 ids that moved, and features that are gone. With `migrate` it returns the
 document with edge ids found again by their anchors. Node ids in operations
-have an anchor too, their position. For an edit log, `migrate` moves the state
+and in `signals` changes have an anchor too, their position. For an edit log, `migrate` moves the state
 that holds now and stores it as a new entry. Selectors by feature,
 area and class need no migration.
 
@@ -4193,6 +4241,23 @@ Other uses of `signals`:
       - {green_s: 40, clearance_s: 4, approaches: {road_class: [primary, secondary]}}
       - {green_s: 20, clearance_s: 4}
 ```
+
+Signals also work at a junction that the scenario builds. Give the operation
+an `id`, and name it in the `signals` change:
+
+```yaml
+- kind: network_edit
+  operations:
+    - {id: cut, op: split_edge, edge: {lon: 6.5820, lat: 53.2160}, share: 0.5}
+    - {id: road, op: add_edge, points: [{ref: cut}, [6.5835, 53.2150]], set: {highway: residential}}
+- kind: signals
+  where: {nodes: [cut]}
+  control: signals
+```
+
+A simulation of this scenario uses the new street and stops at the signal. A
+street that the scenario removes has no traffic. In `edges`, the links of new
+streets are `gained` and those of removed streets are `lost`.
 
 [Scenarios and plans](../concepts/scenarios.md#signals-and-junction-control)
 describes the members and how routing and the simulation use them. To run one

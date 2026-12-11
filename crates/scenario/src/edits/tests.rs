@@ -598,7 +598,7 @@ fn control_follows_the_approaches_that_an_edit_changes() {
     let removed = topology.edges_into(node).iter().copied();
     let removed = removed
         .filter(|&edge| edge != arrives && car(edge))
-        .last()
+        .next_back()
         .unwrap();
     let far = topology.routing_edge(street(60.0) as usize).from.0;
     let edits = edit(json!([
