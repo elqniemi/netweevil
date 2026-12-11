@@ -7,7 +7,7 @@
  */
 
 import type { ServiceInfo } from "../api/types";
-import { WASM_LIMIT_BYTES, defaultBudget, estimateGtfsImport, estimateOsmImport, formatBytes, judge, type FeedScope, type ImportEstimate, type MemoryBudget, type Verdict } from "../engine/budget";
+import { WASM_LIMIT_BYTES, defaultBudget, estimateGtfsImport, estimateOsmImport, formatBytes, judge, type FeedScope, type FeedTimetable, type ImportEstimate, type MemoryBudget, type Verdict } from "../engine/budget";
 import { automaticLimit, probeMemory, probeTarget, saveProbe, savedProbe, type ProbeResult } from "../engine/probe";
 import { workerLimit } from "../engine/memory64";
 import { EngineClient, EngineError, EngineFailure, type Activation, type Progress } from "../engine/client";
@@ -646,7 +646,9 @@ class TooLarge extends Error {
 export interface FeedImport {
   fileName: string;
   name: string;
-  /** First service date, YYYY-MM-DD. */
+  /** How the timetable is stored; default: `connections`. */
+  timetable?: FeedTimetable;
+  /** First service date, YYYY-MM-DD. Not used with `patterns`, which takes the whole calendar; nor are the days. */
   serviceStart: string;
   serviceDays: number;
   /** Keep only the trips that call in the area of this dataset. */
@@ -658,7 +660,7 @@ export async function importFeed(request: FeedImport): Promise<boolean> {
   const file = chosen.get(request.fileName);
   if (!file) return false;
   const jobId = startJob({ label: `Import timetable ${request.name}`, kind: "import", cancellable: true });
-  const check = checkFeedImport(file.size, { serviceDays: request.serviceDays, clipped: !!request.clip });
+  const check = checkFeedImport(file.size, { timetable: request.timetable, serviceDays: request.serviceDays, clipped: !!request.clip });
   if (check.verdict.kind === "too-large" && !request.force) {
     failJob(jobId, {
       kind: "too-large",
@@ -674,8 +676,7 @@ export async function importFeed(request: FeedImport): Promise<boolean> {
   let importNote = "Imported";
   try {
     await engine().mount(upload, file);
-    const body: Record<string, unknown> = { source: upload, name: request.name, service_start: request.serviceStart, service_days: request.serviceDays };
-    if (request.clip) body.clip = { dataset: request.clip.dataset, buffer_m: request.clip.bufferM, trips: request.clip.trips };
+    const body = feedImportBody(upload, request);
     let kept: { read: number; kept: number } | null = null;
     let ceiling = check.ceilingBytes;
     const run = (neededBytes: number) =>
@@ -723,10 +724,23 @@ export async function importFeed(request: FeedImport): Promise<boolean> {
   }
 }
 
+/** The body of `POST /v1/workspace/transit/import`. */
+export function feedImportBody(source: string, request: FeedImport): Record<string, unknown> {
+  return {
+    source,
+    name: request.name,
+    ...(request.timetable === "patterns" ? { timetable: "patterns" } : { service_start: request.serviceStart, service_days: request.serviceDays }),
+    ...(request.clip ? { clip: { dataset: request.clip.dataset, buffer_m: request.clip.bufferM, trips: request.clip.trips } } : {}),
+  };
+}
+
 /** What makes a timetable import smaller, given what was asked for. */
-export function feedRemedies(request: Pick<FeedImport, "serviceDays" | "clip">): string[] {
+export function feedRemedies(request: Pick<FeedImport, "timetable" | "serviceDays" | "clip">): string[] {
   const remedies: string[] = [];
-  if (request.serviceDays > 1) remedies.push(`Import fewer service days; ${request.serviceDays} were asked for.`);
+  if (request.timetable !== "patterns") {
+    if (request.serviceDays > 1) remedies.push(`Import fewer service days; ${request.serviceDays} were asked for.`);
+    remedies.push("Under Service days, choose the whole calendar. It is stored in a smaller form, with fewer features.");
+  }
   if (request.clip) {
     if (request.clip.trips === "whole") remedies.push("Under Advanced, choose to keep only the part of each trip in the area.");
     remedies.push(`Load a street network of a smaller area: the timetable is cut to the area of ${request.clip.dataset}.`);

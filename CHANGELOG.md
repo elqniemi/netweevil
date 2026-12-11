@@ -14,6 +14,9 @@ All notable changes to NetWeevil are in this file.
   tables work with it; fares, alternative journeys, location-allocation and
   the GTFS editor need the default layout, which does not change. The
   transit guide has the feature table and measured numbers.
+- Browser app: the import form of a timetable has the same choice under
+  "Service days". The whole national feed of the Netherlands, 369 days,
+  imports with a peak of 421 MB and takes 149 MB when loaded.
 - Web console: a Vehicle routing tool and a Location-allocation tool in a
   new Planning group. Both run as jobs with progress, draw the result on the
   map and have a summary with one row for each route or site. Vehicle

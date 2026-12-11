@@ -1080,6 +1080,8 @@ pub(crate) async fn import_transit_handler(
                 };
                 let (manifest, report) =
                     import_pattern_feed(&paths, &source, &options, &source.display().to_string())?;
+                // The browser app reads the memory of the import from the reports.
+                job.progress("Write", "Timetable written", None);
                 return import_result(&manifest, report);
             }
             let options = TransitImportOptions {

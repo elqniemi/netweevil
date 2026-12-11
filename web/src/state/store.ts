@@ -226,6 +226,7 @@ export interface FeedSummary {
   stop_count: number;
   route_count: number;
   trip_count: number;
+  timetable?: "patterns";
   loaded: boolean;
 }
 

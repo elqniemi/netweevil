@@ -91,7 +91,16 @@ export const IMPORT_PEAK_PER_BYTE = 6;
 export const LOADED_PER_BYTE = 10;
 export const STORED_PER_BYTE = 2.2;
 
+/**
+ * How a timetable is stored: each ride of the chosen service days
+ * (`connections`), or each trip one time for the whole calendar (`patterns`).
+ */
+export type FeedTimetable = "connections" | "patterns";
+
 export interface FeedScope {
+  /** Default: `connections`. */
+  timetable?: FeedTimetable;
+  /** Has no effect on `patterns`, which takes the whole calendar. */
   serviceDays: number;
   /** Whether only the area of a street network is kept. */
   clipped: boolean;
@@ -121,16 +130,39 @@ export interface FeedScope {
  * factors below add about a third. How much of a feed lies in the area is not
  * known before it is read: a quarter is assumed, and all of a feed small
  * enough to be a regional one. Clipping holds some memory of its own.
+ *
+ * The `patterns` layout, whole calendar (369 days), measured the same way:
+ *
+ *   feed, zip size            import   loaded
+ *   Groningen, 19.4 MB            47        0
+ *   national, 275.6 MB           421      149
+ *   Groningen, clipped           110        0
+ *   national, clipped            143        0
+ *
+ * The national import takes 1.5 bytes per zipped byte here (a native one
+ * 280 MB, 1.0). The loaded feed takes what its file takes, 0.54, because the
+ * file is read into memory whole; a native engine maps it. The factors add
+ * about a third to both.
  */
 export function estimateGtfsImport(fileBytes: number, scope: FeedScope): ImportEstimate {
   const days = Math.max(1, Number.isFinite(scope.serviceDays) ? scope.serviceDays : 1);
   const read = scope.clipped ? Math.min(fileBytes, Math.max(fileBytes * 0.25, 32 * MIB)) : fileBytes;
+  if (scope.timetable === "patterns") {
+    return {
+      peakBytes: Math.round((scope.clipped ? 96 : 32) * MIB + read * PATTERN_PEAK_PER_BYTE),
+      loadedBytes: Math.round(16 * MIB + read * PATTERN_FILE_PER_BYTE),
+      storedBytes: Math.round(read * PATTERN_FILE_PER_BYTE),
+    };
+  }
   return {
     peakBytes: Math.round((scope.clipped ? 96 : 32) * MIB + read * (1.4 + 0.32 * days)),
     loadedBytes: Math.round(16 * MIB + read * (1 + 0.35 * days)),
     storedBytes: Math.round(read * (0.9 + 0.015 * days)),
   };
 }
+
+const PATTERN_PEAK_PER_BYTE = 2;
+const PATTERN_FILE_PER_BYTE = 0.75;
 
 export type Verdict =
   | { kind: "fits" }

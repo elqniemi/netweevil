@@ -75,6 +75,27 @@ describe("estimateGtfsImport", () => {
   it("lets a clipped national feed start within the smallest automatic limit", () => {
     expect(judge(estimateGtfsImport(275.6e6, { serviceDays: 7, clipped: true }).peakBytes, defaultBudget(0.5).workerBytes).kind).toBe("fits");
   });
+  it("needs much less for trip patterns, whatever the days", () => {
+    // Measured in Chromium with web/bench/feeds.mjs: zip bytes, clipped, import peak, timetable file.
+    const imports: [number, boolean, number, number][] = [
+      [19.4e6, false, 47e6, 12.5e6],
+      [275.6e6, false, 421e6, 149e6],
+      [19.4e6, true, 110e6, 7e6],
+      [275.6e6, true, 143e6, 7e6],
+    ];
+    for (const [bytes, clipped, peak, file] of imports) {
+      const estimate = estimateGtfsImport(bytes, { timetable: "patterns", serviceDays: 7, clipped });
+      expect(estimate.peakBytes).toBeGreaterThan(peak * 1.25);
+      expect(estimate.loadedBytes).toBeGreaterThan(file * 1.25);
+      expect(estimate.storedBytes).toBeGreaterThan(file * 1.15);
+    }
+    const patterns = estimateGtfsImport(275.6e6, { timetable: "patterns", serviceDays: 7, clipped: false });
+    expect(patterns).toEqual(estimateGtfsImport(275.6e6, { timetable: "patterns", serviceDays: 369, clipped: false }));
+    const days = estimateGtfsImport(275.6e6, { timetable: "connections", serviceDays: 7, clipped: false });
+    expect(patterns.peakBytes).toBeLessThan(days.peakBytes * 0.6);
+    expect(patterns.loadedBytes).toBeLessThan(days.loadedBytes / 3);
+    expect(estimateGtfsImport(275.6e6, { serviceDays: 7, clipped: false })).toEqual(days);
+  });
   it("takes an empty days field as one day", () => {
     expect(estimateGtfsImport(1e6, { serviceDays: Number.NaN, clipped: false })).toEqual(estimateGtfsImport(1e6, { serviceDays: 1, clipped: false }));
   });

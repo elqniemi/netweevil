@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { EngineError, EngineFailure } from "../src/engine/client";
-import { describeFailure, feedRemedies, ranOutOfMemory } from "../src/state/engine";
+import { describeFailure, feedImportBody, feedRemedies, ranOutOfMemory } from "../src/state/engine";
 
 describe("running out of memory", () => {
   it("is known in both forms: the worker stopped, or a read reported it", () => {
@@ -23,5 +23,24 @@ describe("running out of memory", () => {
     expect(cut).not.toContain("service days");
     expect(cut).toContain("keep only the part of each trip in the area");
     expect(cut).toContain("the area of groningen");
+    expect(whole).toContain("choose the whole calendar");
+    const patterns = feedRemedies({ timetable: "patterns", serviceDays: 28, clip: null }).join(" ");
+    expect(patterns).not.toMatch(/service days/i);
+  });
+});
+
+describe("the request of a timetable import", () => {
+  const form = { fileName: "nl.zip", name: "nl", serviceStart: "2026-12-14", serviceDays: 7 };
+  it("has the window of days for the default layout only", () => {
+    const window = { source: "nl.zip", name: "nl", service_start: "2026-12-14", service_days: 7 };
+    expect(feedImportBody("nl.zip", form)).toEqual(window);
+    expect(feedImportBody("nl.zip", { ...form, timetable: "connections" })).toEqual(window);
+    const clip = { dataset: "groningen", bufferM: 2000, trips: "touching" } as const;
+    expect(feedImportBody("nl.zip", { ...form, timetable: "patterns", clip })).toEqual({
+      source: "nl.zip",
+      name: "nl",
+      timetable: "patterns",
+      clip: { dataset: "groningen", buffer_m: 2000, trips: "touching" },
+    });
   });
 });

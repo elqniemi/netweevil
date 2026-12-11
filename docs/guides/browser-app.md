@@ -273,8 +273,11 @@ A GTFS import has "Keep only the area of this dataset", which is on. It
 keeps the stops inside the area of the loaded network plus a margin, and
 the trips that serve them; the margin and what happens to trips that leave
 the area are under Advanced. The tables of the zip are read row by row in
-both cases. The form's estimate follows the size of the zip, the number of
-service days and this option. How much of the feed lies in the area is not
+both cases. "Service days" selects the
+[timetable layout](transit.md#choose-a-timetable-layout): a window of days
+with all features, or the whole calendar as trip patterns, which needs much
+less memory and has fewer features. The form's estimate follows the size of
+the zip, the number of service days and these options. How much of the feed lies in the area is not
 known before it is read: the estimate takes a quarter of the zip, or all of
 it up to 32 MB.
 
@@ -292,6 +295,9 @@ free room in it.
 | National, 275.6 MB, only the area | 28 | 18.9 s | 176 MB | 63 MB | 9 MB |
 | National, 275.6 MB | 7 | 21.6 s | 755 MB | 691 MB | 210 MB |
 | National, 275.6 MB | 28 | 29.6 s | 2,066 MB | 2,295 MB | 260 MB |
+| Groningen, trip patterns | 369 | 2.0 s | 47 MB | 0 MB | 12 MB |
+| National, trip patterns | 369 | 21.4 s | 421 MB | 149 MB | 149 MB |
+| National, trip patterns, only the area | 369 | 22.6 s | 143 MB | 0 MB | 7 MB |
 
 An import that runs out of memory while a dataset is loaded starts again
 once with the dataset set aside, so it has the whole limit. If that is not

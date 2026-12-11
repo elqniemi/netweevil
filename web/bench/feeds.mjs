@@ -4,11 +4,12 @@
  * The figures behind `estimateGtfsImport` (`web/src/engine/budget.ts`) come from it.
  *
  *   pnpm --dir web exec vite --port 5199       # in another terminal
- *   node web/bench/feeds.mjs <extract.osm.pbf> <start date> <feed.zip>:<days>[:clip] ... [--profile dir]
+ *   node web/bench/feeds.mjs <extract.osm.pbf> <start date> <feed.zip>:<days or "patterns">[:clip] ... [--profile dir]
  *     [--from lon,lat] [--to lon,lat] [--at 2026-12-15T08:15:00] [--limit 4] [--url http://localhost:5199/]
  *
  * The extract is imported first; `:clip` keeps the part of the feed in its
- * area. Each feed is imported on its own, one route is asked between the two
+ * area, and `patterns` in place of the days takes the whole calendar in that
+ * layout. Each feed is imported on its own, one route is asked between the two
  * places, and the feed is deleted. `--profile` keeps the browser profile, so
  * the next run finds the street network stored. `--limit` is the memory limit in GB.
  * `--engine` runs another engine module than the one the site serves, to compare two builds.
@@ -63,7 +64,7 @@ async function inPage({ fileName, name, start, days, clip, from, to, at }) {
     }
   }, 20);
   const started = performance.now();
-  const ok = await handle.importFeed({ fileName, name, serviceStart: start, serviceDays: days, clip: clip ? { dataset: active.dataset_id, bufferM: 2000, trips: "touching" } : null, force: true });
+  const ok = await handle.importFeed({ fileName, name, timetable: days ? "connections" : "patterns", serviceStart: start, serviceDays: days || 1, clip: clip ? { dataset: active.dataset_id, bufferM: 2000, trips: "touching" } : null, force: true });
   const loaded = performance.now();
   clearInterval(timer);
   const job = handle.getState().jobs.filter((job) => job.kind === "import").sort((a, b) => b.id - a.id)[0];
@@ -103,7 +104,7 @@ try {
     const [path, days, clip] = entry.split(":");
     await choose(path);
     const name = `feed-${index}-${Date.now() % 100000}`;
-    const outcome = await page.evaluate(inPage, { fileName: basename(path), name, start, days: Number(days), clip: clip === "clip", from: place(options.from, "from"), to: place(options.to, "to"), at: options.at ?? `${start}T08:15:00` });
+    const outcome = await page.evaluate(inPage, { fileName: basename(path), name, start, days: days === "patterns" ? 0 : Number(days), clip: clip === "clip", from: place(options.from, "from"), to: place(options.to, "to"), at: options.at ?? `${start}T08:15:00` });
     if (outcome.error) {
       console.log(`${entry}: failed at ${Math.round(outcome.peak / MB)} MB: ${outcome.error}`);
       continue;

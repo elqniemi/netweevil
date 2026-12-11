@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { formatBytes } from "../engine/budget";
+import { formatBytes, type FeedTimetable } from "../engine/budget";
 import {
   COMPACT_IMPORT_AVAILABLE,
   COMPACTION_LEVELS,
@@ -214,6 +214,7 @@ function FeedImportForm({ file }: { file: PendingFile }) {
   const [name, setName] = useState(() => idFromFileName(file.name));
   const [start, setStart] = useState(today);
   const [days, setDays] = useState(7);
+  const [timetable, setTimetable] = useState<FeedTimetable>("connections");
   const [busy, setBusy] = useState(false);
   // The loaded dataset, or the only stored one: its area is the region of the import.
   const clipDataset = useStore((s) => s.workspace?.active?.dataset_id ?? (s.workspace?.datasets.length === 1 ? s.workspace.datasets[0].dataset_id : null));
@@ -223,10 +224,10 @@ function FeedImportForm({ file }: { file: PendingFile }) {
   const [advanced, setAdvanced] = useState(false);
   useStore((s) => s.memoryLimit);
   const clipping = clip && !!clipDataset;
-  const check = checkFeedImport(file.size, { serviceDays: days, clipped: clipping });
+  const check = checkFeedImport(file.size, { timetable, serviceDays: days, clipped: clipping });
   const nameTaken = existing.some((feed) => feed.feed_id === name);
   const nameValid = /^[a-z0-9][a-z0-9_-]*$/.test(name);
-  const blocked = busy || !nameValid || nameTaken || !/^\d{4}-\d{2}-\d{2}$/.test(start) || days < 1 || check.verdict.kind === "too-large";
+  const blocked = busy || !nameValid || nameTaken || (timetable === "connections" && (!/^\d{4}-\d{2}-\d{2}$/.test(start) || !(days >= 1))) || check.verdict.kind === "too-large";
   return (
     <form
       className="import"
@@ -234,7 +235,7 @@ function FeedImportForm({ file }: { file: PendingFile }) {
         event.preventDefault();
         if (blocked) return;
         setBusy(true);
-        await importFeed({ fileName: file.name, name, serviceStart: start, serviceDays: days, clip: clipping ? { dataset: clipDataset!, bufferM: marginM, trips } : null });
+        await importFeed({ fileName: file.name, name, timetable, serviceStart: start, serviceDays: days, clip: clipping ? { dataset: clipDataset!, bufferM: marginM, trips } : null });
         setBusy(false);
       }}
     >
@@ -255,14 +256,26 @@ function FeedImportForm({ file }: { file: PendingFile }) {
           {!nameValid && <small className="hint hint-error">Use lower case letters, digits and dashes.</small>}
           {nameValid && nameTaken && <small className="hint hint-error">A timetable with this name is already stored.</small>}
         </label>
-        <label className="field">
-          <span>First service day</span>
-          <input type="date" value={start} onChange={(event) => setStart(event.target.value)} />
+        <label className="field field-wide">
+          <span>Service days</span>
+          <select value={timetable} onChange={(event) => setTimetable(event.target.value as FeedTimetable)}>
+            <option value="connections">A window of days, all features</option>
+            <option value="patterns">The whole calendar, for very large feeds</option>
+          </select>
+          {timetable === "patterns" && <small className="hint">Without fares, alternative journeys, location-allocation and the GTFS editor.</small>}
         </label>
-        <label className="field">
-          <span>Days</span>
-          <input type="number" min={1} max={60} step={1} value={days} onChange={(event) => setDays(Number(event.target.value))} />
-        </label>
+        {timetable === "connections" && (
+          <>
+            <label className="field">
+              <span>First service day</span>
+              <input type="date" value={start} onChange={(event) => setStart(event.target.value)} />
+            </label>
+            <label className="field">
+              <span>Days</span>
+              <input type="number" min={1} max={60} step={1} value={days} onChange={(event) => setDays(Number(event.target.value))} />
+            </label>
+          </>
+        )}
       </div>
       {clipDataset && (
         <div className="fields">
@@ -297,7 +310,9 @@ function FeedImportForm({ file }: { file: PendingFile }) {
         </div>
       )}
       <p className="hint">
-        Only the chosen days are read, which keeps memory down. Pick days the feed's calendar covers.
+        {timetable === "connections"
+          ? "Only the chosen days are read, which keeps memory down. Pick days the feed's calendar covers."
+          : "Each trip is stored one time for all days of the feed's calendar, which keeps memory down."}
         {clipping ? " A national feed is cut to the area while it is read, so it does not have to fit in memory whole." : ""}
       </p>
       <Estimate check={check} subject="timetable" />
@@ -499,6 +514,7 @@ function Stored() {
                 <span className="item-title">{feed.feed_id}</span>
                 <span className="meta">
                   {fmtNumber(feed.stop_count)} stops · {fmtNumber(feed.trip_count)} trips · from {feed.service_start_date}, {feed.service_days} {feed.service_days === 1 ? "day" : "days"}
+                  {feed.timetable === "patterns" && " · stored as trip patterns"}
                 </span>
               </div>
               {feed.loaded ? (

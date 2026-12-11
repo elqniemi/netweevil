@@ -101,6 +101,33 @@ test("a feed too large for the limit is imported when it is cut to the area", as
   }
 });
 
+test("the whole calendar of a feed is imported as trip patterns and routed on", async ({ page }) => {
+  const folder = await mkdtemp(join(tmpdir(), "netweevil-feed-"));
+  try {
+    const path = join(folder, "year.zip");
+    await writeFile(path, zip(GTFS));
+    await ready(page);
+    await importSample(page);
+    await page.getByRole("tab", { name: "Data", exact: true }).click();
+    await page.locator('input[type="file"][accept*=".zip"]').first().setInputFiles(path);
+    await page.locator('.import select:has(option[value="patterns"])').selectOption("patterns");
+    await expect(page.getByLabel("First service day")).toHaveCount(0);
+    await expect(page.getByLabel("Days", { exact: true })).toHaveCount(0);
+    await page.getByRole("button", { name: "Import", exact: true }).click();
+    await expect.poll(() => app(page, async (handle) => ((await handle.engine().call("GET", "/v1/workspace")).data as { active: { transit_feeds: string[] } }).active.transit_feeds)).toEqual(["year"]);
+    await expect(page.getByText("stored as trip patterns")).toContainText("from 2026-01-01, 365 days");
+    const reply = await app(page, (handle) =>
+      handle.engine().call("POST", "/v1/transit-route", {
+        feed_id: "year",
+        request: { route_id: "r", origin: { id: "o", lon: 6.56, lat: 53.218 }, destination: { id: "d", lon: 6.572, lat: 53.22 }, time: { datetime: "2026-11-30T08:30:00" } },
+      }),
+    );
+    expect(reply.data).toMatchObject({ service: { route_engine: "trip_pattern_rounds_street_transit" }, result: { outcome: "scheduled" } });
+  } finally {
+    await rm(folder, { recursive: true, force: true });
+  }
+});
+
 // Real feeds are not in the repository. Name a feed and the extract of an
 // area it serves, with a day the calendar covers, two places and a weekday time:
 //   NETWEEVIL_E2E_FEED=gtfs-nl.zip NETWEEVIL_E2E_FEED_EXTRACT=groningen-latest.osm.pbf
