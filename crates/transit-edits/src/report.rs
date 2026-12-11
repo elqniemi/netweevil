@@ -1,0 +1,125 @@
+//! What applying edits tells: the effect of each change, what did not match
+//! the timetable, and where edits get in each other's way.
+
+use serde::{Deserialize, Serialize};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Severity {
+    /// The change, or a part of it, was left out.
+    Error,
+    /// The change was applied, and the result may not be what was meant.
+    Warning,
+    /// Good to know.
+    Info,
+}
+
+/// Something about an edit on this timetable.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct EditIssue {
+    pub severity: Severity,
+    /// A fixed word for programs, as `unknown_route`.
+    pub code: String,
+    pub message: String,
+    pub edit_id: String,
+    /// The id of the change, or its place and operation.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub change: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub feed_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub route_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stop_id: Option<String>,
+}
+
+/// Two edits of one stack change the same thing. The later one was applied to
+/// the result of the earlier one.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct EditConflict {
+    pub code: String,
+    pub message: String,
+    /// The later edit and its change.
+    pub edit_id: String,
+    pub change: String,
+    pub with_edit_id: String,
+    pub feed_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub route_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stop_id: Option<String>,
+    /// Runs that both edits change.
+    #[serde(default)]
+    pub run_count: u64,
+}
+
+/// The effect of one change. A run is one trip on one date of the service
+/// window.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct ChangeEffect {
+    pub edit_id: String,
+    pub change: String,
+    pub op: String,
+    /// Runs that were there before and have other stops, times or names.
+    pub changed_runs: u64,
+    pub added_runs: u64,
+    pub removed_runs: u64,
+    /// Ids of the routes with a change, at most 50.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub route_ids: Vec<String>,
+}
+
+/// Which edit of the stack this was.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct AppliedEdit {
+    pub edit_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub version: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub variant: Option<String>,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub label: String,
+    /// A feed is another import than the one the edit was stored for.
+    #[serde(default)]
+    pub base_changed: bool,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct EditReport {
+    /// The edits in the order of the stack, the lowest first.
+    pub edits: Vec<AppliedEdit>,
+    pub changes: Vec<ChangeEffect>,
+    pub conflicts: Vec<EditConflict>,
+    pub issues: Vec<EditIssue>,
+}
+
+impl EditReport {
+    /// Whether every change was applied as it is.
+    pub fn is_clean(&self) -> bool {
+        self.conflicts.is_empty()
+            && self
+                .issues
+                .iter()
+                .all(|issue| issue.severity == Severity::Info)
+    }
+
+    /// The report without its details, for the result of a request.
+    pub fn brief(&self) -> EditBrief {
+        EditBrief {
+            edits: self.edits.clone(),
+            conflicts: self.conflicts.clone(),
+            issues: self.issues.clone(),
+        }
+    }
+}
+
+/// The edits of a request in its result.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct EditBrief {
+    #[serde(rename = "applied")]
+    pub edits: Vec<AppliedEdit>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub conflicts: Vec<EditConflict>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub issues: Vec<EditIssue>,
+}

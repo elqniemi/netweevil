@@ -23,6 +23,7 @@ members = [
     "crates/site",
     "crates/siting",
     "crates/transit",
+    "crates/transit-edits",
     "crates/transit-network",
     "crates/transit-patterns",
     "crates/vrp",

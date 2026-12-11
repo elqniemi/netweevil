@@ -1,0 +1,239 @@
+use super::*;
+
+fn stack(layers: &[EditLayer<'_>], router: &Arc<PreparedTransitRouter>) -> EditedFeeds {
+    apply(layers, std::slice::from_ref(router), None).unwrap()
+}
+
+#[test]
+fn edits_stack_in_order_and_report_conflicts() {
+    let named = |id: &str, changes: Value| {
+        TransitEdit::from_value(&json!({"edit_id": id, "changes": changes})).unwrap()
+    };
+    let select = json!({"route_ids": ["1"], "directions": [0]});
+    let often = named(
+        "often",
+        json!([{"id": "h", "op": "set_headway", "select": select,
+                "windows": [{"start": "07:00", "end": "07:40", "headway_min": 20}]}]),
+    );
+    let slow = named(
+        "slow",
+        json!([{"id": "s", "op": "set_running_times", "select": select, "add_s": 60},
+               {"id": "c", "op": "close_stops", "stop_ids": ["B"]}]),
+    );
+    let layers = [&often, &slow].map(|edit| EditLayer {
+        edit,
+        variant: None,
+    });
+    let mut edited = stack(&layers, &feed());
+    let rows = timetable(&built(&mut edited), "1", MONDAY);
+    assert_eq!(rows[2], "A07:20 C07:25:10-07:25:40 D07:28");
+    let conflicts = &edited.report().conflicts;
+    assert_eq!(conflicts[0].code, "same_trips");
+    assert_eq!(
+        (&*conflicts[0].edit_id, &*conflicts[0].with_edit_id),
+        ("slow", "often")
+    );
+    // 7:20 and 7:40 on five days, and 7:20 and 7:40 and 7:00 on Sunday.
+    assert_eq!(conflicts[0].run_count, 13);
+
+    // The other way round the new trips are slower too, as copies.
+    let layers = [&slow, &often].map(|edit| EditLayer {
+        edit,
+        variant: None,
+    });
+    let rows = timetable(&built(&mut stack(&layers, &feed())), "1", MONDAY);
+    assert_eq!(rows[2], "A07:20 C07:25:10-07:25:40 D07:28");
+}
+
+#[test]
+fn variants_share_the_changes_of_the_edit() {
+    let edit = TransitEdit::from_value(&json!({
+        "edit_id": "line",
+        "stops": [{"stop_id": "X", "name": "X", "lon": 6.05, "lat": 53.01}],
+        "changes": [
+            {"id": "off", "op": "remove_routes", "select": {"route_ids": ["2"]}},
+            {"id": "shift", "op": "shift_trips", "select": {"route_ids": ["1"]}, "by_s": 60}
+        ],
+        "default_variant": "short",
+        "variants": [
+            {"variant_id": "short"},
+            {"variant_id": "long", "without": ["shift"], "changes": [
+                {"op": "extend_line", "select": {"route_ids": ["1"]}, "at_stop_id": "D",
+                 "stops": [{"stop_id": "X", "travel_s": 60}]}]}
+        ]
+    }))
+    .unwrap();
+    let rows = |variant| {
+        let mut edited = stack(
+            &[EditLayer {
+                edit: &edit,
+                variant,
+            }],
+            &feed(),
+        );
+        let bundle = built(&mut edited);
+        assert!(timetable(&bundle, "2", MONDAY).is_empty());
+        timetable(&bundle, "1", MONDAY).swap_remove(0)
+    };
+    assert_eq!(rows(None), "A07:01 B07:03-07:03:30 C07:05:30-07:06 D07:08");
+    assert!(rows(Some("long")).ends_with("D07:07-07:07:20 X07:08:20"));
+    let wrong = [EditLayer {
+        edit: &edit,
+        variant: Some("no"),
+    }];
+    let error = apply(&wrong, &[feed()], None).err().unwrap().to_string();
+    assert!(error.contains("'short', 'long'"), "{error}");
+}
+
+#[test]
+fn an_edit_on_a_newer_base_finds_renamed_ids_and_reports_the_rest() {
+    let mut edit = edit(json!([
+        {"id": "gone", "op": "remove_routes", "select": {"route_ids": ["2"]}},
+        {"id": "one", "op": "shift_trips", "select": {"route_ids": ["1"], "trip_ids": ["a1"]}, "by_s": 60},
+        {"id": "stop", "op": "close_stops", "stop_ids": ["B"], "exact_stops": true}
+    ]));
+    edit.record_base(&[feed()]).unwrap();
+    // The stored document keeps what the edit was made for.
+    let edit = TransitEdit::parse(&serde_json::to_string(&edit).unwrap()).unwrap();
+
+    let mut files = files(
+        &TRIPS
+            .replace("a1;", "a1new;")
+            .replace(" B ", " B9 ")
+            .replace("1;", "1-2027;")
+            .replace("a1-2027", "a1")
+            .replace("s1-2027", "s1")
+            .replace("b1-2027", "b1")
+            .replace("t1-2027", "t1")
+            .replace(";1-2027;", ";1;"),
+    );
+    let text = |name: &str| {
+        files
+            .get(GtfsFiles::names().into_iter().find(|n| *n == name).unwrap())
+            .unwrap()
+            .to_owned()
+    };
+    let routes = text("routes.txt").replace("\n1,AG", "\n1-2027,AG");
+    let stops = text("stops.txt").replace("\nB,", "\nB9,");
+    files.insert("routes.txt", routes);
+    files.insert("stops.txt", stops);
+    files.insert("fare_rules.txt", "fare_id,route_id\nbus,1-2027\n".into());
+    let newer = prepared(build_bundle_from_files(files, options("feed")).unwrap());
+    let mut edited = stack(
+        &[EditLayer {
+            edit: &edit,
+            variant: None,
+        }],
+        &newer,
+    );
+    assert!(edited.report().edits[0].base_changed);
+    assert_eq!(
+        codes(edited.report()),
+        [
+            "base_changed",
+            "route_matched_by_name",
+            "unknown_trip",
+            "nothing_selected",
+            "stop_matched_by_name"
+        ]
+    );
+    let bundle = built(&mut edited);
+    assert_eq!(
+        timetable(&bundle, "1-2027", MONDAY)[0],
+        "A07:00 C07:04:30-07:05 D07:07"
+    );
+    assert!(timetable(&bundle, "2", MONDAY).is_empty());
+}
+
+#[test]
+fn the_store_keeps_versions_and_the_cache_keeps_overlays() {
+    let dir = std::env::temp_dir().join(format!("netweevil-edits-{}", std::process::id()));
+    let store = EditStore::new(&dir);
+    let edit = edit(json!([{"op": "shift_trips", "select": {"route_ids": ["1"]}, "by_s": 60}]));
+    let first = store.put(edit.clone(), Some(0)).unwrap();
+    assert_eq!((first.edit.version, first.is_new_version), (1, true));
+    assert!(!store.put(first.edit.clone(), None).unwrap().is_new_version);
+    let mut changed = first.edit.clone();
+    changed.label = "Later".into();
+    let error = store.put(changed.clone(), Some(7)).unwrap_err();
+    assert_eq!(error.downcast_ref::<VersionConflict>().unwrap().stored, 1);
+    assert_eq!(store.put(changed, Some(1)).unwrap().edit.version, 2);
+    assert_eq!(store.list().unwrap()[0].versions, [1, 2]);
+    assert_eq!(store.get("e", Some(1)).unwrap().unwrap(), first.edit);
+    assert!(store.get("../e", None).is_err());
+    assert!(store.delete("e").unwrap());
+    assert!(store.get("e", None).unwrap().is_none());
+    std::fs::remove_dir_all(&dir).unwrap();
+
+    let cache = EditCache::new();
+    let layers = [EditLayer {
+        edit: &edit,
+        variant: None,
+    }];
+    let router = feed();
+    let prepare = |router: &Arc<PreparedTransitRouter>| {
+        cache
+            .prepare(&layers, std::slice::from_ref(router), "", None)
+            .unwrap()
+    };
+    let once = prepare(&router);
+    assert!(Arc::ptr_eq(&once, &prepare(&router)));
+    assert!(!Arc::ptr_eq(&once, &prepare(&feed())));
+}
+
+#[test]
+fn the_fleet_report_compares_vehicles_and_kilometres() {
+    let edit = edit(json!([{
+        "op": "set_headway", "select": {"route_ids": ["1"], "days": "weekdays"},
+        "windows": [{"start": "07:00", "end": "09:00", "headway_min": 10}]
+    }]));
+    let report = apply_one(&edit).fleet(&FleetOptions::default()).unwrap();
+    assert_eq!(report.routes.len(), 1);
+    assert_eq!((report.before.trip_count, report.after.trip_count), (6, 26));
+    // 7 minutes each way with 5 minutes at the ends: 24 minutes, so 3 buses.
+    assert_eq!(report.after.vehicle_count, 4);
+    assert!(
+        (report.after.vehicle_km - 26.0 * 2.01).abs() < 0.3,
+        "{report:?}"
+    );
+    assert_eq!(report.days.len(), 7);
+}
+
+#[test]
+fn ways_that_follow_a_network_are_kept_in_the_document() {
+    struct North;
+    impl PathFinder for North {
+        fn find(&self, _: &Follow, from: [f64; 2], to: [f64; 2]) -> anyhow::Result<Vec<[f64; 2]>> {
+            anyhow::ensure!(to[0] < 6.045, "no way");
+            Ok(vec![from, [(from[0] + to[0]) / 2.0, from[1] + 0.01], to])
+        }
+    }
+    let mut edit = edit(json!([{
+        "op": "add_line", "line_id": "N", "short_name": "N",
+        "stops": [{"stop_id": "A"}, {"stop_id": "C"}, {"stop_id": "F"}],
+        "running": {"follow": {"network": "streets", "profile_id": "car"}, "average_speed_kph": 36},
+        "services": [{"departures": ["12:00"]}]
+    }]));
+    let router = [feed()];
+    let found = apply(
+        &[EditLayer {
+            edit: &edit,
+            variant: None,
+        }],
+        &router,
+        Some(&North),
+    );
+    let with_finder = timetable(&built(&mut found.unwrap()), "N", MONDAY);
+    let filled = edit.fill_ways(&[], &router, &North).unwrap();
+    assert_eq!(
+        (filled.way_count, &*filled.issues[0].code),
+        (1, "no_way_found")
+    );
+    let ChangeAction::AddLine(line) = &mut edit.changes[0].action else {
+        panic!("the change is a line")
+    };
+    assert_eq!(line.stops[1].path.as_ref().unwrap().len(), 3);
+    line.running.follow = None;
+    let kept = timetable(&built(&mut apply_one(&edit)), "N", MONDAY);
+    assert_eq!(with_finder, kept);
+}

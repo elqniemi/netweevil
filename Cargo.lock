@@ -1879,6 +1879,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "netweevil-transit-edits"
+version = "0.4.0-alpha"
+dependencies = [
+ "anyhow",
+ "bincode",
+ "netweevil-ingest",
+ "netweevil-transit",
+ "netweevil-transit-network",
+ "serde",
+ "serde_json",
+ "time",
+ "zip",
+]
+
+[[package]]
 name = "netweevil-transit-network"
 version = "0.4.0-alpha"
 dependencies = [
