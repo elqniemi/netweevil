@@ -268,6 +268,7 @@ Commands:
   transfers  Build stop-to-stop transfer tables over the street network
   list       List the imported transit feeds
   feed-set   Name sets of feeds, to use in place of a list of feed ids
+  edit       Change timetables with small documents, without a new import
   links      Inspect, route and correct the transfers between stops of different feeds
   realtime   Set the GTFS Realtime addresses of the feeds
   help       Print this message or the help of the given subcommand(s)
@@ -799,6 +800,311 @@ Options:
 List the feed sets
 
 Usage: netweevil transit feed-set list [OPTIONS]
+
+Options:
+      --output <OUTPUT>  Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
+  -h, --help             Print help
+```
+
+#### `netweevil transit edit` { #netweevil-transit-edit }
+
+```text
+Change timetables with small documents, without a new import
+
+Usage: netweevil transit edit [OPTIONS] <COMMAND>
+
+Commands:
+  save           Store an edit document as the next version of the edit
+  list           List the stored edits
+  show           Print the document of a stored edit
+  remove         Remove a stored edit with all its versions
+  check          Apply edits and show what each change does, conflicts between the edits, and what the feeds no longer have
+  fleet          Compare vehicles, vehicle kilometres and vehicle hours before and after the edits
+  export         Write a feed with its edits as a GTFS zip file, or the changes only
+  build          Store a feed with its edits as a feed of its own
+  fill           Find the ways of new lines that follow streets or rail, and write them into the document
+  compare        Make an edit from two imported feeds: the base and a changed one
+  from-scenario  Turn a GTFS scenario of the console into an edit
+  tracks         Read the rail tracks of a dataset, for lines that follow rail
+  help           Print this message or the help of the given subcommand(s)
+
+Options:
+      --output <OUTPUT>  Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
+  -h, --help             Print help
+```
+
+##### `netweevil transit edit save` { #netweevil-transit-edit-save }
+
+```text
+Store an edit document as the next version of the edit
+
+Usage: netweevil transit edit save [OPTIONS] <FILE>
+
+Arguments:
+  <FILE>  Edit document (JSON)
+
+Options:
+      --id <ID>                     Id of the edit, in place of the one in the document
+      --output <OUTPUT>             Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
+      --expected-version <VERSION>  Version that must be the stored one; 0 for a new edit
+  -h, --help                        Print help
+```
+
+##### `netweevil transit edit list` { #netweevil-transit-edit-list }
+
+```text
+List the stored edits
+
+Usage: netweevil transit edit list [OPTIONS]
+
+Options:
+      --output <OUTPUT>  Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
+  -h, --help             Print help
+```
+
+##### `netweevil transit edit show` { #netweevil-transit-edit-show }
+
+```text
+Print the document of a stored edit
+
+Usage: netweevil transit edit show [OPTIONS] <EDIT>
+
+Arguments:
+  <EDIT>  Edit, as `<edit>[@<version>]`
+
+Options:
+      --output <OUTPUT>  Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
+  -h, --help             Print help
+```
+
+##### `netweevil transit edit remove` { #netweevil-transit-edit-remove }
+
+```text
+Remove a stored edit with all its versions
+
+Usage: netweevil transit edit remove [OPTIONS] <EDIT>
+
+Arguments:
+  <EDIT>  Id of the edit
+
+Options:
+      --output <OUTPUT>  Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
+  -h, --help             Print help
+```
+
+##### `netweevil transit edit check` { #netweevil-transit-edit-check }
+
+```text
+Apply edits and show what each change does, conflicts between the edits, and what the feeds no longer have
+
+Usage: netweevil transit edit check [OPTIONS] <EDIT>...
+
+Arguments:
+  <EDIT>...  Edits from the lowest to the highest, as `<edit>[@<version>][:<variant>]` or `<file>.json[:<variant>]`
+
+Options:
+      --feed <FEED>             Feed to edit, as in the analyses; repeatable [default: the feeds that the edit was made for]
+      --output <OUTPUT>         Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
+      --feed-set <SET>          Name of a feed set in place of `--feed`
+      --edit-dataset <DATASET>  Dataset whose streets and rail tracks the new lines of an edit follow
+      --edit-profile <FILE>     Compiled profile for lines that follow streets, or the foot profile of the transfers at new stops; repeatable
+      --offline                 Never use the network: a `catalog:` feed must be in the workspace, or its file must be downloaded already
+      --json <FILE>             Write the report here (JSON)
+      --map <FILE>              Write the changed lines and stops here (GeoJSON)
+  -h, --help                    Print help
+```
+
+##### `netweevil transit edit fleet` { #netweevil-transit-edit-fleet }
+
+```text
+Compare vehicles, vehicle kilometres and vehicle hours before and after the edits
+
+Usage: netweevil transit edit fleet [OPTIONS] <EDIT>...
+
+Arguments:
+  <EDIT>...  Edits from the lowest to the highest, as `<edit>[@<version>][:<variant>]` or `<file>.json[:<variant>]`
+
+Options:
+      --feed <FEED>             Feed to edit, as in the analyses; repeatable [default: the feeds that the edit was made for]
+      --output <OUTPUT>         Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
+      --feed-set <SET>          Name of a feed set in place of `--feed`
+      --edit-dataset <DATASET>  Dataset whose streets and rail tracks the new lines of an edit follow
+      --edit-profile <FILE>     Compiled profile for lines that follow streets, or the foot profile of the transfers at new stops; repeatable
+      --offline                 Never use the network: a `catalog:` feed must be in the workspace, or its file must be downloaded already
+      --date <YYYY-MM-DD>       Day to show [default: the one that needs the most vehicles]
+      --layover-s <SECONDS>     Seconds between the arrival of a vehicle and its next trip [default: 300]
+      --all-routes              Count the routes that the edits do not change too
+      --json <FILE>             Write the report here (JSON), with the figures of every day
+  -h, --help                    Print help
+```
+
+##### `netweevil transit edit export` { #netweevil-transit-edit-export }
+
+```text
+Write a feed with its edits as a GTFS zip file, or the changes only
+
+Usage: netweevil transit edit export [OPTIONS] --out <OUT> <EDIT>...
+
+Arguments:
+  <EDIT>...
+          Edits from the lowest to the highest, as `<edit>[@<version>][:<variant>]` or `<file>.json[:<variant>]`
+
+Options:
+      --feed <FEED>
+          Feed to edit, as in the analyses; repeatable [default: the feeds that the edit was made for]
+
+      --output <OUTPUT>
+          Output on stdout: `text`, or `json` for one JSON document when the command ends
+          
+          [default: text]
+          [possible values: text, json]
+
+      --feed-set <SET>
+          Name of a feed set in place of `--feed`
+
+      --edit-dataset <DATASET>
+          Dataset whose streets and rail tracks the new lines of an edit follow
+
+      --edit-profile <FILE>
+          Compiled profile for lines that follow streets, or the foot profile of the transfers at new stops; repeatable
+
+      --offline
+          Never use the network: a `catalog:` feed must be in the workspace, or its file must be downloaded already
+
+      --out <OUT>
+          GTFS zip file to write
+
+      --content <CONTENT>
+          What to write
+
+          Possible values:
+          - full:    The whole feed with the edits
+          - changes: New and changed trips, the list of removed trips and the documents
+          
+          [default: full]
+
+      --output-of <FEED>
+          Feed to write, when the edits are on several
+
+  -h, --help
+          Print help (see a summary with '-h')
+```
+
+##### `netweevil transit edit build` { #netweevil-transit-edit-build }
+
+```text
+Store a feed with its edits as a feed of its own.
+
+Analyses do not need this step: `--edit` uses an edit as it is.
+
+Usage: netweevil transit edit build [OPTIONS] --output-feed <FEED> <EDIT>...
+
+Arguments:
+  <EDIT>...
+          Edits from the lowest to the highest, as `<edit>[@<version>][:<variant>]` or `<file>.json[:<variant>]`
+
+Options:
+      --feed <FEED>
+          Feed to edit, as in the analyses; repeatable [default: the feeds that the edit was made for]
+
+      --output <OUTPUT>
+          Output on stdout: `text`, or `json` for one JSON document when the command ends
+          
+          [default: text]
+          [possible values: text, json]
+
+      --feed-set <SET>
+          Name of a feed set in place of `--feed`
+
+      --edit-dataset <DATASET>
+          Dataset whose streets and rail tracks the new lines of an edit follow
+
+      --edit-profile <FILE>
+          Compiled profile for lines that follow streets, or the foot profile of the transfers at new stops; repeatable
+
+      --offline
+          Never use the network: a `catalog:` feed must be in the workspace, or its file must be downloaded already
+
+      --output-feed <FEED>
+          Id of the new feed
+
+      --output-of <FEED>
+          Feed to build from, when the edits are on several
+
+      --label <LABEL>
+          Text that describes the new feed
+
+  -h, --help
+          Print help (see a summary with '-h')
+```
+
+##### `netweevil transit edit fill` { #netweevil-transit-edit-fill }
+
+```text
+Find the ways of new lines that follow streets or rail, and write them into the document
+
+Usage: netweevil transit edit fill [OPTIONS] <FILE>
+
+Arguments:
+  <FILE>  Edit document (JSON)
+
+Options:
+      --below <EDIT>            Edit below this one, as in the analyses; repeatable
+      --output <OUTPUT>         Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
+      --feed <FEED>             Feed to edit [default: the feeds that the edit was made for]
+      --edit-dataset <DATASET>  Dataset whose streets and rail tracks the new lines of an edit follow
+      --edit-profile <FILE>     Compiled profile for lines that follow streets, or the foot profile of the transfers at new stops; repeatable
+      --offline                 Never use the network: a `catalog:` feed must be in the workspace, or its file must be downloaded already
+      --out <OUT>               File to write [default: the same file]
+  -h, --help                    Print help
+```
+
+##### `netweevil transit edit compare` { #netweevil-transit-edit-compare }
+
+```text
+Make an edit from two imported feeds: the base and a changed one
+
+Usage: netweevil transit edit compare [OPTIONS] --out <OUT> <BASE> <CHANGED>
+
+Arguments:
+  <BASE>     Id of the base feed
+  <CHANGED>  Id of the changed feed
+
+Options:
+      --out <OUT>            Edit file to write
+      --output <OUTPUT>      Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
+      --id <ID>              Id of the edit [default: ""]
+      --route <ROUTE>        Compare only this route; repeatable
+      --keep-missing-routes  Keep the routes that the changed feed does not have, for a feed with the changed lines only
+      --without-paths        Leave out the geometry of changed trips
+  -h, --help                 Print help
+```
+
+##### `netweevil transit edit from-scenario` { #netweevil-transit-edit-from-scenario }
+
+```text
+Turn a GTFS scenario of the console into an edit
+
+Usage: netweevil transit edit from-scenario [OPTIONS] --out <OUT> <SCENARIO>
+
+Arguments:
+  <SCENARIO>  Scenario document (JSON)
+
+Options:
+      --out <OUT>        Edit file to write
+      --output <OUTPUT>  Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
+  -h, --help             Print help
+```
+
+##### `netweevil transit edit tracks` { #netweevil-transit-edit-tracks }
+
+```text
+Read the rail tracks of a dataset, for lines that follow rail
+
+Usage: netweevil transit edit tracks [OPTIONS] <DATASET>
+
+Arguments:
+  <DATASET>  Id of an imported dataset
 
 Options:
       --output <OUTPUT>  Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
@@ -2304,6 +2610,15 @@ Options:
       --keep-duplicates
           Keep every copy of a run that several feeds have. Without it, one copy counts
 
+      --edit <EDIT>
+          Timetable edit on top of the feeds, as `<edit>[@<version>][:<variant>]` for a stored one or as `<file>.json[:<variant>]`. Repeat it to stack edits; the first is the lowest. Without a feed the analysis uses the feeds that the edit was made for
+
+      --edit-dataset <DATASET>
+          Dataset whose streets and rail tracks the new lines of an edit follow
+
+      --edit-profile <FILE>
+          Compiled profile for lines that follow streets, or the foot profile of the transfers at new stops; repeatable
+
       --offline
           Never use the network: a `catalog:` feed must be in the workspace, or its file must be downloaded already
 
@@ -2385,6 +2700,15 @@ Options:
 
       --keep-duplicates
           Keep every copy of a run that several feeds have. Without it, one copy counts
+
+      --edit <EDIT>
+          Timetable edit on top of the feeds, as `<edit>[@<version>][:<variant>]` for a stored one or as `<file>.json[:<variant>]`. Repeat it to stack edits; the first is the lowest. Without a feed the analysis uses the feeds that the edit was made for
+
+      --edit-dataset <DATASET>
+          Dataset whose streets and rail tracks the new lines of an edit follow
+
+      --edit-profile <FILE>
+          Compiled profile for lines that follow streets, or the foot profile of the transfers at new stops; repeatable
 
       --offline
           Never use the network: a `catalog:` feed must be in the workspace, or its file must be downloaded already
@@ -2512,6 +2836,9 @@ Options:
           - off:      The schedule only
           - auto:     Live data where it is in time, else the schedule
           - required: Fail when a feed of the journey has no live data in time
+
+      --edit <EDIT>
+          Timetable edit of the transit modes given by `--mode`, as `<edit>[@<version>][:<variant>]` or `<file>.json[:<variant>]`; repeatable, the lowest first
 
       --datetime <DATETIME>
           Deadline (demand travels to the facility) or departure of transit modes given by `--mode`, as local `YYYY-MM-DDTHH:MM:SS`
@@ -3401,6 +3728,15 @@ Options:
 
       --keep-duplicates
           Keep every copy of a run that several feeds have. Without it, one copy counts
+
+      --edit <EDIT>
+          Timetable edit on top of the feeds, as `<edit>[@<version>][:<variant>]` for a stored one or as `<file>.json[:<variant>]`. Repeat it to stack edits; the first is the lowest. Without a feed the analysis uses the feeds that the edit was made for
+
+      --edit-dataset <DATASET>
+          Dataset whose streets and rail tracks the new lines of an edit follow
+
+      --edit-profile <FILE>
+          Compiled profile for lines that follow streets, or the foot profile of the transfers at new stops; repeatable
 
       --offline
           Never use the network: a `catalog:` feed must be in the workspace, or its file must be downloaded already
