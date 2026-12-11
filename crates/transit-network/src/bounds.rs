@@ -90,15 +90,16 @@ impl<'a> Stream<'a> {
 
     /// Calls `step` for the rows from `start` to `end` that leave before
     /// `until_s`, a time of the feed. Returns where it stopped, or `None` when
-    /// `step` returned false.
+    /// `step` returned false. `MASKED` tells that rows can be hidden; with it,
+    /// there is one place that calls `step`, and the compiler puts it inline.
     #[inline(always)]
-    fn forward(
+    fn forward<const MASKED: bool>(
         &self,
         (start, end): (usize, usize),
         until_s: u32,
         mut step: impl FnMut(usize, &TransitConnection) -> bool,
     ) -> Option<usize> {
-        if let Some(visible) = self.visible {
+        if MASKED && let Some(visible) = self.visible {
             for word in start / 64..end.div_ceil(64) {
                 let mut bits = visible.word(word, start, end);
                 while bits != 0 {
@@ -129,13 +130,13 @@ impl<'a> Stream<'a> {
     /// Calls `step` for the rows before `end` that leave at or after `from_s`,
     /// a time of the feed, the last first. Returns the end of the rest.
     #[inline(always)]
-    fn backward(
+    fn backward<const MASKED: bool>(
         &self,
         (start, end): (usize, usize),
         from_s: u32,
         mut step: impl FnMut(usize, &TransitConnection),
     ) -> usize {
-        if let Some(visible) = self.visible {
+        if MASKED && let Some(visible) = self.visible {
             for word in (start / 64..end.div_ceil(64)).rev() {
                 let mut bits = visible.word(word, start, end);
                 while bits != 0 {
@@ -309,7 +310,12 @@ pub(crate) fn earliest_arrival_estimate(
         &ranges,
         modes.board_slack_s,
         |stream, rows, until_s| {
-            scan_estimate(
+            let scan = if streams[stream].visible.is_some() {
+                scan_estimate::<true>
+            } else {
+                scan_estimate::<false>
+            };
+            scan(
                 runtime,
                 modes,
                 &streams[stream],
@@ -334,7 +340,7 @@ pub(crate) fn earliest_arrival_estimate(
 
 #[allow(clippy::too_many_arguments)]
 #[inline(never)]
-fn scan_estimate(
+fn scan_estimate<const MASKED: bool>(
     runtime: &NetworkRuntime<'_>,
     modes: &TransitModeOptions,
     stream: &Stream<'_>,
@@ -348,7 +354,7 @@ fn scan_estimate(
     let mut best = *earliest_s;
     let (shift_s, stops) = (stream.shift_s, stream.stops);
     let aboard = &mut aboard[stream.first_run..];
-    let next = stream.forward(rows, until_s, |_, row| {
+    let next = stream.forward::<MASKED>(rows, until_s, |_, row| {
         let departure_s = row.departure_s.saturating_add(shift_s);
         if departure_s >= best {
             return false;
@@ -465,7 +471,12 @@ pub(crate) fn reachability<'a>(
         modes.board_slack_s,
         |stream, rows, from_s| {
             let (first, bits) = &mut useful.streams[stream];
-            scan_reach(
+            let scan = if streams[stream].visible.is_some() {
+                scan_reach::<true>
+            } else {
+                scan_reach::<false>
+            };
+            scan(
                 runtime,
                 modes,
                 &streams[stream],
@@ -492,7 +503,7 @@ pub(crate) fn reachability<'a>(
 
 #[allow(clippy::too_many_arguments)]
 #[inline(never)]
-fn scan_reach(
+fn scan_reach<const MASKED: bool>(
     runtime: &NetworkRuntime<'_>,
     modes: &TransitModeOptions,
     stream: &Stream<'_>,
@@ -505,7 +516,7 @@ fn scan_reach(
 ) -> usize {
     let (shift_s, stops) = (stream.shift_s, stream.stops);
     let run_useful = &mut run_useful[stream.first_run..];
-    stream.backward(rows, from_s, |position, row| {
+    stream.backward::<MASKED>(rows, from_s, |position, row| {
         let arrival_s = row.arrival_s.saturating_add(shift_s);
         if arrival_s < min_arrival_s {
             return;
@@ -602,7 +613,12 @@ pub(crate) fn forward_reach<'a>(
         modes.board_slack_s,
         |stream, rows, until_s| {
             let (first, bits) = &mut useful.streams[stream];
-            scan_reached(
+            let scan = if streams[stream].visible.is_some() {
+                scan_reached::<true>
+            } else {
+                scan_reached::<false>
+            };
+            scan(
                 runtime,
                 modes,
                 &streams[stream],
@@ -624,7 +640,7 @@ pub(crate) fn forward_reach<'a>(
 
 #[allow(clippy::too_many_arguments)]
 #[inline(never)]
-fn scan_reached(
+fn scan_reached<const MASKED: bool>(
     runtime: &NetworkRuntime<'_>,
     modes: &TransitModeOptions,
     stream: &Stream<'_>,
@@ -637,7 +653,7 @@ fn scan_reached(
 ) -> Option<usize> {
     let (shift_s, stops) = (stream.shift_s, stream.stops);
     let aboard = &mut aboard[stream.first_run..];
-    stream.forward(rows, until_s, |position, row| {
+    stream.forward::<MASKED>(rows, until_s, |position, row| {
         let arrival_s = row.arrival_s.saturating_add(shift_s);
         if arrival_s < min_arrival_s {
             return true;
