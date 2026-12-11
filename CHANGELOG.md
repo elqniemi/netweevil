@@ -487,7 +487,7 @@ All notable changes to NetWeevil are in this file.
   metrics and the search arrays (adjacency, turns, costs, snapping tree),
   in the layout of the engine. The engine reads them in place from the
   mapped files. With a car profile the engine load takes 7 ms instead of
-  1.34 s on the Groningen extract, and NLLOAD instead of 49.5 s on the
+  1.34 s on the Groningen extract, and 0.03 s instead of 53 s on the
   Netherlands extract (27.6 million directed edges). A process holds only
   the pages its requests read. Results do not change. `profile compile`
   builds the search arrays on all cores. Topology bundles take 79 MB

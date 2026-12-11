@@ -191,8 +191,10 @@ the operating system can drop them under memory pressure.
 The files are thus larger than compressed ones, and a load is short. On the
 Groningen extract the bundles of a dataset with one profile take 253 MB, and
 the engine loads them in 7 ms. The earlier format took 106 MB and 1.34 s.
-On the Netherlands extract they take NLNEW GB and load in NLLOAD. The
-earlier format took 3.07 GB and 49.5 s.
+On the Netherlands extract (27.6 million directed edges) they take 6.79 GB
+and load in 0.03 s. The earlier format took 3.05 GB and 53 s. These times
+are with the files in the page cache. The first requests read pages of the
+files, so they are slower than later ones.
 
 Some columns are left out when they say nothing: the heights of a dataset
 without heights, the source attribute rows of a dataset without source

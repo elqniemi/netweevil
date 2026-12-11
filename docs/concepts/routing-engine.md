@@ -87,8 +87,8 @@ searches walk. States are numbered by rank:
 An arc is identified by its position in the upward or the downward rows.
 The customized weights use the same positions. All arrays are raw bundle
 sections: the engine reads them in place from the memory-mapped file.
-Offsets are 64-bit, so the number of arcs has no 32-bit limit. State ids
-are 32-bit.
+Offsets are 32-bit while the number of arcs fits, and 64-bit above that.
+State ids are 32-bit.
 
 The bundle does not contain expanded shortcut paths.
 
