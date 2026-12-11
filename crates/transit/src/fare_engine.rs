@@ -145,7 +145,26 @@ fn clamp_anchor(time_s: u32, shortest_limit_s: Option<u32>, horizon_s: u32) -> (
 
 impl FareEngine {
     pub fn compile(bundle: &TransitBundle, options: &TransitFareOptions) -> Result<Self> {
-        let fares = bundle.fares.as_ref();
+        Self::compile_among(bundle, options, None)
+    }
+
+    /// The rules of one feed among several. A model of the request can name
+    /// routes, agencies and zones of other feeds: names that this feed does
+    /// not have go to `unknown`.
+    pub fn compile_among(
+        bundle: &TransitBundle,
+        options: &TransitFareOptions,
+        unknown: Option<&mut Vec<String>>,
+    ) -> Result<Self> {
+        let own;
+        let options = if options.feeds.is_empty() {
+            options
+        } else {
+            own = options.for_feed(&bundle.feed_id);
+            &own
+        };
+        let converted = converted_fares(bundle.fares.as_ref(), options)?;
+        let fares = converted.as_ref().or(bundle.fares.as_ref());
         let source = match options.source {
             TransitFareSource::Auto => {
                 if options.model.is_some() {
@@ -170,9 +189,13 @@ impl FareEngine {
                     .model
                     .as_ref()
                     .ok_or_else(|| anyhow!("fares.source is custom but fares.model is missing"))?;
+                let rate = options.rate_of(&model.currency)?;
                 (
-                    Model::Custom(Custom::compile(bundle, model)?),
-                    model.currency.clone(),
+                    Model::Custom(Custom::compile(bundle, model, rate, unknown)?),
+                    match (rate, &options.currency) {
+                        (Some(_), Some(currency)) => currency.clone(),
+                        _ => model.currency.clone(),
+                    },
                 )
             }
             TransitFareSource::GtfsV2 => {
@@ -324,11 +347,7 @@ impl FareEngine {
 
     /// The least the fare can still become after `paid` with ticket `state`.
     pub fn floor(&self, state: &FareState, paid: Money) -> Money {
-        let floor = match &self.model {
-            Model::Custom(_) => paid,
-            Model::V1(_) | Model::V2(_) => paid - state.open,
-        };
-        self.capped(floor)
+        self.capped(paid - self.refundable(state))
     }
 
     pub fn capped(&self, fare: Money) -> Money {
@@ -367,6 +386,16 @@ impl FareEngine {
 
     /// The cheapest way to pay for `rides`, one step per ride.
     pub fn price_rides(&self, rides: &[Ride]) -> (Money, Vec<FareStep>) {
+        Self::price_rides_with(rides, |_| self)
+    }
+
+    /// The same with the engine of each ride. They are the rules of one
+    /// ticket, so the rides of different feeds only go together when the
+    /// same model prices them.
+    pub fn price_rides_with<'e>(
+        rides: &[Ride],
+        engine_of: impl Fn(usize) -> &'e FareEngine,
+    ) -> (Money, Vec<FareStep>) {
         struct Entry {
             state: FareState,
             cost: Money,
@@ -381,12 +410,13 @@ impl FareEngine {
         }]];
         let mut steps = Vec::new();
         let mut scratch = FareScratch::default();
-        for ride in rides {
+        for (position, ride) in rides.iter().enumerate() {
+            let engine = engine_of(position);
             let current = layers.last().expect("layers start non-empty");
             let mut next = Vec::<Entry>::new();
             let mut slots = HashMap::<FareState, usize>::new();
             for (index, entry) in current.iter().enumerate() {
-                self.transitions(&entry.state, ride, u32::MAX, &mut scratch, &mut steps);
+                engine.transitions(&entry.state, ride, u32::MAX, &mut scratch, &mut steps);
                 for step in &steps {
                     let cost = entry.cost + step.delta;
                     let candidate = Entry {
@@ -422,24 +452,23 @@ impl FareEngine {
         (total, chosen)
     }
 
-    /// The reported fare of a journey: `rides` with the index of their leg,
-    /// and street legs as `(leg index, mode, seconds, metres)`.
-    pub fn journey_fare(
-        &self,
-        bundle: &TransitBundle,
+    /// The tickets of `rides`, given with the index of their leg: the sum
+    /// before a cap, whether a rule priced every ride, and one line for each
+    /// payment. `rules_of` gives the rules of each ride.
+    pub fn ticket_lines<'e>(
         rides: &[(usize, Ride)],
-        street_legs: &[(usize, AccessMode, u32, f64)],
-    ) -> TransitJourneyFare {
+        rules_of: impl Fn(usize) -> (&'e FareEngine, Option<&'e TransitFares>),
+    ) -> (Money, bool, Vec<TransitFareComponent>) {
         let only_rides = rides.iter().map(|(_, ride)| *ride).collect::<Vec<_>>();
-        let (total, steps) = self.price_rides(&only_rides);
-        let fares = bundle.fares.as_ref();
+        let (total, steps) = Self::price_rides_with(&only_rides, |ride| rules_of(ride).0);
         let mut components = Vec::<TransitFareComponent>::new();
         let mut complete = true;
-        // V1 tickets cover several rides at one price; the other models
-        // charge per ride.
-        let grouped = matches!(self.model, Model::V1(_));
         for (position, ((leg_index, _), step)) in rides.iter().zip(&steps).enumerate() {
-            let (fare_id, name, leg_group_id) = self.describe(fares, step.detail);
+            let (engine, fares) = rules_of(position);
+            // V1 tickets cover several rides at one price; the other models
+            // charge per ride.
+            let grouped = matches!(engine.model, Model::V1(_));
+            let (fare_id, name, leg_group_id) = engine.describe(fares, step.detail);
             match step.detail {
                 StepDetail::Continue { .. } if grouped => {
                     let ticket = components
@@ -467,10 +496,44 @@ impl FareEngine {
                         leg_group_id,
                         transfer_from_leg_index: (kind == TransitFareComponentKind::Transfer)
                             .then(|| rides[position - 1].0),
+                        feed_id: None,
+                        currency: None,
                     });
                 }
             }
         }
+        (total, complete, components)
+    }
+
+    /// Whether open tickets carry over to the other feeds this model prices.
+    pub fn crosses_feeds(&self) -> bool {
+        matches!(&self.model, Model::Custom(custom)
+            if custom.transfer.as_ref().is_some_and(|transfer| transfer.across_feeds))
+    }
+
+    /// Whether fares and tickets depend on times of day of the feed.
+    pub fn is_custom(&self) -> bool {
+        matches!(self.model, Model::Custom(_))
+    }
+
+    /// The part of the paid fare that a later ride can still take back.
+    pub fn refundable(&self, state: &FareState) -> Money {
+        match &self.model {
+            Model::Custom(_) => 0,
+            Model::V1(_) | Model::V2(_) => state.open,
+        }
+    }
+
+    /// The reported fare of a journey: `rides` with the index of their leg,
+    /// and street legs as `(leg index, mode, seconds, metres)`.
+    pub fn journey_fare(
+        &self,
+        bundle: &TransitBundle,
+        rides: &[(usize, Ride)],
+        street_legs: &[(usize, AccessMode, u32, f64)],
+    ) -> TransitJourneyFare {
+        let (total, complete, mut components) =
+            Self::ticket_lines(rides, |_| (self, bundle.fares.as_ref()));
         let fare = self.capped(total);
         if fare < total {
             components.push(TransitFareComponent {
@@ -481,6 +544,8 @@ impl FareEngine {
                 name: None,
                 leg_group_id: None,
                 transfer_from_leg_index: None,
+                feed_id: None,
+                currency: None,
             });
         }
         let mut street_cost = 0;
@@ -496,6 +561,8 @@ impl FareEngine {
                     name: Some(mode.label().to_string()),
                     leg_group_id: None,
                     transfer_from_leg_index: None,
+                    feed_id: None,
+                    currency: None,
                 });
             }
         }
@@ -509,6 +576,7 @@ impl FareEngine {
             components,
             generalized_cost: None,
             roles: Vec::new(),
+            by_currency: Vec::new(),
         }
     }
 
@@ -1414,6 +1482,7 @@ struct CustomTransfer {
     fare: Money,
     max_transfers: Option<u8>,
     pay_difference: bool,
+    across_feeds: bool,
 }
 
 struct Custom {
@@ -1426,7 +1495,13 @@ struct Custom {
 }
 
 impl Custom {
-    fn compile(bundle: &TransitBundle, model: &TransitFareModel) -> Result<Self> {
+    /// `rate` converts every amount to another currency.
+    fn compile(
+        bundle: &TransitBundle,
+        model: &TransitFareModel,
+        rate: Option<f64>,
+        mut unknown: Option<&mut Vec<String>>,
+    ) -> Result<Self> {
         if model.currency.trim().is_empty() {
             bail!("fares.model.currency must not be empty");
         }
@@ -1434,7 +1509,14 @@ impl Custom {
             if !value.is_finite() || value < 0.0 {
                 bail!("fares.model.{name} must be finite and non-negative");
             }
-            Ok(to_milli(value))
+            Ok(to_milli(rate.map_or(value, |rate| value * rate)))
+        };
+        let mut missing = |problem: String| match unknown.as_deref_mut() {
+            Some(unknown) => {
+                unknown.push(problem);
+                Ok(())
+            }
+            None => Err(anyhow!(problem)),
         };
         let fares = bundle.fares.as_ref();
         let mut route_fare =
@@ -1445,9 +1527,14 @@ impl Custom {
             }
         }
         for (agency_id, value) in &model.by_agency {
-            let agency = fares
-                .and_then(|fares| fares.agencies.iter().position(|id| id == agency_id))
-                .ok_or_else(|| anyhow!("fares.model.by_agency: unknown agency_id '{agency_id}'"))?;
+            let Some(agency) =
+                fares.and_then(|fares| fares.agencies.iter().position(|id| id == agency_id))
+            else {
+                missing(format!(
+                    "fares.model.by_agency: unknown agency_id '{agency_id}'"
+                ))?;
+                continue;
+            };
             let value = amount("by_agency", *value)?;
             for (route, slot) in route_fare.iter_mut().enumerate() {
                 if fares.and_then(|fares| fares.route_agency.get(route)) == Some(&(agency as u32)) {
@@ -1456,30 +1543,42 @@ impl Custom {
             }
         }
         for (route_id, value) in &model.by_route {
-            let route = bundle
+            let Some(route) = bundle
                 .routes
                 .iter()
                 .position(|route| &route.route_id == route_id)
-                .ok_or_else(|| anyhow!("fares.model.by_route: unknown route_id '{route_id}'"))?;
+            else {
+                missing(format!(
+                    "fares.model.by_route: unknown route_id '{route_id}'"
+                ))?;
+                continue;
+            };
             route_fare[route] = amount("by_route", *value)?;
         }
         let mut zone_fares = StateMap::default();
         for fare in &model.zone_fares {
-            let zone = |zone_id: &Option<String>| -> Result<u32> {
-                match zone_id {
-                    None => Ok(FARE_NONE),
-                    Some(zone_id) => fares
-                        .and_then(|fares| fares.zones.iter().position(|id| id == zone_id))
-                        .map(|zone| zone as u32)
-                        .ok_or_else(|| {
-                            anyhow!("fares.model.zone_fares: unknown zone_id '{zone_id}'")
-                        }),
+            let mut ends = [FARE_NONE; 2];
+            let mut known = true;
+            for (end, zone_id) in ends.iter_mut().zip([&fare.from_zone, &fare.to_zone]) {
+                let Some(zone_id) = zone_id else {
+                    continue;
+                };
+                match fares.and_then(|fares| fares.zones.iter().position(|id| id == zone_id)) {
+                    Some(zone) => *end = zone as u32,
+                    None => {
+                        missing(format!(
+                            "fares.model.zone_fares: unknown zone_id '{zone_id}'"
+                        ))?;
+                        known = false;
+                    }
                 }
-            };
-            zone_fares.insert(
-                (zone(&fare.from_zone)?, zone(&fare.to_zone)?),
-                amount("zone_fares.amount", fare.amount)?,
-            );
+            }
+            if known {
+                zone_fares.insert(
+                    (ends[0], ends[1]),
+                    amount("zone_fares.amount", fare.amount)?,
+                );
+            }
         }
         let mut stop_zone = fares
             .map(|fares| fares.stop_zone.clone())
@@ -1490,7 +1589,7 @@ impl Custom {
         }
         Ok(Self {
             route_fare,
-            per_km: model.per_km,
+            per_km: rate.map_or(model.per_km, |rate| model.per_km * rate),
             stop_zone,
             zone_fares,
             transfer: model
@@ -1502,6 +1601,7 @@ impl Custom {
                         fare: amount("transfer.fare", transfer.fare)?,
                         max_transfers: transfer.max_transfers,
                         pay_difference: transfer.pay_difference,
+                        across_feeds: transfer.across_feeds,
                     })
                 })
                 .transpose()?,
@@ -1609,6 +1709,36 @@ impl Custom {
             time_free,
         });
     }
+}
+
+/// The fare tables with every amount in the currency of the request. `None`
+/// when nothing needs converting.
+fn converted_fares(
+    fares: Option<&TransitFares>,
+    options: &TransitFareOptions,
+) -> Result<Option<TransitFares>> {
+    let (Some(fares), false) = (fares, options.exchange_rates.is_empty()) else {
+        // Reports rates without a currency.
+        options.rate_of("")?;
+        return Ok(None);
+    };
+    let mut fares = fares.clone();
+    let convert = |amount: &mut Money, currency: &mut String| -> Result<()> {
+        if let Some(rate) = options.rate_of(currency)? {
+            *amount = (*amount as f64 * rate).round() as Money;
+            if let Some(wanted) = &options.currency {
+                currency.clone_from(wanted);
+            }
+        }
+        Ok(())
+    };
+    for fare in fares.v1.iter_mut().flat_map(|v1| &mut v1.fares) {
+        convert(&mut fare.amount, &mut fare.currency)?;
+    }
+    for product in fares.v2.iter_mut().flat_map(|v2| &mut v2.products) {
+        convert(&mut product.amount, &mut product.currency)?;
+    }
+    Ok(Some(fares))
 }
 
 /// The currency most rows use; rows in other currencies are left out.

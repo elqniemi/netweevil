@@ -60,7 +60,7 @@ pub enum ReverseWalks<'a> {
 }
 
 impl ReverseWalks<'_> {
-    fn for_each(
+    pub fn for_each(
         &self,
         stop_index: u32,
         modes: &TransitModeOptions,

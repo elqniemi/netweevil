@@ -208,7 +208,7 @@ impl FareIndex {
 
 /// Distance a street leg is charged for: the routed path's, else the
 /// straight line its time was derived from.
-fn street_distance_m(
+pub fn street_distance_m(
     mode: AccessMode,
     time_s: u32,
     path_distance_m: Option<f64>,
@@ -218,7 +218,7 @@ fn street_distance_m(
 }
 
 /// The ride a transit leg stands for, with the stops it passes.
-fn ride_of_leg(
+pub fn ride_of_leg(
     bundle: &TransitBundle,
     departures: &DepartureIndex,
     fares: &FareContext<'_>,

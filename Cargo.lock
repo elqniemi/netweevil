@@ -1774,6 +1774,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "netweevil-transit-network"
+version = "0.4.0-alpha"
+dependencies = [
+ "anyhow",
+ "chrono",
+ "chrono-tz",
+ "netweevil-transit",
+ "rayon",
+ "serde",
+ "serde_json",
+ "zip",
+]
+
+[[package]]
 name = "netweevil-transit-patterns"
 version = "0.4.0-alpha"
 dependencies = [

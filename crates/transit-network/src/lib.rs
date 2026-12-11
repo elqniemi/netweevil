@@ -1,0 +1,35 @@
+//! Several transit feeds as one network, with live data and timetable edits
+//! on top.
+//!
+//! The searches are those of `netweevil-transit`. This crate gives them a
+//! timetable that joins prepared feeds ([`TransitNetworks`]), and puts changes
+//! on a feed without touching it ([`FeedOverlay`]). Live data
+//! ([`realtime`]) is one source of such changes; an edited timetable is
+//! another. See `docs/concepts/transit-feeds.md`.
+//!
+//! It is a crate of its own because it compiles the searches a second time:
+//! next to each other the two would change how the compiler lays out the code
+//! of a search in one feed.
+
+mod bounds;
+mod duplicates;
+mod fares;
+mod links;
+mod network;
+mod numbers;
+pub mod overlay;
+pub mod realtime;
+mod router;
+
+pub use links::{
+    LINK_CORRECTIONS_SCHEMA_VERSION, LinkCorrection, LinkCorrections, LinkStop, PairTable,
+};
+pub use network::TransitNetwork;
+pub use overlay::{FeedOverlay, NewRun, OverlayBuilder, RunCall, RunLookup, RunRef, RunSet};
+pub use router::{
+    DuplicateRuns, LiveFeed, NetworkFeed, NetworkOptions, NetworkView, RealtimeUnavailable,
+    TransitNetworks,
+};
+
+#[cfg(test)]
+mod tests;

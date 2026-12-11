@@ -12,7 +12,7 @@ pub use crate::fare_engine::{
     FareEngine, FareScratch, FareState, FareStep, Money, Ride, StepDetail,
 };
 pub use crate::fare_model::{from_milli, to_milli};
-pub use crate::fare_search::{FareContext, FareIndex};
+pub use crate::fare_search::{FareContext, FareIndex, ride_of_leg, street_distance_m};
 pub use crate::fusion::{
     build_packed_transfer_table_where, index_transit_transfer_table, index_transit_transfers,
 };

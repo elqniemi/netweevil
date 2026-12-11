@@ -49,11 +49,12 @@ pub use editor::{
     route_patterns, write_gtfs_zip,
 };
 pub use fare_model::{
-    FARE_NONE, TransitFareAttribute, TransitFareComponent, TransitFareComponentKind,
-    TransitFareLegRule, TransitFareModel, TransitFareObjective, TransitFareOptimization,
-    TransitFareOptions, TransitFareProduct, TransitFareRule, TransitFareSource,
-    TransitFareTimeframe, TransitFareTransferPolicy, TransitFareTransferRule, TransitFares,
-    TransitFaresV1, TransitFaresV2, TransitJourneyFare, TransitStreetCost, TransitZoneFare,
+    FARE_NONE, TransitCurrencyFare, TransitFareAttribute, TransitFareComponent,
+    TransitFareComponentKind, TransitFareLegRule, TransitFareModel, TransitFareObjective,
+    TransitFareOptimization, TransitFareOptions, TransitFareProduct, TransitFareRule,
+    TransitFareSource, TransitFareTimeframe, TransitFareTransferPolicy, TransitFareTransferRule,
+    TransitFares, TransitFaresV1, TransitFaresV2, TransitFeedFareOptions, TransitJourneyFare,
+    TransitStreetCost, TransitZoneFare,
 };
 pub use fusion::{
     apply_transit_stop_bindings, build_packed_transit_transfer_table, build_transit_transfer_table,
