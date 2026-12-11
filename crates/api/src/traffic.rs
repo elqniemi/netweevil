@@ -118,13 +118,17 @@ pub(crate) fn load_traffic_runtime(
             "traffic ready"
         );
     }
-    Ok(Some(TrafficRuntime {
-        service: Arc::new(service),
-        worker: OnceLock::new(),
-    }))
+    Ok(Some(TrafficRuntime::new(service)))
 }
 
 impl TrafficRuntime {
+    pub(crate) fn new(service: TrafficService) -> Self {
+        Self {
+            service: Arc::new(service),
+            worker: OnceLock::new(),
+        }
+    }
+
     /// The live-update queue; starts the worker on first use. Must run
     /// inside the Tokio runtime.
     fn worker(&self) -> &mpsc::UnboundedSender<LiveJob> {

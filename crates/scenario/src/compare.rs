@@ -36,6 +36,9 @@ pub enum Analysis {
     LocationAllocation,
     Vrp,
     Dispatch,
+    Surge,
+    IndoorRoute,
+    DoorToDoor,
     H3Network,
     NetworkEdges,
     Tiles,
@@ -48,7 +51,7 @@ pub enum Analysis {
 }
 
 impl Analysis {
-    pub const ALL: [Self; 27] = [
+    pub const ALL: [Self; 30] = [
         Self::Route,
         Self::Directions,
         Self::BarebonesRoute,
@@ -67,6 +70,9 @@ impl Analysis {
         Self::LocationAllocation,
         Self::Vrp,
         Self::Dispatch,
+        Self::Surge,
+        Self::IndoorRoute,
+        Self::DoorToDoor,
         Self::H3Network,
         Self::NetworkEdges,
         Self::Tiles,
@@ -99,6 +105,9 @@ impl Analysis {
             Self::LocationAllocation => "/v1/location-allocation",
             Self::Vrp => "/v1/vrp",
             Self::Dispatch => "/v1/dispatch",
+            Self::Surge => "/v1/h3/surge",
+            Self::IndoorRoute => "/v1/indoor/route",
+            Self::DoorToDoor => "/v1/door-to-door/route",
             Self::H3Network => "/v1/h3/network",
             Self::NetworkEdges => "/v1/network/edges",
             Self::Tiles => "/v1/tiles/{z}/{x}/{tile}",
@@ -134,6 +143,10 @@ impl Analysis {
         match self {
             Self::LocationAllocation => &[Engine::Street, Engine::Siting],
             Self::Vrp | Self::Dispatch => &[Engine::Street, Engine::Fleet],
+            Self::DoorToDoor => &[Engine::Street, Engine::DoorToDoor],
+            Self::IndoorRoute => &[Engine::Indoor],
+            // It needs no network.
+            Self::Surge => &[],
             _ => &[Engine::Street],
         }
     }
@@ -898,7 +911,8 @@ impl ResultTable {
                         .map(|facility| Row {
                             key: vec![match facility.id {
                                 Some(id) => id.into(),
-                                None => facility.candidate.into(),
+                                // As the solver names it where it needs a text.
+                                None => facility.candidate.to_string().into(),
                             }],
                             reached: true,
                             values: vec![Some(facility.weight), facility.mean_impedance],
@@ -996,6 +1010,67 @@ impl ResultTable {
                         ]
                     },
                     rows: assigned.chain(unassigned).collect(),
+                    ..Default::default()
+                }
+            }
+            Analysis::Surge => {
+                #[derive(Deserialize)]
+                struct View {
+                    cells: Vec<BalanceRow>,
+                }
+                #[derive(Deserialize)]
+                struct BalanceRow {
+                    cell: String,
+                    demand: f64,
+                    supply: f64,
+                    multiplier: f64,
+                }
+                Table {
+                    key: &["cell"],
+                    measures: const {
+                        &[
+                            total("demand", "", "total_demand", ""),
+                            total("supply", "", "total_supply", ""),
+                            mean("multiplier", "", "mean_multiplier"),
+                        ]
+                    },
+                    rows: serde_json::from_slice::<View>(text)?
+                        .cells
+                        .into_iter()
+                        .map(|cell| Row {
+                            key: vec![cell.cell.into()],
+                            reached: true,
+                            values: vec![
+                                Some(cell.demand),
+                                Some(cell.supply),
+                                Some(cell.multiplier),
+                            ],
+                        })
+                        .collect(),
+                    ..Default::default()
+                }
+            }
+            Analysis::IndoorRoute | Analysis::DoorToDoor => {
+                #[derive(Deserialize)]
+                struct View {
+                    #[serde(default)]
+                    route_id: Option<String>,
+                    summary: Walk,
+                }
+                #[derive(Deserialize)]
+                struct Walk {
+                    duration_s: f64,
+                    length_m: f64,
+                }
+                let view = serde_json::from_slice::<View>(text)?;
+                Table {
+                    key: &["route_id"],
+                    measures: const { TRAVEL.split_at(2).0 },
+                    rows: vec![Row {
+                        key: vec![view.route_id.unwrap_or_default().into()],
+                        reached: true,
+                        values: vec![Some(view.summary.duration_s), Some(view.summary.length_m)],
+                    }],
                     ..Default::default()
                 }
             }

@@ -72,6 +72,8 @@ pub(crate) struct ApiState {
     /// Set while a request runs on a scenario: the network it uses in place
     /// of the loaded one (see `planner`).
     scenario_runtime: Option<Arc<ServiceRuntime>>,
+    /// Cell layers and indoor sites of that scenario.
+    scenario_data: Option<Arc<crate::planner::ScenarioData>>,
 }
 
 impl ApiState {
@@ -80,6 +82,7 @@ impl ApiState {
             workspace,
             simulations: Arc::new(SimulationRegistry::default()),
             scenario_runtime: None,
+            scenario_data: None,
         }
     }
 
@@ -89,6 +92,30 @@ impl ApiState {
             scenario_runtime: Some(runtime),
             ..self.clone()
         }
+    }
+
+    pub(crate) fn with_data(&self, data: crate::planner::ScenarioData) -> Self {
+        Self {
+            scenario_data: Some(Arc::new(data)),
+            ..self.clone()
+        }
+    }
+
+    /// Where analyses read stored cell layers.
+    pub(crate) fn cell_layers(&self) -> CellLayers {
+        CellLayers {
+            directory: self.workspace.paths.cell_layers_dir.clone(),
+            scenario: self.scenario_data.clone(),
+        }
+    }
+
+    /// The indoor sites, with the closures of the scenario in force.
+    pub(crate) fn indoor_sites(&self) -> netweevil_site::SiteCatalog {
+        let changed = self
+            .scenario_data
+            .as_ref()
+            .and_then(|data| data.sites.as_ref());
+        changed.unwrap_or(&self.workspace.indoor).clone()
     }
 
     /// The loaded network, or a 503 telling the caller to finish setup.
@@ -101,6 +128,36 @@ impl ApiState {
                 "no dataset is loaded; open Setup in the console or POST /v1/workspace/activate",
             )
         })
+    }
+}
+
+/// The stored cell layers, some of them as a scenario sees them.
+pub(crate) struct CellLayers {
+    pub(crate) directory: std::path::PathBuf,
+    scenario: Option<Arc<crate::planner::ScenarioData>>,
+}
+
+impl CellLayers {
+    /// `None` when there is no such layer.
+    pub(crate) fn find(&self, layer_id: &str) -> Result<Option<netweevil_h3::CellLayer>> {
+        use netweevil_h3::{CellLayer, validate_layer_id};
+        validate_layer_id(layer_id)?;
+        let changed = self
+            .scenario
+            .as_ref()
+            .and_then(|data| data.layers.get(layer_id));
+        if let Some(layer) = changed {
+            return Ok(Some(layer.clone()));
+        }
+        if !CellLayer::path(&self.directory, layer_id).exists() {
+            return Ok(None);
+        }
+        CellLayer::load(&self.directory, layer_id).map(Some)
+    }
+
+    pub(crate) fn get(&self, layer_id: &str) -> Result<netweevil_h3::CellLayer> {
+        self.find(layer_id)?
+            .with_context(|| format!("no cell layer '{layer_id}'"))
     }
 }
 

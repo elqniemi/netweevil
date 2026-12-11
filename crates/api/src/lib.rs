@@ -257,7 +257,7 @@ fn router(state: ApiState, console_dir: Option<&Path>) -> Router {
             "/v1/h3/layers/{layer_id}/paint",
             post(h3::layers::paint_layer),
         )
-        .route("/v1/h3/surge", post(h3::layers::surge_handler))
+        .route("/v1/h3/surge", planned(&state, Analysis::Surge))
         .route("/v1/dispatch", planned(&state, Analysis::Dispatch))
         .route("/v1/network/edges", planned(&state, Analysis::NetworkEdges))
         .route("/v1/tiles/{z}/{x}/{tile}", planned(&state, Analysis::Tiles))
@@ -396,13 +396,10 @@ fn router(state: ApiState, console_dir: Option<&Path>) -> Router {
             "/v1/indoor/sites/{site_id}/geojson",
             get(indoor::site_geojson_handler),
         )
-        .route(
-            "/v1/indoor/route",
-            not_planned(Engine::Indoor, post(indoor::indoor_route_handler)),
-        )
+        .route("/v1/indoor/route", planned(&state, Analysis::IndoorRoute))
         .route(
             "/v1/door-to-door/route",
-            not_planned(Engine::DoorToDoor, post(indoor::door_to_door_handler)),
+            planned(&state, Analysis::DoorToDoor),
         )
         .route(
             "/v1/arrow/matrix",

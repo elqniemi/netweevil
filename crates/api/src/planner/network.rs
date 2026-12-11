@@ -12,7 +12,7 @@ use std::time::Instant;
 use anyhow::{Context, Result, bail};
 use netweevil_persist::manifest::DatasetManifest;
 use netweevil_profile::ProfileDocument;
-use netweevil_query::{PreparedRoutingEngine, TrafficRouter};
+use netweevil_query::{PreparedRoutingEngine, TrafficChanges, TrafficRouter, TrafficService};
 use netweevil_scenario::{ScenarioError, StreetChanges, StreetState};
 use serde_json::Value;
 use tokio::sync::OnceCell;
@@ -25,6 +25,8 @@ use crate::state::{LoadedProfile, ProfileEngine, ServiceRuntime, load_edge_names
 /// What a scenario changes about the streets, shared by its engines.
 pub(crate) struct ScenarioNetwork {
     pub(crate) street: StreetState,
+    /// The service of another traffic set.
+    traffic: Option<Arc<TrafficService>>,
     /// Traffic routers on the engines of this network, by profile.
     routers: Mutex<BTreeMap<String, Arc<TrafficRouter>>>,
 }
@@ -43,18 +45,57 @@ impl ScenarioNetwork {
         engine.with_network_patch(document, &self.street.patch.adjustments_only())
     }
 
-    /// The router of a profile with the speeds of `loaded`.
+    /// Edges whose attributes, rules or factors the scenario changes,
+    /// ascending.
+    pub(crate) fn changed_edges(&self) -> Vec<u32> {
+        let patch = &self.street.patch;
+        let adjusted = patch.adjustments().iter().map(|adjustment| adjustment.edge);
+        let mut edges = patch
+            .edges()
+            .iter()
+            .copied()
+            .chain(adjusted)
+            .collect::<Vec<_>>();
+        edges.sort_unstable();
+        edges.dedup();
+        edges
+    }
+
+    /// The router of a profile with the speeds of `loaded`, or of the
+    /// traffic set of the scenario, and the changes to them.
     pub(crate) fn traffic_router(
         &self,
         profile_id: &str,
-        loaded: &TrafficRouter,
+        loaded: &Arc<TrafficRouter>,
         engine: &Arc<PreparedRoutingEngine>,
     ) -> Arc<TrafficRouter> {
         let mut routers = self.routers.lock().unwrap_or_else(|e| e.into_inner());
         let router = routers.entry(profile_id.to_string()).or_insert_with(|| {
-            // Time rules of the scenario change inside a departure bucket.
-            let exact = self.street.has_time_rules;
-            Arc::new(loaded.on_engine(Arc::clone(engine), TRAFFIC_BUCKETS, exact))
+            let other = self
+                .traffic
+                .as_ref()
+                .and_then(|service| service.router(profile_id));
+            let loaded = other.as_ref().unwrap_or(loaded);
+            // A changed profile can differ on every edge.
+            let edges = self
+                .street
+                .profiles
+                .is_empty()
+                .then(|| self.changed_edges());
+            let traffic = &self.street.traffic;
+            Arc::new(TrafficRouter::on_scenario(
+                loaded,
+                Arc::clone(engine),
+                TRAFFIC_BUCKETS,
+                // Time rules of the scenario change inside a departure bucket.
+                self.street.has_time_rules,
+                TrafficChanges {
+                    overlay: Arc::new(traffic.overlay.clone()),
+                    edges: edges.as_deref(),
+                    turns_changed: self.street.patch.turns_changed(),
+                    ignore_live: traffic.ignore_live,
+                },
+            ))
         });
         Arc::clone(router)
     }
@@ -143,8 +184,15 @@ fn derive(runtime: &ServiceRuntime, changes: &StreetChanges) -> Result<ServiceRu
         changes,
     )?;
     let documents = changed_profiles(runtime, &street)?;
+    let traffic = street
+        .traffic
+        .set
+        .as_deref()
+        .map(|set| runtime.scenarios.traffic_set(runtime, set))
+        .transpose()?;
     let network = Arc::new(ScenarioNetwork {
         street,
+        traffic,
         routers: Mutex::default(),
     });
     let profiles = runtime
@@ -249,6 +297,9 @@ pub(crate) struct ScenarioCache {
     max_entries: usize,
     max_bytes: u64,
     slots: Mutex<VecDeque<(String, Slot)>>,
+    /// Traffic sets that scenarios name, on the loaded engines. Scenarios
+    /// share their bucket engines.
+    traffic_sets: Mutex<BTreeMap<String, Arc<TrafficService>>>,
 }
 
 impl ScenarioCache {
@@ -274,7 +325,37 @@ impl ScenarioCache {
             max_entries,
             max_bytes: max_mb as u64 * 1024 * 1024,
             slots: Mutex::default(),
+            traffic_sets: Mutex::default(),
         })
+    }
+
+    /// The speeds of an imported traffic set.
+    fn traffic_set(
+        &self,
+        runtime: &ServiceRuntime,
+        traffic_id: &str,
+    ) -> Result<Arc<TrafficService>, ApiError> {
+        let mut sets = self.traffic_sets.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(service) = sets.get(traffic_id) {
+            return Ok(Arc::clone(service));
+        }
+        let Some(loaded) = &runtime.traffic else {
+            return Err(ScenarioError::invalid(format!(
+                "the traffic set '{traffic_id}' needs a loaded motor vehicle profile"
+            ))
+            .into());
+        };
+        let read = || -> Result<TrafficService> {
+            let paths = netweevil_persist::WorkspacePaths::discover(&runtime.workspace_root)?;
+            let manifest = netweevil_persist::read_traffic_manifest(&paths, traffic_id)?;
+            let bundle = netweevil_persist::read_traffic_bundle(&manifest.bundle.path)?;
+            loaded.service.with_historical(&bundle, TRAFFIC_BUCKETS)
+        };
+        let service = Arc::new(read().map_err(|error| {
+            ScenarioError::invalid(format!("traffic set '{traffic_id}': {error:#}"))
+        })?);
+        sets.insert(traffic_id.to_string(), Arc::clone(&service));
+        Ok(service)
     }
 
     /// The network for `changes`, and whether it was there.

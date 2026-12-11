@@ -1,6 +1,8 @@
 //! Scenarios and plans through the router, on a small grid of streets. The
 //! proof is a second dataset: the same grid built with the change in it.
 
+mod kinds;
+
 use std::sync::Arc;
 
 use axum::body::Body;
@@ -12,8 +14,8 @@ use tower::ServiceExt;
 
 use super::SCENARIO_HEADER;
 use crate::dynamic_profiles::compile_engine;
-use crate::state::ApiState;
 use crate::state::test_support::test_runtime;
+use crate::state::{ApiState, ServiceRuntime};
 
 const COLUMNS: u32 = 6;
 const ROWS: u32 = 5;
@@ -45,6 +47,10 @@ fn grid() -> Vec<DirectedEdge> {
 }
 
 fn api(edges: &[DirectedEdge], rules: Vec<TemporalRuleSet>) -> ApiState {
+    ApiState::for_test(Arc::new(fresh_runtime(edges, rules)))
+}
+
+fn fresh_runtime(edges: &[DirectedEdge], rules: Vec<TemporalRuleSet>) -> ServiceRuntime {
     let nodes = (0..COLUMNS * ROWS)
         .map(|id| {
             let (row, column) = (id / COLUMNS, id % COLUMNS);
@@ -79,7 +85,7 @@ fn api(edges: &[DirectedEdge], rules: Vec<TemporalRuleSet>) -> ApiState {
     runtime.profiles.get_mut(&profile_id).unwrap().engine = engine.into();
     let names = netweevil_core::EdgeNameBundle::default();
     assert!(runtime.edge_names.set(Arc::new(names)).is_ok());
-    ApiState::for_test(Arc::new(runtime))
+    runtime
 }
 
 struct Answer {

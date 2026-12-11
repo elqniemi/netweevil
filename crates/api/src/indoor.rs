@@ -81,8 +81,8 @@ pub(crate) async fn blocking<T: Send + 'static>(
 }
 
 async fn load_site(state: &ApiState, site_id: String) -> Result<Arc<IndoorSite>, ApiError> {
-    let workspace = state.workspace.clone();
-    blocking(move || workspace.indoor.get(&site_id)).await
+    let sites = state.indoor_sites();
+    blocking(move || sites.get(&site_id)).await
 }
 
 pub(crate) async fn list_sites(
@@ -184,10 +184,9 @@ pub(crate) async fn door_to_door_handler(
         dataset_id: runtime.dataset_manifest.dataset_id.0.clone(),
         profile_id: engine.metrics().profile_id.clone(),
     };
-    let workspace = state.workspace.clone();
+    let sites = state.indoor_sites();
     let result = run_analysis(&state, "door_to_door", Some(&route_id), move || {
-        door_to_door_route(&engine, &workspace.indoor, &request)
-            .map_err(|e| anyhow::anyhow!("{e:#}"))
+        door_to_door_route(&engine, &sites, &request).map_err(|e| anyhow::anyhow!("{e:#}"))
     })
     .await?;
     if wants_geojson(&query) {

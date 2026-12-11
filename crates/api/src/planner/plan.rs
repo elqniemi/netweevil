@@ -14,8 +14,10 @@ use serde::Serialize;
 use serde_json::value::RawValue;
 use serde_json::{Map, Value};
 
+use super::data::Data;
 use super::{Input, NetworkFacts, PlanOptions, Planned, ScenarioInfo, is_json, prepare};
 use crate::error::ApiError;
+use crate::state::ServiceRuntime;
 
 /// Who watches a plan run: nobody, or a job.
 pub(super) trait Watch: Sync {
@@ -33,8 +35,42 @@ impl Watch for Unattended {
     }
 }
 
+/// One scenario before its network is made.
+struct Case {
+    changes: StreetChanges,
+    data: Data,
+    input: Input,
+    /// The request of the scenario.
+    body: Bytes,
+}
+
+impl Case {
+    fn of(
+        planned: &Planned,
+        scenario: &ResolvedScenario,
+        runtime: &ServiceRuntime,
+        parts: &Parts,
+        body: &Bytes,
+    ) -> Result<Self, ApiError> {
+        let (state, topology) = (&planned.state, &runtime.topology);
+        let mut data = Data::of(state, scenario, topology, planned.analysis, body)?;
+        let changed = data.share.body.take().map(Bytes::from);
+        let body = changed.unwrap_or_else(|| body.clone());
+        let input = Input::of(planned.analysis, parts, &body);
+        let changes = StreetChanges::of(scenario, topology, &input.engines)?;
+        Ok(Self {
+            changes,
+            data,
+            input,
+            body,
+        })
+    }
+}
+
 /// The answer of the handler on one network.
 struct Answer {
+    /// The body that the handler got.
+    request: Bytes,
     status: StatusCode,
     content_type: Option<HeaderValue>,
     body: Bytes,
@@ -75,51 +111,68 @@ pub(super) async fn run(
 ) -> Result<PlanRun, ApiError> {
     check_request(planned.analysis, parts, &body)?;
     let runtime = planned.state.runtime()?;
-    let input = Input::of(planned.analysis, parts, &body)?;
     let policy = options.conflicts.unwrap_or(plan.conflicts);
 
     // Equal networks answer once. Changes that wait for a time do not count
     // when the request gives none.
     let all = std::iter::once(&plan.baseline).chain(&plan.scenarios);
-    let mut groups = Vec::<(&ResolvedScenario, Result<StreetChanges, ScenarioError>)>::new();
-    let mut known = HashMap::<String, usize>::new();
+    let mut groups = Vec::<(&ResolvedScenario, Result<Case, ApiError>)>::new();
+    let mut known = HashMap::<(String, String), usize>::new();
     let mut group_of = Vec::new();
+    let mut infos = Vec::new();
     for scenario in all.clone() {
-        let changes = StreetChanges::of(scenario, &runtime.topology, &input.engines);
-        let group = match &changes {
-            Ok(changes) => *known
-                .entry(changes.key.clone())
+        let case = Case::of(planned, scenario, &runtime, parts, &body);
+        let group = match &case {
+            Ok(case) => *known
+                .entry((case.changes.key.clone(), case.data.key.clone()))
                 .or_insert_with(|| groups.len()),
             Err(_) => groups.len(),
         };
+        let mut info = ScenarioInfo::of(
+            scenario,
+            case.as_ref().ok().map(|case| (&case.changes, &case.input)),
+        );
+        if let Ok(case) = &case {
+            info.add_data(&case.data);
+        }
+        infos.push((info, case.as_ref().ok().map(|case| case.changes.clone())));
         if group == groups.len() {
-            groups.push((scenario, changes));
+            groups.push((scenario, case));
         }
         group_of.push(group);
     }
 
     let total = groups.len();
     let done = std::sync::atomic::AtomicUsize::new(0);
-    let (input, runtime, done) = (&input, &runtime, &done);
+    let (runtime, done) = (&runtime, &done);
     // The futures do nothing until the stream polls them.
     let work = groups
         .into_iter()
-        .map(|(scenario, changes)| {
-            let body = body.clone();
+        .map(|(scenario, case)| {
             async move {
                 if watch.cancelled() {
                     return Err(ApiError::conflict("the plan was cancelled"));
                 }
-                let ready = async { prepare(runtime, scenario, changes?, input, policy).await };
-                let (network, response) = match ready.await {
-                    Ok(prepared) => {
-                        let network = prepared.network.clone();
-                        let response = planned.call(prepared.network, parts, body).await;
-                        (network, response)
-                    }
-                    Err(error) => (None, error.into_response()),
+                let ready = async {
+                    let case = case?;
+                    let Case { changes, input, .. } = &case;
+                    let network = prepare(runtime, scenario, changes.clone(), input, policy)
+                        .await?
+                        .network;
+                    Ok::<_, ApiError>((case, network))
                 };
-                let answer = Answer::read(planned.analysis, response).await?;
+                let (network, request, response) = match ready.await {
+                    Ok((case, network)) => {
+                        let state = case.data.state(&planned.state);
+                        let request = case.body;
+                        let response = planned
+                            .call(state, network.clone(), parts, request.clone())
+                            .await;
+                        (network, request, response)
+                    }
+                    Err(error) => (None, Bytes::new(), error.into_response()),
+                };
+                let answer = Answer::read(planned.analysis, request, response).await?;
                 // The facts stay when the cache drops the network.
                 let facts = network.map(|network| NetworkFacts::of(&network));
                 let count = done.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
@@ -136,9 +189,7 @@ pub(super) async fn run(
         .collect::<Result<Vec<_>, ApiError>>()?;
 
     let mut outcomes = Vec::new();
-    for (scenario, group) in all.zip(group_of) {
-        let changes = StreetChanges::of(scenario, &runtime.topology, &input.engines).ok();
-        let mut info = ScenarioInfo::of(scenario, changes.as_ref(), input);
+    for ((scenario, group), (mut info, changes)) in all.zip(group_of).zip(infos) {
         let (answer, facts) = &answers[group];
         if let (Some(facts), Some(changes)) = (facts, &changes) {
             info.add(facts, changes);
@@ -202,7 +253,11 @@ fn check_request(analysis: Analysis, parts: &Parts, body: &Bytes) -> Result<(), 
 }
 
 impl Answer {
-    async fn read(analysis: Analysis, response: Response) -> Result<Self, ApiError> {
+    async fn read(
+        analysis: Analysis,
+        request: Bytes,
+        response: Response,
+    ) -> Result<Self, ApiError> {
         let (parts, body) = response.into_parts();
         let body = axum::body::to_bytes(body, usize::MAX)
             .await
@@ -223,6 +278,7 @@ impl Answer {
             serde_json::json!({ "error": text }).to_string().into()
         };
         Ok(Self {
+            request,
             status: parts.status,
             content_type: parts.headers.get(header::CONTENT_TYPE).cloned(),
             body,

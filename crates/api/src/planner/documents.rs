@@ -15,14 +15,14 @@ use netweevil_scenario::bundle::{PlannerBundle, closure, export, import};
 use netweevil_scenario::compare::Analysis;
 use netweevil_scenario::store::{SaveOptions, delete, list, save, validate};
 use netweevil_scenario::{
-    ConflictPolicy, DocumentKind, Engine, PlannedAnalysis, PlannerStore, Reference, ResolvedPlan,
+    ConflictPolicy, DocumentKind, PlannedAnalysis, PlannerStore, Reference, ResolvedPlan,
     ScenarioError, StreetChanges, convert, resolve_plan, resolve_scenario,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
 
 use super::plan::Watch;
-use super::{Input, PlanOptions, Planned, changed_edges, is_get, plan, prepare, store};
+use super::{Input, PlanOptions, Planned, is_get, plan, prepare, store};
 use crate::error::ApiError;
 use crate::jobs::{JobHandle, spawn_async_job};
 use crate::state::{ApiState, ServiceRuntime, load_edge_names};
@@ -318,12 +318,7 @@ async fn resolve_document(
         _ => return Err(ScenarioError::invalid("give 'scenario' or 'plan'").into()),
     };
     let runtime = state.runtime()?;
-    let input = Input {
-        engines: vec![Engine::Street],
-        has_time: true,
-        text: Bytes::new(),
-        names_profile: true,
-    };
+    let input = Input::street();
     let mut resolved = Vec::new();
     for scenario in &scenarios {
         let changes = StreetChanges::of(scenario, &runtime.topology, &input.engines)?;
@@ -332,10 +327,21 @@ async fn resolve_document(
         let prepared = prepare(&runtime, scenario, changes, &input, last_wins).await?;
         let mut value = serde_json::to_value(&prepared.info).map_err(ScenarioError::internal)?;
         value["timed"] = timed.into();
+        let data = scenario.changes.iter().filter(|resolved| {
+            use netweevil_scenario::ChangeKind::{Demand, Indoor, Places};
+            matches!(resolved.change.kind, Demand(_) | Places(_) | Indoor(_))
+        });
+        let data = data
+            .map(|resolved| resolved.origin.as_str())
+            .collect::<Vec<_>>();
+        if !data.is_empty() {
+            // They count on the data of a request.
+            value["data"] = data.into();
+        }
         if request.edges {
             let network = prepared.network.as_ref();
             let network = network.and_then(|network| network.scenario.as_ref());
-            let edges = network.map(|network| changed_edges(&network.street.patch));
+            let edges = network.map(|network| network.changed_edges());
             value["edges"] = json!(edges.unwrap_or_default());
         }
         resolved.push(value);

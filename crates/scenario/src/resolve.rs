@@ -3,13 +3,14 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use serde_json::Value;
+use serde::Serialize;
+use serde_json::{Value, json};
 
 use crate::params::{parameter_values, substitute, used_parameters};
 use crate::store::{DocumentKind, PlannerStore, Reference, check_id};
 use crate::{
-    Change, ConflictPolicy, MAX_PLAN_SCENARIOS, ParameterValues, Part, PartEntry, PartUse, Plan,
-    PlannedAnalysis, Result, Scenario, ScenarioError, ScenarioUse,
+    Change, ConflictPolicy, DocumentInfo, MAX_PLAN_SCENARIOS, ParameterValues, Part, PartEntry,
+    PartUse, Plan, PlannedAnalysis, Result, Scenario, ScenarioError, ScenarioUse,
 };
 
 /// A change and where it comes from, for reports.
@@ -30,6 +31,61 @@ pub struct ResolvedScenario {
     pub changes: Vec<ResolvedChange>,
     pub at: Option<String>,
     pub holidays: Vec<String>,
+    /// The stored documents behind the changes.
+    pub sources: Vec<Source>,
+}
+
+/// A stored document that a scenario uses.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Source {
+    pub kind: DocumentKind,
+    pub id: String,
+    pub version: u32,
+    /// Topology bundle of the dataset that it was made on.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub topology: Option<String>,
+}
+
+fn source(kind: DocumentKind, info: &DocumentInfo) -> Option<Source> {
+    (info.version > 0).then(|| Source {
+        kind,
+        id: info.id.clone(),
+        version: info.version,
+        topology: info.base.as_ref().map(|base| base.topology.clone()),
+    })
+}
+
+impl ResolvedScenario {
+    fn add_source(&mut self, source: Option<Source>) {
+        let new = source.filter(|source| !self.sources.contains(source));
+        self.sources.extend(new);
+    }
+
+    /// A scenario document that needs no other one.
+    pub fn to_document(&self) -> Value {
+        let changes = self.changes.iter().map(|resolved| {
+            let change = Change {
+                id: Some(resolved.origin.clone()),
+                ..resolved.change.clone()
+            };
+            change.to_value()
+        });
+        let mut document = json!({
+            "schema": DocumentKind::Scenario.schema(),
+            "id": self.id,
+            "changes": changes.collect::<Vec<_>>(),
+        });
+        if let Some(label) = &self.label {
+            document["label"] = label.as_str().into();
+        }
+        if let Some(at) = &self.at {
+            document["at"] = at.as_str().into();
+        }
+        if !self.holidays.is_empty() {
+            document["holidays"] = json!(self.holidays);
+        }
+        document
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -41,6 +97,25 @@ pub struct ResolvedPlan {
     pub scenarios: Vec<ResolvedScenario>,
     pub conflicts: ConflictPolicy,
     pub analyses: Vec<PlannedAnalysis>,
+}
+
+impl ResolvedPlan {
+    /// A plan document that needs no other one: the same scenarios also
+    /// after the stored ones got new versions.
+    pub fn to_document(&self) -> Value {
+        let scenarios = self.scenarios.iter().map(ResolvedScenario::to_document);
+        let mut document = json!({
+            "schema": DocumentKind::Plan.schema(),
+            "id": self.id,
+            "baseline": self.baseline.to_document(),
+            "scenarios": scenarios.collect::<Vec<_>>(),
+            "conflicts": self.conflicts,
+        });
+        if let Some(label) = &self.label {
+            document["label"] = label.as_str().into();
+        }
+        document
+    }
 }
 
 /// Resolves the value of a `scenario` member: a reference, an object with
@@ -156,7 +231,7 @@ impl Resolver<'_> {
                 PartEntry::Use(entry) => entry.clone(),
             };
             if entry.enabled {
-                self.part(&entry, &values, &mut resolved.changes)?;
+                self.part(&entry, &values, &mut resolved)?;
             }
         }
         let name = if id.is_empty() { "scenario" } else { &id };
@@ -165,6 +240,7 @@ impl Resolver<'_> {
         self.chain.pop();
         resolved.id = if id.is_empty() { "scenario".into() } else { id };
         resolved.label = scenario.info.label.clone();
+        resolved.add_source(source(DocumentKind::Scenario, &scenario.info));
         resolved.version = (scenario.info.version > 0).then_some(scenario.info.version);
         if scenario.at.is_some() {
             resolved.at = scenario.at.clone();
@@ -181,7 +257,7 @@ impl Resolver<'_> {
         &mut self,
         entry: &PartUse,
         outer: &ParameterValues,
-        changes: &mut Vec<ResolvedChange>,
+        resolved: &mut ResolvedScenario,
     ) -> Result<()> {
         let part = match &entry.part {
             Value::String(raw) => Part::from_value(
@@ -227,7 +303,8 @@ impl Resolver<'_> {
         let list = variant
             .and_then(|variant| variant.changes.as_ref())
             .unwrap_or(&part.changes);
-        self.changes(list, &values, &name, changes)
+        resolved.add_source(source(DocumentKind::Part, &part.info));
+        self.changes(list, &values, &name, &mut resolved.changes)
     }
 
     fn changes(
