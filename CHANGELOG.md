@@ -6,6 +6,14 @@ All notable changes to NetWeevil are in this file.
 
 ### Added
 
+- Transit: a second timetable layout for very large feeds and long
+  calendars. `transit import --timetable patterns`, or `timetable:
+  patterns` in `POST /v1/workspace/transit/import` and the console, stores
+  each trip one time for the whole calendar and reads the timetable in
+  place from the file. Routes, service areas, stop bindings and transfer
+  tables work with it; fares, alternative journeys, location-allocation and
+  the GTFS editor need the default layout, which does not change. The
+  transit guide has the feature table and measured numbers.
 - Web console: a Vehicle routing tool and a Location-allocation tool in a
   new Planning group. Both run as jobs with progress, draw the result on the
   map and have a summary with one row for each route or site. Vehicle
