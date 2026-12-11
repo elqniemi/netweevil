@@ -431,15 +431,10 @@ impl CatalogFeed {
 pub fn local_feed_id(catalog_id: &str) -> String {
     let (region, name) = catalog_id.split_once('/').unwrap_or(("", catalog_id));
     let clean = |text: &str| {
-        text.chars()
-            .map(|c| {
-                if c.is_ascii_alphanumeric() || matches!(c, '_' | '-') {
-                    c
-                } else {
-                    '-'
-                }
-            })
-            .collect::<String>()
+        text.split(|c: char| !c.is_ascii_alphanumeric() && !matches!(c, '_' | '-'))
+            .filter(|part| !part.is_empty())
+            .collect::<Vec<_>>()
+            .join("-")
     };
     let cleaned = clean(name);
     let mut id = format!("{}_{cleaned}", clean(region));
@@ -448,7 +443,8 @@ pub fn local_feed_id(catalog_id: &str) -> String {
         let hash = catalog_id.bytes().fold(0x811c_9dc5_u32, |hash, byte| {
             (hash ^ u32::from(byte)).wrapping_mul(0x0100_0193)
         });
-        id.push_str(&format!("_{hash:08x}"));
+        let separator = if cleaned.is_empty() { "" } else { "_" };
+        id.push_str(&format!("{separator}{hash:08x}"));
     }
     id
 }

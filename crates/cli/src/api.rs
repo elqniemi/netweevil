@@ -32,13 +32,17 @@ pub(crate) struct ApiServeArgs {
     /// Additional routing profile file to load; repeatable.
     #[arg(long = "profile")]
     profiles: Vec<PathBuf>,
-    /// Id of an imported transit feed to load; repeatable.
+    /// Id of an imported transit feed to load, `catalog:<region>/<name>` for
+    /// a feed of the catalogue, or `catalog:<region>` for all feeds of a
+    /// region; repeatable.
     #[arg(long = "transit-feed")]
     transit_feeds: Vec<String>,
     /// Historical traffic set (`netweevil traffic import`) for departure
     /// times; live updates work without one.
     #[arg(long, requires = "dataset")]
     traffic: Option<String>,
+    #[command(flatten)]
+    offline: crate::transit::catalog::OfflineArgs,
     /// Built web console (`frontend/dist`) to serve at `/`; auto-detected.
     #[arg(long)]
     console_dir: Option<PathBuf>,
@@ -161,6 +165,9 @@ pub(crate) struct BootstrapArgs {
 }
 
 pub(crate) fn api_serve(paths: WorkspacePaths, args: ApiServeArgs) -> Result<()> {
+    // Catalogue feeds are fetched before the service starts, for a window
+    // around today; the saved selection then names the imported feeds.
+    let transit_feeds = args.offline.resolve_all(&paths, &args.transit_feeds, &[])?;
     let mcp = McpServeOptions {
         enabled: !args.no_mcp,
         config: McpConfig {
@@ -181,7 +188,7 @@ pub(crate) fn api_serve(paths: WorkspacePaths, args: ApiServeArgs) -> Result<()>
             dataset_id: args.dataset,
             default_profile: args.default_profile,
             profiles: args.profiles,
-            transit_feeds: args.transit_feeds,
+            transit_feeds,
             traffic: args.traffic,
             console_dir: args.console_dir,
         },

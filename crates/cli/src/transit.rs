@@ -30,8 +30,25 @@ use netweevil_transit_patterns::{
     remove_other_layout_bundle,
 };
 
+pub(crate) mod catalog;
+mod fetch;
+
+use catalog::{OfflineArgs, TransitCatalogCommand};
+pub(crate) use fetch::{TransitFetchArgs, transit_fetch};
+
 #[derive(Subcommand, Debug)]
 pub(crate) enum TransitCommand {
+    /// Find public transit feeds in the feed catalogue.
+    Catalog {
+        #[command(subcommand)]
+        command: TransitCatalogCommand,
+    },
+    /// Download feeds of the catalogue, and import them.
+    ///
+    /// The zip files stay in `datasets/`. The command shows the licence of
+    /// each feed first. Keys come from environment variables or from a
+    /// credentials file; `transit catalog show` names the variable.
+    Fetch(Box<TransitFetchArgs>),
     /// Import a GTFS feed for a window of service days.
     ///
     /// The region and filter options keep a part of the feed: a national
@@ -375,18 +392,22 @@ pub(crate) fn transit_clip(paths: &WorkspacePaths, args: TransitClipCommandArgs)
 
 #[derive(Args, Debug)]
 pub(crate) struct TransitBindingsApplyArgs {
-    /// Imported transit feed identifier.
+    /// Imported transit feed identifier, or `catalog:<region>/<name>`.
     #[arg(long)]
     feed: String,
+    #[command(flatten)]
+    offline: OfflineArgs,
     /// JSON or CSV binding table.
     bindings: PathBuf,
 }
 
 #[derive(Args, Debug)]
 pub(crate) struct TransitTransfersBuildArgs {
-    /// Imported transit feed identifier.
+    /// Imported transit feed identifier, or `catalog:<region>/<name>`.
     #[arg(long)]
     feed: String,
+    #[command(flatten)]
+    offline: OfflineArgs,
     /// Street/indoor dataset containing the bound stops.
     #[arg(long)]
     dataset: String,
@@ -566,7 +587,8 @@ pub(crate) fn transit_apply_bindings(
     paths: &WorkspacePaths,
     args: TransitBindingsApplyArgs,
 ) -> Result<()> {
-    let mut manifest = read_transit_manifest(paths, &args.feed)?;
+    let feed = args.offline.resolve_stored(paths, &args.feed)?;
+    let mut manifest = read_transit_manifest(paths, &feed)?;
     let table = load_transit_stop_bindings(&args.bindings)?;
     let bundle_path = paths
         .transit_bundles_dir
@@ -615,7 +637,8 @@ pub(crate) fn transit_build_transfers(
     paths: &WorkspacePaths,
     args: TransitTransfersBuildArgs,
 ) -> Result<()> {
-    let mut manifest = read_transit_manifest(paths, &args.feed)?;
+    let feed = args.offline.resolve_stored(paths, &args.feed)?;
+    let mut manifest = read_transit_manifest(paths, &feed)?;
     let bundle = match manifest.timetable {
         TransitTimetableLayout::Connections => read_transit_bundle(&manifest.bundle_path)
             .with_context(|| format!("reading transit bundle {}", manifest.bundle_path))?,
@@ -1203,7 +1226,7 @@ pub(crate) fn transit_list(paths: &WorkspacePaths) -> Result<()> {
             .collect::<Vec<_>>()
             .join(",");
         println!(
-            "{}\t{}..+{}d\t{} stops ({} bound)\t{} connections{}\ttransfers [{}]\t{}",
+            "{}\t{}..+{}d\t{} stops ({} bound)\t{} connections{}\ttransfers [{}]\t{}{}",
             manifest.feed_id,
             manifest.service_start_date,
             manifest.service_days,
@@ -1216,7 +1239,11 @@ pub(crate) fn transit_list(paths: &WorkspacePaths) -> Result<()> {
                 format!(" ({})", manifest.timetable)
             },
             transfer_profiles,
-            manifest.source_path
+            manifest.source_path,
+            match &manifest.origin {
+                Some(origin) => format!("\tcatalog:{}", origin.credit()),
+                None => String::new(),
+            }
         );
     }
     Ok(())

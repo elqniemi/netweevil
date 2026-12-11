@@ -21,6 +21,7 @@ use netweevil_transit::PreparedTransitRouter;
 use serde_json::{Value, json};
 
 use super::{StoredRun, inline_cost_model_layers, load_route_execution_inputs};
+use crate::transit::catalog::{is_reference, print_credit};
 use crate::transit::{prepare_registered_transit_router, read_transit_manifest};
 use crate::{algorithm_info, software_info};
 
@@ -34,9 +35,13 @@ pub(crate) struct LocationAllocationArgs {
     #[arg(long, required = true)]
     profile: Vec<PathBuf>,
     /// Id of an imported transit feed. Repeat it for every feed a transit
-    /// mode uses.
+    /// mode uses. `catalog:<region>/<name>` fetches a feed of the catalogue
+    /// on first use, and `catalog:<region>` all feeds of a region; a mode
+    /// then names the feed as `fi_hsl` for `fi/hsl`.
     #[arg(long)]
     feed: Vec<String>,
+    #[command(flatten)]
+    offline: crate::transit::catalog::OfflineArgs,
     /// Location-allocation request (.json, .yml or .yaml), as the
     /// `request` of `POST /v1/location-allocation` or the whole payload.
     /// The flags below replace parts of it.
@@ -455,6 +460,12 @@ pub(super) fn run_location_allocation_analysis(
         let router = prepare_registered_transit_router(&manifest)?;
         let router = router.connections("location-allocation with a transit mode")?;
         feeds.insert(feed_id.clone(), Arc::clone(router));
+        // A request can name the feed as the API does.
+        if let Some(origin) = &manifest.origin {
+            feeds
+                .entry(format!("catalog:{}", origin.catalog_id))
+                .or_insert_with(|| Arc::clone(router));
+        }
     }
     let host = CliHost {
         default_profile: profile_ids[0].clone(),
@@ -547,11 +558,37 @@ pub(super) fn run_location_allocation_analysis(
     ))
 }
 
+/// The dates of the transit modes, from `--datetime` and the request.
+fn transit_dates(args: &LocationAllocationArgs) -> Result<Vec<String>> {
+    if let Some(datetime) = &args.datetime {
+        return Ok(vec![datetime.clone()]);
+    }
+    let Some(path) = &args.request else {
+        return Ok(Vec::new());
+    };
+    let request: Value = read_request_document(path, "location-allocation request")?;
+    let request = request.get("request").unwrap_or(&request);
+    Ok(request["modes"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|mode| Some(mode.get("datetime")?.as_str()?.to_string()))
+        .collect())
+}
+
 pub(crate) fn analyze_location_allocation(
     paths: &WorkspacePaths,
-    args: LocationAllocationArgs,
+    mut args: LocationAllocationArgs,
 ) -> Result<()> {
+    if args.feed.iter().any(|feed| is_reference(feed)) {
+        let dates = transit_dates(&args)?;
+        let dates = dates.iter().map(String::as_str).collect::<Vec<_>>();
+        args.feed = args.offline.resolve_all(paths, &args.feed, &dates)?;
+    }
     let (outcome, stored) = run_location_allocation_analysis(paths, &args)?;
+    for feed_id in &args.feed {
+        print_credit(&read_transit_manifest(paths, feed_id)?);
+    }
     let result = &outcome.result;
     for mode in &result.modes {
         println!(

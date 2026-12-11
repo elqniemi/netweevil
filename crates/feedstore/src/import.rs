@@ -5,7 +5,7 @@ use std::collections::HashSet;
 use std::fs;
 use std::path::Path;
 
-use anyhow::{Context, Result, bail, ensure};
+use anyhow::{Context, Result, anyhow, bail, ensure};
 use netweevil_core::TopologyBundle;
 use netweevil_feeds::{Catalog, CatalogFeed};
 use netweevil_fetch::with_suffix;
@@ -24,7 +24,7 @@ use time::{Date, OffsetDateTime};
 
 use crate::FeedStore;
 use crate::clip::TransitClipRequest;
-use crate::download::{DownloadRecord, FetchOptions, FetchState};
+use crate::download::{DownloadRecord, FetchOptions, FetchState, describe_failure};
 
 pub const DEFAULT_SERVICE_DAYS: u32 = 7;
 
@@ -88,6 +88,15 @@ pub fn service_window_contains(manifest: &TransitFeedManifest, date: Date) -> bo
         let offset = (date - start).whole_days();
         (0..i64::from(manifest.service_days)).contains(&offset)
     })
+}
+
+/// Without this check an empty window would replace a feed that works.
+fn has_trips(id: &str, trips: usize, start: &str, days: u32) -> Result<()> {
+    ensure!(
+        trips > 0,
+        "the file of {id} has no trips in the {days} days from {start}; its calendar can have ended or not started, or the region and filter options leave nothing"
+    );
+    Ok(())
 }
 
 fn is_feed_id(name: &str) -> bool {
@@ -220,6 +229,12 @@ impl FeedStore {
             }
             let summary = timetable.summary();
             let manifest = summary.manifest(&name, &record.path, now_rfc3339()?, &bundle_path);
+            has_trips(
+                &feed.id,
+                summary.trip_count,
+                &summary.service_start_date,
+                summary.service_days,
+            )?;
             timetable.write(&bundle_path)?;
             (manifest, report, summary.diagnostics)
         } else {
@@ -246,6 +261,12 @@ impl FeedStore {
                 }
             }
             let summary = transit_import_summary(&bundle);
+            has_trips(
+                &feed.id,
+                summary.trip_count,
+                &summary.service_start_date,
+                summary.service_days,
+            )?;
             // A running API can read the old file until the new one is whole.
             let partial = with_suffix(&bundle_path, ".partial");
             write_transit_bundle(&partial, &bundle)?;
@@ -380,7 +401,9 @@ impl FeedStore {
             },
             None => options.clone(),
         };
-        let fetched = self.fetch_feed(feed, &catalog.revision, &options)?;
+        let fetched = self
+            .fetch_feed(feed, &catalog.revision, &options)
+            .map_err(|error| anyhow!(describe_failure(feed, &error, options.mirror)))?;
         for note in &fetched.notes {
             progress(note);
         }

@@ -102,6 +102,10 @@ fn run(cli: Cli) -> Result<()> {
             DatasetCommand::List => dataset_list(&paths),
         },
         Command::Transit { command: transit } => match transit {
+            TransitCommand::Catalog { command } => {
+                transit::catalog::transit_catalog(&paths, command)
+            }
+            TransitCommand::Fetch(args) => transit::transit_fetch(&paths, *args),
             TransitCommand::Import(args) => transit_import(&paths, args),
             TransitCommand::Clip(args) => transit_clip(&paths, args),
             TransitCommand::Bindings { command } => match command {
