@@ -18,6 +18,7 @@ use crate::{Engine, Result, ScenarioError};
 pub const PART_SCHEMA: &str = "netweevil.part/1";
 pub const SCENARIO_SCHEMA: &str = "netweevil.scenario/1";
 pub const PLAN_SCHEMA: &str = "netweevil.plan/1";
+pub const EDITS_SCHEMA: &str = "netweevil.edits/1";
 /// A plan expands to at most this many scenarios.
 pub const MAX_PLAN_SCENARIOS: usize = 200;
 
@@ -68,6 +69,18 @@ pub struct BaseInfo {
     pub topology: String,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub anchors: Vec<EdgeAnchor>,
+    /// Nodes that operations of network edits name.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub nodes: Vec<NodeAnchor>,
+}
+
+/// Where a node was, to find it again in another build of the dataset.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct NodeAnchor {
+    pub node: u32,
+    /// `[lon, lat]`.
+    pub at: [f64; 2],
 }
 
 /// What an edge id stood for, to find it again in another build of the
@@ -145,7 +158,7 @@ const COMMON_MEMBERS: &[&str] = &[
     "base",
 ];
 
-fn check_members(value: &Value, schema: &str, members: &[&str]) -> Result<()> {
+pub(crate) fn check_members(value: &Value, schema: &str, members: &[&str]) -> Result<()> {
     let object = value
         .as_object()
         .ok_or_else(|| ScenarioError::invalid(format!("a {schema} document is a JSON object")))?;
@@ -607,6 +620,13 @@ pub struct ProfileChange {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct NetworkEditChange {
+    /// An edit log, `id` or `id@version`. Its operations come first.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub edits: Option<String>,
+    /// A named state of the log.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub state: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub operations: Vec<Value>,
 }
 

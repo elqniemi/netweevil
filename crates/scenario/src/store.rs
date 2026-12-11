@@ -10,8 +10,8 @@ use serde::Serialize;
 use serde_json::Value;
 
 use crate::{
-    DocumentInfo, PART_SCHEMA, PLAN_SCHEMA, Part, PartEntry, Plan, Result, SCENARIO_SCHEMA,
-    Scenario, ScenarioError,
+    DocumentInfo, EDITS_SCHEMA, PART_SCHEMA, PLAN_SCHEMA, Part, PartEntry, Plan, Result,
+    SCENARIO_SCHEMA, Scenario, ScenarioError,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize)]
@@ -20,10 +20,12 @@ pub enum DocumentKind {
     Part,
     Scenario,
     Plan,
+    /// Edit logs of the street network ([`crate::edits::log`]).
+    Edits,
 }
 
 impl DocumentKind {
-    pub const ALL: [Self; 3] = [Self::Part, Self::Scenario, Self::Plan];
+    pub const ALL: [Self; 4] = [Self::Part, Self::Scenario, Self::Plan, Self::Edits];
 
     /// Directory and URL name.
     pub fn plural(self) -> &'static str {
@@ -31,6 +33,7 @@ impl DocumentKind {
             Self::Part => "parts",
             Self::Scenario => "scenarios",
             Self::Plan => "plans",
+            Self::Edits => "edits",
         }
     }
 
@@ -39,6 +42,7 @@ impl DocumentKind {
             Self::Part => "part",
             Self::Scenario => "scenario",
             Self::Plan => "plan",
+            Self::Edits => "edits",
         }
     }
 
@@ -47,6 +51,7 @@ impl DocumentKind {
             Self::Part => PART_SCHEMA,
             Self::Scenario => SCENARIO_SCHEMA,
             Self::Plan => PLAN_SCHEMA,
+            Self::Edits => EDITS_SCHEMA,
         }
     }
 
@@ -511,7 +516,17 @@ pub fn visit_references(
         Ok(())
     };
     match kind {
-        DocumentKind::Part => Ok(document.clone()),
+        DocumentKind::Part => {
+            let mut part = document.clone();
+            let variants = part.get_mut("variants").and_then(Value::as_object_mut);
+            for variant in variants.into_iter().flat_map(|all| all.values_mut()) {
+                visit_changes(variant, visit)?;
+            }
+            visit_changes(&mut part, visit)?;
+            Ok(part)
+        }
+        // A file holds a log as one entry without references.
+        DocumentKind::Edits => Ok(document.clone()),
         DocumentKind::Scenario => {
             let mut scenario = Scenario::from_value(document)?;
             if let Some(base) = &mut scenario.based_on {
@@ -523,11 +538,15 @@ pub fn visit_references(
                     PartEntry::Use(part) => {
                         if let Value::String(raw) = &mut part.part {
                             replace(raw, DocumentKind::Part, visit)?;
+                        } else {
+                            part.part = visit_references(DocumentKind::Part, &part.part, visit)?;
                         }
                     }
                 }
             }
-            Ok(scenario.to_value())
+            let mut scenario = scenario.to_value();
+            visit_changes(&mut scenario, visit)?;
+            Ok(scenario)
         }
         DocumentKind::Plan => {
             let mut plan = Plan::from_value(document)?;
@@ -549,6 +568,24 @@ pub fn visit_references(
             Ok(plan.to_value())
         }
     }
+}
+
+/// Visits the edit logs that the `changes` of a document refer to.
+fn visit_changes(
+    document: &mut Value,
+    visit: &mut dyn FnMut(DocumentKind, &str) -> Result<Option<String>>,
+) -> Result<()> {
+    let changes = document.get_mut("changes").and_then(Value::as_array_mut);
+    for change in changes.into_iter().flatten() {
+        if change.get("kind").and_then(Value::as_str) == Some("network_edit")
+            && let Some(Value::String(raw)) = change.get_mut("edits")
+            && !raw.contains("${")
+            && let Some(new) = visit(DocumentKind::Edits, raw)?
+        {
+            *raw = new;
+        }
+    }
+    Ok(())
 }
 
 /// A scenario in a plan is a reference, a use of one, or a document.
@@ -583,5 +620,6 @@ pub fn validate(kind: DocumentKind, document: &Value) -> Result<()> {
             crate::resolve::validate_scenario(&Scenario::from_value(document)?)
         }
         DocumentKind::Plan => crate::resolve::validate_plan(&Plan::from_value(document)?),
+        DocumentKind::Edits => crate::edits::log::EditEntry::from_value(document)?.validate(),
     }
 }

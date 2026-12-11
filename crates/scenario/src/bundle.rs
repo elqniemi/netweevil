@@ -60,6 +60,10 @@ fn collect(
     seen: &mut BTreeSet<(DocumentKind, String, u32)>,
     documents: &mut Vec<StoredDocument>,
 ) -> Result<()> {
+    let value = match kind {
+        DocumentKind::Edits => crate::edits::log::flat(store, &value)?,
+        _ => value,
+    };
     let document = StoredDocument { kind, value };
     let key = (kind, document.id().to_string(), document.version());
     // A cycle is an error when the scenario is used, not here.

@@ -15,7 +15,7 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use serde::Serialize;
 
 use super::draft::project;
-use super::ops::values_to_tags;
+use super::ops::{SINGLE_MODES, values_to_tags};
 use crate::{AccessValue, EdgeValues, ModeName, Result, ScenarioError, StreetState};
 
 /// A change file and what it cannot say.
@@ -33,7 +33,7 @@ pub struct OsmExport {
 
 /// Attributes of a street in both directions, without travel time.
 #[derive(Clone, Default)]
-struct State {
+pub(super) struct State {
     forward: Option<Side>,
     reverse: Option<Side>,
 }
@@ -54,7 +54,7 @@ impl Side {
 }
 
 impl State {
-    fn same(&self, other: &Self) -> bool {
+    pub(super) fn same(&self, other: &Self) -> bool {
         let same = |a: &Option<Side>, b: &Option<Side>| match (a, b) {
             (Some(a), Some(b)) => a.same(b),
             (None, None) => true,
@@ -63,7 +63,15 @@ impl State {
         same(&self.forward, &other.forward) && same(&self.reverse, &other.reverse)
     }
 
-    fn of_class(class: &StreetClass) -> Self {
+    /// The state of the same street drawn in the other direction.
+    pub(super) fn flipped(&self) -> Self {
+        Self {
+            forward: self.reverse.clone(),
+            reverse: self.forward.clone(),
+        }
+    }
+
+    pub(super) fn of_class(class: &StreetClass) -> Self {
         let side = |direction: &Option<StreetDirection>| {
             direction.as_ref().map(|direction| Side {
                 attributes: direction.attributes,
@@ -828,6 +836,62 @@ fn mode_keys(modes: u16) -> impl Iterator<Item = &'static str> {
     .map(|(_, key)| key)
 }
 
+/// The values that turn the attributes `old` into `new` in each direction.
+/// `None` when attributes alone cannot: a direction is new or gone, or the
+/// time rules or the kind of the street differ.
+pub(super) fn differences(old: &State, new: &State) -> Option<[EdgeValues; 2]> {
+    let one = |old: &Option<Side>, new: &Option<Side>| -> Option<EdgeValues> {
+        let (old, new) = match (old, new) {
+            (None, None) => return Some(EdgeValues::default()),
+            (Some(old), Some(new)) => (old, new),
+            _ => return None,
+        };
+        let (a, b) = (&old.attributes, &new.attributes);
+        if old.flags != new.flags
+            || old.rules != new.rules
+            || a.conditional_access != b.conditional_access
+            || (a.max_speed_kph != b.max_speed_kph && b.max_speed_kph.is_none())
+            || (a.lanes != b.lanes && b.lanes.is_none())
+            || a.road_class != b.road_class && a.highway == b.highway
+        {
+            return None;
+        }
+        let access = SINGLE_MODES
+            .into_iter()
+            .filter(|mode| {
+                let bits = mode.bits();
+                a.access_mask.0 & bits != b.access_mask.0 & bits
+                    || a.destination_only.0 & bits != b.destination_only.0 & bits
+            })
+            .map(|mode| (mode, access_of(b, mode)))
+            .collect();
+        Some(EdgeValues {
+            max_speed_kph: b
+                .max_speed_kph
+                .filter(|_| a.max_speed_kph != b.max_speed_kph),
+            lanes: b.lanes.filter(|_| a.lanes != b.lanes),
+            highway: (a.highway != b.highway).then_some(b.highway),
+            surface: (a.surface != b.surface).then_some(b.surface),
+            smoothness: (a.smoothness != b.smoothness).then_some(b.smoothness),
+            toll: (a.is_toll != b.is_toll).then_some(b.is_toll),
+            access,
+            ..Default::default()
+        })
+    };
+    Some([
+        one(&old.forward, &new.forward)?,
+        one(&old.reverse, &new.reverse)?,
+    ])
+}
+
+fn access_of(attributes: &EdgeProfileAttributes, mode: ModeName) -> AccessValue {
+    match mode.bits() {
+        bits if attributes.destination_only.0 & bits != 0 => AccessValue::Destination,
+        bits if attributes.access_mask.0 & bits != 0 => AccessValue::Yes,
+        _ => AccessValue::No,
+    }
+}
+
 /// Changes `tags`, which an import classifies as `class`, so that they say
 /// `state`. The flag tells whether they say it exactly.
 fn tags_for(tags: &TagMap, class: Option<&StreetClass>, state: &State) -> (TagMap, bool) {
@@ -897,37 +961,15 @@ fn tags_for(tags: &TagMap, class: Option<&StreetClass>, state: &State) -> (TagMa
             return (tried, true);
         }
     }
-    let access = |side: &Option<Side>| {
-        let (open, limited) = side.as_ref().map_or((0, 0), |side| {
-            (
-                side.attributes.access_mask.0,
-                side.attributes.destination_only.0,
-            )
-        });
-        let values = EdgeValues {
-            access: [
-                ModeName::Car,
-                ModeName::Bicycle,
-                ModeName::Foot,
-                ModeName::Bus,
-                ModeName::Hgv,
-                ModeName::Taxi,
-                ModeName::Motorcycle,
-                ModeName::Moped,
-            ]
+    let access = |side: &Option<Side>| EdgeValues {
+        access: SINGLE_MODES
             .into_iter()
             .map(|mode| {
-                let value = match mode.bits() {
-                    bits if limited & bits != 0 => AccessValue::Destination,
-                    bits if open & bits != 0 => AccessValue::Yes,
-                    _ => AccessValue::No,
-                };
-                (mode, value)
+                let value = side.as_ref().map(|side| access_of(&side.attributes, mode));
+                (mode, value.unwrap_or(AccessValue::No))
             })
             .collect(),
-            ..Default::default()
-        };
-        values
+        ..Default::default()
     };
     result.retain(|key, _| !key.starts_with("oneway"));
     result.insert("oneway".into(), "no".into());

@@ -625,7 +625,7 @@ fn access_key(mode: crate::ModeName) -> &'static str {
     }
 }
 
-const SINGLE_MODES: [crate::ModeName; 8] = [
+pub(super) const SINGLE_MODES: [crate::ModeName; 8] = [
     crate::ModeName::Car,
     crate::ModeName::Bicycle,
     crate::ModeName::Foot,

@@ -8,8 +8,8 @@ use serde_json::Value;
 use crate::params::{parameter_values, substitute, used_parameters};
 use crate::store::{DocumentKind, PlannerStore, Reference, check_id};
 use crate::{
-    Change, ConflictPolicy, MAX_PLAN_SCENARIOS, ParameterValues, Part, PartEntry, PartUse, Plan,
-    PlannedAnalysis, Result, Scenario, ScenarioError, ScenarioUse,
+    Change, ChangeKind, ConflictPolicy, MAX_PLAN_SCENARIOS, ParameterValues, Part, PartEntry,
+    PartUse, Plan, PlannedAnalysis, Result, Scenario, ScenarioError, ScenarioUse,
 };
 
 /// A change and where it comes from, for reports.
@@ -247,6 +247,12 @@ impl Resolver<'_> {
             let origin = format!("{name}/{label}");
             let change = substitute(raw, values)
                 .and_then(|value| Change::from_value(&value))
+                .and_then(|mut change| {
+                    if let ChangeKind::NetworkEdit(edit) = &mut change.kind {
+                        crate::edits::log::expand(self.store, edit)?;
+                    }
+                    Ok(change)
+                })
                 .map_err(|error| error.within(format!("change '{origin}'")))?;
             changes.push(ResolvedChange { origin, change });
         }

@@ -84,6 +84,10 @@ impl StreetChanges {
                 let error = ScenarioError::not_supported(engine, Some(change.kind.name()), "");
                 return Err(error.within(format!("change '{origin}'")));
             }
+            if matches!(&change.kind, ChangeKind::NetworkEdit(edit) if edit.operations.is_empty()) {
+                // An edit log whose edits are all undone: the base.
+                continue;
+            }
             let mut when = change.when.clone().filter(|when| !when.is_empty());
             if let (Some(limits), Some(moment)) = (&when, moment) {
                 let holds = limits
@@ -309,6 +313,11 @@ impl StreetState {
             operations: std::mem::take(&mut edited.reports),
             edited,
         })
+    }
+
+    /// The changed network.
+    pub fn topology(&self) -> &Arc<TopologyBundle> {
+        self.patch.topology()
     }
 
     /// The names and guidance of the changed network, or `None` when those

@@ -10,11 +10,13 @@ use serde::Serialize;
 use serde_json::Value;
 
 use crate::bundle::StoredDocument;
+use crate::edits::around;
+use crate::edits::log::EditEntry;
 use crate::params::{parameter_values, substitute, used_parameters};
 use crate::store::DocumentKind;
 use crate::street::select;
 use crate::{
-    BaseInfo, Change, ChangeKind, EdgeAnchor, ParameterValues, Part, Result, Scenario,
+    BaseInfo, Change, ChangeKind, EdgeAnchor, NodeAnchor, ParameterValues, Part, Result, Scenario,
     ScenarioError, Selector,
 };
 
@@ -31,12 +33,42 @@ pub struct Base<'a> {
     pub names: Option<&'a [String]>,
 }
 
-/// Calls `visit` for each list of edge ids in a document.
-fn visit_edge_lists(value: &mut Value, visit: &mut dyn FnMut(&mut Vec<Value>)) {
+/// A place in a document that holds ids of the dataset.
+enum Ids<'a> {
+    Edges(&'a mut Vec<Value>),
+    /// The id of an edge or a node in an operation of a network edit.
+    Edge(&'a mut Value),
+    Node(&'a mut Value),
+}
+
+/// Calls `visit` for each edge and node id in the operations of a network
+/// edit.
+fn visit_operation(value: &mut Value, visit: &mut dyn FnMut(Ids<'_>)) {
+    match value {
+        Value::Array(items) => items
+            .iter_mut()
+            .for_each(|item| visit_operation(item, visit)),
+        Value::Object(object) => {
+            for (name, item) in object.iter_mut() {
+                match name.as_str() {
+                    "edge" | "from" | "to" if item.is_number() => visit(Ids::Edge(item)),
+                    "node" if item.is_number() => visit(Ids::Node(item)),
+                    "set" | "set_backward" | "tags" | "cost" => {}
+                    _ => visit_operation(item, visit),
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+/// Calls `visit` for each list of edge ids in a document, and for the ids
+/// in network edits.
+fn visit_ids(value: &mut Value, visit: &mut dyn FnMut(Ids<'_>)) {
     match value {
         Value::Array(items) => {
             for item in items {
-                visit_edge_lists(item, visit);
+                visit_ids(item, visit);
             }
         }
         Value::Object(object) => {
@@ -44,8 +76,9 @@ fn visit_edge_lists(value: &mut Value, visit: &mut dyn FnMut(&mut Vec<Value>)) {
                 match item {
                     // The analyses of a plan hold requests, not selectors.
                     _ if name == "base" || name == "analyses" => {}
-                    Value::Array(edges) if name == "edges" => visit(edges),
-                    item => visit_edge_lists(item, visit),
+                    Value::Array(edges) if name == "edges" => visit(Ids::Edges(edges)),
+                    item if name == "operations" => visit_operation(item, visit),
+                    item => visit_ids(item, visit),
                 }
             }
         }
@@ -76,14 +109,27 @@ fn edge_ends(topology: &TopologyBundle, edge: u32) -> [[f64; 2]; 2] {
     })
 }
 
-/// Writes the base of a document: the dataset and an anchor for each edge id.
+/// Writes the base of a document: the dataset and an anchor for each edge
+/// and node id.
 pub fn stamp(document: &mut Value, base: Base<'_>) -> Result<()> {
-    let mut edges = Vec::new();
-    visit_edge_lists(document, &mut |list| {
-        edges.extend(list.iter().filter_map(Value::as_u64));
+    let (mut edges, mut nodes) = (Vec::new(), Vec::new());
+    visit_ids(document, &mut |ids| match ids {
+        Ids::Edges(list) => edges.extend(list.iter().filter_map(Value::as_u64)),
+        Ids::Edge(edge) => edges.extend(edge.as_u64()),
+        Ids::Node(node) => nodes.extend(node.as_u64()),
     });
-    edges.sort_unstable();
-    edges.dedup();
+    for ids in [&mut edges, &mut nodes] {
+        ids.sort_unstable();
+        ids.dedup();
+    }
+    if let Some(unknown) = nodes
+        .iter()
+        .find(|node| **node >= base.topology.nodes.len() as u64)
+    {
+        return Err(ScenarioError::invalid(format!(
+            "node {unknown} is not in the dataset"
+        )));
+    }
     if let Some(unknown) = edges
         .iter()
         .find(|edge| **edge >= base.topology.edge_count() as u64)
@@ -98,6 +144,16 @@ pub fn stamp(document: &mut Value, base: Base<'_>) -> Result<()> {
         anchors: edges
             .iter()
             .map(|&edge| anchor(base.topology, edge as u32))
+            .collect(),
+        nodes: nodes
+            .iter()
+            .map(|&node| {
+                let point = &base.topology.nodes[node as usize];
+                NodeAnchor {
+                    node: node as u32,
+                    at: [point.lon(), point.lat()],
+                }
+            })
             .collect(),
     };
     document["base"] = serde_json::to_value(info).map_err(ScenarioError::internal)?;
@@ -131,6 +187,11 @@ pub struct ChangeCheck {
     pub moved_edges: BTreeMap<u32, Vec<u32>>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub missing_edges: Vec<u32>,
+    /// Old node ids of network edits and the ids that stand for them now.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub moved_nodes: BTreeMap<u32, u32>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub missing_nodes: Vec<u32>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub missing_features: Vec<i64>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -216,13 +277,23 @@ fn check_document(
             let plan = crate::Plan::from_value(&document.value)?;
             (plan.info, Vec::new(), ParameterValues::new())
         }
+        DocumentKind::Edits => {
+            let entry = EditEntry::from_value(&document.value)?;
+            let edit = serde_json::json!({
+                "id": entry.info.id, "kind": "network_edit", "operations": entry.operations,
+            });
+            (entry.info, vec![edit], ParameterValues::new())
+        }
     };
     let made_on = info.base.unwrap_or_default();
     let same_base = made_on.topology == base.topology_id;
     let found = if same_base {
-        FxHashMap::default()
+        Found::default()
     } else {
-        find_anchors(base.topology, &made_on.anchors)
+        Found {
+            edges: find_anchors(base.topology, &made_on.anchors),
+            nodes: find_nodes(base.topology, &made_on.nodes),
+        }
     };
     let checks = changes
         .iter()
@@ -234,9 +305,33 @@ fn check_document(
         .iter()
         .flat_map(|check| check.moved_edges.clone())
         .collect::<FxHashMap<u32, Vec<u32>>>();
-    let migrated = if !same_base && !found.is_empty() {
+    let node_moves = checks
+        .iter()
+        .flat_map(|check| check.moved_nodes.clone())
+        .collect::<FxHashMap<u32, u32>>();
+    let one = |edge: &Value| match moves.get(&(edge.as_u64()? as u32))?.as_slice() {
+        [now] => Some(*now),
+        _ => None,
+    };
+    let migrated = if !same_base && !(found.edges.is_empty() && found.nodes.is_empty()) {
         let mut value = document.value.clone();
-        visit_edge_lists(&mut value, &mut |list| {
+        visit_ids(&mut value, &mut |ids| {
+            let list = match ids {
+                Ids::Edges(list) => list,
+                Ids::Edge(edge) => {
+                    if let Some(now) = one(edge) {
+                        *edge = now.into();
+                    }
+                    return;
+                }
+                Ids::Node(node) => {
+                    let known = node.as_u64().and_then(|id| node_moves.get(&(id as u32)));
+                    if let Some(now) = known {
+                        *node = (*now).into();
+                    }
+                    return;
+                }
+            };
             let mut edges = Vec::new();
             for edge in list.iter() {
                 let known = edge.as_u64().and_then(|edge| moves.get(&(edge as u32)));
@@ -265,6 +360,36 @@ fn check_document(
         },
         migrated,
     ))
+}
+
+/// What stands for the ids of a document in the loaded dataset.
+#[derive(Default)]
+struct Found {
+    edges: FxHashMap<u32, Vec<u32>>,
+    nodes: FxHashMap<u32, u32>,
+}
+
+/// The nearest node to each anchor, when one is near.
+fn find_nodes(topology: &TopologyBundle, anchors: &[NodeAnchor]) -> FxHashMap<u32, u32> {
+    let Some(index) = &topology.spatial_index else {
+        return FxHashMap::default();
+    };
+    let distance = |node: u32, at: [f64; 2]| {
+        let node = &topology.nodes[node as usize];
+        let node = [node.lon(), node.lat()];
+        distance_to_segment_m(at, node, node)
+    };
+    anchors
+        .iter()
+        .filter_map(|anchor| {
+            let reach = around(anchor.at, ANCHOR_TOLERANCE_M);
+            let nearest = index
+                .nodes_around(reach)
+                .map(|node| (distance(node, anchor.at), node))
+                .min_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)))?;
+            (nearest.0 <= ANCHOR_TOLERANCE_M).then_some((anchor.node, nearest.1))
+        })
+        .collect()
 }
 
 /// The edges that stand for each anchor now; an edge may have been split.
@@ -334,12 +459,67 @@ fn selectors(kind: &ChangeKind) -> Option<Vec<&Selector>> {
     })
 }
 
+/// Checks the ids that the operations of a network edit name.
+fn check_network_edit(
+    check: &mut ChangeCheck,
+    raw: &Value,
+    same_base: bool,
+    found: &Found,
+    base: Base<'_>,
+) {
+    let (mut edges, mut nodes) = (FxHashSet::default(), FxHashSet::default());
+    visit_ids(&mut raw.clone(), &mut |ids| match ids {
+        Ids::Edges(_) => {}
+        Ids::Edge(edge) => edges.extend(edge.as_u64().map(|edge| edge as u32)),
+        Ids::Node(node) => nodes.extend(node.as_u64().map(|node| node as u32)),
+    });
+    check.edges = edges.len();
+    let mut split = false;
+    for edge in edges {
+        let now = match same_base {
+            true => ((edge as usize) < base.topology.edge_count()).then(|| vec![edge]),
+            false => found.edges.get(&edge).cloned(),
+        };
+        match now.as_deref() {
+            Some([now]) if *now == edge => {}
+            Some([now]) => drop(check.moved_edges.insert(edge, vec![*now])),
+            now => {
+                split |= now.is_some_and(|now| now.len() > 1);
+                check.missing_edges.push(edge);
+            }
+        }
+    }
+    for node in nodes {
+        let now = match same_base {
+            true => ((node as usize) < base.topology.nodes.len()).then_some(node),
+            false => found.nodes.get(&node).copied(),
+        };
+        match now {
+            Some(now) if now == node => {}
+            Some(now) => drop(check.moved_nodes.insert(node, now)),
+            None => check.missing_nodes.push(node),
+        }
+    }
+    check.missing_edges.sort_unstable();
+    check.missing_nodes.sort_unstable();
+    if split {
+        check.message = Some("a missing edge has several pieces now".into());
+    }
+    check.status = if !check.missing_edges.is_empty() || !check.missing_nodes.is_empty() {
+        CheckStatus::Broken
+    } else if !check.moved_edges.is_empty() || !check.moved_nodes.is_empty() {
+        CheckStatus::Moved
+    } else {
+        CheckStatus::Ok
+    };
+}
+
 fn check_change(
     index: usize,
     raw: &Value,
     values: &ParameterValues,
     same_base: bool,
-    found: &FxHashMap<u32, Vec<u32>>,
+    found: &Found,
     base: Base<'_>,
 ) -> ChangeCheck {
     let text = |name: &str| raw.get(name).and_then(Value::as_str).map(str::to_string);
@@ -350,6 +530,8 @@ fn check_change(
         edges: 0,
         moved_edges: BTreeMap::new(),
         missing_edges: Vec::new(),
+        moved_nodes: BTreeMap::new(),
+        missing_nodes: Vec::new(),
         missing_features: Vec::new(),
         message: None,
     };
@@ -369,6 +551,10 @@ fn check_change(
             return check;
         }
     };
+    if matches!(change.kind, ChangeKind::NetworkEdit(_)) {
+        check_network_edit(&mut check, raw, same_base, found, base);
+        return check;
+    }
     let Some(selectors) = selectors(&change.kind) else {
         check.status = CheckStatus::NotSupportedYet;
         return check;
@@ -378,7 +564,7 @@ fn check_change(
         if !same_base && !selector.edges.is_empty() {
             let mut edges = Vec::new();
             for &edge in &selector.edges {
-                match found.get(&edge) {
+                match found.edges.get(&edge) {
                     Some(now) if now.is_empty() => check.missing_edges.push(edge),
                     Some(now) => {
                         if *now != [edge] {

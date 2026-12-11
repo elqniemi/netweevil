@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
 
 use netweevil_core::{AccessMask, TopologyBundle};
-use netweevil_ingest::network_edit::{SourceNetwork, write_osm_change};
+use netweevil_ingest::network_edit::{SourceNetwork, read_osm_change, write_osm_change};
 use netweevil_ingest::{
     DatasetImportOptions, DatasetUpdateInput, DatasetUpdateOptions, ReorderPolicy, import_dataset,
     update_dataset,
@@ -20,6 +20,8 @@ use netweevil_profile::{ProfileDocument, load_profile};
 use netweevil_query::{PreparedRoutingEngine, RouteRequest};
 use serde_json::{Value, json};
 
+use super::log::{Authorship, EditLog, Step};
+use super::{diff, from_osm_changes, geojson};
 use crate::{Engine, MemoryStore, StreetChanges, StreetContext, StreetState, resolve_scenario};
 
 const REPOSITORY: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../..");
@@ -187,7 +189,36 @@ fn assert_same_as_rebuilt(
     let export = state.to_osm_changes(&source).unwrap();
     assert!(export.not_exported.is_empty(), "{:?}", export.not_exported);
     let file = base.dir.join(format!("{case}.osc"));
-    std::fs::write(&file, write_osm_change(&export.objects)).unwrap();
+    let text = write_osm_change(&export.objects);
+    std::fs::write(&file, &text).unwrap();
+
+    // The file read back gives the same network.
+    let objects = read_osm_change(&text).unwrap();
+    let import = from_osm_changes(&source, &base.built.topology, &objects, "").unwrap();
+    assert!(import.not_imported.is_empty(), "{:?}", import.not_imported);
+    let again = evaluate(&import.operations.clone().into())
+        .unwrap_or_else(|error| panic!("{case}: {error}\n{:#?}", import.operations));
+    let same = |a: &StreetState, b: &StreetState| {
+        let pairs = engines(a).into_iter().zip(engines(b));
+        for (a, b) in pairs.skip(profiles.start).take(profiles.len()) {
+            let close = |a: &Option<(f64, f64)>, b: &Option<(f64, f64)>| match (a, b) {
+                (Some(a), Some(b)) => (a.0 - b.0).abs() < 0.05,
+                (a, b) => a == b,
+            };
+            let (a, b) = (routes(&a, via), routes(&b, via));
+            let differs = a.iter().zip(&b).position(|(a, b)| !close(a, b));
+            if let Some(index) = differs {
+                panic!(
+                    "{case}, route {index}: {:?} and {:?} with {:#?}",
+                    a[index], b[index], import.operations
+                );
+            }
+        }
+    };
+    same(&state, &again);
+    // So do the operations as GeoJSON.
+    let features = geojson::to_geojson(&state, operations.as_array().unwrap());
+    assert_eq!(json!(geojson::from_geojson(&features).unwrap()), operations);
 
     let mut manifest = base.manifest.clone();
     manifest.dataset_id.0 = case.into();
@@ -289,7 +320,10 @@ fn a_split_street_gives_the_routes_of_a_rebuilt_dataset() {
         {"id": "cut", "op": "split_edge", "edge": a, "share": 0.4},
         {"op": "set_edge", "edge": {"ref": "cut/1"}, "set": {"max_speed_kph": 15}},
         {"id": "path", "op": "add_edge", "points": [{"ref": "cut"}, {"node": to}],
-         "tags": {"highway": "cycleway", "oneway": "yes"}}
+         "tags": {"highway": "cycleway", "oneway": "yes"}},
+        {"op": "turn", "action": "ban", "modes": ["car"], "via": {"ref": "cut"},
+         "from": {"ref": "cut", "lon": via[0][0], "lat": via[0][1]},
+         "to": {"ref": "cut", "lon": via[1][0], "lat": via[1][1]}}
     ]);
     assert!(assert_same_as_rebuilt("split", operations, &via, 2..3) > 0);
 }
@@ -340,4 +374,90 @@ fn mistakes_name_the_operation() {
             other => panic!("{operations}: {other:?}"),
         }
     }
+}
+
+#[test]
+fn undo_redo_and_named_states_give_identical_results() {
+    let store = MemoryStore::default();
+    let log = EditLog {
+        store: &store,
+        id: "work",
+    };
+    let append = |step: Step, expected: Option<u32>| {
+        let by = Authorship::default();
+        log.append(&step, expected, &by, None, |_, state| {
+            evaluate(&state.operations.clone().into())
+        })
+    };
+    let scenario = |edit: Value| {
+        let change = json!({"kind": "network_edit", "id": "log"});
+        let mut change = change.as_object().unwrap().clone();
+        change.extend(edit.as_object().unwrap().clone());
+        let resolved = resolve_scenario(&store, &json!({"changes": [change]})).unwrap();
+        StreetChanges::of(&resolved, &base().built.topology, &[Engine::Street]).unwrap()
+    };
+    let answer = |changes: &StreetChanges| {
+        let state = StreetState::prepare(&base().built.topology, None, changes).unwrap();
+        let points = [position(10), position(4000)];
+        let request: RouteRequest = serde_json::from_value(json!({
+            "route_id": "r",
+            "origin": {"id": "o", "lon": points[0][0], "lat": points[0][1]},
+            "destination": {"id": "d", "lon": points[1][0], "lat": points[1][1]},
+        }))
+        .unwrap();
+        let route = engines(&state)[0].execute_route(&request).unwrap();
+        serde_json::to_string(&route).unwrap()
+    };
+    let (a, b) = (street(60.0), street(90.0));
+    let node = base().built.topology.routing_edge(b as usize).from.0;
+
+    append(
+        Step::Edit(vec![json!({"op": "split_edge", "edge": a, "share": 0.5})]),
+        Some(0),
+    )
+    .unwrap();
+    let one = scenario(json!({"edits": "work"}));
+    let name = |name: &str| Step::Name {
+        name: name.into(),
+        state: None,
+    };
+    append(name("first"), None).unwrap();
+    let add = json!({
+        "op": "add_edge", "points": [{"ref": "e1-1"}, {"node": node}],
+        "tags": {"highway": "residential"}
+    });
+    let stale = append(Step::Edit(vec![add.clone()]), Some(1)).map(|_| ());
+    assert!(matches!(stale, Err(crate::ScenarioError::Conflict(_))));
+    append(Step::Edit(vec![add]), Some(2)).unwrap();
+    let two = scenario(json!({"edits": "work"}));
+    assert_ne!(one.key, two.key);
+
+    append(Step::Undo, None).unwrap();
+    let undone = scenario(json!({"edits": "work"}));
+    assert_eq!(undone.key, one.key, "one engine serves both");
+    assert_eq!(answer(&undone), answer(&one));
+    append(Step::Redo, None).unwrap();
+    assert_eq!(scenario(json!({"edits": "work"})).key, two.key);
+    assert_eq!(
+        scenario(json!({"edits": "work", "state": "first"})).key,
+        one.key
+    );
+    assert_eq!(scenario(json!({"edits": "work@3"})).key, two.key);
+
+    let states = [&one, &two]
+        .map(|changes| StreetState::prepare(&base().built.topology, None, changes).unwrap());
+    let found = diff::difference(&states[0], &states[1], &base().built.names, 100);
+    assert_eq!(
+        (found.edges.added, found.edges.removed, found.edges.changed),
+        (2, 0, 0)
+    );
+
+    append(Step::Undo, None).unwrap();
+    append(Step::Undo, None).unwrap();
+    assert!(scenario(json!({"edits": "work"})).is_empty(), "the base");
+    let nothing = append(Step::Undo, None).map(|_| ());
+    assert!(matches!(nothing, Err(crate::ScenarioError::Conflict(_))));
+    let history = log.history().unwrap();
+    assert_eq!(history.entries.len(), 7);
+    assert!(history.can_redo && !history.can_undo);
 }
