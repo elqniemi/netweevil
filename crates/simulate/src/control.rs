@@ -7,6 +7,7 @@ use std::sync::{Arc, Mutex, OnceLock, RwLock};
 
 use serde::{Deserialize, Serialize};
 
+use crate::context::AgentRecord;
 use crate::network::SimNetwork;
 use crate::scenario::{FleetConfig, ZoneConfig};
 use crate::stepping::Pace;
@@ -161,6 +162,7 @@ pub struct SharedSimState {
     pub network: OnceLock<Arc<SimNetwork>>,
     pub cancelled: AtomicBool,
     pub(crate) pace: Mutex<Pace>,
+    pub(crate) agents: Mutex<Vec<AgentRecord>>,
 }
 
 impl SharedSimState {
@@ -172,6 +174,7 @@ impl SharedSimState {
             network: OnceLock::new(),
             cancelled: AtomicBool::new(false),
             pace: Mutex::new(Pace::default()),
+            agents: Mutex::new(Vec::new()),
         })
     }
 }
@@ -204,6 +207,12 @@ impl SimulationHandle {
 
     pub fn network(&self) -> Option<Arc<SimNetwork>> {
         self.shared.network.get().cloned()
+    }
+
+    /// Takes the agents of a finished run, by rising plan id, when the run
+    /// keeps them ([`crate::SimulationRunner::keep_agents`]).
+    pub fn take_agents(&self) -> Vec<AgentRecord> {
+        std::mem::take(&mut *self.shared.agents.lock().expect("agent lock"))
     }
 
     /// Frames whose timestamp falls inside [start_s, end_s].

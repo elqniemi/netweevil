@@ -19,6 +19,8 @@ use netweevil_query::{
 };
 use rayon::prelude::*;
 
+use crate::context::AgentIds;
+use crate::math::Math;
 use crate::output::RideSurgePeriod;
 use crate::rng::SimRng;
 use crate::scenario::{
@@ -481,6 +483,7 @@ fn plan_rides(
     zones: &[PreparedZone],
     seed: u64,
     id_offset: u32,
+    math: Math,
     drafts: Vec<AgentDraft>,
 ) -> Result<(Vec<AgentDraft>, RidePlan)> {
     let pool = prepare_distribution(&ride.vehicles, network_bbox, zones, true, &fleet.fleet_id)?;
@@ -499,9 +502,7 @@ fn plan_rides(
         .collect::<Vec<_>>();
     // Door-to-door estimate: straight line with a detour factor.
     let speed_mps = ride.planning_speed_kph / 3.6;
-    let estimate_s = |from: [f64; 2], to: [f64; 2]| {
-        1.3 * crate::network::haversine_m(from[0], from[1], to[0], to[1]) / speed_mps
-    };
+    let estimate_s = |from: [f64; 2], to: [f64; 2]| 1.3 * math.haversine_m(from, to) / speed_mps;
     let typed_requests = fleet.vehicle_types.iter().any(|t| t.request_share > 0.0);
 
     let mut requests = drafts;
@@ -577,7 +578,7 @@ fn plan_rides(
             && surge.price_elasticity > 0.0
             && request
                 .rng
-                .chance(1.0 - multiplier.powf(-surge.price_elasticity))
+                .chance(1.0 - math.powf(multiplier, -surge.price_elasticity))
         {
             plan.priced_out += 1;
             continue;
@@ -643,18 +644,21 @@ fn apply_vehicle_type(fleet: &FleetConfig, vehicle_type: u16, draft: &mut AgentD
 }
 
 /// Sample departures, behavior, and OD pairs for every agent of a fleet
-/// without routing anything. `id_offset` keeps agent ids globally unique and
-/// deterministic across fleets and mid-run spawns.
+/// without routing anything. `ids` keeps agent ids globally unique and
+/// deterministic across fleets and mid-run spawns. The draws depend on
+/// `fleet_slot`, the position of the fleet.
 pub(crate) fn plan_fleet(
     fleet: &FleetConfig,
-    fleet_index: u16,
+    fleet_slot: u16,
     engine: &Arc<PreparedRoutingEngine>,
     network_bbox: [f64; 4],
     zones: &[PreparedZone],
     seed: u64,
-    id_offset: u32,
+    ids: AgentIds,
+    math: Math,
     depart_offset_s: f64,
 ) -> Result<(Vec<AgentDraft>, Option<RidePlan>)> {
+    let id_offset = ids.first;
     let mode = engine.metrics().mode;
     let pcu_default = default_pcu_for_mode(mode);
 
@@ -684,16 +688,17 @@ pub(crate) fn plan_fleet(
     // Departure times drawn sequentially so Poisson arrivals stay ordered.
     let mut departure_rng = SimRng::derive(
         seed,
-        0xDE9A_0000_0000_0000 ^ ((fleet_index as u64) << 32) ^ id_offset as u64,
-    );
+        0xDE9A_0000_0000_0000 ^ ((fleet_slot as u64) << 32) ^ id_offset as u64,
+    )
+    .with_math(math);
     let mut sequence_t = 0.0f64;
 
-    let agent_span = planned_agent_span(fleet, seed, fleet_index);
+    let agent_span = planned_agent_span(fleet, seed, fleet_slot);
     // Entry of the OD matrix that each agent belongs to.
     let mut matrix_entries: Vec<u32> = Vec::new();
     let mut matrix_zones = Vec::new();
     if let Some(matrix) = &fleet.demand.od_matrix {
-        for (entry_index, count) in od_matrix_counts(matrix, seed, fleet_index)
+        for (entry_index, count) in od_matrix_counts(matrix, seed, fleet_slot)
             .into_iter()
             .enumerate()
         {
@@ -708,10 +713,10 @@ pub(crate) fn plan_fleet(
     }
     let mut drafts = Vec::with_capacity(agent_span as usize);
     for index in 0..agent_span {
-        let agent_id = id_offset + index;
+        let agent_id = ids.id(index);
         let sampled_depart_s =
             sample_departure(&fleet.departures, &mut departure_rng, &mut sequence_t).max(0.0);
-        let mut rng = SimRng::derive(seed, 0xA9E27 ^ agent_id as u64);
+        let mut rng = SimRng::derive(seed, 0xA9E27 ^ agent_id as u64).with_math(math);
         let (overtake, reroute, jam, mult, pcu, cooldown) =
             behavior_for_agent(&fleet.behavior, &fleet.speed, pcu_default, &mut rng);
         let wants_alternative = rng.chance(fleet.behavior.alternative_route_share);
@@ -775,11 +780,12 @@ pub(crate) fn plan_fleet(
             let (drafts, plan) = plan_rides(
                 fleet,
                 ride,
-                fleet_index,
+                fleet_slot,
                 network_bbox,
                 zones,
                 seed,
                 id_offset,
+                math,
                 drafts,
             )?;
             Ok((drafts, Some(plan)))
@@ -792,7 +798,7 @@ pub(crate) fn plan_fleet(
 /// fleet spawns; the initial dispatch routes drafts lazily in departure
 /// windows instead).
 #[allow(clippy::too_many_arguments)]
-pub fn dispatch_fleet(
+pub(crate) fn dispatch_fleet(
     fleet: &FleetConfig,
     fleet_index: u16,
     engine: &Arc<PreparedRoutingEngine>,
@@ -800,6 +806,7 @@ pub fn dispatch_fleet(
     zones: &[PreparedZone],
     seed: u64,
     id_offset: u32,
+    math: Math,
     depart_offset_s: f64,
 ) -> Result<(Vec<DispatchedAgent>, DispatchReport)> {
     let (mut drafts, _) = plan_fleet(
@@ -809,7 +816,8 @@ pub fn dispatch_fleet(
         network_bbox,
         zones,
         seed,
-        id_offset,
+        id_offset.into(),
+        math,
         depart_offset_s,
     )?;
     route_drafts(fleet, fleet_index, engine, network_bbox, zones, &mut drafts)

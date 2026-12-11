@@ -61,6 +61,7 @@ pub(crate) async fn run_assignment(runner: SimulationRunner) -> Result<Simulatio
         .next()
         .context("no profile loaded")?
         .topology_arc();
+    let context = runner.context.clone();
     drop(runner);
     let links = build_link_graph(&network);
     let seed = base_scenario.scenario.seed;
@@ -99,6 +100,7 @@ pub(crate) async fn run_assignment(runner: SimulationRunner) -> Result<Simulatio
         scenario.output.edge_stats_interval_s = interval_s;
         let mut runner = SimulationRunner::new(scenario, topology.clone(), profiles.clone())?
             .with_handle(&handle)
+            .with_context(context.clone())
             .with_queue_options(QueueRunOptions {
                 overrides: Some(overrides.clone()),
                 collect_plans: true,

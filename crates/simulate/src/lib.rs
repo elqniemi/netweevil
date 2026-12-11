@@ -16,6 +16,7 @@
 //! advances in slices.
 
 mod analysis;
+mod context;
 mod control;
 mod demand;
 mod emissions;
@@ -24,10 +25,12 @@ mod fast_dispatch;
 pub mod interchange;
 mod link_stats;
 mod links;
+mod math;
 mod network;
 mod output;
 mod rng;
 mod scenario;
+mod signals;
 mod stepping;
 mod wall;
 mod zones;
@@ -36,6 +39,7 @@ pub use analysis::{
     CountComparison, CountRow, EdgeDelta, FleetDelta, MetricDelta, ResultComparison,
     TrafficSourceExport, compare_counts, compare_results, traffic_source_from_trajectories,
 };
+pub use context::{AgentRecord, SimulationReference};
 pub use control::{
     EdgeBin, EdgeBinStat, FleetStatus, Frame, SimRunState, SimulationCommand, SimulationHandle,
     SimulationStatus,
