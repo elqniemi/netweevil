@@ -55,7 +55,10 @@ pub use fusion::{
     load_transit_stop_bindings, network_transfer, read_packed_transit_transfer_table,
     read_transit_transfer_table, write_transit_transfer_table,
 };
-pub use gtfs::{import_gtfs, read_transit_bundle, transit_import_summary, write_transit_bundle};
+pub use gtfs::{
+    import_gtfs, read_transit_bundle, read_transit_bundle_stops, transit_import_summary,
+    write_transit_bundle,
+};
 pub use model::{
     AccessMode, TRANSIT_BUNDLE_SCHEMA_VERSION, TRANSIT_STOP_BINDING_SCHEMA_VERSION,
     TRANSIT_TRANSFER_TABLE_SCHEMA_VERSION, TransitAlternativeOptions, TransitBundle,

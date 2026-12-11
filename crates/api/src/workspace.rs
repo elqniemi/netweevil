@@ -1195,6 +1195,7 @@ pub(crate) fn register_transit_feed(workspace: &Workspace, feed_id: &str) -> Res
             &runtime.active.dataset_id,
             &runtime.profiles,
             feed_id,
+            runtime.transit_feed(feed_id).as_deref(),
         )?;
         runtime.insert_transit_feed(feed);
         loaded = true;
@@ -1325,11 +1326,12 @@ pub(crate) fn reload_runtime(
     selection: &WorkspaceConfig,
     progress: impl FnMut(&str),
 ) -> Result<Value> {
-    let runtime = load_service_runtime(&workspace.paths, selection, progress)?;
+    let previous = workspace.runtime();
+    let runtime = load_service_runtime(&workspace.paths, selection, previous.as_deref(), progress)?;
     // Live traffic is keyed by source feature ids, so it survives a reload.
     if let (Some(previous), Some(next)) = (
-        workspace
-            .runtime()
+        previous
+            .as_ref()
             .and_then(|previous| previous.traffic.as_ref().map(|t| Arc::clone(&t.service))),
         runtime.traffic.as_ref(),
     ) {

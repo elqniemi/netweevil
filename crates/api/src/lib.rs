@@ -107,7 +107,7 @@ pub async fn serve_with_mcp(
         None => read_workspace_config(&paths).context("reading .netweevil/workspace.json")?,
     };
     let runtime = match selection.as_ref() {
-        Some(selection) => Some(load_service_runtime(&paths, selection, |_| {})?),
+        Some(selection) => Some(load_service_runtime(&paths, selection, None, |_| {})?),
         None => None,
     };
     if let Some(mut selection) = explicit {

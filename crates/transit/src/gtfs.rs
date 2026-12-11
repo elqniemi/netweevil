@@ -142,7 +142,31 @@ struct SectionReader {
 }
 
 impl SectionReader {
-    fn next(&mut self) -> Result<Vec<u8>> {
+    /// Opens a bundle and checks its magic.
+    fn open(path: &Path) -> Result<Self> {
+        let file = File::open(path).with_context(|| format!("reading {}", path.display()))?;
+        let length = file
+            .metadata()
+            .with_context(|| format!("reading {}", path.display()))?
+            .len();
+        let mut file = BufReader::new(file);
+        let mut magic = [0_u8; TRANSIT_BUNDLE_MAGIC.len()];
+        if length < magic.len() as u64
+            || file.read_exact(&mut magic).is_err()
+            || magic != *TRANSIT_BUNDLE_MAGIC
+        {
+            bail!(
+                "transit bundle {} uses an unsupported format; re-import the GTFS feed",
+                path.display()
+            );
+        }
+        Ok(Self {
+            file,
+            remaining: length - magic.len() as u64,
+        })
+    }
+
+    fn section_length(&mut self) -> Result<u64> {
         anyhow::ensure!(self.remaining >= 8, "transit bundle is truncated");
         let mut length = [0_u8; 8];
         self.file.read_exact(&mut length)?;
@@ -150,6 +174,11 @@ impl SectionReader {
         let length = u64::from_le_bytes(length);
         anyhow::ensure!(length <= self.remaining, "transit bundle is truncated");
         self.remaining -= length;
+        Ok(length)
+    }
+
+    fn next(&mut self) -> Result<Vec<u8>> {
+        let length = self.section_length()?;
         let length = usize::try_from(length)?;
         let mut section = Vec::with_capacity(length);
         (&mut self.file)
@@ -160,37 +189,50 @@ impl SectionReader {
     }
 }
 
-pub fn read_transit_bundle(path: impl AsRef<Path>) -> Result<TransitBundle> {
+/// The first fields of the header section, up to the stops.
+#[derive(Deserialize)]
+struct BundleHeaderStart {
+    schema_version: u32,
+    _feed_id: String,
+    _source_label: String,
+    _service_dates: Vec<String>,
+    _agency_timezone: String,
+    _time_origin_unix_s: i64,
+    stops: Vec<TransitStop>,
+}
+
+/// The stops of a bundle, without reading the rest of the file.
+pub fn read_transit_bundle_stops(path: impl AsRef<Path>) -> Result<Vec<TransitStop>> {
     let path = path.as_ref();
-    let file = File::open(path).with_context(|| format!("reading {}", path.display()))?;
-    let length = file
-        .metadata()
-        .with_context(|| format!("reading {}", path.display()))?
-        .len();
-    let mut file = BufReader::new(file);
-    let mut magic = [0_u8; TRANSIT_BUNDLE_MAGIC.len()];
-    if length < magic.len() as u64
-        || file.read_exact(&mut magic).is_err()
-        || magic != *TRANSIT_BUNDLE_MAGIC
-    {
+    let mut sections = SectionReader::open(path)?;
+    let start: BundleHeaderStart = sections
+        .section_length()
+        .and_then(|length| {
+            Ok(bincode::deserialize_from(
+                (&mut sections.file).take(length),
+            )?)
+        })
+        .with_context(|| format!("parsing transit bundle {}", path.display()))?;
+    check_schema_version(start.schema_version)
+        .with_context(|| format!("parsing transit bundle {}", path.display()))?;
+    Ok(start.stops)
+}
+
+fn check_schema_version(version: u32) -> Result<()> {
+    if version != TRANSIT_BUNDLE_SCHEMA_VERSION {
         bail!(
-            "transit bundle {} uses an unsupported format; re-import the GTFS feed",
-            path.display()
+            "transit bundle has schema version {version}; expected {TRANSIT_BUNDLE_SCHEMA_VERSION}; re-import the GTFS feed"
         );
     }
-    let mut sections = SectionReader {
-        file,
-        remaining: length - magic.len() as u64,
-    };
+    Ok(())
+}
+
+pub fn read_transit_bundle(path: impl AsRef<Path>) -> Result<TransitBundle> {
+    let path = path.as_ref();
+    let mut sections = SectionReader::open(path)?;
     let mut parse = || -> Result<TransitBundle> {
         let header: BundleHeader = bincode::deserialize(&sections.next()?)?;
-        if header.schema_version != TRANSIT_BUNDLE_SCHEMA_VERSION {
-            bail!(
-                "transit bundle has schema version {}; expected {}; re-import the GTFS feed",
-                header.schema_version,
-                TRANSIT_BUNDLE_SCHEMA_VERSION
-            );
-        }
+        check_schema_version(header.schema_version)?;
         let connections = decode_connections(
             sections.next()?,
             &ConnectionBounds {

@@ -322,6 +322,11 @@ impl PreparedTransitRouter {
         self.bundle.as_ref()
     }
 
+    /// The bundle itself, for another router on the same feed.
+    pub fn shared_bundle(&self) -> Arc<TransitBundle> {
+        Arc::clone(&self.bundle)
+    }
+
     /// Fare rules compiled for `options`. The search options in `optimize`
     /// do not change them.
     fn fare_engine_for(&self, options: &TransitFareOptions) -> Result<Arc<FareEngine>> {

@@ -135,7 +135,7 @@ impl Service {
         });
         let runtime = selection
             .as_ref()
-            .map(|selection| load_service_runtime(&paths, selection, |_| {}))
+            .map(|selection| load_service_runtime(&paths, selection, None, |_| {}))
             .transpose()?;
         let state = ApiState {
             workspace: Arc::new(Workspace::new(paths, runtime)),
