@@ -183,7 +183,7 @@ impl RealtimeMatcher {
         let mut report = MatchReport::default();
         let mut source_reports = Vec::with_capacity(sources.len());
         for source in sources {
-            if !in_time(&source) {
+            if !in_time(source) {
                 source_reports.push(None);
                 continue;
             }
