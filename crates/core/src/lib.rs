@@ -9,6 +9,7 @@
 pub mod acceleration;
 pub mod attributes;
 pub mod column;
+mod private_copy;
 pub mod dataset;
 pub mod edge_shape;
 pub mod elevation;
@@ -33,6 +34,9 @@ pub use attributes::{
     normalize_attribute_name,
 };
 pub use column::{Column, ColumnMut, WeakColumn};
+#[cfg(not(target_family = "wasm"))]
+pub use private_copy::MappedFile;
+pub use private_copy::PrivateCopy;
 pub use dataset::{BuildStage, CacheBundleId, DatasetId, SourceFormat, TravelMode};
 pub use edge_shape::{
     EXACT_SHAPE_REACH_M, EdgePoint, EdgePoints, EdgeShapes, EdgeShapesBuilder,

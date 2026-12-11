@@ -24,19 +24,28 @@ pub(crate) struct RoutePath {
 #[derive(Clone)]
 pub(crate) struct RoutingGraph {
     pub(crate) edge_spatial_index: Arc<crate::edge_spatial_index::EdgeSpatialIndex>,
-    first_out: Column<u32>,
-    edge_order: Column<u32>,
-    incoming_first_out: Column<u32>,
-    incoming_edge_order: Column<u32>,
+    pub(super) first_out: Column<u32>,
+    /// End of the row of each node in `edge_order`. A row normally ends where
+    /// the next one starts, and then this is `first_out` from its second
+    /// value on, in the same memory. Rows of a patched graph
+    /// (`network_patch`) can end earlier. The other `*_end` arrays work the
+    /// same way.
+    pub(super) row_end: Column<u32>,
+    pub(super) edge_order: Column<u32>,
+    pub(super) incoming_first_out: Column<u32>,
+    pub(super) incoming_end: Column<u32>,
+    pub(super) incoming_edge_order: Column<u32>,
     pub(crate) edge_costs: Column<f64>,
-    transition_first_out: Column<u32>,
+    pub(super) transition_first_out: Column<u32>,
+    pub(super) transition_end: Column<u32>,
     pub(crate) transition_edges: Column<u32>,
     pub(crate) transition_costs: Column<f64>,
-    reverse_transition_first_out: Column<u32>,
+    pub(super) reverse_transition_first_out: Column<u32>,
+    pub(super) reverse_transition_end: Column<u32>,
     pub(crate) reverse_transition_edges: Column<u32>,
     /// Forward transition of each reverse transition, so reverse searches
     /// read the forward costs instead of a permuted copy.
-    reverse_transition_forward: Column<u32>,
+    pub(super) reverse_transition_forward: Column<u32>,
     pub(crate) acceleration: Option<Arc<AccelerationGraph>>,
     /// True when the attached acceleration weights were customized with the
     /// request's failure-mode penalties baked in (degraded graphs only);
@@ -56,7 +65,7 @@ pub(crate) struct RoutingGraph {
     pub(crate) conditional_turns: Arc<ConditionalTurns>,
     /// Turn penalty seconds per forward transition, unless they take too
     /// many distinct values.
-    turn_seconds: Option<Arc<TransitionTurnSeconds>>,
+    pub(super) turn_seconds: Option<Arc<TransitionTurnSeconds>>,
 }
 
 /// `(from edge, to edge, temporal rule set)` of time-conditional pairwise
@@ -111,8 +120,8 @@ impl ConditionalTurns {
 /// Turn penalty seconds per forward transition as an index into the few
 /// distinct penalty values, so searches avoid recomputing turn geometry.
 pub(crate) struct TransitionTurnSeconds {
-    values: Vec<f64>,
-    classes: Column<u8>,
+    pub(super) values: Vec<f64>,
+    pub(super) classes: Column<u8>,
 }
 
 impl TransitionTurnSeconds {
@@ -121,7 +130,18 @@ impl TransitionTurnSeconds {
     }
 }
 
+/// Ends of the rows that start at `first`, when no row ends early.
+pub(super) fn row_ends(first: &Column<u32>) -> Column<u32> {
+    first.view(1.min(first.len())..first.len())
+}
+
 impl RoutingGraph {
+    /// Whether every row ends where the next one starts.
+    fn rows_are_full(&self) -> bool {
+        self.transition_end
+            .same_values_in_memory(&row_ends(&self.transition_first_out))
+    }
+
     /// Exact `turn_penalty_seconds` for every forward transition. `None`
     /// when more than 256 distinct values occur; callers then compute turns
     /// directly.
@@ -154,13 +174,13 @@ impl RoutingGraph {
 
     pub(crate) fn outgoing_edges(&self, node_index: usize) -> &[u32] {
         let start = self.first_out[node_index] as usize;
-        let end = self.first_out[node_index + 1] as usize;
+        let end = self.row_end[node_index] as usize;
         &self.edge_order[start..end]
     }
 
     pub(crate) fn incoming_edges(&self, node_index: usize) -> &[u32] {
         let start = self.incoming_first_out[node_index] as usize;
-        let end = self.incoming_first_out[node_index + 1] as usize;
+        let end = self.incoming_end[node_index] as usize;
         &self.incoming_edge_order[start..end]
     }
 
@@ -170,7 +190,7 @@ impl RoutingGraph {
 
     pub(crate) fn transition_range(&self, edge_index: usize) -> std::ops::Range<usize> {
         self.transition_first_out[edge_index] as usize
-            ..self.transition_first_out[edge_index + 1] as usize
+            ..self.transition_end[edge_index] as usize
     }
 
     /// Cost of the reverse transition at `reverse_index`: the cost of its
@@ -181,7 +201,7 @@ impl RoutingGraph {
 
     pub(crate) fn reverse_transition_range(&self, edge_index: usize) -> std::ops::Range<usize> {
         self.reverse_transition_first_out[edge_index] as usize
-            ..self.reverse_transition_first_out[edge_index + 1] as usize
+            ..self.reverse_transition_end[edge_index] as usize
     }
 
     #[cfg(test)]
@@ -503,14 +523,18 @@ pub(crate) fn build_routing_graph_with_weights(
     let shared = SharedArrays::new(topology, arrays);
     Ok(RoutingGraph {
         edge_spatial_index: shared.edge_spatial_index,
+        row_end: row_ends(&shared.first_out),
         first_out: shared.first_out,
         edge_order: shared.edge_order,
+        incoming_end: row_ends(&shared.incoming_first_out),
         incoming_first_out: shared.incoming_first_out,
         incoming_edge_order: shared.incoming_edge_order,
         edge_costs: shared.edge_costs,
+        transition_end: row_ends(&shared.transition_first_out),
         transition_first_out: shared.transition_first_out,
         transition_edges: shared.transition_edges,
         transition_costs: shared.transition_costs,
+        reverse_transition_end: row_ends(&shared.reverse_transition_first_out),
         reverse_transition_first_out: shared.reverse_transition_first_out,
         reverse_transition_edges: shared.reverse_transition_edges,
         reverse_transition_forward: shared.reverse_transition_forward,
@@ -648,14 +672,18 @@ impl RoutingGraph {
         Self {
             edge_spatial_index: self.edge_spatial_index.clone(),
             first_out: self.first_out.clone(),
+            row_end: self.row_end.clone(),
             edge_order: self.edge_order.clone(),
             incoming_first_out: self.incoming_first_out.clone(),
+            incoming_end: self.incoming_end.clone(),
             incoming_edge_order: self.incoming_edge_order.clone(),
             edge_costs: self.edge_costs.clone(),
             transition_first_out: self.transition_first_out.clone(),
+            transition_end: self.transition_end.clone(),
             transition_edges: self.transition_edges.clone(),
             transition_costs: self.transition_costs.clone(),
             reverse_transition_first_out: self.reverse_transition_first_out.clone(),
+            reverse_transition_end: self.reverse_transition_end.clone(),
             reverse_transition_edges: self.reverse_transition_edges.clone(),
             reverse_transition_forward: self.reverse_transition_forward.clone(),
             acceleration: self.acceleration.clone(),
@@ -714,28 +742,37 @@ impl RoutingGraph {
         // equal those of a fresh build bit for bit.
         let turn_seconds = self.transition_turn_seconds();
         let weight = metrics.turn_costs.cost_time_weight;
-        // Transition ranges are consecutive in edge order, so the per-edge
-        // rows concatenate to the transition array.
-        let transition_costs = (0..edge_costs.len())
-            .into_par_iter()
-            .flat_map_iter(|edge_index| {
-                let edge_costs = &edge_costs;
-                let metrics = &metrics;
-                self.transition_range(edge_index)
-                    .map(move |transition_index| {
-                        let next_edge = self.transition_edges[transition_index] as usize;
-                        let seconds = match turn_seconds {
-                            Some(turn_seconds) => turn_seconds.get(transition_index),
-                            None => {
-                                turn_penalty_seconds(topology, base_metrics, edge_index, next_edge)
-                            }
-                        };
-                        edge_costs[next_edge]
-                            + (seconds * weight
-                                + transition_access_cost(topology, metrics, edge_index, next_edge))
-                    })
-            })
-            .collect::<Vec<_>>();
+        let cost_at = |edge_index: usize, transition_index: usize| {
+            let next_edge = self.transition_edges[transition_index] as usize;
+            let seconds = match turn_seconds {
+                Some(turn_seconds) => turn_seconds.get(transition_index),
+                None => turn_penalty_seconds(topology, base_metrics, edge_index, next_edge),
+            };
+            edge_costs[next_edge]
+                + (seconds * weight
+                    + transition_access_cost(topology, &metrics, edge_index, next_edge))
+        };
+        let transition_costs = if self.rows_are_full() {
+            // Transition ranges are consecutive in edge order, so the
+            // per-edge rows concatenate to the transition array.
+            (0..edge_costs.len())
+                .into_par_iter()
+                .flat_map_iter(|edge_index| {
+                    let cost_at = &cost_at;
+                    self.transition_range(edge_index)
+                        .map(move |transition_index| cost_at(edge_index, transition_index))
+                })
+                .collect::<Vec<_>>()
+        } else {
+            // Unused slots of a patched graph are never read.
+            let mut costs = vec![f64::INFINITY; self.transition_edges.len()];
+            for edge_index in 0..edge_costs.len() {
+                for transition_index in self.transition_range(edge_index) {
+                    costs[transition_index] = cost_at(edge_index, transition_index);
+                }
+            }
+            costs
+        };
         if transition_costs.len() != self.transition_edges.len() {
             return None;
         }
@@ -746,14 +783,18 @@ impl RoutingGraph {
         Some(Self {
             edge_spatial_index: self.edge_spatial_index.clone(),
             first_out: self.first_out.clone(),
+            row_end: self.row_end.clone(),
             edge_order: self.edge_order.clone(),
             incoming_first_out: self.incoming_first_out.clone(),
+            incoming_end: self.incoming_end.clone(),
             incoming_edge_order: self.incoming_edge_order.clone(),
             edge_costs: Column::share(edge_costs),
             transition_first_out: self.transition_first_out.clone(),
+            transition_end: self.transition_end.clone(),
             transition_edges: self.transition_edges.clone(),
             transition_costs: Column::share(transition_costs),
             reverse_transition_first_out: self.reverse_transition_first_out.clone(),
+            reverse_transition_end: self.reverse_transition_end.clone(),
             reverse_transition_edges: self.reverse_transition_edges.clone(),
             reverse_transition_forward: self.reverse_transition_forward.clone(),
             acceleration,
@@ -851,13 +892,13 @@ impl RoutingGraph {
         let open = |edge: u32| edge_costs[edge as usize].is_finite();
 
         let node_count = self.first_out.len() - 1;
-        let filter_csr = |first_out: &[u32], items: &[u32]| {
+        let filter_csr = |first_out: &[u32], row_end: &[u32], items: &[u32]| {
             let mut new_first_out = Vec::with_capacity(first_out.len());
             let mut new_items = Vec::with_capacity(items.len());
             new_first_out.push(0);
             for node in 0..node_count {
                 new_items.extend(
-                    items[first_out[node] as usize..first_out[node + 1] as usize]
+                    items[first_out[node] as usize..row_end[node] as usize]
                         .iter()
                         .copied()
                         .filter(|&edge| open(edge)),
@@ -866,9 +907,9 @@ impl RoutingGraph {
             }
             (new_first_out, new_items)
         };
-        let (first_out, edge_order) = filter_csr(&self.first_out, &self.edge_order);
+        let (first_out, edge_order) = filter_csr(&self.first_out, &self.row_end, &self.edge_order);
         let (incoming_first_out, incoming_edge_order) =
-            filter_csr(&self.incoming_first_out, &self.incoming_edge_order);
+            filter_csr(&self.incoming_first_out, &self.incoming_end, &self.incoming_edge_order);
 
         // Forward transitions of open edges into open edges, in this graph's
         // order, with costs by the builder's arithmetic.
@@ -951,14 +992,18 @@ impl RoutingGraph {
         );
         Some(Ok(Self {
             edge_spatial_index: shared.edge_spatial_index,
+            row_end: row_ends(&shared.first_out),
             first_out: shared.first_out,
             edge_order: shared.edge_order,
+            incoming_end: row_ends(&shared.incoming_first_out),
             incoming_first_out: shared.incoming_first_out,
             incoming_edge_order: shared.incoming_edge_order,
             edge_costs: shared.edge_costs,
+            transition_end: row_ends(&shared.transition_first_out),
             transition_first_out: shared.transition_first_out,
             transition_edges: shared.transition_edges,
             transition_costs: shared.transition_costs,
+            reverse_transition_end: row_ends(&shared.reverse_transition_first_out),
             reverse_transition_first_out: shared.reverse_transition_first_out,
             reverse_transition_edges: shared.reverse_transition_edges,
             reverse_transition_forward: shared.reverse_transition_forward,

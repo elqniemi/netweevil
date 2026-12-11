@@ -90,6 +90,23 @@ impl<T: Pod> Column<T> {
         }
     }
 
+    /// The values in `range` as a column of their own, which shares them when
+    /// this column does.
+    pub fn view(&self, range: std::ops::Range<usize>) -> Self
+    where
+        T: Send + Sync,
+    {
+        let values = &self.as_slice()[range];
+        match &self.storage {
+            Storage::Owned(_) => Self::share(values.to_vec()),
+            Storage::Shared(owner) => Self {
+                ptr: values.as_ptr(),
+                len: values.len(),
+                storage: Storage::Shared(owner.clone()),
+            },
+        }
+    }
+
     /// Whether both columns are the same view of the same memory.
     pub fn same_values_in_memory(&self, other: &Self) -> bool {
         std::ptr::eq(self.ptr, other.ptr) && self.len == other.len
@@ -105,6 +122,14 @@ impl<T: Pod> Column<T> {
                 len: self.len,
                 owner: Arc::downgrade(owner),
             }),
+        }
+    }
+
+    /// The shared owner of the values, if it is an `O`.
+    pub(crate) fn owner_as<O: Any>(&self) -> Option<&O> {
+        match &self.storage {
+            Storage::Owned(_) => None,
+            Storage::Shared(owner) => owner.downcast_ref(),
         }
     }
 

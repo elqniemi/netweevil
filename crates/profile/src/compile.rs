@@ -95,17 +95,21 @@ where
     )
 }
 
-fn compile_profile<F>(
+/// The profile on a list of edges, aligned with it.
+struct CompiledEdges {
+    edge_metrics: Vec<CompiledEdgeMetric>,
+    components: Vec<ComponentWork>,
+    vehicle_exclusions: VehicleExclusionBuilder,
+    temporal_rules: TemporalRuleResolver,
+}
+
+/// Compiles `profile` for `edges`, which must be ascending.
+fn compile_edges(
     profile: &ProfileDocument,
     topology: &TopologyBundle,
-    source_topology_bundle_id: CacheBundleId,
-    acceleration: Option<(&DatasetAccelerationBundle, CacheBundleId)>,
-    service_area_metrics: bool,
-    mut progress: F,
-) -> Result<CompiledProfileBundle>
-where
-    F: FnMut(ProfileCompileProgress),
-{
+    edges: impl ExactSizeIterator<Item = usize>,
+    progress: &mut impl FnMut(ProfileCompileProgress),
+) -> Result<CompiledEdges> {
     profile.validate()?;
     let parsed_components = profile
         .components
@@ -142,9 +146,14 @@ where
             .iter()
             .flat_map(|(_, _, parsed)| parsed.attribute_keys()),
     )?;
-    let attribute_match_cache = build_attribute_match_cache(profile, &parsed_components, topology);
+    // A few edges look their attributes up one by one.
+    let attribute_match_cache = if edges.len() == topology.edge_count() {
+        build_attribute_match_cache(profile, &parsed_components, topology)
+    } else {
+        AttributeMatchCache::default()
+    };
     let mode_bit = mode_access_bit(profile.profile.mode);
-    let edge_count = topology.edge_count();
+    let edge_count = edges.len();
     let mut edge_metrics = Vec::with_capacity(edge_count);
     let mut components = parsed_components
         .iter()
@@ -168,13 +177,13 @@ where
     let mut temporal_rules = TemporalRuleResolver::default();
 
     emit_compile_progress(
-        &mut progress,
+        progress,
         ProfileCompileStage::CompileEdgeMetrics,
         Some(0.0),
         format!("Compiling edge metrics 0% (0/{})", edge_count),
     );
 
-    for edge_index in 0..edge_count {
+    for (position, edge_index) in edges.enumerate() {
         let edge = topology.edge(edge_index);
         let length_m = traversal_length_m(topology, &edge);
         let routing_edge = topology.routing_edge(edge_index);
@@ -206,6 +215,10 @@ where
         let facility = profile.facilities.classes.iter().find_map(|(class, cost)| {
             attribute_matches(&profile.facilities.attribute, class).then_some(cost)
         });
+        while vehicle_excluded_cursor
+            .next_if(|&&edge| (edge as usize) < edge_index)
+            .is_some()
+        {}
         let vehicle_excluded = vehicle_excluded_cursor
             .next_if(|&&edge| edge as usize == edge_index)
             .is_some();
@@ -262,7 +275,7 @@ where
                 } else {
                     components.push(ComponentWork {
                         parsed: None,
-                        edge_values: vec![0.0; edge_index],
+                        edge_values: vec![0.0; position],
                         compiled: CompiledCostComponent {
                             name: name.clone(),
                             weight: 0.0,
@@ -331,15 +344,15 @@ where
         edge_metrics.push(metric);
 
         edge_reporter.emit_if_needed(
-            (edge_index + 1) as u64,
+            (position + 1) as u64,
             edge_count as u64,
             ProfileCompileStage::CompileEdgeMetrics,
-            &mut progress,
+            progress,
             |percent| {
                 format!(
                     "Compiling edge metrics {:.0}% ({}/{})",
                     percent,
-                    edge_index + 1,
+                    position + 1,
                     edge_count
                 )
             },
@@ -347,7 +360,7 @@ where
     }
 
     emit_compile_progress(
-        &mut progress,
+        progress,
         ProfileCompileStage::CompileEdgeMetrics,
         Some(100.0),
         format!(
@@ -355,6 +368,81 @@ where
             edge_count, edge_count
         ),
     );
+
+    Ok(CompiledEdges {
+        edge_metrics,
+        components,
+        vehicle_exclusions,
+        temporal_rules,
+    })
+}
+
+/// What a profile gives a few edges ([`compile_profile_edges`]), aligned
+/// with the list of edges.
+#[derive(Debug)]
+pub struct CompiledProfileEdges {
+    pub metrics: Vec<CompiledEdgeMetric>,
+    /// Values per cost component. Facility components that no listed edge
+    /// has are absent.
+    pub components: Vec<(String, Vec<f32>)>,
+    /// The listed edges that the profile's vehicle may not use; see
+    /// [`CompiledVehicleExclusions`]. Its component rows follow
+    /// [`Self::components`].
+    pub vehicle: CompiledVehicleExclusions,
+    pub temporal: CompiledTemporalRules,
+}
+
+/// Compiles `profile` for `edges` (ascending) of `topology` only. The values
+/// equal those of a compilation of the whole dataset.
+pub fn compile_profile_edges(
+    profile: &ProfileDocument,
+    topology: &TopologyBundle,
+    edges: &[u32],
+) -> Result<CompiledProfileEdges> {
+    debug_assert!(edges.is_sorted());
+    let compiled = compile_edges(
+        profile,
+        topology,
+        edges.iter().map(|&edge| edge as usize),
+        &mut |_| {},
+    )?;
+    Ok(CompiledProfileEdges {
+        metrics: compiled.edge_metrics,
+        vehicle: compiled
+            .vehicle_exclusions
+            .finish(profile.vehicle, compiled.components.len()),
+        components: compiled
+            .components
+            .into_iter()
+            .map(|component| (component.compiled.name, component.edge_values))
+            .collect(),
+        temporal: compiled.temporal_rules.finish(),
+    })
+}
+
+fn compile_profile<F>(
+    profile: &ProfileDocument,
+    topology: &TopologyBundle,
+    source_topology_bundle_id: CacheBundleId,
+    acceleration: Option<(&DatasetAccelerationBundle, CacheBundleId)>,
+    service_area_metrics: bool,
+    mut progress: F,
+) -> Result<CompiledProfileBundle>
+where
+    F: FnMut(ProfileCompileProgress),
+{
+    let CompiledEdges {
+        edge_metrics,
+        components,
+        vehicle_exclusions,
+        temporal_rules,
+    } = compile_edges(
+        profile,
+        topology,
+        0..topology.edge_count(),
+        &mut progress,
+    )?;
+    let mode_bit = mode_access_bit(profile.profile.mode);
 
     let turn_costs = CompiledTurnCostConfig {
         left_penalty_s: profile.turns.left_penalty_s,
@@ -692,24 +780,33 @@ pub fn customize_acceleration(
     )
 }
 
-/// The base arc weights of generalized-cost customization (its first
+/// The base arc weights of a customization (its first
 /// phase), one arc at a time: re-customizing after a few edges change only
 /// needs the base weights of arcs whose transitions touch those edges.
 pub struct CostBaseArcs<'a> {
     topology: &'a TopologyBundle,
     metrics: &'a CompiledProfileBundle,
     mode_bit: u16,
+    /// The customized metric; `None` for the generalized cost.
+    metric: Option<ServiceAreaMetric>,
     /// Statically forbidden `(from, to)` turns, sorted.
     forbidden: Vec<(u32, u32)>,
 }
 
 impl<'a> CostBaseArcs<'a> {
-    pub fn new(topology: &'a TopologyBundle, metrics: &'a CompiledProfileBundle) -> Self {
+    /// The base weights of [`customize_acceleration`], or with a `metric`
+    /// those of [`customize_service_area_metric`].
+    pub fn new(
+        topology: &'a TopologyBundle,
+        metrics: &'a CompiledProfileBundle,
+        metric: Option<ServiceAreaMetric>,
+    ) -> Self {
         let mode_bit = metrics.mode.access_bit();
         Self {
             topology,
             metrics,
             mode_bit,
+            metric,
             forbidden: forbidden_turns(topology, mode_bit),
         }
     }
@@ -721,7 +818,7 @@ impl<'a> CostBaseArcs<'a> {
             && is_statically_usable(self.topology, edge_index, self.mode_bit)
     }
 
-    /// The encoded base weight [`customize_acceleration`] gives the
+    /// The encoded base weight the customization gives the
     /// hierarchy arc `tail -> head`: the minimum over the transitions from
     /// `tail` to `head` it maps onto that arc, or `CCH_WEIGHT_INFINITY`.
     pub fn base_weight(&self, tail: usize, head: usize) -> u32 {
@@ -737,12 +834,19 @@ impl<'a> CostBaseArcs<'a> {
             return CCH_WEIGHT_INFINITY;
         }
         let transitions = &self.topology.edge_based_topology;
-        let cost = cost_base_weight(
-            self.topology,
-            &self.metrics.edge_metrics,
-            &self.metrics.turn_costs,
-            self.mode_bit,
-        );
+        let (topology, metrics) = (self.topology, self.metrics);
+        let cost = |tail, head| match self.metric {
+            None => cost_base_weight(
+                topology,
+                &metrics.edge_metrics,
+                &metrics.turn_costs,
+                self.mode_bit,
+            )(tail, head),
+            Some(ServiceAreaMetric::TravelTime) => {
+                time_base_weight(topology, &metrics.edge_metrics, &metrics.turn_costs)(tail, head)
+            }
+            Some(ServiceAreaMetric::Distance) => distance_base_weight(topology)(tail, head),
+        };
         transitions.edge_transition_edges[transitions.edge_transition_first_out[tail] as usize
             ..transitions.edge_transition_first_out[tail + 1] as usize]
             .iter()

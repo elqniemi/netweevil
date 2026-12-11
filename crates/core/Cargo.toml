@@ -13,6 +13,8 @@ categories.workspace = true
 bytemuck.workspace = true
 serde.workspace = true
 
+[target.'cfg(not(target_family = "wasm"))'.dependencies]
+memmap2.workspace = true
 
 [lints]
 workspace = true

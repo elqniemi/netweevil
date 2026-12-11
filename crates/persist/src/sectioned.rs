@@ -31,7 +31,7 @@ use std::sync::Arc;
 
 use anyhow::{Context, Result, bail};
 #[cfg(not(target_family = "wasm"))]
-use memmap2::Mmap;
+use netweevil_core::MappedFile;
 use netweevil_core::{
     ACCELERATION_BUNDLE_SCHEMA_VERSION, COMPILED_PROFILE_BUNDLE_SCHEMA_VERSION, CacheBundleId,
     Column, CompiledAcceleration, CompiledCostComponent, CompiledEdgeMetric, CompiledProfileBundle,
@@ -306,7 +306,7 @@ pub(crate) trait SharedBytes: Any + Send + Sync {
 }
 
 #[cfg(not(target_family = "wasm"))]
-impl SharedBytes for Mmap {
+impl SharedBytes for MappedFile {
     fn bytes(&self) -> &[u8] {
         self
     }
@@ -582,7 +582,7 @@ pub(crate) fn has_current_magic(path: &Path) -> bool {
 /// The bytes of a whole file: a memory map, or on wasm, where files cannot
 /// be mapped, a buffer the file was read into.
 #[cfg(not(target_family = "wasm"))]
-pub(crate) type FileBytes = Mmap;
+pub(crate) type FileBytes = MappedFile;
 #[cfg(target_family = "wasm")]
 pub(crate) type FileBytes = AlignedBytes;
 
@@ -614,7 +614,7 @@ pub(crate) fn map_file(path: &Path) -> Result<FileBytes> {
     // SAFETY: bundle writers replace files by renaming a complete temporary
     // file into place and never write to or truncate a published file, so
     // the mapped bytes do not change while mapped.
-    unsafe { Mmap::map(&file) }.with_context(|| format!("memory-mapping {}", path.display()))
+    unsafe { MappedFile::map(file) }.with_context(|| format!("memory-mapping {}", path.display()))
 }
 
 /// [`map_file`] as shared bundle bytes for [`SectionReader::shared`].

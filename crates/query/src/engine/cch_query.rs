@@ -45,6 +45,11 @@ impl RankedCch {
         }
     }
 
+    /// The upward and downward weights, for private copies.
+    pub(crate) fn weight_columns(&self) -> (&Column<u32>, &Column<u32>) {
+        (&self.upward_weight, &self.downward_weight)
+    }
+
     /// Upward arcs `(head rank, weight)` leaving `rank`.
     #[inline]
     pub(crate) fn upward_row(&self, rank: usize) -> impl Iterator<Item = (u32, u32)> + '_ {
