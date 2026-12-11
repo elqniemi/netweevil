@@ -485,8 +485,10 @@ All notable changes to NetWeevil are in this file.
 - Transit: a GTFS import streams the tables and takes less memory and time.
   A feed of the Netherlands (7 service days) went from 2,865 to 745 MB at
   its peak and from 23 to 11 s. A loaded timetable takes less memory, and
-  loading it no longer reads the bundle into memory first. Bundles and
-  results are unchanged; feeds do not have to be imported again.
+  loading it no longer reads the bundle into memory first. In the browser
+  app the same feed imports whole, with a peak of 755 MB; it ran out of
+  memory before. Bundles and results are unchanged; feeds do not have to be
+  imported again.
 - API: activating a dataset again keeps the transit feeds whose files did
   not change, instead of reading them again.
 - Topology and acceleration bundles are smaller. The acceleration bundle
