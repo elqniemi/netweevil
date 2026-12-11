@@ -5,7 +5,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use netweevil_core::TopologyBundle;
-use netweevil_ingest::network_edit::{SourceNetwork, write_osm_change};
+use netweevil_ingest::network_edit::SourceNetwork;
 use netweevil_ingest::{
     DatasetImportProgress, DatasetUpdateInput, DatasetUpdateOptions, ReorderPolicy, update_dataset,
 };
@@ -147,8 +147,7 @@ pub fn apply_to_dataset(
         log.id, latest.info.version
     ));
     std::fs::create_dir_all(&directory).map_err(ScenarioError::internal)?;
-    let text = write_osm_change(&export.objects);
-    std::fs::write(&change_file, text).map_err(ScenarioError::internal)?;
+    std::fs::write(&change_file, export.to_xml()).map_err(ScenarioError::internal)?;
 
     let failed = |error: anyhow::Error| ScenarioError::Internal(format!("{error:#}"));
     let reason = format!("before the edits '{}@{}'", log.id, latest.info.version);

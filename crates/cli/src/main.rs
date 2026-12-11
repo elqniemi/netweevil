@@ -16,6 +16,7 @@ mod bench;
 mod cache;
 mod dataset;
 mod demand;
+mod edits;
 mod experiment;
 mod h3;
 mod indoor;
@@ -51,6 +52,7 @@ use crate::dataset::{
     dataset_update,
 };
 use crate::demand::{DemandCommand, demand_command};
+use crate::edits::{EditsCommand, edits_command};
 use crate::experiment::{ExperimentCommand, experiment_run};
 use crate::h3::{H3Command, h3_command};
 use crate::indoor::{IndoorCommand, indoor_command};
@@ -102,6 +104,10 @@ fn run(cli: Cli) -> Result<()> {
             DatasetCommand::Update(args) => dataset_update(&paths, args),
             DatasetCommand::Compact(args) => dataset_compact(&paths, args),
             DatasetCommand::List => dataset_list(&paths),
+            DatasetCommand::States { dataset } => dataset::dataset_states(&paths, &dataset),
+            DatasetCommand::Restore { dataset, state } => {
+                dataset::dataset_restore(&paths, &dataset, state)
+            }
         },
         Command::Transit { command: transit } => match transit {
             TransitCommand::Import(args) => transit_import(&paths, args),
@@ -149,6 +155,7 @@ fn run(cli: Cli) -> Result<()> {
         },
         Command::Scenario { command } => scenario_command(&paths, command),
         Command::Plan { command } => plan_command(&paths, command),
+        Command::Edits { command } => edits_command(&paths, command),
         Command::Experiment {
             command: experiment,
         } => match experiment {
@@ -259,6 +266,11 @@ enum Command {
     Plan {
         #[command(subcommand)]
         command: PlanCommand,
+    },
+    /// Change the street network, with undo, history and change files.
+    Edits {
+        #[command(subcommand)]
+        command: EditsCommand,
     },
     /// Run reproducible study files.
     Experiment {

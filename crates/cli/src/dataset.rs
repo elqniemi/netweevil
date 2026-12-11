@@ -36,6 +36,49 @@ pub(crate) enum DatasetCommand {
     Audit(DatasetAuditArgs),
     /// List the imported datasets.
     List,
+    /// List the states that a dataset had before edits were applied to it.
+    States {
+        /// Id of the dataset.
+        dataset: String,
+    },
+    /// Make an earlier state of a dataset the present one.
+    ///
+    /// The present state is kept as a state too. A running API shows the
+    /// change after a reload.
+    Restore {
+        /// Id of the dataset.
+        dataset: String,
+        /// Number of the state, as `dataset states` lists it.
+        #[arg(long)]
+        state: u32,
+    },
+}
+
+pub(crate) fn dataset_states(paths: &WorkspacePaths, dataset: &str) -> Result<()> {
+    let present = netweevil_persist::read_dataset_manifest(paths, dataset)?;
+    let topology = |manifest: &netweevil_persist::manifest::DatasetManifest| {
+        let bundle = manifest.topology_bundle.as_ref();
+        bundle.map_or(String::new(), |bundle| bundle.bundle_id.0.clone())
+    };
+    let present = topology(&present);
+    for state in netweevil_persist::dataset_states(paths, dataset)? {
+        let topology = topology(&state.manifest);
+        println!(
+            "{}{} {} {topology}: {}",
+            if topology == present { "*" } else { " " },
+            state.state,
+            state.saved_at,
+            state.reason
+        );
+    }
+    println!("present topology: {present}");
+    Ok(())
+}
+
+pub(crate) fn dataset_restore(paths: &WorkspacePaths, dataset: &str, state: u32) -> Result<()> {
+    netweevil_persist::restore_dataset_state(paths, dataset, state)?;
+    println!("dataset '{dataset}' has state {state} again");
+    Ok(())
 }
 
 #[derive(Args, Debug)]

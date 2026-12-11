@@ -32,9 +32,23 @@ pub struct OsmExport {
 }
 
 impl OsmExport {
-    /// The text of the change file.
+    /// The text of the change file. Comments say what it leaves out.
     pub fn to_xml(&self) -> String {
-        netweevil_ingest::network_edit::write_osm_change(&self.objects)
+        let text = netweevil_ingest::network_edit::write_osm_change(&self.objects);
+        let notes = self
+            .not_exported
+            .iter()
+            .map(|note| {
+                format!(
+                    "  <!-- not in this file: {} -->\n",
+                    note.replace("--", "- -")
+                )
+            })
+            .collect::<String>();
+        match text.find("</osmChange>") {
+            Some(end) => format!("{}{notes}{}", &text[..end], &text[end..]),
+            None => text,
+        }
     }
 }
 

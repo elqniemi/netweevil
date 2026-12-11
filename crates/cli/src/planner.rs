@@ -151,7 +151,7 @@ fn is_overlay(document: &Value) -> bool {
     document.get("features").is_some() && document.get("schema").is_none()
 }
 
-fn open(
+pub(crate) fn open(
     paths: &WorkspacePaths,
     dataset: &str,
     profiles: &[PathBuf],
@@ -169,7 +169,12 @@ fn open(
 }
 
 /// Calls an endpoint in this process and gives its body.
-fn call(service: &Service, method: &str, uri: &str, body: Option<&Value>) -> Result<Vec<u8>> {
+pub(crate) fn call(
+    service: &Service,
+    method: &str,
+    uri: &str,
+    body: Option<&Value>,
+) -> Result<Vec<u8>> {
     let bytes = body.map(serde_json::to_vec).transpose()?;
     let reply = service.request(
         method,
@@ -187,7 +192,12 @@ fn call(service: &Service, method: &str, uri: &str, body: Option<&Value>) -> Res
     Ok(reply.body)
 }
 
-fn call_json(service: &Service, method: &str, uri: &str, body: Option<&Value>) -> Result<Value> {
+pub(crate) fn call_json(
+    service: &Service,
+    method: &str,
+    uri: &str,
+    body: Option<&Value>,
+) -> Result<Value> {
     serde_json::from_slice(&call(service, method, uri, body)?).context("reading the response")
 }
 
@@ -300,6 +310,7 @@ pub(crate) enum KindArg {
     Part,
     Scenario,
     Plan,
+    Edits,
 }
 
 impl KindArg {
@@ -308,6 +319,7 @@ impl KindArg {
             Self::Part => DocumentKind::Part,
             Self::Scenario => DocumentKind::Scenario,
             Self::Plan => DocumentKind::Plan,
+            Self::Edits => DocumentKind::Edits,
         }
     }
 }
@@ -317,16 +329,16 @@ impl KindArg {
 pub(crate) struct DatasetArgs {
     /// Id of an imported dataset.
     #[arg(long)]
-    dataset: String,
+    pub(crate) dataset: String,
     /// Routing profile file (YAML or TOML). Repeat it for more profiles;
     /// the first is the default.
     #[arg(long, required = true)]
-    profile: Vec<PathBuf>,
+    pub(crate) profile: Vec<PathBuf>,
 }
 
 #[derive(Subcommand, Debug)]
 pub(crate) enum ScenarioCommand {
-    /// List the stored parts, scenarios and plans.
+    /// List the stored parts, scenarios, plans and edit logs.
     List {
         /// Only documents of this kind.
         #[arg(long, value_enum)]
@@ -428,14 +440,14 @@ pub(crate) enum ScenarioCommand {
 }
 
 /// Opens the store without a dataset.
-fn documents(paths: &WorkspacePaths) -> Result<Service> {
+pub(crate) fn documents(paths: &WorkspacePaths) -> Result<Service> {
     Service::open(&ServiceOptions {
         root: paths.root.clone(),
         ..Default::default()
     })
 }
 
-fn print_json(value: &Value) -> Result<()> {
+pub(crate) fn print_json(value: &Value) -> Result<()> {
     println!("{}", serde_json::to_string_pretty(value)?);
     Ok(())
 }
@@ -456,7 +468,12 @@ pub(crate) fn scenario_command(paths: &WorkspacePaths, command: ScenarioCommand)
             let service = documents(paths)?;
             let kinds = match kind {
                 Some(kind) => vec![kind],
-                None => vec![KindArg::Part, KindArg::Scenario, KindArg::Plan],
+                None => vec![
+                    KindArg::Part,
+                    KindArg::Scenario,
+                    KindArg::Plan,
+                    KindArg::Edits,
+                ],
             };
             for kind in kinds {
                 let uri = format!("/v1/planner/{}", kind.kind().plural());
@@ -581,7 +598,7 @@ pub(crate) fn scenario_command(paths: &WorkspacePaths, command: ScenarioCommand)
             let member = match kind {
                 KindArg::Scenario => "scenario",
                 KindArg::Plan => "plan",
-                KindArg::Part => bail!("resolve takes a scenario or a plan"),
+                KindArg::Part | KindArg::Edits => bail!("resolve takes a scenario or a plan"),
             };
             let service = open(paths, &dataset.dataset, &dataset.profile, None)?;
             let body = json!({ member: read_document(&document)?, "edges": edges });
@@ -605,7 +622,7 @@ pub(crate) fn scenario_command(paths: &WorkspacePaths, command: ScenarioCommand)
     }
 }
 
-fn read_file(path: &Path) -> Result<Value> {
+pub(crate) fn read_file(path: &Path) -> Result<Value> {
     ensure!(path.is_file(), "reading {}: no such file", path.display());
     read_document(path)
 }
@@ -716,30 +733,8 @@ pub(crate) fn plan_command(paths: &WorkspacePaths, command: PlanCommand) -> Resu
     }
     let service = open(paths, &dataset.dataset, &dataset.profile, args.traffic)?;
     let started = call_json(&service, "POST", "/v1/plans/run", Some(&body))?;
-    let job_id = started["job_id"].as_str().context("the job has no id")?;
-    let uri = format!("/v1/workspace/jobs/{job_id}");
-    let mut last = String::new();
-    let job = loop {
-        let job = call_json(&service, "GET", &uri, None)?;
-        if job["state"] != "running" {
-            break job;
-        }
-        let text = [&job["stage"], &job["message"]]
-            .map(|part| part.as_str().unwrap_or_default())
-            .join(": ");
-        if text != last {
-            eprintln!("{text}");
-            last = text;
-        }
-        std::thread::sleep(std::time::Duration::from_millis(50));
-    };
-    if job["state"] != "done" {
-        bail!(
-            "{}",
-            job["error"].as_str().unwrap_or("the plan did not run")
-        );
-    }
-    for analysis in job["result"]["analyses"].as_array().into_iter().flatten() {
+    let result = wait_for_job(&service, &started)?;
+    for analysis in result["analyses"].as_array().into_iter().flatten() {
         let id = analysis["id"].as_str().unwrap_or_default();
         println!(
             "analysis '{id}' ({})",
@@ -753,4 +748,29 @@ pub(crate) fn plan_command(paths: &WorkspacePaths, command: PlanCommand) -> Resu
         println!("plan result written to {path}");
     }
     Ok(())
+}
+
+/// Reports the progress of a job and gives its result.
+pub(crate) fn wait_for_job(service: &Service, started: &Value) -> Result<Value> {
+    let job_id = started["job_id"].as_str().context("the job has no id")?;
+    let uri = format!("/v1/workspace/jobs/{job_id}");
+    let mut last = String::new();
+    let job = loop {
+        let job = call_json(service, "GET", &uri, None)?;
+        if job["state"] != "running" {
+            break job;
+        }
+        let text = [&job["stage"], &job["message"]]
+            .map(|part| part.as_str().unwrap_or_default())
+            .join(": ");
+        if text != last {
+            eprintln!("{text}");
+            last = text;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    };
+    if job["state"] != "done" {
+        bail!("{}", job["error"].as_str().unwrap_or("the job failed"));
+    }
+    Ok(job["result"].clone())
 }
