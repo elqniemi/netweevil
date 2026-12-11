@@ -58,7 +58,9 @@ replaced as a whole: the base run is hidden, and the new run keeps its run and t
 the rule that all connections of one run are in one array, which the bounding passes need.
 
 At a stop, a search reads the base departures without the hidden runs, merged with the departures of
-the overlay. Stops that the overlay does not touch have only the test of the hidden bit.
+the overlay. Stops that the overlay does not touch have only the test of the hidden bit. The passes over
+the whole timetable that bound a search use a second set of bits, one for each base connection: they skip
+hidden connections in groups and do not look up the run of each.
 
 ### Interface
 
@@ -143,15 +145,15 @@ Two designs were compared: a patch overlay, and a router rebuilt from a changed 
 
 | | Overlay | Rebuilt router |
 |---|---:|---:|
-| Groningen, 1,412 changed runs: make it | 20 ms | 103 ms, and the time to change the timetable |
+| Groningen, 1,414 changed runs: make it | 18 ms | 106 ms, and the time to change the timetable |
 | Groningen: memory | 2.8 MB | 28 MB for the connections alone |
-| Groningen: depart-at query, mean | 1.38 ms | 0.52 ms |
-| Netherlands, 24,122 changed runs: make it | 315 ms | 397 ms, and the time to change the timetable |
+| Groningen: depart-at query, mean (median) | 0.50 ms (0.38) | 0.42 ms (0.34) |
+| Netherlands, 24,122 changed runs: make it | 245 ms | 406 ms, and the time to change the timetable |
 | Netherlands: memory | 39 MB | 139 MB for the connections alone |
-| Netherlands: depart-at query, mean | 10.4 ms | 2.0 ms |
+| Netherlands: depart-at query, mean (median) | 2.14 ms (1.66) | 1.88 ms (1.44) |
 
-Both gave the same journeys for all queries (200 and 100). Decoding the message took 5 ms (0.4 MB) and
-98 ms (6.3 MB). The overlay is the choice: it takes less time and memory for each update, and the same
+Both gave the same journeys for all queries (200 and 100). Decoding the message took 7 ms (0.4 MB) and
+102 ms (6.3 MB). The overlay is the choice: it takes less time and memory for each update, and the same
 code serves edits, whose cost must follow their size. The price is paid only by requests with `realtime`.
 All numbers on this page are from `examples/network_bench.rs` in release mode on a 16-thread AMD EPYC
 Milan machine. The trip updates were made from the timetable: every run within 90 minutes of the request
@@ -214,7 +216,8 @@ machines. Status and errors name a source without its key.
 Each source has its own state and its own thread while a request runs, so a slow source delays nothing
 else. A request has a timeout of 20 seconds and a limit of 128 MB after decompression. It sends
 `If-None-Match` and `If-Modified-Since`. The interval is at least 30 seconds. After a failure the time to the next request
-doubles, up to 30 minutes, with 20 % jitter. The last good snapshot stays until it is too old.
+doubles, up to 30 minutes, with 20 % jitter. When the server sends `Retry-After`, the wait is at least that
+long, up to one day. The last good snapshot stays until it is too old.
 
 ### Request field
 
@@ -297,30 +300,67 @@ what the rules allow.
 ### Scale
 
 The network shares the prepared feeds. Joining them costs a table of two bytes for each stop, the links,
-and one bit for each run that is hidden. Links and duplicates are kept for each pair of feeds, so a change
-of one feed does not touch the pairs of the others.
+and one bit for each run that is hidden. When runs are hidden, each feed they are in also has one bit for
+each connection. Links and duplicates are kept for each pair of feeds, so a change of one feed does not
+touch the pairs of the others.
 
 | Network | Join | Links | Beside the feeds | One feed replaced | Same feeds again |
 |---|---:|---:|---:|---:|---:|
-| Groningen split by line into 3 feeds, all with all 9,512 stops | 26 ms | 94 ms, 664,356 links | 16.1 MB | 98 ms | 0.04 ms |
-| Two of these parts and the whole Groningen feed | 241 ms | 97 ms | 16.1 MB | 145 ms | 0.04 ms |
-| Two of these parts and the Netherlands (56,667 stops, 4.3 million connections) | 193 ms | 96 ms, 708,892 links | 17.5 MB | 251 ms | 0.08 ms |
+| Groningen split by line into 3 feeds, all with all 9,512 stops | 23 ms | 90 ms, 664,356 links | 16.1 MB | 95 ms | 0.04 ms |
+| Two of these parts and the Netherlands (56,667 stops, 4.3 million connections) | 269 ms | 105 ms, 708,892 links | 18.5 MB | 185 ms | 0.08 ms |
 
-These feeds overlap fully, so the links and the duplicates are the worst case. The first row has no
+The feeds overlap fully, so the links and the duplicates are the worst case. The first row has no
 duplicates. The time to join is paid by the first request.
 
-| Query, mean | One feed, own router | The same timetable as a network |
-|---|---:|---:|
-| Groningen in 3 parts, depart-at | 0.46 ms | 1.62 ms |
-| Groningen in 3 parts, arrive-by | 0.41 ms | 1.42 ms |
-| Groningen in 3 parts, service area of 45 minutes | 6.2 ms | 8.8 ms |
-| Netherlands and 2 parts, depart-at | 1.96 ms | 6.66 ms |
-| Netherlands and 2 parts, arrive-by | 1.94 ms | 6.67 ms |
+The first route request over several feeds also builds one list of walks for each stop, out of the transfers
+inside the feeds and the links. It leaves out walks to stops that no vehicle leaves and walks from stops
+where none arrives. It took 44 ms and 11.1 MB for the first row, 97 ms and 31.1 MB for the second. It is
+made again when a feed changes, and kept when only live data or edits change.
 
-A network is slower because each stop has the departures of several feeds and links to the copies of the
-stop. Every journey had the same times and boardings as in the one feed, in all rows. Requests with one
-feed do not use the network. Their results and times did not change: the 12 result files of the engine benchmark and 540 API answers
-were byte for byte equal before and after, and the means of 12 kinds of query stayed within the noise.
+A route search first bounds the times at all stops with passes over the timetable in order of time. Over
+several feeds, a pass reads the connections of each feed with the numbers of that feed, in slices as long as
+the slack of a change. Nothing that happens in a slice in one feed can matter to another feed in the same
+slice, so the feeds need no merge of single connections.
+
+Times before and after these two changes and the work below, for the same requests and the same results:
+
+| Query, mean (median) | Before | Now | One feed, own router, now |
+|---|---:|---:|---:|
+| Groningen in 3 parts, depart-at | 1.81 ms (1.40) | 0.61 ms (0.46) | 0.40 ms (0.32) |
+| Groningen in 3 parts, arrive-by | 1.50 ms (1.29) | 0.50 ms (0.40) | 0.37 ms (0.30) |
+| Groningen in 3 parts, 4 alternatives | 4.17 ms (2.34) | 1.51 ms (0.92) | |
+| Groningen in 3 parts, service area of 45 minutes | 12.7 ms | 7.6 ms | 5.1 ms |
+| Netherlands and 2 parts, depart-at | 6.90 ms (6.04) | 2.24 ms (1.74) | 1.85 ms (1.42) |
+| Netherlands and 2 parts, arrive-by | 6.76 ms (5.73) | 2.28 ms (1.79) | 1.73 ms (1.36) |
+| Netherlands and 2 parts, service area of 45 minutes | 9.0 ms | 6.9 ms | 5.8 ms |
+| Groningen with live data, depart-at | 1.24 ms (0.92) | 0.50 ms (0.38) | 0.42 ms (0.34) |
+| Netherlands with live data, depart-at | 10.1 ms (8.64) | 2.14 ms (1.66) | 1.88 ms (1.44) |
+
+In the two rows with live data, the last column is a router rebuilt from the changed timetable. Each number is
+the middle one of three runs, each of 200 (Groningen) or 100 pairs of stops. The runs of the old and the new
+program alternated, on a machine with other load. All 2,065 results of the two programs, with alternatives,
+fares, duplicates and live data, were byte for byte equal. Every journey had the same times and boardings as
+in the one feed or the rebuilt router.
+
+What is left of the difference comes from the stops. The three parts of Groningen all have all stops, so
+there are three times as many stops to bound and to walk between, and a service area lists each of them:
+26,363 stops, not 8,907. Fares are the exception. `fares.optimize` over the three parts took 139 ms in the
+mean (median 0.81 ms), before 152 ms (2.27 ms), and about 2 ms on the one feed. Tickets do not cross feeds,
+so the search has to keep many more combinations of price and open tickets.
+
+Requests with one feed do not use the network. A search from a stop no longer repeats walks and boardings for
+a later vehicle that can add nothing; this and cheaper distance calculations also serve one feed:
+
+| One feed, mean of two runs | Before | Now |
+|---|---:|---:|
+| Groningen, depart-at | 0.50 ms | 0.42 ms |
+| Groningen, arrive-by | 0.39 ms | 0.33 ms |
+| Groningen, 4 alternatives | 1.05 ms | 0.82 ms |
+| Groningen, service area of 60 minutes | 12.3 ms | 9.4 ms |
+| Netherlands, depart-at | 2.01 ms | 1.86 ms |
+| Netherlands, service area of 60 minutes | 21.5 ms | 16.5 ms |
+
+The 11 result files of this comparison were byte for byte equal too.
 
 Link tables with routed walks are built before use (`netweevil transit links build`). For the 3 parts in
 Groningen, each pair took about 2 s and gave 113,548 links in a file of 4.9 MB.
