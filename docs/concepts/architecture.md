@@ -21,6 +21,7 @@ the API give the same result for the same request.
 | `crates/feeds` | `netweevil-feeds` | The transit feed catalogue: its sources, the joined catalogue, search and the user's keys. No network code. |
 | `crates/fetch` | `netweevil-fetch` | Downloads: the HTTP transport trait, redirects, retries, resume and redaction. |
 | `crates/feedstore` | `netweevil-feedstore` | Catalogue feeds in a workspace: catalogue updates, downloads, checks, imports and `catalog:` references. |
+| `crates/transit-network` | `netweevil-transit-network` | Several feeds as one network, links between feeds, live data and timetable overlays. See [Transit feeds](transit-feeds.md). |
 | `crates/simulate` | `netweevil-simulate` | Agent-based traffic simulation. |
 | `crates/facility` | `netweevil-facility` | The location-allocation solver: p-median, coverage, p-center, fixed-cost, attendance and market share problems on sparse cost matrices. It has no routing. |
 | `crates/siting` | `netweevil-siting` | Location-allocation on the engines: demand and candidate inputs, street and transit cost layers, mode combination, and tables for GeoJSON, CSV and GeoPackage. |
@@ -55,6 +56,7 @@ graph TD
     feeds[netweevil-feeds]
     fetch[netweevil-fetch]
     feedstore[netweevil-feedstore]
+    network[netweevil-transit-network]
     site[netweevil-site]
     indoor[netweevil-indoor]
     h3[netweevil-h3]
@@ -77,6 +79,7 @@ graph TD
     cli --> feeds
     cli --> fetch
     cli --> feedstore
+    cli --> network
     cli --> site
     cli --> core
 
@@ -88,6 +91,8 @@ graph TD
     api --> profile
     api --> transit
     api --> patterns
+    api --> network
+    network --> transit
     patterns --> transit
     api --> feeds
     api --> feedstore

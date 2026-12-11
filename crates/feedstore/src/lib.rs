@@ -32,7 +32,7 @@ pub use import::{
     DEFAULT_SERVICE_DAYS, FeedImport, ImportedFeed, UpdatedFeed, read_feed_manifests,
     service_window_contains, today,
 };
-pub use reference::{ResolveOptions, ResolvedFeed, find_catalog_feed};
+pub use reference::{ResolveOptions, ResolvedFeed, find_catalog_feed, stored_region_feeds};
 
 pub struct FeedStore {
     pub paths: WorkspacePaths,

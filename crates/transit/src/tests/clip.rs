@@ -183,6 +183,7 @@ fn import_options() -> TransitImportOptions {
         source_label: "fixture".to_string(),
         service_start_date: SERVICE_START.to_string(),
         service_days: 1,
+        realtime_details: false,
     }
 }
 
@@ -254,15 +255,15 @@ fn touching_keeps_the_calls_in_the_region_and_one_call_on_each_side() {
             departure.to_string(),
         )
     };
-    // B to F, with new sequence numbers and the times of the source.
+    // B to F, with the sequence numbers and the times of the source.
     assert_eq!(
         stop_times_of(&clipped, "T1"),
         vec![
-            row("1", "B", "08:10:00", "08:11:00"),
-            row("2", "C", "08:20:00", "08:21:00"),
-            row("3", "D", "08:30:00", "08:31:00"),
-            row("4", "E", "08:40:00", "08:41:00"),
-            row("5", "F", "08:50:00", "08:51:00"),
+            row("20", "B", "08:10:00", "08:11:00"),
+            row("30", "C", "08:20:00", "08:21:00"),
+            row("40", "D", "08:30:00", "08:31:00"),
+            row("50", "E", "08:40:00", "08:41:00"),
+            row("60", "F", "08:50:00", "08:51:00"),
         ]
     );
     assert_eq!(clipped.report.trips_shortened, 1);
@@ -1244,13 +1245,13 @@ fn translations_and_attributions_follow_their_records() {
         clipped.column("translations.txt", "translation"),
         strings(&["Stop C", "Line one", "Via D", "By value", "Fixture"])
     );
-    // D had stop_sequence 40 and is the second kept call.
+    // D keeps the stop_sequence of the source.
     let row = clipped
         .rows("translations.txt")
         .iter()
         .find(|row| row["table_name"] == "stop_times")
         .unwrap();
-    assert_eq!(row["record_sub_id"], "2");
+    assert_eq!(row["record_sub_id"], "40");
     assert_eq!(
         clipped.column("attributions.txt", "attribution_id"),
         strings(&["1", "4"])

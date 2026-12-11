@@ -43,7 +43,7 @@ pub(crate) fn unknown_feed_message(feed_id: &str) -> String {
             json!({ "feeds": [id] })
         ),
         Some(CatalogReference::Region(region)) => format!(
-            "'catalog:{region}' names the feeds of a region, and a request uses one feed; find them with GET /v1/transit-catalog?region={region}&usable=true and import them with {IMPORT_ENDPOINT}"
+            "no feed of 'catalog:{region}' is loaded; find them with GET /v1/transit-catalog?region={region}&usable=true and import them with {IMPORT_ENDPOINT}"
         ),
     }
 }
@@ -69,7 +69,7 @@ fn cached_catalog(store: &FeedStore) -> anyhow::Result<Arc<LoadedCatalog>> {
     Ok(catalog)
 }
 
-async fn with_catalog<T: Send + 'static>(
+pub(crate) async fn with_catalog<T: Send + 'static>(
     workspace: &Arc<Workspace>,
     work: impl FnOnce(&Workspace, &LoadedCatalog) -> Result<T, ApiError> + Send + 'static,
 ) -> Result<T, ApiError> {

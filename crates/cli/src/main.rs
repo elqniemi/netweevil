@@ -25,6 +25,7 @@ mod report;
 mod simulate;
 mod traffic;
 mod transit;
+mod transit_network;
 
 use std::env;
 
@@ -42,7 +43,7 @@ use crate::analyze::{
 use crate::api::{ApiCommand, BootstrapArgs, McpCommand, api_serve, bootstrap, mcp_serve};
 use crate::bench::{
     BenchCommand, bench_bulk, bench_compare, bench_corpus, bench_cost_model, bench_http, bench_run,
-    bench_traffic, bench_trip, bench_verify,
+    bench_traffic, bench_transit, bench_trip, bench_verify,
 };
 use crate::cache::{CacheCommand, cache_list, cache_prune};
 use crate::dataset::{
@@ -115,6 +116,9 @@ fn run(cli: Cli) -> Result<()> {
                 TransitTransfersCommand::Build(args) => transit_build_transfers(&paths, args),
             },
             TransitCommand::List => transit_list(&paths),
+            TransitCommand::FeedSet { command } => transit_network::feed_set(&paths, command),
+            TransitCommand::Links { command } => transit_network::links(&paths, command),
+            TransitCommand::Realtime { command } => transit_network::realtime(&paths, command),
         },
         Command::Traffic { command } => traffic_command(&paths, command),
         Command::Indoor { command } => indoor_command(&paths, command),
@@ -168,6 +172,7 @@ fn run(cli: Cli) -> Result<()> {
             BenchCommand::Http(args) => bench_http(args),
             BenchCommand::Compare(args) => bench_compare(args),
             BenchCommand::Trip(args) => bench_trip(&paths, args),
+            BenchCommand::Transit(args) => bench_transit(&paths, args),
             BenchCommand::Traffic(args) => bench_traffic(&paths, args),
             BenchCommand::CostModel(args) => bench_cost_model(&paths, args),
             BenchCommand::Bulk(args) => bench_bulk(args),

@@ -13,6 +13,7 @@ use anyhow::{Context, Result, bail, ensure};
 use crate::expand::{RunHead, RunSource, RunStep, expand_runs};
 use crate::gtfs::{StopTimeRow, interpolate_stop_times};
 use crate::model::{TransitConnection, TransitTrip};
+use crate::run_details::{RunDetailsBuilder, TransitFrequencyStarts};
 
 /// Marks a trip or a stop that the import does not have.
 pub(crate) const UNKNOWN: u32 = u32::MAX;
@@ -257,6 +258,8 @@ pub(crate) struct FrequencyWindow {
     pub(crate) start_s: u32,
     pub(crate) end_s: u32,
     pub(crate) headway_s: u32,
+    /// `exact_times=1`: the departures are a schedule.
+    pub(crate) exact: bool,
 }
 
 /// The vehicle runs of the import window: `(trip, first departure)`, numbered
@@ -299,6 +302,51 @@ impl RunSource for TripRuns<'_> {
     }
 }
 
+/// Records the dates, calls and starts of each trip, numbering the runs as
+/// [`build_connections`] does.
+fn collect_details(
+    schedule: &Schedule,
+    trip_dates: &[&[u32]],
+    frequency_windows: &HashMap<u32, Vec<FrequencyWindow>>,
+    details: &mut RunDetailsBuilder,
+) {
+    let mut first_run = 0_u32;
+    let mut calls = Vec::new();
+    for (trip, dates) in trip_dates.iter().enumerate() {
+        let rows = schedule.rows(trip as u32);
+        calls.clear();
+        calls.extend(rows.iter().map(|row| row.sequence));
+        let starts = frequency_windows.get(&(trip as u32)).map(|windows| {
+            let departures = windows.iter().flat_map(|window| {
+                (window.start_s..window.end_s)
+                    .step_by(window.headway_s as usize)
+                    .map(|start_s| (start_s, window.headway_s))
+            });
+            TransitFrequencyStarts {
+                departures: departures.collect(),
+                exact: windows.iter().all(|window| window.exact),
+            }
+        });
+        let run_count = if rows.is_empty() {
+            0
+        } else {
+            dates.len() * starts.as_ref().map_or(1, |starts| starts.departures.len())
+        };
+        let (first_stop, first_departure_s) = rows
+            .first()
+            .map_or((0, 0), |row| (row.stop & STOP_MASK, row.departure_s));
+        details.push(
+            first_run,
+            dates,
+            &calls,
+            first_stop,
+            first_departure_s,
+            starts,
+        );
+        first_run += run_count as u32;
+    }
+}
+
 /// The connections of every run in the import window, in bundle order.
 /// `trip_dates` has the offsets of the service dates of each trip.
 pub(crate) fn build_connections(
@@ -307,6 +355,7 @@ pub(crate) fn build_connections(
     trip_dates: &[&[u32]],
     frequency_windows: &HashMap<u32, Vec<FrequencyWindow>>,
     service_day_offsets_s: &[u32],
+    details: Option<&mut RunDetailsBuilder>,
 ) -> Result<Vec<TransitConnection>> {
     let schedule = stop_times.into_schedule(trips, |trip| !trip_dates[trip as usize].is_empty())?;
     let starts_of = |trip: u32, anchor_s: u32| {
@@ -330,6 +379,9 @@ pub(crate) fn build_connections(
     }
     u32::try_from(run_count).context("GTFS has too many vehicle runs")?;
 
+    if let Some(details) = details {
+        collect_details(&schedule, trip_dates, frequency_windows, details);
+    }
     let mut runs = Vec::with_capacity(run_count);
     for (trip, dates) in trip_dates.iter().enumerate() {
         let trip = trip as u32;

@@ -6,7 +6,7 @@
 //! job, and shapes the response.
 
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use anyhow::{Context, anyhow};
 use axum::Json;
@@ -14,9 +14,11 @@ use axum::extract::{Query, State};
 use axum::response::{IntoResponse, Response};
 use netweevil_h3::{CellLayer, CellLayerSummary, validate_layer_id};
 use netweevil_siting::{
-    FeatureTable, SitingHost, SitingOutcome, SitingRequest, SitingResult, StreetEngine, Table,
+    FeatureTable, SitingHost, SitingOutcome, SitingRequest, SitingResult, StopNetwork,
+    StreetEngine, Table, TravelMode,
 };
-use netweevil_transit::PreparedTransitRouter;
+use netweevil_transit::TransitNamedCredit;
+use netweevil_transit_network::{FeedSelection, is_catalog_reference};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use tracing::info;
@@ -25,6 +27,7 @@ use crate::error::ApiError;
 use crate::geojson::geojson_response;
 use crate::jobs::spawn_job;
 use crate::state::{ApiState, ServiceRuntime, execute_on_routing_worker};
+use crate::transit_feeds::{RequestFeeds, request_feeds};
 
 /// Allocation lines of a GeoJSON response unless the request asks for
 /// fewer.
@@ -196,14 +199,21 @@ fn limit_lines(table: &mut FeatureTable, max_lines: usize) {
 pub(crate) struct LocationAllocationResponse {
     dataset_id: String,
     result: SitingResult,
+    /// Licence and attribution of the transit feeds that came from the feed
+    /// catalogue.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    credits: Vec<TransitNamedCredit>,
     #[serde(skip_serializing_if = "Option::is_none")]
     stored_layer: Option<CellLayerSummary>,
 }
 
 /// The loaded workspace as the solver's source of engines and layers.
 struct RuntimeHost {
+    state: ApiState,
     runtime: Arc<ServiceRuntime>,
     layers_dir: PathBuf,
+    /// Of the feeds that the modes used.
+    credits: Mutex<Vec<TransitNamedCredit>>,
 }
 
 impl SitingHost for RuntimeHost {
@@ -220,16 +230,33 @@ impl SitingHost for RuntimeHost {
         })
     }
 
-    fn transit_router(&self, feed_id: &str) -> anyhow::Result<Arc<PreparedTransitRouter>> {
-        let feed = self.runtime.transit_feed(feed_id).ok_or_else(|| {
-            match feed_id.starts_with("catalog:") {
-                true => anyhow!(crate::transit_catalog::unknown_feed_message(feed_id)),
-                false => anyhow!("transit feed '{feed_id}' is not loaded"),
+    fn stop_network(&self, feeds: &FeedSelection) -> anyhow::Result<Arc<dyn StopNetwork>> {
+        if let Some(feed_id) = &feeds.feed_id
+            && !is_catalog_reference(feed_id)
+            && self.runtime.transit_feed(feed_id).is_none()
+        {
+            anyhow::bail!("transit feed '{feed_id}' is not loaded");
+        }
+        let mut feeds = request_feeds(&self.state, &self.runtime, feeds)
+            .map_err(|error| anyhow!("{}", error.into_parts().1))?;
+        let credits = match &mut feeds {
+            RequestFeeds::One(feed) => feed.manifest.named_credit().into_iter().collect(),
+            RequestFeeds::Network(feeds) => feeds.take_credits(),
+        };
+        let mut known = self.credits.lock().unwrap_or_else(|e| e.into_inner());
+        for credit in credits {
+            if !known.contains(&credit) {
+                known.push(credit);
             }
-        })?;
-        feed.router
-            .connections("location-allocation with a transit mode")
-            .cloned()
+        }
+        drop(known);
+        Ok(match feeds {
+            RequestFeeds::One(feed) => feed
+                .router
+                .connections("location-allocation with a transit mode")
+                .cloned()?,
+            RequestFeeds::Network(feeds) => Arc::new(feeds.view()?),
+        })
     }
 
     fn cell_layer(&self, layer_id: &str) -> anyhow::Result<CellLayer> {
@@ -250,7 +277,7 @@ struct Execution {
 }
 
 impl Execution {
-    fn run(&self) -> anyhow::Result<(SitingOutcome, Option<CellLayerSummary>)> {
+    fn run(&self) -> anyhow::Result<Solved> {
         let outcome = netweevil_siting::run(&self.host, &self.request)?;
         let stored = match &self.store_layer {
             Some(layer_id) => {
@@ -266,8 +293,46 @@ impl Execution {
             }
             None => None,
         };
-        Ok((outcome, stored))
+        let credits = self.host.credits.lock();
+        Ok(Solved {
+            outcome,
+            stored,
+            credits: credits.unwrap_or_else(|e| e.into_inner()).clone(),
+        })
     }
+}
+
+struct Solved {
+    outcome: SitingOutcome,
+    stored: Option<CellLayerSummary>,
+    credits: Vec<TransitNamedCredit>,
+}
+
+/// A catalogue feed that is not loaded gives its own answer, with the
+/// request that gets the feed.
+fn check_catalog_feeds(
+    state: &ApiState,
+    runtime: &ServiceRuntime,
+    request: &SitingRequest,
+) -> Result<(), ApiError> {
+    for mode in &request.modes {
+        let TravelMode::Transit {
+            feed_id, feed_ids, ..
+        } = mode
+        else {
+            continue;
+        };
+        let names = feed_id.iter().chain(feed_ids);
+        if names.into_iter().any(|name| is_catalog_reference(name)) {
+            let selection = FeedSelection {
+                feed_id: feed_id.clone(),
+                feed_ids: feed_ids.clone(),
+                ..FeedSelection::default()
+            };
+            request_feeds(state, runtime, &selection)?;
+        }
+    }
+    Ok(())
 }
 
 /// `POST /v1/location-allocation`
@@ -308,11 +373,14 @@ pub(crate) async fn location_allocation_handler(
         format = query.format.as_deref().unwrap_or("json"),
         "request"
     );
+    check_catalog_feeds(&state, &runtime, &request)?;
     let dataset_id = runtime.dataset_manifest.dataset_id.0.clone();
     let execution = Execution {
         host: RuntimeHost {
+            state: state.clone(),
             runtime: Arc::clone(&runtime),
             layers_dir: state.workspace.paths.cell_layers_dir.clone(),
+            credits: Mutex::default(),
         },
         request,
         store_layer: payload.store_layer,
@@ -321,9 +389,12 @@ pub(crate) async fn location_allocation_handler(
     };
     let max_lines = query.max_lines.unwrap_or(DEFAULT_GEOJSON_LINES);
     let scenario = query.scenario.clone();
-    let json_body = move |outcome: SitingOutcome,
-                          stored_layer: Option<CellLayerSummary>|
-          -> anyhow::Result<Value> {
+    let json_body = move |solved: Solved| -> anyhow::Result<Value> {
+        let Solved {
+            outcome,
+            stored: stored_layer,
+            credits,
+        } = solved;
         let mut collection = match shape {
             Shape::Json | Shape::Csv(_) => {
                 let rendered = exports
@@ -333,6 +404,7 @@ pub(crate) async fn location_allocation_handler(
                 let mut value = serde_json::to_value(LocationAllocationResponse {
                     dataset_id,
                     result: outcome.result,
+                    credits,
                     stored_layer,
                 })?;
                 if !rendered.is_empty() {
@@ -351,6 +423,9 @@ pub(crate) async fn location_allocation_handler(
         if let Some(stored) = stored_layer {
             collection["stored_layer"] = serde_json::to_value(stored)?;
         }
+        if !credits.is_empty() {
+            collection["credits"] = serde_json::to_value(credits)?;
+        }
         Ok(collection)
     };
     if payload.run_async {
@@ -368,18 +443,18 @@ pub(crate) async fn location_allocation_handler(
             &label,
             move |job| {
                 job.progress("Solve", "Building cost layers and solving", None);
-                let (outcome, stored) = execution.run()?;
-                json_body(outcome, stored)
+                json_body(execution.run()?)
             },
         );
         return Ok(Json(crate::workspace::JobStarted { job_id }).into_response());
     }
-    let (outcome, stored) = execute_on_routing_worker(runtime.as_ref(), move || execution.run())
+    let solved = execute_on_routing_worker(runtime.as_ref(), move || execution.run())
         .await
         .map_err(|error| ApiError::bad_request(format!("{error:#}")))?;
     let bad_request = |error: anyhow::Error| ApiError::bad_request(format!("{error:#}"));
     if let Shape::Csv(table) = shape {
         let scenario = query.scenario.as_deref();
+        let outcome = &solved.outcome;
         let csv = match table {
             // One row per allocation entry, unserved demand included.
             Table::Allocation => outcome.allocation_csv(scenario),
@@ -397,7 +472,7 @@ pub(crate) async fn location_allocation_handler(
         )
             .into_response());
     }
-    let value = json_body(outcome, stored).map_err(bad_request)?;
+    let value = json_body(solved).map_err(bad_request)?;
     if shape == Shape::Json {
         Ok(Json(value).into_response())
     } else {

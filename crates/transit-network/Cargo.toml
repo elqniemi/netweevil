@@ -1,0 +1,29 @@
+[package]
+name = "netweevil-transit-network"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+description = "Joined transit feeds, live data and timetable changes for NetWeevil"
+repository.workspace = true
+keywords.workspace = true
+categories.workspace = true
+
+[features]
+# `realtime::HttpSource`, for hosts with sockets.
+http = ["dep:ureq"]
+
+[dependencies]
+anyhow.workspace = true
+chrono.workspace = true
+netweevil-transit = { path = "../transit" }
+rayon.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+ureq = { workspace = true, features = ["gzip"], optional = true }
+
+[dev-dependencies]
+zip.workspace = true
+
+[lints]
+workspace = true

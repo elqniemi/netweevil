@@ -1475,6 +1475,7 @@ dependencies = [
  "netweevil-site",
  "netweevil-siting",
  "netweevil-transit",
+ "netweevil-transit-network",
  "netweevil-transit-patterns",
  "rayon",
  "serde",
@@ -1515,6 +1516,7 @@ dependencies = [
  "netweevil-site",
  "netweevil-siting",
  "netweevil-transit",
+ "netweevil-transit-network",
  "netweevil-transit-patterns",
  "serde",
  "serde_json",
@@ -1849,6 +1851,7 @@ dependencies = [
  "netweevil-h3",
  "netweevil-query",
  "netweevil-transit",
+ "netweevil-transit-network",
  "rayon",
  "rusqlite",
  "rustc-hash",
@@ -1871,6 +1874,20 @@ dependencies = [
  "serde",
  "serde_json",
  "time",
+ "zip",
+]
+
+[[package]]
+name = "netweevil-transit-network"
+version = "0.4.0-alpha"
+dependencies = [
+ "anyhow",
+ "chrono",
+ "netweevil-transit",
+ "rayon",
+ "serde",
+ "serde_json",
+ "ureq",
  "zip",
 ]
 
@@ -3193,6 +3210,7 @@ checksum = "972d7902c8735f2695410b8aed7df6ed12a47394aa1c8d7af49f0497b731a94d"
 dependencies = [
  "base64 0.23.1",
  "cookie_store",
+ "flate2",
  "log",
  "percent-encoding",
  "rustls",

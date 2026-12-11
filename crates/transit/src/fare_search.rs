@@ -14,7 +14,6 @@ use std::hash::{Hash, Hasher};
 
 use anyhow::{Result, bail};
 
-use crate::bounds::{Reachability, reachability};
 use crate::csr::Csr;
 use crate::fare_engine::{FareEngine, FareScratch, FareState, FareStep, Money, Ride};
 use crate::fare_model::{
@@ -25,12 +24,13 @@ use crate::legs::{
     haversine_m, reconstruct_legs, summarize_legs, transit_leg_minimums_enabled,
 };
 use crate::model::{
-    AccessMode, TransitBundle, TransitLeg, TransitLegType, TransitModeOptions, TransitOutcome,
-    TransitPoint, TransitRouteAlternative, TransitRouteRequest, TransitRouteResult,
+    AccessMode, TransitBundle, TransitConnection, TransitLeg, TransitLegType, TransitModeOptions,
+    TransitOutcome, TransitPoint, TransitRouteAlternative, TransitRouteRequest, TransitRouteResult,
     TransitRouteSummary,
 };
+use crate::network::{FarePricing, ReachableStates, SearchNetwork};
 use crate::runtime::{
-    DepartureIndex, PrevStep, StateHasher, StateKey, StateMap, StreetCandidate, TransitRuntime,
+    DepartureIndex, PrevStep, StateHasher, StateKey, StateMap, StreetCandidate,
     best_street_candidates,
 };
 
@@ -40,32 +40,34 @@ const MAX_COMPARISONS: u64 = 200_000_000;
 
 /// What pricing needs beside the bundle, for one request.
 #[derive(Clone, Copy)]
-pub(crate) struct FareContext<'a> {
-    pub(crate) engine: &'a FareEngine,
-    pub(crate) index: &'a FareIndex,
+pub struct FareContext<'a> {
+    pub engine: &'a FareEngine,
+    pub index: &'a FareIndex,
+    pub bundle: &'a TransitBundle,
+    pub departures: &'a DepartureIndex,
 }
 
 /// Lookups shared by every fare request on a bundle.
-pub(crate) struct FareIndex {
-    stop_by_id: HashMap<String, u32>,
+pub struct FareIndex {
+    pub stop_by_id: HashMap<String, u32>,
     /// Per connection, an id shared by the connections at the same position
     /// of runs with the same route and stop sequence. The ids of one run
     /// follow each other. They are below `slot_count` when a later run of
     /// that sequence never overtakes an earlier one.
-    slot: Vec<u32>,
-    slot_count: usize,
+    pub slot: Vec<u32>,
+    pub slot_count: usize,
     /// Straight-line length of the connections with each id.
-    slot_m: Vec<f64>,
+    pub slot_m: Vec<f64>,
     /// Per stop, the number of different slots among its boardable
     /// departures; `u32::MAX` when one of them has no slot.
-    stop_slots: Vec<u32>,
+    pub stop_slots: Vec<u32>,
     /// Stops with a `transfers.txt` rule that names the arriving route or
     /// trip.
-    specific_origins: HashSet<u32>,
+    pub specific_origins: HashSet<u32>,
 }
 
 impl FareIndex {
-    pub(crate) fn build(bundle: &TransitBundle, departures: &DepartureIndex) -> Self {
+    pub fn build(bundle: &TransitBundle, departures: &DepartureIndex) -> Self {
         let connections = &bundle.connections;
         let next = &departures.next_connection;
         let specific_origins = bundle
@@ -206,7 +208,7 @@ impl FareIndex {
 
 /// Distance a street leg is charged for: the routed path's, else the
 /// straight line its time was derived from.
-fn street_distance_m(
+pub fn street_distance_m(
     mode: AccessMode,
     time_s: u32,
     path_distance_m: Option<f64>,
@@ -216,7 +218,7 @@ fn street_distance_m(
 }
 
 /// The ride a transit leg stands for, with the stops it passes.
-fn ride_of_leg(
+pub fn ride_of_leg(
     bundle: &TransitBundle,
     departures: &DepartureIndex,
     fares: &FareContext<'_>,
@@ -324,6 +326,96 @@ pub(crate) fn journey_fare_of_legs(
     fares.engine.journey_fare(bundle, &rides, &street)
 }
 
+impl FarePricing for FareContext<'_> {
+    type Tickets = FareState;
+    type Scratch = FareScratch;
+
+    fn needs_distance(&self) -> bool {
+        self.engine.needs_distance
+    }
+
+    fn needs_zones(&self) -> bool {
+        self.engine.needs_zones()
+    }
+
+    #[inline]
+    fn zone_bit(&self, stop_index: u32) -> u64 {
+        self.engine.stop_zone_bit(stop_index)
+    }
+
+    #[inline]
+    fn board_class(&self, stop_index: u32) -> Option<u32> {
+        self.engine.board_class(stop_index)
+    }
+
+    #[inline]
+    fn transitions(
+        &self,
+        tickets: &FareState,
+        ride: &Ride,
+        horizon_s: u32,
+        scratch: &mut FareScratch,
+        out: &mut Vec<FareStep>,
+    ) {
+        self.engine
+            .transitions(tickets, ride, horizon_s, scratch, out);
+    }
+
+    #[inline]
+    fn dominates(&self, a: &FareState, cost_a: Money, b: &FareState, cost_b: Money) -> bool {
+        self.engine.dominates(a, cost_a, b, cost_b)
+    }
+
+    #[inline]
+    fn floor(&self, tickets: &FareState, paid: Money) -> Money {
+        self.engine.floor(tickets, paid)
+    }
+
+    #[inline]
+    fn capped(&self, fare: Money) -> Money {
+        self.engine.capped(fare)
+    }
+
+    fn time_varying_in(&self, from_s: u32, to_s: u32) -> bool {
+        self.engine.time_varying_in(from_s, to_s)
+    }
+
+    fn has_street_costs(&self) -> bool {
+        self.engine.has_street_costs()
+    }
+
+    fn street_cost(&self, mode: AccessMode, time_s: u32, distance_m: f64) -> Money {
+        self.engine.street_cost(mode, time_s, distance_m)
+    }
+
+    fn is_specific_origin(&self, stop_index: u32) -> bool {
+        self.index.specific_origins.contains(&stop_index)
+    }
+
+    #[inline]
+    fn slot(&self, connection_index: u32) -> u32 {
+        self.index.slot[connection_index as usize]
+    }
+
+    fn slot_count(&self) -> usize {
+        self.index.slot_count
+    }
+
+    #[inline]
+    fn slot_m(&self, slot: u32) -> Option<f64> {
+        self.index.slot_m.get(slot as usize).copied()
+    }
+
+    #[inline]
+    fn stop_slots(&self, stop_index: u32) -> u32 {
+        self.index.stop_slots[stop_index as usize]
+    }
+
+    fn journey_fare(&self, modes: &TransitModeOptions, legs: &[TransitLeg]) -> TransitJourneyFare {
+        journey_fare_of_legs(self.bundle, self.departures, self, modes, legs)
+    }
+}
+
 /// Weighted travel time of a journey in seconds.
 fn weighted_time_s(summary: &TransitRouteSummary, optimize: &TransitFareOptimization) -> f64 {
     f64::from(summary.transit_time_s)
@@ -336,20 +428,13 @@ fn weighted_time_s(summary: &TransitRouteSummary, optimize: &TransitFareOptimiza
             * f64::from(summary.boarding_count.saturating_sub(1))
 }
 
-fn summary_fare(
-    runtime: &TransitRuntime<'_>,
-    fares: &FareContext<'_>,
+fn summary_fare<F: FarePricing>(
+    fares: &F,
     request: &TransitRouteRequest,
     summary: &TransitRouteSummary,
     legs: &[TransitLeg],
 ) -> TransitJourneyFare {
-    let mut fare = journey_fare_of_legs(
-        runtime.bundle,
-        runtime.departures_by_stop,
-        fares,
-        &request.modes,
-        legs,
-    );
+    let mut fare = fares.journey_fare(&request.modes, legs);
     if let Some(optimize) = request
         .fares
         .as_ref()
@@ -363,31 +448,32 @@ fn summary_fare(
 }
 
 /// Sets the fare on the journey of a result and on its alternatives.
-pub(crate) fn annotate_result(
-    runtime: &TransitRuntime<'_>,
-    fares: &FareContext<'_>,
+pub(crate) fn annotate_result<F: FarePricing>(
+    fares: &F,
     request: &TransitRouteRequest,
     result: &mut TransitRouteResult,
 ) {
     if result.outcome != TransitOutcome::Scheduled {
         return;
     }
-    result.summary.fare = Some(summary_fare(
-        runtime,
-        fares,
-        request,
-        &result.summary,
-        &result.legs,
-    ));
+    result.summary.fare = Some(summary_fare(fares, request, &result.summary, &result.legs));
     for alternative in &mut result.alternatives {
         alternative.summary.fare = Some(summary_fare(
-            runtime,
             fares,
             request,
             &alternative.summary,
             &alternative.legs,
         ));
     }
+}
+
+type TicketsOf<N> = <<N as SearchNetwork>::Fares as FarePricing>::Tickets;
+
+/// Straight-line length of a connection.
+fn hop_m<N: SearchNetwork>(network: &N, connection: &TransitConnection) -> f64 {
+    let from = network.stop(connection.from_stop_index);
+    let to = network.stop(connection.to_stop_index);
+    haversine_m(from.lon, from.lat, to.lon, to.lat)
 }
 
 /// One way to walk, cycle or drive between an endpoint and a stop.
@@ -398,8 +484,8 @@ struct StreetOption {
 
 /// Street cost of a candidate, charged like the leg it becomes: without the
 /// indoor part of its path.
-fn candidate_cost(
-    engine: &FareEngine,
+fn candidate_cost<F: FarePricing>(
+    engine: &F,
     candidate: &StreetCandidate,
     modes: &TransitModeOptions,
 ) -> Money {
@@ -418,23 +504,23 @@ fn candidate_cost(
 }
 
 /// Street options per stop that no other option beats on both time and cost.
-fn street_options(
-    runtime: &TransitRuntime<'_>,
-    engine: &FareEngine,
+fn street_options<N: SearchNetwork>(
+    network: &N,
+    engine: &N::Fares,
     point: &TransitPoint,
     street_modes: &[AccessMode],
     modes: &TransitModeOptions,
     egress: bool,
 ) -> Vec<StreetOption> {
     if !engine.has_street_costs() {
-        return best_street_candidates(runtime, point, street_modes, modes, egress)
+        return best_street_candidates(network, point, street_modes, modes, egress)
             .into_iter()
             .map(|candidate| StreetOption { candidate, cost: 0 })
             .collect();
     }
     let mut options = Vec::<StreetOption>::new();
     for mode in street_modes {
-        for candidate in best_street_candidates(runtime, point, &[*mode], modes, egress) {
+        for candidate in best_street_candidates(network, point, &[*mode], modes, egress) {
             let cost = candidate_cost(engine, &candidate, modes);
             options.push(StreetOption { candidate, cost });
         }
@@ -473,7 +559,7 @@ enum Via {
 }
 
 #[derive(Clone, Copy)]
-struct Label {
+struct Label<T> {
     time_s: u32,
     stop: u32,
     /// Connection the rider alighted from, kept while a `transfers.txt` rule
@@ -487,7 +573,7 @@ struct Label {
     /// Weighted travel time so far in milliseconds, less the wait weight
     /// times the clock, so that waiting leaves it unchanged.
     weighted_ms: i64,
-    state: FareState,
+    state: T,
     boardings: u8,
     /// Alighted from a vehicle here, as opposed to having walked here.
     alighted: bool,
@@ -524,10 +610,9 @@ struct Final {
     egress: u32,
 }
 
-struct Search<'a> {
-    runtime: &'a TransitRuntime<'a>,
-    engine: &'a FareEngine,
-    index: &'a FareIndex,
+struct Search<'a, N: SearchNetwork> {
+    network: &'a N,
+    engine: &'a N::Fares,
     objective: TransitFareObjective,
     max_cost: Option<Money>,
     capped: bool,
@@ -537,7 +622,7 @@ struct Search<'a> {
     wait_weight: i64,
     transfer_penalty_ms: i64,
     deadline_s: u32,
-    labels: Vec<Label>,
+    labels: Vec<Label<TicketsOf<N>>>,
     /// Per stop: labels that walked there, then labels that alighted there.
     bags: Vec<Vec<BagEntry>>,
     heap: BinaryHeap<Reverse<(u32, Money, u32)>>,
@@ -546,13 +631,13 @@ struct Search<'a> {
     truncated: bool,
 }
 
-impl Search<'_> {
+impl<N: SearchNetwork> Search<'_, N> {
     fn time_money(&self, weighted_ms: i64) -> Money {
         (weighted_ms as f64 * self.money_per_ms).round() as Money
     }
 
     /// Whether `a` is at least as good as `b` for every way to go on.
-    fn dominates(&self, a: &Label, b: &Label) -> bool {
+    fn dominates(&self, a: &Label<TicketsOf<N>>, b: &Label<TicketsOf<N>>) -> bool {
         if a.time_s > b.time_s || a.boardings > b.boardings {
             return false;
         }
@@ -560,14 +645,15 @@ impl Search<'_> {
             // Rules that name no route or trip only ask for time since the
             // arrival, so the earlier arrival at the same stop passes
             // whenever the later one does.
-            let connections = &self.runtime.bundle.connections;
-            let Some(other) = connections.get(b.rule_connection as usize) else {
+            let (Some(own), Some(other)) = (
+                self.network.connection(a.rule_connection),
+                self.network.connection(b.rule_connection),
+            ) else {
                 return false;
             };
-            let own = &connections[a.rule_connection as usize];
             if own.to_stop_index != other.to_stop_index
                 || own.arrival_s > other.arrival_s
-                || self.index.specific_origins.contains(&own.to_stop_index)
+                || self.engine.is_specific_origin(own.to_stop_index)
             {
                 return false;
             }
@@ -584,7 +670,7 @@ impl Search<'_> {
 
     /// A cost that is no higher for `a` than for `b` whenever `a` dominates
     /// `b`: the first amount the fare engine compares.
-    fn cost_key(&self, label: &Label) -> Money {
+    fn cost_key(&self, label: &Label<TicketsOf<N>>) -> Money {
         if self.capped {
             label.paid
         } else {
@@ -595,12 +681,18 @@ impl Search<'_> {
     /// Whether rider `a`, aboard a vehicle since `a_departure_s`, is at least
     /// as good as rider `b` boarding the same vehicle later from a stop of
     /// the same fare class.
-    fn dominates_aboard(&self, a: &Label, a_departure_s: u32, b: &Label, departure_s: u32) -> bool {
+    fn dominates_aboard(
+        &self,
+        a: &Label<TicketsOf<N>>,
+        a_departure_s: u32,
+        b: &Label<TicketsOf<N>>,
+        departure_s: u32,
+    ) -> bool {
         if a.boardings > b.boardings {
             return false;
         }
         // Weighted time once both sit in the vehicle.
-        let aboard = |label: &Label, departure_s: u32| {
+        let aboard = |label: &Label<TicketsOf<N>>, departure_s: u32| {
             label.weighted_ms - (1000 - self.wait_weight) * i64::from(departure_s)
                 + if label.boardings > 0 {
                     self.transfer_penalty_ms
@@ -641,14 +733,14 @@ impl Search<'_> {
     }
 
     /// Lower bounds of the total cost and of the objective score of a label.
-    fn bounds(&self, label: &Label) -> (Money, Money) {
+    fn bounds(&self, label: &Label<TicketsOf<N>>) -> (Money, Money) {
         let total = self.engine.floor(&label.state, label.paid) + label.street;
         let score =
             total + self.time_money(label.weighted_ms + self.wait_weight * i64::from(label.time_s));
         (total, score)
     }
 
-    fn push(&mut self, label: Label) {
+    fn push(&mut self, label: Label<TicketsOf<N>>) {
         let (total, score) = self.bounds(&label);
         if self.max_cost.is_some_and(|max_cost| total > max_cost)
             || self.beaten(label.time_s, total, score, label.boardings)
@@ -736,10 +828,10 @@ impl Search<'_> {
 
 /// Runs the cost-aware search of a request with `fares.optimize`. `base` is
 /// the earliest-arrival result of the same request.
-pub(crate) fn optimize_route(
-    runtime: &TransitRuntime<'_>,
+pub(crate) fn optimize_route<N: SearchNetwork>(
+    network: &N,
     request: &TransitRouteRequest,
-    fares: &FareContext<'_>,
+    fares: &N::Fares,
     optimize: &TransitFareOptimization,
     base: TransitRouteResult,
 ) -> Result<TransitRouteResult> {
@@ -769,8 +861,7 @@ pub(crate) fn optimize_route(
     else {
         return Ok(base);
     };
-    let bundle = runtime.bundle;
-    let engine = fares.engine;
+    let engine = fares;
     let modes = &request.modes;
     let departure_s = base.summary.departure_s;
     let search_end_s = departure_s.saturating_add(request.time.search_window_s);
@@ -783,7 +874,7 @@ pub(crate) fn optimize_route(
     let deadline_s = fastest_s.saturating_add(extra_s);
 
     let access = street_options(
-        runtime,
+        network,
         engine,
         &request.origin,
         &modes.validated_access_modes()?,
@@ -791,7 +882,7 @@ pub(crate) fn optimize_route(
         false,
     );
     let egress = street_options(
-        runtime,
+        network,
         engine,
         &request.destination,
         &modes.validated_egress_modes()?,
@@ -805,7 +896,7 @@ pub(crate) fn optimize_route(
             .or_default()
             .push(index as u32);
     }
-    let reach: Option<Reachability> = runtime.search_bounds.as_ref().and_then(|bounds| {
+    let reach = {
         let egress = egress
             .iter()
             .map(|option| StreetCandidate {
@@ -815,27 +906,15 @@ pub(crate) fn optimize_route(
                 network_path: None,
             })
             .collect::<Vec<_>>();
-        reachability(
-            bundle,
-            bounds.shape,
-            &runtime.allowed_routes,
-            &bounds.walks,
-            &egress,
-            modes,
-            departure_s,
-            search_end_s,
-            0,
-            deadline_s,
-        )
-    });
+        network.reachability(&egress, modes, departure_s, search_end_s, 0, deadline_s)
+    };
     let reach = reach.as_ref();
 
     let wait_weight = (optimize.wait_time_factor * 1000.0).round() as i64;
     let walk_weight = (optimize.walk_time_factor * 1000.0).round() as i64;
     let mut search = Search {
-        runtime,
+        network,
         engine,
-        index: fares.index,
         objective: optimize.objective,
         max_cost,
         capped: engine.capped(Money::MAX) != Money::MAX,
@@ -848,7 +927,7 @@ pub(crate) fn optimize_route(
         transfer_penalty_ms: i64::from(optimize.transfer_penalty_s) * 1000,
         deadline_s,
         labels: Vec::new(),
-        bags: vec![Vec::new(); bundle.stops.len() * 2],
+        bags: vec![Vec::new(); network.stop_count() * 2],
         heap: BinaryHeap::new(),
         finals: Vec::new(),
         comparisons: 0,
@@ -868,7 +947,7 @@ pub(crate) fn optimize_route(
             street: option.cost,
             weighted_ms: -wait_weight * i64::from(departure_s)
                 + (walk_weight - wait_weight) * i64::from(option.candidate.time_s),
-            state: FareState::default(),
+            state: TicketsOf::<N>::default(),
             boardings: 0,
             alighted: false,
             dead: false,
@@ -876,19 +955,16 @@ pub(crate) fn optimize_route(
         });
     }
 
-    let connections = &bundle.connections;
-    let next_connection = &runtime.departures_by_stop.next_connection;
-    let rules = &runtime.departures_by_stop.transfer_rules;
     // Boarding a later run of a stop sequence cannot beat boarding the first
     // one unless fares or ticket time limits depend on the boarding time.
     let skip_later_runs = !engine.time_varying_in(departure_s, deadline_s);
-    let mut boarded = vec![(0_u32, 0_u32); fares.index.slot_count];
+    let mut boarded = vec![(0_u32, 0_u32); engine.slot_count()];
     // Per run, the riders whose tickets cannot expire differently: the label
-    // that boarded, its boarding connection and the class of its stop.
+    // that boarded, its departure and the class of its stop.
     let mut riders = StateMap::<u32, Vec<(u32, u32, u32)>>::default();
-    let mut scratch = FareScratch::default();
-    let mut steps = Vec::<FareStep>::new();
-    let needs_distance = engine.needs_distance;
+    let mut scratch = <N::Fares as FarePricing>::Scratch::default();
+    let mut steps = Vec::<FareStep<TicketsOf<N>>>::new();
+    let needs_distance = engine.needs_distance();
     let needs_zones = engine.needs_zones();
 
     while let Some(Reverse((_, _, id))) = search.heap.pop() {
@@ -927,11 +1003,7 @@ pub(crate) fn optimize_route(
                 }
             }
             let walk_departure_s = label.time_s.saturating_add(modes.transfer_slack_s);
-            for transfer in runtime
-                .transfer_candidates(label.stop)
-                .iter()
-                .take_while(|transfer| transfer.distance_m <= modes.max_transfer_distance_m)
-            {
+            for transfer in network.transfers_from(label.stop, modes.max_transfer_distance_m) {
                 if transfer.stop_index == label.stop {
                     continue;
                 }
@@ -971,21 +1043,17 @@ pub(crate) fn optimize_route(
             } else {
                 0
             });
-        let departures = &runtime.departures_by_stop.by_stop[label.stop as usize];
-        let start =
-            departures.partition_point(|index| connections[*index as usize].departure_s < ready_s);
         let stamp = id + 1;
         // Stop once every stop sequence that leaves here has been boarded.
         let mut unboarded = if skip_later_runs {
-            fares.index.stop_slots[label.stop as usize]
+            engine.stop_slots(label.stop)
         } else {
             u32::MAX
         };
-        for &first in &departures[start..] {
+        for (first, boarding) in network.departures_from(label.stop, ready_s) {
             if unboarded == 0 {
                 break;
             }
-            let boarding = &connections[first as usize];
             if boarding.departure_s > search_end_s
                 || boarding.departure_s > search.deadline_s
                 || reach
@@ -993,19 +1061,19 @@ pub(crate) fn optimize_route(
             {
                 break;
             }
-            if !runtime.allowed_routes[boarding.route_index as usize]
+            if !network.route_allowed(boarding.route_index)
                 || !boarding.pickup_allowed
-                || reach.is_some_and(|reach| !reach.connection_useful(first))
+                || reach.is_some_and(|reach| !reach.connection_useful(first, &boarding))
             {
                 continue;
             }
-            let slot = fares.index.slot[first as usize] as usize;
+            let slot = engine.slot(first) as usize;
             let skippable = skip_later_runs && slot < boarded.len();
             if skippable && boarded[slot].0 == stamp && boarding.departure_s > boarded[slot].1 {
                 continue;
             }
-            if let Some(from) = connections.get(label.rule_connection as usize)
-                && !rules.allows(bundle, from, boarding)?
+            if label.rule_connection != u32::MAX
+                && !network.transfer_allowed(label.rule_connection, first)?
             {
                 continue;
             }
@@ -1014,38 +1082,41 @@ pub(crate) fn optimize_route(
             let board_class = engine.board_class(label.stop).filter(|_| skip_later_runs);
             if let Some(class) = board_class
                 && riders.get(&boarding.run_index).is_some_and(|aboard| {
-                    aboard.iter().any(|(rider, rider_first, rider_class)| {
-                        let rider_departure_s = connections[*rider_first as usize].departure_s;
-                        *rider_class == class
-                            && rider_departure_s <= boarding.departure_s
-                            && search.dominates_aboard(
-                                &search.labels[*rider as usize],
-                                rider_departure_s,
-                                &label,
-                                boarding.departure_s,
-                            )
-                    })
+                    aboard
+                        .iter()
+                        .any(|(rider, rider_departure_s, rider_class)| {
+                            let rider_departure_s = *rider_departure_s;
+                            *rider_class == class
+                                && rider_departure_s <= boarding.departure_s
+                                && search.dominates_aboard(
+                                    &search.labels[*rider as usize],
+                                    rider_departure_s,
+                                    &label,
+                                    boarding.departure_s,
+                                )
+                        })
                 })
             {
                 continue;
             }
-            let mut zones = engine.stop_zone_bit(label.stop);
+            let mut zones = engine.zone_bit(label.stop);
             let mut distance_m = 0.0;
             let mut time_free = true;
             let mut cursor = first;
-            let mut hop = slot;
-            loop {
-                let connection = &connections[cursor as usize];
+            let mut hop = slot as u32;
+            while let Some(connection) = network.connection(cursor) {
                 if connection.departure_s > search_end_s || connection.arrival_s > search.deadline_s
                 {
                     break;
                 }
                 let to = connection.to_stop_index;
                 if needs_zones {
-                    zones |= engine.stop_zone_bit(to);
+                    zones |= engine.zone_bit(to);
                 }
                 if needs_distance {
-                    distance_m += fares.index.slot_m[hop];
+                    distance_m += engine
+                        .slot_m(hop)
+                        .unwrap_or_else(|| hop_m(network, &connection));
                 }
                 if connection.drop_off_allowed
                     && reach.is_none_or(|reach| reach.alight_in_time(to, connection.arrival_s))
@@ -1079,11 +1150,7 @@ pub(crate) fn optimize_route(
                         search.push(Label {
                             time_s: connection.arrival_s,
                             stop: to,
-                            rule_connection: if rules.has_origin(to) {
-                                cursor
-                            } else {
-                                u32::MAX
-                            },
+                            rule_connection: network.transfer_walk_context(cursor),
                             parent: id,
                             paid: label.paid + step.delta,
                             street: label.street,
@@ -1099,9 +1166,12 @@ pub(crate) fn optimize_route(
                         });
                     }
                 }
-                cursor = next_connection[cursor as usize];
-                hop += 1;
-                if cursor == u32::MAX || reach.is_some_and(|reach| !reach.connection_useful(cursor))
+                cursor = network.next_connection(cursor);
+                hop = hop.saturating_add(1);
+                if let Some(reach) = reach
+                    && network
+                        .connection(cursor)
+                        .is_some_and(|next| !reach.connection_useful(cursor, &next))
                 {
                     break;
                 }
@@ -1109,10 +1179,11 @@ pub(crate) fn optimize_route(
             if let Some(class) = board_class
                 && time_free
             {
-                riders
-                    .entry(boarding.run_index)
-                    .or_default()
-                    .push((id, first, class));
+                riders.entry(boarding.run_index).or_default().push((
+                    id,
+                    boarding.departure_s,
+                    class,
+                ));
             }
             if skippable && time_free && boarded[slot].0 != stamp {
                 boarded[slot] = (stamp, boarding.departure_s);
@@ -1125,7 +1196,7 @@ pub(crate) fn optimize_route(
     let mut journeys = Vec::new();
     for found in &search.finals {
         let mut prev = StateMap::<StateKey, PrevStep>::default();
-        let key_of = |label_id: u32, label: &Label| StateKey {
+        let key_of = |label_id: u32, label: &Label<TicketsOf<N>>| StateKey {
             stop_index: label.stop,
             boardings: label.boardings,
             connection_index: match label.via {
@@ -1184,11 +1255,12 @@ pub(crate) fn optimize_route(
                     // the rider boarded from.
                     let mut ridden = vec![board];
                     while *ridden.last().expect("non-empty") != alight {
-                        ridden.push(next_connection[*ridden.last().expect("non-empty") as usize]);
+                        ridden.push(network.next_connection(*ridden.last().expect("non-empty")));
                     }
                     let mut earlier = previous.expect("a ride follows a label");
                     for (position, index) in ridden.iter().enumerate() {
-                        let connection = connections[*index as usize];
+                        let connection =
+                            *network.connection(*index).expect("a ride follows its run");
                         let here = if position + 1 == ridden.len() {
                             state
                         } else {
@@ -1215,8 +1287,7 @@ pub(crate) fn optimize_route(
         }
         let option = &egress[found.egress as usize].candidate;
         let mut legs = reconstruct_legs(
-            bundle,
-            runtime,
+            network,
             request,
             &prev,
             final_state,
@@ -1237,10 +1308,10 @@ pub(crate) fn optimize_route(
         };
         coalesce_transit_legs(&mut legs);
         let mut summary = summarize_legs(departure_s, found.arrival_s, &legs);
-        let fare = summary_fare(runtime, fares, request, &summary, &legs);
-        debug_assert_eq!(
-            to_milli(fare.total),
-            found.total,
+        let fare = summary_fare(fares, request, &summary, &legs);
+        // Several feeds can have more open tickets than a label holds.
+        debug_assert!(
+            to_milli(fare.total) <= found.total,
             "search and pricing agree"
         );
         summary.fare = Some(fare);
@@ -1274,7 +1345,7 @@ pub(crate) fn optimize_route(
             diagnostics.push("no scheduled journey found within fares.optimize.max_cost".into());
         } else {
             // The work limit cut the search before it finished a journey.
-            annotate_result(runtime, fares, request, &mut result);
+            annotate_result(fares, request, &mut result);
         }
         result.diagnostics = diagnostics;
         return Ok(result);
@@ -1376,7 +1447,7 @@ pub(crate) fn optimize_route(
         .collect();
     Ok(TransitRouteResult {
         route_id: request.route_id.clone(),
-        time_context: bundle.time_context(),
+        time_context: network.time_context(),
         outcome: TransitOutcome::Scheduled,
         summary: main.summary,
         legs: main.legs,
@@ -1384,5 +1455,7 @@ pub(crate) fn optimize_route(
         stop_segments: main.stop_segments,
         diagnostics,
         alternatives,
+        feeds: Vec::new(),
+        realtime: None,
     })
 }

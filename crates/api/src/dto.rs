@@ -12,6 +12,7 @@ use netweevil_query::{
 use netweevil_transit::{
     TransitRouteRequest, TransitRouteResult, TransitServiceAreaRequest, TransitServiceAreaResult,
 };
+use netweevil_transit_network::FeedSelection;
 use serde::{Deserialize, Serialize};
 
 use crate::state::{EngineDescription, ServiceCapabilities};
@@ -86,6 +87,9 @@ pub(crate) struct TransitFeedInfo {
     pub(crate) bound_stop_count: u64,
     #[serde(skip_serializing_if = "netweevil_transit::TransitTimetableLayout::is_default")]
     pub(crate) timetable: netweevil_transit::TransitTimetableLayout,
+    /// The feed has the trip and stop details that live data needs.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) realtime_details: bool,
     pub(crate) transfer_profile_ids: Vec<String>,
     /// Licence and attribution; only for a feed of the feed catalogue.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -143,7 +147,8 @@ pub(crate) type ScenarioBatchExecutionRequest = ProfiledRequest<ScenarioBatchReq
 
 #[derive(Debug, Deserialize)]
 pub(crate) struct TransitRouteExecutionRequest {
-    pub(crate) feed_id: String,
+    #[serde(flatten)]
+    pub(crate) feeds: FeedSelection,
     #[serde(default)]
     pub(crate) pedestrian_profile_id: Option<String>,
     /// Profile used to draw network geometry for non-walk access legs
@@ -172,7 +177,8 @@ pub(crate) struct TransitDirectionsExecutionRequest {
 
 #[derive(Debug, Deserialize)]
 pub(crate) struct TransitServiceAreaExecutionRequest {
-    pub(crate) feed_id: String,
+    #[serde(flatten)]
+    pub(crate) feeds: FeedSelection,
     pub(crate) pedestrian_profile_id: Option<String>,
     pub(crate) access_profile_id: Option<String>,
     pub(crate) egress_profile_id: Option<String>,
@@ -214,7 +220,10 @@ pub(crate) struct ExecutionContext {
 
 #[derive(Debug, Serialize)]
 pub(crate) struct TransitExecutionContext {
+    /// For several feeds their ids, separated by commas.
     pub(crate) feed_id: String,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub(crate) feed_ids: Vec<String>,
     pub(crate) service_start_date: String,
     pub(crate) service_days: u32,
     pub(crate) agency_timezone: String,
@@ -232,6 +241,22 @@ pub(crate) struct TransitExecutionContext {
     /// Licence and attribution; only for a feed of the feed catalogue.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) credit: Option<netweevil_transit::TransitFeedCredit>,
+    /// The same for each feed of a request over several feeds.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub(crate) credits: Vec<netweevil_transit::TransitNamedCredit>,
+    /// Catalogue ids of the usable feeds of a region (`catalog:<region>`)
+    /// that are not loaded, so that the answer does not have them.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub(crate) feeds_not_loaded: Vec<String>,
+}
+
+impl TransitExecutionContext {
+    /// The ids of the feeds, one or several.
+    pub(crate) fn feed_ids(&self) -> impl Iterator<Item = &str> {
+        let one = self.feed_ids.is_empty().then_some(self.feed_id.as_str());
+        one.into_iter()
+            .chain(self.feed_ids.iter().map(String::as_str))
+    }
 }
 
 #[cfg(test)]

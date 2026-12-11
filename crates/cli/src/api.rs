@@ -43,6 +43,11 @@ pub(crate) struct ApiServeArgs {
     traffic: Option<String>,
     #[command(flatten)]
     offline: crate::transit::catalog::OfflineArgs,
+    /// Poll the GTFS Realtime sources of the loaded feeds (`netweevil transit
+    /// realtime add`), for requests with `realtime`. The value is the number
+    /// of seconds between two requests to a source, at least 30.
+    #[arg(long, value_name = "SECONDS", num_args = 0..=1, default_missing_value = "60", value_parser = clap::value_parser!(u64).range(30..=86_400))]
+    transit_realtime: Option<u64>,
     /// Built web console (`frontend/dist`) to serve at `/`; auto-detected.
     #[arg(long)]
     console_dir: Option<PathBuf>,
@@ -135,6 +140,7 @@ pub(crate) fn mcp_serve(paths: WorkspacePaths, args: McpServeArgs) -> Result<()>
         profiles: args.profiles,
         transit_feeds: args.transit_feeds,
         traffic: args.traffic,
+        transit_realtime: None,
         console_dir: None,
     };
     let config = McpConfig {
@@ -190,6 +196,7 @@ pub(crate) fn api_serve(paths: WorkspacePaths, args: ApiServeArgs) -> Result<()>
             profiles: args.profiles,
             transit_feeds,
             traffic: args.traffic,
+            transit_realtime: args.transit_realtime,
             console_dir: args.console_dir,
         },
         false,
@@ -210,6 +217,7 @@ pub(crate) fn bootstrap(paths: WorkspacePaths, args: BootstrapArgs) -> Result<()
             profiles: Vec::new(),
             transit_feeds: Vec::new(),
             traffic: None,
+            transit_realtime: None,
             console_dir: args.console_dir,
         },
         true,

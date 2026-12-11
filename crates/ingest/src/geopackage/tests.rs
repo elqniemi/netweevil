@@ -653,6 +653,7 @@ fn mini_station_step_free_transfer_feeds_door_to_door_transit_routing() {
             source_label: "mini_station".to_string(),
             service_start_date: "2026-07-10".to_string(),
             service_days: 1,
+            realtime_details: false,
         },
     )
     .expect("mini-station GTFS imports");

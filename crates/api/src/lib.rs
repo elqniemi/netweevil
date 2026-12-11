@@ -58,6 +58,7 @@ mod traffic;
 mod transit;
 mod transit_catalog;
 mod transit_directions;
+mod transit_feeds;
 mod trip;
 mod vrp;
 mod waypoints;
@@ -129,6 +130,9 @@ pub async fn serve_with_mcp(
         workspace: Arc::new(Workspace::new(paths.clone(), runtime)),
         simulations: Arc::new(SimulationRegistry::default()),
     };
+    if let Some(interval_s) = options.transit_realtime {
+        transit_feeds::start_polling(&state.workspace, std::time::Duration::from_secs(interval_s));
+    }
     let app = router(state, console_dir.as_deref());
     let app = mcp::mount(app, &paths, options.bind, mcp);
 
@@ -214,6 +218,17 @@ fn router(state: ApiState, console_dir: Option<&Path>) -> Router {
         .route(
             "/v1/transit-service-area",
             post(transit::transit_service_area_handler),
+        )
+        .route("/v1/transit-realtime", get(transit_feeds::realtime_status))
+        .route("/v1/transit-feed-sets", get(transit_feeds::list_feed_sets))
+        .route(
+            "/v1/transit-feed-sets/{set_id}",
+            axum::routing::put(transit_feeds::put_feed_set).delete(transit_feeds::delete_feed_set),
+        )
+        .route("/v1/transit-links", post(transit_feeds::stop_links))
+        .route(
+            "/v1/transit-links/corrections",
+            get(transit_feeds::get_link_corrections).put(transit_feeds::put_link_corrections),
         )
         .route("/v1/od", post(handlers::od_handler))
         .route("/v1/matrix", post(handlers::matrix_handler))

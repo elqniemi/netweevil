@@ -243,6 +243,7 @@ impl FeedStore {
                 source_label: feed.id.clone(),
                 service_start_date: service_start.unwrap_or_default(),
                 service_days: import.service_days.unwrap_or(DEFAULT_SERVICE_DAYS),
+                realtime_details: false,
             };
             let (mut bundle, report) = match &clip {
                 Some(clip) => import_gtfs_clipped(source, options, clip)

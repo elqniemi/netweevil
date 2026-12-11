@@ -14,7 +14,7 @@ pub struct Csr<T> {
 impl<T: Copy + Default> Csr<T> {
     /// Groups `(row, item)` pairs by row. Items of a row keep their order.
     /// The pairs are read two times.
-    pub(crate) fn group(rows: usize, pairs: impl Iterator<Item = (u32, T)> + Clone) -> Self {
+    pub fn group(rows: usize, pairs: impl Iterator<Item = (u32, T)> + Clone) -> Self {
         // `first[row + 1]` counts the row, then holds its start while the row
         // fills, and so ends as the start of the next one.
         let mut first = vec![0_u32; rows + 1];
@@ -41,7 +41,7 @@ impl<T: Copy + Default> Csr<T> {
 impl<T> Csr<T> {
     /// Joins parts that each hold some consecutive rows, as row lengths and
     /// items.
-    pub(crate) fn join(parts: Vec<(Vec<u32>, Vec<T>)>) -> Self {
+    pub fn join(parts: Vec<(Vec<u32>, Vec<T>)>) -> Self {
         let mut first =
             Vec::with_capacity(1 + parts.iter().map(|part| part.0.len()).sum::<usize>());
         let mut items = Vec::with_capacity(parts.iter().map(|part| part.1.len()).sum());
@@ -59,17 +59,18 @@ impl<T> Csr<T> {
         Self { first, items }
     }
 
-    pub(crate) fn len(&self) -> usize {
+    #[allow(clippy::len_without_is_empty)]
+    pub fn len(&self) -> usize {
         self.first.len() - 1
     }
 
     /// Bytes of the arrays.
-    pub(crate) fn bytes(&self) -> usize {
+    pub fn bytes(&self) -> usize {
         self.first.len() * size_of::<u32>() + self.items.len() * size_of::<T>()
     }
 
     #[inline]
-    pub(crate) fn get(&self, row: usize) -> Option<&[T]> {
+    pub fn get(&self, row: usize) -> Option<&[T]> {
         (row < self.len()).then(|| &self[row])
     }
 
@@ -78,7 +79,7 @@ impl<T> Csr<T> {
     }
 
     /// All items with the row they are in.
-    pub(crate) fn entries(&self) -> impl Iterator<Item = (u32, u32, &T)> + Clone {
+    pub fn entries(&self) -> impl Iterator<Item = (u32, u32, &T)> + Clone {
         (0..self.len()).flat_map(|row| {
             self[row]
                 .iter()
@@ -87,7 +88,7 @@ impl<T> Csr<T> {
         })
     }
 
-    pub(crate) fn for_each_row_mut(&mut self, mut visit: impl FnMut(&mut [T])) {
+    pub fn for_each_row_mut(&mut self, mut visit: impl FnMut(&mut [T])) {
         for row in 0..self.len() {
             visit(&mut self.items[self.first[row] as usize..self.first[row + 1] as usize]);
         }

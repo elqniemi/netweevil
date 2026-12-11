@@ -66,7 +66,9 @@ impl ApiError {
     }
 
     pub(crate) fn from_execution_error(error: anyhow::Error) -> Self {
-        if let Some(failure) = analysis_failure(&error) {
+        if let Some(unavailable) = crate::transit_feeds::unavailable(&error) {
+            unavailable
+        } else if let Some(failure) = analysis_failure(&error) {
             Self {
                 status: StatusCode::BAD_REQUEST,
                 message: failure.message.clone(),

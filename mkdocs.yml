@@ -92,6 +92,7 @@ nav:
       - Profiles: concepts/profiles.md
       - Routing engine: concepts/routing-engine.md
       - Indoor and surface routing: concepts/indoor-routing.md
+      - Transit feeds: concepts/transit-feeds.md
   - Guides:
       - Street routing:
           - Routing: guides/routing.md

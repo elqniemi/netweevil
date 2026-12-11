@@ -29,6 +29,7 @@ All pages in one file: [llms-full.txt](https://elqniemi.github.io/netweevil/llms
 - [Profiles](https://elqniemi.github.io/netweevil/concepts/profiles/): A profile is a document that tells NetWeevil how to move on the street network. It sets the travel mode, the speeds, the excluded roads, the turn costs and the cost objective. The same dataset can have many profiles.
 - [Routing engine](https://elqniemi.github.io/netweevil/concepts/routing-engine/): NetWeevil uses an edge-based Customizable Contraction Hierarchy (CCH) to calculate routes quickly. The work has three phases:
 - [Indoor and surface routing](https://elqniemi.github.io/netweevil/concepts/indoor-routing/): The `netweevil-indoor` crate routes on walkable surfaces and on node/edge networks, indoors and outdoors, across levels. The CLI and the API use it for indoor sites: see the indoor routing guide.
+- [Transit feeds](https://elqniemi.github.io/netweevil/concepts/transit-feeds/): This page describes how the transit engine uses live data (GTFS Realtime) and several feeds in one search, and how a timetable edit is applied. It is written for people who change the engine.
 
 ## Guides
 

@@ -77,6 +77,7 @@ fn preserves_null_geometry_in_matrix_geojson() {
 fn transit_geojson_features_keep_the_time_origin_when_exported_alone() {
     let time_origin_unix_s = 1_792_792_800_i64;
     let context = TransitExecutionContext {
+        feed_ids: Vec::new(),
         feed_id: "dst".to_string(),
         service_start_date: "2026-10-24".to_string(),
         service_days: 1,
@@ -89,6 +90,8 @@ fn transit_geojson_features_keep_the_time_origin_when_exported_alone() {
         access_profile_id: None,
         egress_profile_id: None,
         credit: None,
+        credits: Vec::new(),
+        feeds_not_loaded: Vec::new(),
     };
     let result = serde_json::from_value(json!({
         "analysis_id": "dst-area", "outcome": "scheduled",

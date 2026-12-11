@@ -7,7 +7,9 @@ use netweevil_feeds::{
     CATALOG_CREDITS, Catalog, CatalogFeed, CatalogReference, FeedFilter, FeedKind, RealtimeSource,
     env_name,
 };
-use netweevil_feedstore::{FeedStore, LoadedCatalog, ResolveOptions, find_catalog_feed};
+use netweevil_feedstore::{
+    FeedStore, LoadedCatalog, ResolveOptions, find_catalog_feed, stored_region_feeds,
+};
 use netweevil_fetch::format_bytes;
 use netweevil_persist::WorkspacePaths;
 use netweevil_transit::{TransitFeedManifest, TransitRouteRequest};
@@ -76,7 +78,7 @@ pub(crate) fn transit_catalog(
 }
 
 /// The catalogue, with a line on stderr when the updated one is damaged.
-pub(super) fn load_catalog(store: &FeedStore) -> Result<LoadedCatalog> {
+pub(crate) fn load_catalog(store: &FeedStore) -> Result<LoadedCatalog> {
     let loaded = store.catalog()?;
     if let Some(note) = &loaded.note {
         eprintln!("warning: {note}");
@@ -432,6 +434,29 @@ impl OfflineArgs {
             return Ok(manifest.feed_id);
         }
         self.resolve_one(paths, feed, &[])
+    }
+}
+
+impl OfflineArgs {
+    /// The same for a name that can be a region: its stored feeds, or all its
+    /// feeds when none is stored.
+    pub(crate) fn resolve_stored_all(
+        self,
+        paths: &WorkspacePaths,
+        name: &str,
+    ) -> Result<Vec<String>> {
+        let Some(CatalogReference::Region(region)) = CatalogReference::parse(name) else {
+            return Ok(vec![self.resolve_stored(paths, name)?]);
+        };
+        let manifests = read_transit_manifests(paths)?;
+        let stored = stored_region_feeds(&manifests, &region);
+        if stored.is_empty() {
+            return self.resolve_all(paths, &[name.to_owned()], &[]);
+        }
+        Ok(stored
+            .into_iter()
+            .map(|manifest| manifest.feed_id.clone())
+            .collect())
     }
 }
 

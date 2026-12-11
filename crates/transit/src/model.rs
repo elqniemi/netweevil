@@ -9,12 +9,16 @@ pub const TRANSIT_BUNDLE_SCHEMA_VERSION: u32 = 8;
 pub const TRANSIT_STOP_BINDING_SCHEMA_VERSION: u32 = 1;
 pub const TRANSIT_TRANSFER_TABLE_SCHEMA_VERSION: u32 = 3;
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct TransitImportOptions {
     pub name: String,
     pub source_label: String,
     pub service_start_date: String,
     pub service_days: u32,
+    /// Also keep what live data is matched with: the service dates and
+    /// `stop_sequence` values of each trip, and the station ids of the stops.
+    #[serde(default)]
+    pub realtime_details: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -138,6 +142,10 @@ pub struct TransitBundle {
     /// feed has them.
     #[serde(default)]
     pub fares: Option<crate::fare_model::TransitFares>,
+    /// Trip and stop details for live data and for links between feeds, when
+    /// the import kept them.
+    #[serde(default)]
+    pub details: Option<std::sync::Arc<crate::run_details::TransitRunDetails>>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -875,6 +883,12 @@ pub struct TransitRouteResult {
     pub diagnostics: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub alternatives: Vec<TransitRouteAlternative>,
+    /// The feeds of a request with several feeds.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub feeds: Vec<crate::TransitFeedUse>,
+    /// Present when the request has `realtime`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub realtime: Option<Box<crate::TransitRealtimeReport>>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -896,6 +910,12 @@ pub struct TransitServiceAreaResult {
     pub features: Vec<TransitIsochroneFeature>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub diagnostics: Vec<String>,
+    /// The feeds of a request with several feeds.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub feeds: Vec<crate::TransitFeedUse>,
+    /// Present when the request has `realtime`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub realtime: Option<Box<crate::TransitRealtimeReport>>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -922,6 +942,9 @@ pub struct TransitServiceAreaStop {
     pub boarding_count: u8,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub access_mode: Option<AccessMode>,
+    /// Feed of the stop, in a result of several feeds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub feed_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -946,6 +969,12 @@ pub struct TransitServiceAreaSegment {
     pub trip_id: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub geometry: Vec<[f64; 2]>,
+    /// Feed of the ride, in a result of several feeds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub feed_id: Option<String>,
+    /// Live state of the run, in a result with live data.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub realtime: Option<crate::TransitRunStatus>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -985,7 +1014,7 @@ pub struct TransitRouteSummary {
     pub fare: Option<crate::fare_model::TransitJourneyFare>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct TransitLeg {
     pub leg_type: TransitLegType,
     pub from_id: String,
@@ -1020,6 +1049,21 @@ pub struct TransitLeg {
     /// transfer table supplied them.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub network_path: Option<TransitStreetPath>,
+    /// Feed of the ride, in a result of several feeds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub feed_id: Option<String>,
+    /// Feed of the stop `from_id`, in a result of several feeds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from_feed_id: Option<String>,
+    /// Feed of the stop `to_id`, in a result of several feeds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub to_feed_id: Option<String>,
+    /// Why a transfer between two feeds exists.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub link: Option<crate::TransitLinkReason>,
+    /// Live state of the ride, in a result with live data.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub realtime: Option<Box<crate::TransitLegRealtime>>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1046,6 +1090,14 @@ pub struct TransitRouteStop {
     pub trip_id: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub headsign: Option<String>,
+    /// Feed of the stop, in a result of several feeds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub feed_id: Option<String>,
+    /// Times of the schedule, in a result with live data.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scheduled_arrival_s: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scheduled_departure_s: Option<u32>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1072,13 +1124,17 @@ pub struct TransitRouteStopSegment {
     pub geometry: Vec<[f64; 3]>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub geometry_elevation_source: Option<String>,
+    /// Feed of the ride, in a result of several feeds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub feed_id: Option<String>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum TransitLegType {
     /// A walk inside the building at the origin or the destination.
     Indoor,
+    #[default]
     Access,
     Transit,
     Transfer,

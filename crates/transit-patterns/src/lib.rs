@@ -374,6 +374,7 @@ impl PatternTimetable {
             transfer_rules: Vec::new(),
             import_diagnostics: self.header.import_diagnostics.clone(),
             fares: None,
+            details: None,
         }
     }
 

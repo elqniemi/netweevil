@@ -21,13 +21,16 @@ fn two_ride_journey() -> TransitRouteResult {
 #[test]
 fn orders_two_rides_station_transfer_and_source_walking_instructions() {
     let result = two_ride_journey();
-    let stops = BTreeMap::from([(
-        "P1".into(),
-        GtfsStopContext {
-            stop_name: "Platform 1".into(),
-            station_name: Some("Central".into()),
-            platform_code: Some("1".into()),
-        },
+    let stops = StopContexts(vec![(
+        "feed".into(),
+        BTreeMap::from([(
+            "P1".into(),
+            GtfsStopContext {
+                stop_name: "Platform 1".into(),
+                station_name: Some("Central".into()),
+                platform_code: Some("1".into()),
+            },
+        )]),
     )]);
     let mut walking = vec![Vec::new(); result.legs.len()];
     walking[2] = vec![
@@ -67,7 +70,7 @@ fn unreachable_journey_has_no_instructions_and_filtered_legs_are_not_invented() 
     let mut result = two_ride_journey();
     result.outcome = TransitOutcome::Unreachable;
     assert!(
-        build_directions(&result, &BTreeMap::new(), &[], english())
+        build_directions(&result, &StopContexts::default(), &[], english())
             .unwrap()
             .is_empty()
     );
@@ -75,7 +78,7 @@ fn unreachable_journey_has_no_instructions_and_filtered_legs_are_not_invented() 
     result
         .legs
         .retain(|leg| leg.mode != Some(netweevil_transit::TransitMode::Tram));
-    let steps = build_directions(&result, &BTreeMap::new(), &[], english()).unwrap();
+    let steps = build_directions(&result, &StopContexts::default(), &[], english()).unwrap();
     assert_eq!(steps.iter().filter(|step| step.kind == "board").count(), 1);
     assert!(
         steps
@@ -89,7 +92,7 @@ fn journey_steps_follow_the_requested_language() {
     let result = two_ride_journey();
     let (dutch, warning) = Phrasebook::for_language(Some("nl"));
     assert_eq!(warning, None);
-    let steps = build_directions(&result, &BTreeMap::new(), &[], dutch).unwrap();
+    let steps = build_directions(&result, &StopContexts::default(), &[], dutch).unwrap();
     let instructions = steps
         .iter()
         .map(|step| step.instruction.as_str())

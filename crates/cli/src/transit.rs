@@ -16,14 +16,14 @@ use netweevil_query::{
     LabeledPoint, PreparedRoutingEngine, RouteRequest, SnapOptions, SnappedPoint,
 };
 use netweevil_transit::{
-    GtfsClipOptions, GtfsClipReport, GtfsTripPolicy, StreetTimeEstimator, TransitBundle,
-    TransitFareModel, TransitFareObjective, TransitFareSource, TransitFeedManifest,
-    TransitImportOptions, TransitRouteRequest, TransitStop, TransitStopBindingTarget,
-    TransitStreetPath, TransitTimetableLayout, TransitTransferBuildOptions,
-    TransitTransferTableManifest, apply_transit_stop_bindings, build_packed_transit_transfer_table,
-    clip_gtfs, import_gtfs, import_gtfs_clipped, load_transit_stop_bindings,
-    read_packed_transit_transfer_table, read_transit_bundle, transit_import_summary,
-    write_packed_transit_transfer_table, write_transit_bundle,
+    GtfsClipOptions, GtfsClipReport, GtfsTripPolicy, StreetTimeEstimator, TransitFareModel,
+    TransitFareObjective, TransitFareSource, TransitFeedManifest, TransitImportOptions,
+    TransitRouteRequest, TransitStop, TransitStopBindingTarget, TransitStreetPath,
+    TransitTimetableLayout, TransitTransferBuildOptions, TransitTransferTableManifest,
+    apply_transit_stop_bindings, build_packed_transit_transfer_table, clip_gtfs, import_gtfs,
+    import_gtfs_clipped, load_transit_stop_bindings, read_packed_transit_transfer_table,
+    read_transit_bundle, transit_import_summary, write_packed_transit_transfer_table,
+    write_transit_bundle,
 };
 use netweevil_transit_patterns::{
     PatternImportOptions, PatternTimetable, TransitFeedRouter, import_gtfs_patterns,
@@ -72,6 +72,22 @@ pub(crate) enum TransitCommand {
     },
     /// List the imported transit feeds.
     List,
+    /// Name sets of feeds, to use in place of a list of feed ids.
+    FeedSet {
+        #[command(subcommand)]
+        command: crate::transit_network::FeedSetCommand,
+    },
+    /// Inspect, route and correct the transfers between stops of different
+    /// feeds.
+    Links {
+        #[command(subcommand)]
+        command: crate::transit_network::LinksCommand,
+    },
+    /// Set the GTFS Realtime addresses of the feeds.
+    Realtime {
+        #[command(subcommand)]
+        command: crate::transit_network::RealtimeCommand,
+    },
 }
 
 /// Fare flags of the transit route commands. They add to, and override, the
@@ -204,6 +220,10 @@ pub(crate) struct TransitImportArgs {
     /// `transit bindings apply`.
     #[arg(long)]
     stop_bindings: Option<PathBuf>,
+    /// Keep the trip and stop details that live data needs, and that improve
+    /// the links to the stops of other feeds.
+    #[arg(long)]
+    realtime: bool,
     #[command(flatten)]
     clip: TransitClipArgs,
 }
@@ -428,6 +448,9 @@ pub(crate) struct TransitTransfersBuildArgs {
 
 /// `transit import --timetable patterns`.
 fn transit_import_patterns(paths: &WorkspacePaths, args: &TransitImportArgs) -> Result<()> {
+    if args.realtime {
+        bail!("--realtime needs --timetable connections; patterns have no live data");
+    }
     let bundle_path = paths
         .transit_bundles_dir
         .join(TransitTimetableLayout::Patterns.bundle_file_name(&args.name));
@@ -500,6 +523,7 @@ pub(crate) fn transit_import(paths: &WorkspacePaths, args: TransitImportArgs) ->
         source_label: args.source.display().to_string(),
         service_start_date: service_start.clone(),
         service_days,
+        realtime_details: args.realtime,
     };
     let (mut bundle, clip_report) = match args.clip.options(paths)? {
         Some(clip) => {
@@ -646,18 +670,9 @@ pub(crate) fn transit_build_transfers(
             PatternTimetable::open(&manifest.bundle_path)?.stops_bundle()
         }
     };
-    let profile = load_profile(&args.profile)
-        .with_context(|| format!("loading transfer profile {}", args.profile.display()))?;
-    profile.validate()?;
-    if profile.profile.mode != TravelMode::Foot {
-        bail!(
-            "transit transfer profile '{}' uses mode {:?}; a foot profile is required",
-            profile.profile.id,
-            profile.profile.mode
-        );
-    }
+    let profile = load_transfer_profile(&args.profile)?;
     let engine = load_transfer_routing_engine(paths, &args.dataset, &profile)?;
-    let estimator = BoundStopTransferEstimator::new(Arc::new(engine), &bundle)?;
+    let estimator = BoundStopTransferEstimator::new(Arc::new(engine), &bundle.stops)?;
     let started = std::time::Instant::now();
     let table = build_packed_transit_transfer_table(
         &bundle,
@@ -710,6 +725,20 @@ pub(crate) fn transit_build_transfers(
     Ok(())
 }
 
+pub(crate) fn load_transfer_profile(path: &Path) -> Result<ProfileDocument> {
+    let profile = load_profile(path)
+        .with_context(|| format!("loading transfer profile {}", path.display()))?;
+    profile.validate()?;
+    if profile.profile.mode != TravelMode::Foot {
+        bail!(
+            "transit transfer profile '{}' uses mode {:?}; a foot profile is required",
+            profile.profile.id,
+            profile.profile.mode
+        );
+    }
+    Ok(profile)
+}
+
 fn write_transit_manifest(paths: &WorkspacePaths, manifest: &TransitFeedManifest) -> Result<()> {
     let path = paths
         .transit_feeds_dir
@@ -731,7 +760,7 @@ pub(crate) fn prepare_registered_transit_router(
     TransitFeedRouter::open(manifest, tables)
 }
 
-fn load_transfer_routing_engine(
+pub(crate) fn load_transfer_routing_engine(
     paths: &WorkspacePaths,
     dataset_id: &str,
     profile: &ProfileDocument,
@@ -773,11 +802,11 @@ fn load_transfer_routing_engine(
     .context("preparing transfer routing engine")
 }
 
-pub(crate) fn prepare_cli_transit_street_estimator(
+pub(crate) fn prepare_cli_transit_street_estimator<'a>(
     paths: &WorkspacePaths,
     dataset_id: &str,
     profile_path: &Path,
-    bundle: &TransitBundle,
+    stops: impl IntoIterator<Item = &'a TransitStop>,
 ) -> Result<BoundStopTransferEstimator> {
     let profile = load_profile(profile_path)
         .with_context(|| format!("loading pedestrian profile {}", profile_path.display()))?;
@@ -790,7 +819,7 @@ pub(crate) fn prepare_cli_transit_street_estimator(
         );
     }
     let engine = load_transfer_routing_engine(paths, dataset_id, &profile)?;
-    BoundStopTransferEstimator::new(Arc::new(engine), bundle)
+    BoundStopTransferEstimator::new(Arc::new(engine), stops)
 }
 
 #[derive(Clone)]
@@ -802,20 +831,34 @@ struct ResolvedStopCandidates {
 
 pub(crate) struct BoundStopTransferEstimator {
     engine: Arc<PreparedRoutingEngine>,
-    stops: HashMap<String, ResolvedStopCandidates>,
+    stops: HashMap<StopKey, ResolvedStopCandidates>,
+}
+
+/// Two feeds can have the same stop id for different stops, so the position
+/// is part of the key.
+type StopKey = (String, [u64; 2]);
+
+fn stop_key(stop: &TransitStop) -> StopKey {
+    (
+        stop.stop_id.clone(),
+        [stop.lon.to_bits(), stop.lat.to_bits()],
+    )
 }
 
 impl BoundStopTransferEstimator {
-    fn new(engine: Arc<PreparedRoutingEngine>, bundle: &TransitBundle) -> Result<Self> {
+    pub(crate) fn new<'a>(
+        engine: Arc<PreparedRoutingEngine>,
+        all_stops: impl IntoIterator<Item = &'a TransitStop>,
+    ) -> Result<Self> {
         let topology = engine.topology();
         let edge_index_by_id = (0..topology.edge_count())
             .map(|index| (index as u32, index as u32))
             .collect::<HashMap<_, _>>();
         let mut stops = HashMap::new();
-        for stop in &bundle.stops {
+        for stop in all_stops {
             match resolve_stop_candidates(engine.as_ref(), stop, &edge_index_by_id) {
                 Ok(Some(candidates)) => {
-                    stops.insert(stop.stop_id.clone(), candidates);
+                    stops.insert(stop_key(stop), candidates);
                 }
                 Ok(None) if stop.binding.is_none() => {}
                 Ok(None) => bail!(
@@ -942,7 +985,7 @@ impl StreetTimeEstimator for BoundStopTransferEstimator {
                 from.z,
                 max_endpoint_snap_distance_m,
             )?,
-            self.stops.get(&stop.stop_id)?,
+            self.stops.get(&stop_key(stop))?,
         )
     }
 
@@ -955,7 +998,7 @@ impl StreetTimeEstimator for BoundStopTransferEstimator {
     ) -> Option<TransitStreetPath> {
         self.route_candidates(
             format!("egress_{}", stop.stop_id),
-            self.stops.get(&stop.stop_id)?,
+            self.stops.get(&stop_key(stop))?,
             &self.point_candidates(
                 "transit_egress_destination",
                 to.lon,
@@ -974,8 +1017,8 @@ impl StreetTimeEstimator for BoundStopTransferEstimator {
     ) -> Option<TransitStreetPath> {
         self.route_candidates(
             format!("transfer_{}_{}", from.stop_id, to.stop_id),
-            self.stops.get(&from.stop_id)?,
-            self.stops.get(&to.stop_id)?,
+            self.stops.get(&stop_key(from))?,
+            self.stops.get(&stop_key(to))?,
         )
     }
 }

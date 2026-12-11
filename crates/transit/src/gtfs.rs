@@ -2,6 +2,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs::{self, File};
 use std::io::{BufReader, BufWriter, Read, Seek, SeekFrom, Write};
 use std::path::Path;
+use std::sync::Arc;
 
 use anyhow::{Context, Result, anyhow, bail};
 use csv::StringRecord;
@@ -13,6 +14,7 @@ use crate::model::{
     TRANSIT_BUNDLE_SCHEMA_VERSION, TransitBundle, TransitImportOptions, TransitImportSummary,
     TransitMode, TransitRoute, TransitShape, TransitStop, TransitTransferRule, TransitTrip,
 };
+use crate::run_details::{RunDetailsBuilder, TransitRunDetails};
 use crate::shape_points::TransitShapePoints;
 use crate::stop_times::{FrequencyWindow, StopTimes, UNKNOWN, build_connections};
 use crate::timetable_pack::{ConnectionBounds, decode_connections, write_connections};
@@ -34,6 +36,10 @@ const TRANSIT_BUNDLE_MAGIC: &[u8; 8] = b"NWTRBN08";
 /// section. Bundles without fare data have no such section, so they are
 /// byte for byte what earlier versions wrote and read.
 const FARE_SECTION_VERSION: u8 = 1;
+
+/// First byte of the optional section with the run details. It follows the
+/// fare section, or the connection section when there are no fares.
+const DETAIL_SECTION_VERSION: u8 = 2;
 
 /// Everything except the connections, which are packed separately.
 #[derive(Serialize)]
@@ -112,6 +118,12 @@ pub fn write_transit_bundle(path: impl AsRef<Path>, bundle: &TransitBundle) -> R
             write_section(&mut writer, |writer| {
                 writer.write_all(&[FARE_SECTION_VERSION])?;
                 Ok(bincode::serialize_into(writer, fares)?)
+            })?;
+        }
+        if let Some(details) = &bundle.details {
+            write_section(&mut writer, |writer| {
+                writer.write_all(&[DETAIL_SECTION_VERSION])?;
+                Ok(writer.write_all(&crate::run_details::encode(details)?)?)
             })?;
         }
         Ok(writer.flush()?)
@@ -242,12 +254,23 @@ pub fn read_transit_bundle(path: impl AsRef<Path>) -> Result<TransitBundle> {
             },
         )?;
         // Bundles written before fares existed, and bundles of feeds without
-        // fare data, end here.
-        let fares = if sections.remaining == 0 {
-            None
-        } else {
-            Some(decode_fare_section(&sections.next()?)?)
-        };
+        // fare data or run details, end here. The first byte of the others
+        // names what they hold.
+        let mut fares = None;
+        let mut details = None::<Arc<TransitRunDetails>>;
+        while sections.remaining > 0 && details.is_none() {
+            let section = sections.next()?;
+            if section.first() == Some(&DETAIL_SECTION_VERSION) {
+                details = Some(Arc::new(crate::run_details::decode(
+                    &section[1..],
+                    header.stops.len(),
+                    header.trips.len(),
+                )?));
+            } else {
+                anyhow::ensure!(fares.is_none(), "transit bundle has two fare sections");
+                fares = Some(decode_fare_section(&section)?);
+            }
+        }
         anyhow::ensure!(sections.remaining == 0, "transit bundle has trailing bytes");
         Ok(TransitBundle {
             schema_version: header.schema_version,
@@ -264,6 +287,7 @@ pub fn read_transit_bundle(path: impl AsRef<Path>) -> Result<TransitBundle> {
             transfer_rules: header.transfer_rules,
             import_diagnostics: header.import_diagnostics,
             fares,
+            details,
         })
     };
     parse().with_context(|| format!("parsing transit bundle {}", path.display()))
@@ -358,13 +382,23 @@ pub(crate) fn build_bundle(
         None => parse_stop_times(&mut feed, &trip_by_id, &stop_by_id)?,
     };
     let frequency_windows = parse_frequencies(&mut feed, &trip_by_id)?;
+    let mut details = if options.realtime_details {
+        let directions = crate::run_details::parse_directions(&mut feed, &trips)?;
+        Some(RunDetailsBuilder::new(directions))
+    } else {
+        None
+    };
     let connections = build_connections(
         stop_times,
         &trips,
         &trip_dates,
         &frequency_windows,
         &service_day_offsets_s,
+        details.as_mut(),
     )?;
+    let details = details
+        .map(|details| details.finish(&mut feed).map(Arc::new))
+        .transpose()?;
     drop(trip_dates);
 
     let transfer_rules = crate::transfer_rules::parse_transfer_rules(
@@ -412,6 +446,7 @@ pub(crate) fn build_bundle(
         transfer_rules,
         import_diagnostics,
         fares,
+        details,
     })
 }
 
@@ -922,6 +957,7 @@ fn parse_frequencies(
     let start_time = table.required_column("start_time")?;
     let end_time = table.required_column("end_time")?;
     let headway_secs = table.required_column("headway_secs")?;
+    let exact_times = table.column("exact_times");
     let mut record = StringRecord::new();
     while table.next(&mut record)? {
         let Some(&trip_index) = trip_by_id.get(record.get(trip_id).unwrap_or_default()) else {
@@ -947,6 +983,8 @@ fn parse_frequencies(
                 start_s,
                 end_s,
                 headway_s,
+                exact: exact_times
+                    .is_some_and(|column| record.get(column).map(str::trim) == Some("1")),
             });
     }
     Ok(windows)

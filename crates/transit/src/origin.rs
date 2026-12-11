@@ -37,6 +37,25 @@ pub struct TransitFeedCredit {
     pub attribution: Option<String>,
 }
 
+/// The credit of one feed of several.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TransitNamedCredit {
+    /// Id in the workspace.
+    pub feed_id: String,
+    #[serde(flatten)]
+    pub credit: TransitFeedCredit,
+}
+
+impl crate::TransitFeedManifest {
+    /// Who to credit; only for a feed of the feed catalogue.
+    pub fn named_credit(&self) -> Option<TransitNamedCredit> {
+        Some(TransitNamedCredit {
+            feed_id: self.feed_id.clone(),
+            credit: self.origin.as_ref()?.credit(),
+        })
+    }
+}
+
 impl std::fmt::Display for TransitFeedCredit {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(formatter, "{}", self.catalog_id)?;

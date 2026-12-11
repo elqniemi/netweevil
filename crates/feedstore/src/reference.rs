@@ -1,6 +1,8 @@
 //! `catalog:fi/hsl` in place of a feed id: finds the feed in the workspace,
 //! or downloads and imports it.
 
+use std::collections::BTreeMap;
+
 use anyhow::{Context, Result, bail, ensure};
 use netweevil_feeds::{Catalog, CatalogFeed, CatalogReference};
 use netweevil_persist::WorkspacePaths;
@@ -85,14 +87,45 @@ pub fn find_catalog_feed(
     paths: &WorkspacePaths,
     catalog_id: &str,
 ) -> Result<Option<TransitFeedManifest>> {
-    let local_id = netweevil_feeds::local_feed_id(catalog_id);
     Ok(read_feed_manifests(paths)?
         .into_iter()
         .filter(|manifest| {
             let origin = manifest.origin.as_ref();
             origin.is_some_and(|origin| origin.catalog_id == catalog_id)
         })
-        .min_by_key(|manifest| (is_clipped(manifest), manifest.feed_id != local_id)))
+        .min_by_key(preference))
+}
+
+/// The stored feeds of a region, one for each catalogue feed, in the order of
+/// the catalogue ids. The choice is that of [`find_catalog_feed`].
+pub fn stored_region_feeds<'a>(
+    manifests: impl IntoIterator<Item = &'a TransitFeedManifest>,
+    region: &str,
+) -> Vec<&'a TransitFeedManifest> {
+    let mut feeds = BTreeMap::<&str, &TransitFeedManifest>::new();
+    for manifest in manifests {
+        let Some(origin) = &manifest.origin else {
+            continue;
+        };
+        let id = origin.catalog_id.as_str();
+        if id.split_once('/').is_none_or(|(known, _)| known != region) {
+            continue;
+        }
+        let known = feeds.entry(id).or_insert(manifest);
+        if preference(manifest) < preference(known) {
+            *known = manifest;
+        }
+    }
+    feeds.into_values().collect()
+}
+
+/// The stored feed with the lowest value stands for its catalogue feed.
+fn preference(manifest: &TransitFeedManifest) -> (bool, bool) {
+    let origin = manifest.origin.as_ref();
+    let other_name = origin.is_some_and(|origin| {
+        manifest.feed_id != netweevil_feeds::local_feed_id(&origin.catalog_id)
+    });
+    (is_clipped(manifest), other_name)
 }
 
 impl FeedStore {
