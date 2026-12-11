@@ -16,6 +16,7 @@ mod results;
 mod simulation;
 #[cfg(test)]
 mod tests;
+mod transit;
 mod updates;
 
 use std::borrow::Cow;
@@ -97,6 +98,10 @@ fn endpoint(analysis: Analysis) -> MethodRouter<ApiState> {
         Analysis::ArrowServiceArea => post(arrow::arrow_service_area_handler),
         Analysis::ArrowAccessibility => post(arrow::arrow_accessibility_handler),
         Analysis::ArrowSnap => post(arrow::arrow_snap_handler),
+        Analysis::TransitRoute => post(crate::transit::transit_route_handler),
+        Analysis::TransitDirections => post(crate::transit_directions::transit_directions_handler),
+        Analysis::TransitServiceArea => post(crate::transit::transit_service_area_handler),
+        Analysis::TransitBatch => post(crate::transit_batch::transit_batch_handler),
     }
 }
 
@@ -153,15 +158,6 @@ impl Planned {
 pub(crate) fn planned(state: &ApiState, analysis: Analysis) -> MethodRouter<ApiState> {
     let context = Arc::new(Planned::new(state, analysis));
     endpoint(analysis).layer(from_fn_with_state(context, with_plan))
-}
-
-/// A route whose engine takes no scenario yet: a request with one gets the
-/// error `not_supported_yet` instead of a result without the changes.
-pub(crate) fn not_planned(
-    engine: Engine,
-    handler: MethodRouter<ApiState>,
-) -> MethodRouter<ApiState> {
-    handler.layer(from_fn_with_state(engine, without_plan))
 }
 
 static SCENARIO_MEMBER: LazyLock<Finder<'static>> = LazyLock::new(|| Finder::new(b"\"scenario\""));
@@ -352,20 +348,6 @@ async fn with_plan(State(planned): State<Arc<Planned>>, request: Request, next: 
     }
 }
 
-async fn without_plan(State(engine): State<Engine>, request: Request, next: Next) -> Response {
-    let (parts, body) = match read_body(request).await {
-        Ok(read) => read,
-        Err(response) => return *response,
-    };
-    match take_members(&body) {
-        Ok(Some((asked, _))) if asked.scenario.is_some() || asked.plan.is_some() => {
-            ApiError::from(ScenarioError::not_supported(engine, None, "")).into_response()
-        }
-        Err(error) => error.into_response(),
-        _ => next.run(Request::from_parts(parts, Body::from(body))).await,
-    }
-}
-
 async fn answer(planned: &Planned, parts: Parts, body: Bytes, asked: Asked) -> Response {
     let result = match (asked.scenario, asked.plan) {
         (Some(_), Some(_)) => {
@@ -515,8 +497,6 @@ struct Input {
     /// the request can leave it out.
     text: Bytes,
     names_profile: bool,
-    /// It also routes on a timetable, which takes no scenario yet.
-    uses_transit: bool,
 }
 
 impl Input {
@@ -527,7 +507,6 @@ impl Input {
             has_time: true,
             text: Bytes::new(),
             names_profile: true,
-            uses_transit: false,
         }
     }
 
@@ -543,7 +522,6 @@ impl Input {
         engines.extend(uses_transit.then_some(Engine::Transit));
         Self {
             engines,
-            uses_transit,
             has_time: states_a_time(&text),
             names_profile: !nested && memmem::find(&text, b"profile_id").is_some(),
             text,
@@ -775,14 +753,6 @@ async fn prepare(
             network: None,
             info,
         });
-    }
-    if input.uses_transit {
-        return Err(ScenarioError::not_supported(
-            Engine::Transit,
-            None,
-            "location-allocation with a transit mode uses its timetable",
-        )
-        .into());
     }
     let (network, cached) = runtime.scenarios.network(runtime, &changes).await?;
     let street = &network

@@ -581,14 +581,31 @@ pub(crate) async fn from_scenario(
                 ));
             }
         };
-        let base = scenario.base_feed_id.as_deref().and_then(|feed_id| {
-            let feed = workspace.runtime()?.transit_feed(feed_id)?;
-            feed.router.connections(EDITS).ok().cloned()
-        });
-        TransitEdit::from_scenario(&scenario, base.as_deref()).map_err(edit_error)
+        scenario_edit(&workspace, &scenario)
     })
     .await
     .map(Json)
+}
+
+/// A GTFS editor scenario as a timetable edit, on the loaded feed that it
+/// was made for when there is one.
+pub(crate) fn scenario_edit(
+    workspace: &Workspace,
+    scenario: &GtfsScenario,
+) -> Result<TransitEdit, ApiError> {
+    let base = scenario.base_feed_id.as_deref().and_then(|feed_id| {
+        let feed = workspace.runtime()?.transit_feed(feed_id)?;
+        feed.router.connections(EDITS).ok().cloned()
+    });
+    TransitEdit::from_scenario(scenario, base.as_deref()).map_err(edit_error)
+}
+
+/// The feeds of `selection` with its edits applied, on the calling thread.
+pub(crate) fn apply_selection(
+    state: &ApiState,
+    selection: &FeedSelection,
+) -> Result<EditedFeeds, ApiError> {
+    Stack::of(state, selection)?.apply().map_err(edit_error)
 }
 
 #[derive(Debug, Default, Deserialize)]

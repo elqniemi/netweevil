@@ -221,7 +221,6 @@ impl Study {
                 has_time: false,
                 text: profiles.join("\n").into(),
                 names_profile: true,
-                uses_transit: false,
             },
             profiles,
             scenarios,
@@ -676,6 +675,7 @@ pub(super) async fn run(
         request: serde_json::from_slice(body).unwrap_or_default(),
         runtime: state.runtime()?,
         label: None,
+        fleet: Vec::new(),
     })
 }
 

@@ -345,7 +345,7 @@ impl NetworkRequest {
             match runtime.profiles.get(profile_id) {
                 Some(profile) => {
                     let options = TransitTransferBuildOptions {
-                        dataset_id: runtime.active.dataset_id.clone(),
+                        dataset_id: StreetHost::network_key(&*runtime).to_owned(),
                         profile_id: profile_id.clone(),
                         max_transfer_distance_m: modes.max_transfer_distance_m,
                         ..TransitTransferBuildOptions::default()
@@ -460,6 +460,13 @@ pub(crate) fn edit_error(error: anyhow::Error) -> ApiError {
 impl StreetHost for ServiceRuntime {
     fn dataset_id(&self) -> &str {
         &self.active.dataset_id
+    }
+
+    fn network_key(&self) -> &str {
+        match &self.scenario {
+            Some(network) => &network.host_id,
+            None => &self.active.dataset_id,
+        }
     }
 
     fn engine(&self, profile_id: &str) -> Result<Arc<PreparedRoutingEngine>> {

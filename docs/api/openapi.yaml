@@ -48,9 +48,13 @@ info:
 
     Arrow operations, `GET /v1/h3/network` and the tiles take a reference in
     the query parameter `scenario` or `plan`. `POST /v1/simulation/run` and
-    `POST /v1/simulation` accept both next to `simulation`. All other operations that use a
-    network answer a scenario with status `501` and the code
-    `not_supported_yet`.
+    `POST /v1/simulation` accept both next to `simulation`. The transit
+    operations (`/v1/transit-route`, `/v1/transit-batch`,
+    `/v1/transit-directions`, `/v1/transit-service-area`) take both: a
+    scenario changes the timetable with `transit` and `feeds` changes, and
+    its street changes reach the access, egress and routed transfer walks.
+    All other operations that use a network answer a scenario with status
+    `501` and the code `not_supported_yet`.
 
     ## Errors
 
@@ -2108,7 +2112,9 @@ paths:
       summary: Import an exported file
       description: |
         Stores the documents of a bundle. Versions are those of this workspace.
-        A document that is equal to the stored one is kept.
+        A document that is equal to the stored one is kept. The timetable
+        edits of the bundle are stored first; a reference with a version
+        moves to the version that the edit has in this workspace.
       requestBody:
         required: true
         content:
@@ -2117,12 +2123,20 @@ paths:
               $ref: '#/components/schemas/PlannerBundle'
       responses:
         '200':
-          description: The imported documents.
+          description: The imported documents, and the timetable edits of the file.
           content:
             application/json:
               schema:
                 type: object
                 properties:
+                  timetable_edits:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        edit_id: {type: string}
+                        version: {type: integer}
+                        state: {type: string, enum: [added, kept]}
                   documents:
                     type: array
                     items:
@@ -2146,7 +2160,11 @@ paths:
         edge ids. With `save`, these are stored as new versions, and references to
         a migrated version move to the new one. Changes of demand and places are
         always `ok`. An indoor change names the elements that its site does not
-        have.
+        have. A `transit` or `feeds` change is `changed` when a feed was
+        imported again or a stored edit has a newer version than the one the
+        document was saved with, and `broken` when a feed, a feed set or an
+        edit is missing or an edit no longer applies; its `transit` list
+        names each case.
       requestBody:
         required: true
         content:
@@ -2201,8 +2219,9 @@ paths:
         `scenario_batch` (the `request` of `POST /v1/scenario-batch`) to get a
         plan. Give `simulations` (simulation documents) to get a plan with the
         analysis `simulation/run`: the first document is the baseline, and the
-        others become scenarios with a `simulation` change. The document is
-        not stored.
+        others become scenarios with a `simulation` change. Give
+        `gtfs_scenario` to get a scenario with a `transit` change. The
+        document is not stored.
       requestBody:
         required: true
         content:
@@ -2219,6 +2238,12 @@ paths:
                   items:
                     $ref: '#/components/schemas/SimulationScenario'
                 profile_id: {type: string}
+                gtfs_scenario:
+                  description: A scenario of the GTFS editor, or the id of a stored one. It becomes a scenario with one `transit` change that holds it as a timetable edit.
+                  oneOf:
+                    - type: string
+                    - type: object
+                      additionalProperties: true
       responses:
         '200':
           description: The scenario or the plan.
@@ -2508,7 +2533,9 @@ paths:
         content:
           application/json:
             schema:
-              $ref: '#/components/schemas/TransitRouteExecutionRequest'
+              allOf:
+                - $ref: '#/components/schemas/TransitRouteExecutionRequest'
+                - $ref: '#/components/schemas/PlannerMembers'
             example:
               feed_id: openov_nl_2026_05
               request:
@@ -2549,6 +2576,49 @@ paths:
         '503':
           $ref: '#/components/responses/LiveDataUnavailable'
 
+  /v1/transit-batch:
+    post:
+      tags: [Transit]
+      operationId: transitBatch
+      summary: Calculate a transit journey for each request of a list
+      description: |
+        Calculates each journey of `requests` as `/v1/transit-route` does,
+        on the same feeds and profiles. A request that fails is listed in
+        `result.failures`; the others are in `result.items`. With `plan`, the
+        comparison matches the journeys by `route_id`.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              allOf:
+                - $ref: '#/components/schemas/TransitBatchExecutionRequest'
+                - $ref: '#/components/schemas/PlannerMembers'
+            example:
+              feed_id: openov_nl_2026_05
+              requests:
+                - route_id: centre_to_zernike
+                  origin: {id: groningen_centrum, lon: 6.5665, lat: 53.2194}
+                  destination: {id: zernike_campus, lon: 6.5337, lat: 53.2406}
+                  time: {datetime: '2026-05-11T08:30:00+02:00'}
+      responses:
+        '200':
+          description: The journeys.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TransitBatchResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '415':
+          $ref: '#/components/responses/UnsupportedMediaType'
+        '422':
+          $ref: '#/components/responses/UnprocessableBody'
+        '503':
+          $ref: '#/components/responses/LiveDataUnavailable'
+
   /v1/transit-directions:
     post:
       tags: [Transit]
@@ -2567,7 +2637,9 @@ paths:
         content:
           application/json:
             schema:
-              $ref: '#/components/schemas/TransitDirectionsExecutionRequest'
+              allOf:
+                - $ref: '#/components/schemas/TransitDirectionsExecutionRequest'
+                - $ref: '#/components/schemas/PlannerMembers'
             example:
               feed_id: openov_nl_2026_05
               request:
@@ -2611,7 +2683,9 @@ paths:
         content:
           application/json:
             schema:
-              $ref: '#/components/schemas/TransitServiceAreaExecutionRequest'
+              allOf:
+                - $ref: '#/components/schemas/TransitServiceAreaExecutionRequest'
+                - $ref: '#/components/schemas/PlannerMembers'
             example:
               feed_id: openov_nl_2026_05
               request:
@@ -6795,6 +6869,10 @@ components:
           type: array
           items:
             $ref: '#/components/schemas/PlannerDocument'
+        timetable_edits:
+          type: array
+          description: The stored timetable edits that `transit` changes of the documents name, the oldest version first.
+          items: {type: object, additionalProperties: true}
     EditOperation:
       type: object
       description: One action on the network. `docs/concepts/scenarios.md` lists the members of each `op`.
@@ -13430,6 +13508,65 @@ components:
                 type: array
                 items:
                   $ref: '#/components/schemas/TransitRouteStopSegment'
+    TransitBatchExecutionRequest:
+      type: object
+      required: [requests]
+      description: The members of `TransitRouteExecutionRequest` other than `request`, and the list of requests.
+      properties:
+        feed_id: {type: string}
+        feed_ids:
+          $ref: '#/components/schemas/TransitFeedIds'
+        feed_set:
+          $ref: '#/components/schemas/TransitFeedSetName'
+        edits:
+          $ref: '#/components/schemas/TransitEditUses'
+        realtime:
+          $ref: '#/components/schemas/TransitRealtimeMode'
+        duplicates:
+          $ref: '#/components/schemas/TransitDuplicateRuns'
+        pedestrian_profile_id: {type: [string, 'null']}
+        access_profile_id: {type: [string, 'null']}
+        egress_profile_id: {type: [string, 'null']}
+        indoor: {type: object, additionalProperties: true}
+        requests:
+          type: array
+          minItems: 1
+          items:
+            $ref: '#/components/schemas/TransitRouteRequest'
+    TransitBatchResponse:
+      type: object
+      required: [result]
+      properties:
+        service:
+          $ref: '#/components/schemas/TransitExecutionContext'
+        result:
+          type: object
+          required: [route_count, scheduled_count, unreachable_count, failed_count, items, failures]
+          properties:
+            route_count: {type: integer}
+            scheduled_count: {type: integer}
+            unreachable_count: {type: integer}
+            failed_count: {type: integer}
+            items:
+              type: array
+              items:
+                type: object
+                required: [request_index, route_id, result]
+                properties:
+                  request_index: {type: integer, description: 'Number in `requests`, from 1.'}
+                  route_id: {type: string}
+                  result:
+                    $ref: '#/components/schemas/TransitRouteResult'
+            failures:
+              type: array
+              items:
+                type: object
+                required: [request_index, route_id, status, error]
+                properties:
+                  request_index: {type: integer}
+                  route_id: {type: string}
+                  status: {type: integer}
+                  error: {type: string}
     TransitRouteResponse:
       type: object
       required: [service, result]

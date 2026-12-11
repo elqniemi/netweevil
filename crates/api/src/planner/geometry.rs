@@ -35,6 +35,7 @@ impl Places {
             Analysis::Route | Analysis::Directions | Analysis::ServiceArea
         );
         let routes = routes || matches!(analysis, Analysis::IndoorRoute | Analysis::Waypoints);
+        let routes = routes || analysis.is_transit();
         if routes && let Ok(mut response) = serde_json::from_slice::<Value>(response) {
             let result = match response.get_mut("result") {
                 Some(result) => result.take(),
@@ -56,6 +57,13 @@ impl Places {
                     self.points.entry((list, id.clone())).or_insert(position);
                 }
                 let pair = object.get("pair_id").and_then(id_text);
+                // A transit journey names its ends with `route_id`.
+                let pair = pair.or_else(|| {
+                    let ends =
+                        object.get("origin").is_some() && object.get("destination").is_some();
+                    ends.then(|| object.get("route_id").and_then(id_text))
+                        .flatten()
+                });
                 let ends = [
                     object.get("origin").or_else(|| object.get("pickup")),
                     object
@@ -95,6 +103,13 @@ impl Places {
                     }
                 }
             }
+            Analysis::TransitRoute | Analysis::TransitDirections => self.journey(result),
+            Analysis::TransitBatch => {
+                for item in result["items"].as_array().into_iter().flatten() {
+                    self.journey(&item["result"]);
+                }
+            }
+            Analysis::TransitServiceArea => {}
             Analysis::Waypoints => {
                 for leg in result["legs"].as_array().into_iter().flatten() {
                     let end = |side: &str| leg[side]["point_id"].as_str().unwrap_or("").to_string();
@@ -114,6 +129,20 @@ impl Places {
                 self.shapes.extend(shape.map(|line| (key, line)));
             }
         }
+    }
+
+    /// The legs of a transit journey as one line, by its `route_id`.
+    fn journey(&mut self, result: &Value) {
+        let points = result["legs"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .flat_map(|leg| leg["geometry"].as_array().into_iter().flatten())
+            .cloned()
+            .collect::<Vec<_>>();
+        let key = result["route_id"].as_str().unwrap_or("").to_string();
+        let shape = line(&Value::Array(points));
+        self.shapes.extend(shape.map(|line| (key, line)));
     }
 
     fn of(&self, key: &Map<String, Value>, topology: &TopologyBundle) -> Option<Value> {

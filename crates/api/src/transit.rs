@@ -186,6 +186,7 @@ pub(crate) async fn transit_route_handler(
     let replace_geometry = matches!(walking_geometry, TransitWalkingGeometry::Network);
     let indoor_settings = payload.indoor;
     let workspace = state.workspace.clone();
+    let scenario_sites = state.scenario_sites();
     let (mut service, result) = execute_on_routing_worker(runtime.as_ref(), move || {
         let estimator = street_engines
             .as_ref()
@@ -195,7 +196,7 @@ pub(crate) async fn transit_route_handler(
         let composite = match estimator.as_ref() {
             Some(inner) if indoor_ends => {
                 let (origin, destination) = prepare_indoor_transit_request(
-                    &workspace.indoor,
+                    scenario_sites.as_ref().unwrap_or(&workspace.indoor),
                     &mut request.origin,
                     &mut request.destination,
                     &indoor_settings,

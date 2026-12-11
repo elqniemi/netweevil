@@ -71,6 +71,7 @@ pub fn check_planner_documents(
         topology: &topology,
         names: names.as_ref().map(|names| names.names.as_slice()),
         unknown_elements: Some(&unknown),
+        transit: None,
     };
     let report = check(&documents, base, migrate)?;
     let saved = if migrate {

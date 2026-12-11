@@ -121,6 +121,13 @@ impl ApiState {
         changed.unwrap_or(&self.workspace.indoor).clone()
     }
 
+    /// The indoor sites of a scenario that changes them; `None` for the
+    /// sites of the workspace.
+    pub(crate) fn scenario_sites(&self) -> Option<netweevil_site::SiteCatalog> {
+        let data = self.scenario_data.as_ref()?;
+        data.sites.clone()
+    }
+
     /// The loaded network, or a 503 telling the caller to finish setup.
     pub(crate) fn runtime(&self) -> Result<Arc<ServiceRuntime>, ApiError> {
         if let Some(runtime) = &self.scenario_runtime {
@@ -288,6 +295,15 @@ impl ServiceRuntime {
 
     /// A loaded feed by its id, or by `catalog:<region>/<name>`.
     pub(crate) fn transit_feed(&self, feed_id: &str) -> Option<Arc<LoadedTransitFeed>> {
+        let feed = self.loaded_transit_feed(feed_id)?;
+        match &self.scenario {
+            // Routed transfers near changed streets are routed again.
+            Some(network) => Some(network.transit_feed(self, feed)),
+            None => Some(feed),
+        }
+    }
+
+    fn loaded_transit_feed(&self, feed_id: &str) -> Option<Arc<LoadedTransitFeed>> {
         let feeds = self.transit_feeds.read().unwrap_or_else(|e| e.into_inner());
         if let Some(feed) = feeds.get(feed_id) {
             return Some(Arc::clone(feed));
@@ -376,6 +392,18 @@ pub(crate) struct LoadedTransitFeed {
     pub(crate) manifest: TransitFeedManifest,
     pub(crate) router: TransitFeedRouter,
     files: TransitFeedFiles,
+}
+
+impl LoadedTransitFeed {
+    /// The same feed with another router, such as one with the transfers of
+    /// a scenario.
+    pub(crate) fn with_router(&self, router: TransitFeedRouter) -> Self {
+        Self {
+            manifest: self.manifest.clone(),
+            router,
+            files: self.files.clone(),
+        }
+    }
 }
 
 /// What a loaded feed was read from, to tell whether a later load would read

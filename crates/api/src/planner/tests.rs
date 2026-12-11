@@ -2,6 +2,7 @@
 //! proof is a second dataset: the same grid built with the change in it.
 
 mod kinds;
+mod transit;
 
 use std::sync::Arc;
 
@@ -53,6 +54,15 @@ fn api(edges: &[DirectedEdge], rules: Vec<TemporalRuleSet>) -> ApiState {
 }
 
 fn fresh_runtime(edges: &[DirectedEdge], rules: Vec<TemporalRuleSet>) -> ServiceRuntime {
+    fresh_runtime_with(edges, rules, "car_research_v1.yml")
+}
+
+/// The grid with one profile of `examples/profiles`.
+fn fresh_runtime_with(
+    edges: &[DirectedEdge],
+    rules: Vec<TemporalRuleSet>,
+    profile: &str,
+) -> ServiceRuntime {
     let nodes = (0..COLUMNS * ROWS)
         .map(|id| {
             let (row, column) = (id / COLUMNS, id % COLUMNS);
@@ -64,9 +74,9 @@ fn fresh_runtime(edges: &[DirectedEdge], rules: Vec<TemporalRuleSet>) -> Service
         .collect::<Vec<_>>();
     let mut topology = topology(&nodes, edges);
     topology.temporal_rule_sets = rules;
-    let document = netweevil_profile::load_profile(concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/../../examples/profiles/car_research_v1.yml"
+    let document = netweevil_profile::load_profile(format!(
+        "{}/../../examples/profiles/{profile}",
+        env!("CARGO_MANIFEST_DIR")
     ))
     .unwrap();
     let mut hierarchy = acceleration(&topology);
@@ -419,22 +429,22 @@ async fn stored_plans_run_as_jobs_and_report_differences() {
 }
 
 #[tokio::test]
-async fn engines_without_scenarios_say_so() {
+async fn timetable_changes_reach_transit_requests_only() {
     let state = api(&grid(), Vec::new());
-    let refused = call(
+    // A transit route takes a scenario: here the feed is not loaded.
+    let unknown = call(
         &state,
         "POST",
         "/v1/transit-route",
         &json!({"feed_id": "f", "request": {}, "scenario": {"id": "x"}}),
     )
     .await;
-    assert_eq!(refused.status, StatusCode::NOT_IMPLEMENTED);
-    assert_eq!(refused.json()["code"], "not_supported_yet");
-    assert_eq!(refused.json()["engine"], "transit");
+    assert_ne!(unknown.status, StatusCode::NOT_IMPLEMENTED);
+    assert!(!String::from_utf8_lossy(&unknown.body).contains("not_supported_yet"));
 
-    // A street analysis leaves a timetable change out; a door-to-door
-    // route would use it and cannot yet.
-    let timetable = json!({"kind": "transit", "feed_id": "f", "operations": []});
+    // A street analysis and a door-to-door route leave a timetable change
+    // out.
+    let timetable = json!({"kind": "transit", "edits": ["e"]});
     let edit = json!({"id": "x", "changes": [timetable]});
     let (path, request) = requests().swap_remove(0);
     let answer = call(
@@ -444,21 +454,20 @@ async fn engines_without_scenarios_say_so() {
         &with(&request, "scenario", edit.clone()),
     )
     .await;
-    assert_eq!(answer.status, StatusCode::OK);
-    let refused = call(
+    assert_eq!(
+        answer.status,
+        StatusCode::OK,
+        "{}",
+        String::from_utf8_lossy(&answer.body)
+    );
+    let door = call(
         &state,
         "POST",
         "/v1/door-to-door/route",
         &json!({"origin": {"lon": 6.5, "lat": 53.2}, "destination": {"lon": 6.505, "lat": 53.204}, "scenario": edit}),
     )
     .await;
-    assert_eq!(
-        refused.status,
-        StatusCode::NOT_IMPLEMENTED,
-        "{}",
-        refused.json()
-    );
-    assert_eq!(refused.json()["change_kind"], "transit");
+    assert_ne!(door.status, StatusCode::NOT_IMPLEMENTED, "{}", door.json());
 }
 
 /// What a map editor does: edits one by one, undo, names, comparison, and

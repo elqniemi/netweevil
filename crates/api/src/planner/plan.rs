@@ -14,6 +14,7 @@ use netweevil_scenario::compare::{Analysis, Difference, Indicator, Table, differ
 use netweevil_scenario::simulation::Spread;
 use netweevil_scenario::weighted::{Weighted, Weights, weighted_indicators};
 use netweevil_scenario::{ResolvedPlan, ResolvedScenario, ScenarioError, StreetChanges};
+use netweevil_transit_network::FeedSelection;
 use serde::Serialize;
 use serde_json::value::RawValue;
 use serde_json::{Map, Value};
@@ -21,9 +22,10 @@ use serde_json::{Map, Value};
 use super::data::Data;
 use super::geometry::{Places, place};
 use super::simulation::{self, RunFiles, Views};
+use super::transit;
 use super::{Input, NetworkFacts, PlanOptions, Planned, ScenarioInfo, is_json, prepare};
 use crate::error::ApiError;
-use crate::state::{CellLayers, ServiceRuntime};
+use crate::state::{ApiState, CellLayers, ServiceRuntime};
 
 /// Who watches a plan run: nobody, or a job.
 pub(super) trait Watch: Sync {
@@ -109,6 +111,8 @@ pub(super) struct PlanRun {
     pub(super) runtime: Arc<ServiceRuntime>,
     /// The label of the analysis in the plan.
     pub(super) label: Option<String>,
+    /// Vehicles and service of the timetable edits.
+    pub(super) fleet: Vec<Indicator>,
 }
 
 /// Scenarios that are evaluated at the same time. Large analyses use all
@@ -147,6 +151,7 @@ pub(super) async fn run(
     let mut known = HashMap::<(String, String), usize>::new();
     let mut group_of = Vec::new();
     let mut infos = Vec::new();
+    let mut selections = Vec::new();
     for scenario in all.clone() {
         let case = Case::of(planned, scenario, &runtime, parts, &body);
         let group = match &case {
@@ -164,6 +169,14 @@ pub(super) async fn run(
         }
         infos.push((info, case.as_ref().ok().map(|case| case.changes.clone())));
         if group == groups.len() {
+            let selection = case.as_ref().ok().and_then(|case| {
+                let changed = !case.data.transit_edits.is_empty();
+                Some((
+                    transit::fleet_selection(planned.analysis, &case.body)?,
+                    changed,
+                ))
+            });
+            selections.push(selection);
             groups.push((scenario, case));
         }
         group_of.push(group);
@@ -219,6 +232,7 @@ pub(super) async fn run(
         .into_iter()
         .collect::<Result<Vec<_>, ApiError>>()?;
 
+    let fleet = fleet(&planned.state, selections, &group_of, plan).await;
     let mut outcomes = Vec::new();
     for ((scenario, group), (mut info, changes)) in all.zip(group_of).zip(infos) {
         let (answer, facts) = &answers[group];
@@ -241,7 +255,45 @@ pub(super) async fn run(
         request: given_request(parts, &body),
         runtime: Arc::clone(runtime),
         label: None,
+        fleet,
     })
+}
+
+/// The vehicle figures of the timetable edits of each scenario, when one of
+/// them changes the timetable. A side whose edits cannot be applied has no
+/// figures.
+async fn fleet(
+    state: &ApiState,
+    selections: Vec<Option<((FeedSelection, Option<String>), bool)>>,
+    group_of: &[usize],
+    plan: &ResolvedPlan,
+) -> Vec<Indicator> {
+    if !selections.iter().flatten().any(|(_, changed)| *changed) {
+        return Vec::new();
+    }
+    let state = state.clone();
+    let figures = crate::rt::spawn_blocking(move || {
+        selections
+            .into_iter()
+            .map(|selection| {
+                let ((selection, date), _) = selection?;
+                transit::route_figures(&state, &selection, date).ok()
+            })
+            .collect::<Vec<_>>()
+    })
+    .await
+    .unwrap_or_default();
+    let side = |index: usize| figures.get(group_of[index]).and_then(Option::as_ref);
+    let Some(baseline) = side(0) else {
+        return Vec::new();
+    };
+    let scenarios = plan
+        .scenarios
+        .iter()
+        .enumerate()
+        .filter_map(|(index, scenario)| Some((scenario.id.as_str(), side(index + 1)?)))
+        .collect::<Vec<_>>();
+    transit::fleet_indicators(baseline, &scenarios)
 }
 
 /// The request as `POST /v1/plans/run` takes it; null for an Arrow body.
@@ -520,6 +572,7 @@ impl PlanRun {
             };
             let thresholds = &options.thresholds_s;
             figures.extend(weighted_indicators(analysis, first, &others, thresholds));
+            figures.extend(self.fleet.iter().cloned());
             figures
         });
         let views = (analysis == Analysis::Simulation).then(|| Views::of(self));

@@ -23,6 +23,11 @@ const KNOWN_WALKS: usize = 16;
 /// The street dataset of a host.
 pub trait StreetHost: Sync {
     fn dataset_id(&self) -> &str;
+    /// Names the state of the streets: the dataset, or a changed network of
+    /// it. Ways and walks are kept apart by it.
+    fn network_key(&self) -> &str {
+        self.dataset_id()
+    }
     /// The routing engine of a profile.
     fn engine(&self, profile_id: &str) -> Result<Arc<PreparedRoutingEngine>>;
 }
@@ -103,7 +108,7 @@ impl EditHost {
             return job(None);
         };
         let finder = NetworkFinder {
-            dataset_id: host.dataset_id(),
+            dataset_id: host.network_key(),
             streets: &|profile_id| host.engine(profile_id),
             tracks: &|| self.tracks(host.dataset_id()),
             known: &self.ways,
@@ -118,7 +123,7 @@ impl EditHost {
         routers: &[Arc<PreparedTransitRouter>],
         streets: Option<&dyn StreetHost>,
     ) -> Result<Arc<PreparedEdits>> {
-        let dataset_id = streets.map_or("", |host| host.dataset_id());
+        let dataset_id = streets.map_or("", |host| host.network_key());
         self.with_finder(streets, |finder| {
             self.cache
                 .prepare(&layers(edits), routers, dataset_id, finder)

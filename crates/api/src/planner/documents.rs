@@ -12,7 +12,9 @@ use axum::routing::{get, post};
 use axum::{Json, Router};
 use netweevil_persist::manifest::now_rfc3339;
 use netweevil_scenario::base::{Base, check, save_migrated, stamp};
-use netweevil_scenario::bundle::{PlannerBundle, closure, export, import};
+use netweevil_scenario::bundle::{
+    PlannerBundle, closure, export, import, timetable_edit_references, visit_timetable_edits,
+};
 use netweevil_scenario::compare::Analysis;
 use netweevil_scenario::store::{SaveOptions, delete, list, save, validate};
 use netweevil_scenario::{
@@ -98,6 +100,7 @@ fn with_base<T>(
     state: &ApiState,
     runtime: Option<&ServiceRuntime>,
     document: &Value,
+    apply_edits: bool,
     work: impl FnOnce(Option<Base<'_>>) -> T,
 ) -> Result<T, ApiError> {
     let Some(runtime) = runtime else {
@@ -114,6 +117,7 @@ fn with_base<T>(
         .as_ref()
         .map_or("", |bundle| bundle.bundle_id.0.as_str());
     let sites = state.indoor_sites();
+    let transit = super::transit::BaseLookup::new(state, apply_edits);
     let unknown = |site: &str, operations: &[_]| {
         unknown_elements(&sites, site, operations)
             .map_err(|error| ScenarioError::invalid(error.into_parts().1))
@@ -124,6 +128,7 @@ fn with_base<T>(
         topology: &runtime.topology,
         names: names.as_ref().map(|names| names.names.as_slice()),
         unknown_elements: Some(&unknown),
+        transit: Some(&transit),
     })))
 }
 
@@ -141,10 +146,16 @@ async fn save_document(
     if !has_base {
         let runtime = state.runtime().ok();
         let copy = document.clone();
-        with_base(&state, runtime.as_deref(), &copy, |base| match base {
-            Some(base) => stamp(&mut document, base),
-            None => Ok(()),
-        })??;
+        with_base(
+            &state,
+            runtime.as_deref(),
+            &copy,
+            false,
+            |base| match base {
+                Some(base) => stamp(&mut document, base),
+                None => Ok(()),
+            },
+        )??;
     }
     let options = SaveOptions {
         expected_version: request.expected_version,
@@ -193,15 +204,67 @@ async fn export_document(
 ) -> Result<Json<PlannerBundle>, ApiError> {
     let mut reference = Reference::parse(&id)?;
     reference.version = query.version.or(reference.version);
-    Ok(Json(export(&store(&state), kind_of(&kind)?, &reference)?))
+    let mut bundle = export(&store(&state), kind_of(&kind)?, &reference)?;
+    bundle.timetable_edits = timetable_edits(&state, &bundle.documents)?;
+    Ok(Json(bundle))
+}
+
+/// The stored timetable edits that the documents name, the oldest version
+/// first.
+fn timetable_edits(state: &ApiState, documents: &[Value]) -> Result<Vec<Value>, ApiError> {
+    let mut references = Vec::new();
+    for document in documents {
+        timetable_edit_references(document, &mut references);
+    }
+    let store = &state.workspace.transit.edits.store;
+    let mut edits = std::collections::BTreeMap::new();
+    for (edit_id, version) in references {
+        let edit = store
+            .get(&edit_id, version)
+            .map_err(crate::transit_feeds::edit_error)?
+            .ok_or_else(|| {
+                ScenarioError::invalid(format!("timetable edit '{edit_id}' is not stored"))
+            })?;
+        let value = serde_json::to_value(&edit).map_err(ScenarioError::internal)?;
+        edits.insert((edit.edit_id, edit.version), value);
+    }
+    Ok(edits.into_values().collect())
 }
 
 async fn import_documents(
     State(state): State<ApiState>,
-    Json(bundle): Json<PlannerBundle>,
+    Json(mut bundle): Json<PlannerBundle>,
 ) -> Result<Response, ApiError> {
+    // The edits first: references with a version follow the versions of
+    // this workspace.
+    let edit_store = &state.workspace.transit.edits.store;
+    let mut versions = std::collections::BTreeMap::new();
+    let mut edits = Vec::new();
+    for value in std::mem::take(&mut bundle.timetable_edits) {
+        let edit = netweevil_transit_edits::TransitEdit::from_value(&value)
+            .map_err(crate::transit_feeds::edit_error)?;
+        let (edit_id, was) = (edit.edit_id.clone(), edit.version);
+        let stored = edit_store
+            .put(edit, None)
+            .map_err(crate::transit_feeds::edit_error)?;
+        versions.insert((edit_id.clone(), was), stored.edit.version);
+        edits.push(json!({
+            "edit_id": edit_id,
+            "version": stored.edit.version,
+            "state": if stored.is_new_version { "added" } else { "kept" },
+        }));
+    }
+    for document in &mut bundle.documents {
+        visit_timetable_edits(document, &mut |edit_id, version| {
+            versions.get(&(edit_id.to_string(), version?)).copied()
+        });
+    }
     let imported = import(&store(&state), &bundle, now_rfc3339().ok())?;
-    Ok(Json(json!({ "documents": imported })).into_response())
+    let mut body = json!({ "documents": imported });
+    if !edits.is_empty() {
+        body["timetable_edits"] = Value::Array(edits);
+    }
+    Ok(Json(body).into_response())
 }
 
 #[derive(Deserialize)]
@@ -254,7 +317,7 @@ async fn check_document(
     let documents = closure(&store, kind, document)?;
     let texts = documents.iter().map(|document| document.value.clone());
     let all = Value::Array(texts.collect());
-    let report = with_base(&state, Some(&runtime), &all, |base| {
+    let report = with_base(&state, Some(&runtime), &all, true, |base| {
         let base = base.expect("a dataset is loaded");
         check(&documents, base, request.migrate || request.save)
     })??;
@@ -286,9 +349,27 @@ struct ConvertRequest {
     /// Simulation documents; the first is the baseline.
     #[serde(default)]
     simulations: Vec<Value>,
+    /// A scenario of the GTFS editor, or the id of a stored one.
+    #[serde(default)]
+    gtfs_scenario: Option<Value>,
 }
 
-async fn convert_document(Json(request): Json<ConvertRequest>) -> Result<Json<Value>, ApiError> {
+async fn convert_document(
+    State(state): State<ApiState>,
+    Json(request): Json<ConvertRequest>,
+) -> Result<Json<Value>, ApiError> {
+    if let Some(document) = &request.gtfs_scenario {
+        let others = request.overlay.is_some() || request.scenario_batch.is_some();
+        if others || !request.simulations.is_empty() {
+            return Err(ScenarioError::invalid("a conversion takes one kind of document").into());
+        }
+        let state = state.clone();
+        let document = document.clone();
+        return crate::rt::spawn_blocking(move || gtfs_scenario(&state, &document))
+            .await
+            .map_err(|error| ApiError::internal(error.to_string()))?
+            .map(Json);
+    }
     if !request.simulations.is_empty() {
         if request.overlay.is_some() || request.scenario_batch.is_some() {
             return Err(ScenarioError::invalid("a conversion takes one kind of document").into());
@@ -307,6 +388,30 @@ async fn convert_document(Json(request): Json<ConvertRequest>) -> Result<Json<Va
             .into());
         }
     }))
+}
+
+/// A scenario of the GTFS editor as a planner scenario with one `transit`
+/// change, which carries the scenario as a timetable edit.
+fn gtfs_scenario(state: &ApiState, document: &Value) -> Result<Value, ApiError> {
+    use netweevil_scenario::TransitLookup;
+    let edit = super::transit::Lookup::new(state).scenario_edit(document)?;
+    let gtfs = match document {
+        Value::String(id) => crate::gtfs_editor::read_scenario(&state.workspace.paths, id)?,
+        other => serde_json::from_value(other.clone())
+            .map_err(|error| ScenarioError::invalid(format!("GTFS editor scenario: {error}")))?,
+    };
+    let netweevil_transit::GtfsScenario {
+        scenario_id, label, ..
+    } = gtfs;
+    let mut scenario = json!({
+        "schema": "netweevil.scenario/1",
+        "id": scenario_id,
+        "changes": [{"kind": "transit", "edits": [{"edit": edit}]}],
+    });
+    if !label.is_empty() {
+        scenario["label"] = json!(label);
+    }
+    Ok(scenario)
 }
 
 #[derive(Deserialize)]

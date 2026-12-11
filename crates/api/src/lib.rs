@@ -58,6 +58,7 @@ mod tiles;
 mod trace_matching;
 mod traffic;
 mod transit;
+mod transit_batch;
 mod transit_catalog;
 mod transit_directions;
 mod transit_edits;
@@ -174,9 +175,8 @@ pub async fn serve_with_mcp(
 }
 
 fn router(state: ApiState, console_dir: Option<&Path>) -> Router {
-    use netweevil_scenario::Engine;
     use netweevil_scenario::compare::Analysis;
-    use planner::{not_planned, planned};
+    use planner::planned;
     let mut router = Router::new()
         .route("/healthz", get(handlers::healthz))
         .route("/readyz", get(handlers::readyz))
@@ -209,16 +209,11 @@ fn router(state: ApiState, console_dir: Option<&Path>) -> Router {
         .route("/v1/height", post(height::height_handler))
         .route("/v1/waypoints", planned(&state, Analysis::Waypoints))
         .route("/v1/trip", planned(&state, Analysis::Trip))
-        .route(
-            "/v1/transit-route",
-            not_planned(Engine::Transit, post(transit::transit_route_handler)),
-        )
+        .route("/v1/transit-route", planned(&state, Analysis::TransitRoute))
+        .route("/v1/transit-batch", planned(&state, Analysis::TransitBatch))
         .route(
             "/v1/transit-directions",
-            not_planned(
-                Engine::Transit,
-                post(transit_directions::transit_directions_handler),
-            ),
+            planned(&state, Analysis::TransitDirections),
         )
         .route(
             "/v1/transit-feeds/{feed_id}/station-geometry",
@@ -226,7 +221,7 @@ fn router(state: ApiState, console_dir: Option<&Path>) -> Router {
         )
         .route(
             "/v1/transit-service-area",
-            not_planned(Engine::Transit, post(transit::transit_service_area_handler)),
+            planned(&state, Analysis::TransitServiceArea),
         )
         .route("/v1/transit-realtime", get(transit_feeds::realtime_status))
         .route("/v1/transit-feed-sets", get(transit_feeds::list_feed_sets))

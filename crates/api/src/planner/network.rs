@@ -6,7 +6,7 @@
 //! them. It holds no pointer to the loaded runtime, which owns the cache.
 
 use std::collections::{BTreeMap, VecDeque};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock, Weak};
 use std::time::Instant;
 
 use anyhow::{Context, Result, bail};
@@ -21,7 +21,11 @@ use tracing::info;
 
 use crate::dynamic_profiles::{compile_on, merge_overrides, parse_document};
 use crate::error::ApiError;
-use crate::state::{LoadedProfile, ProfileEngine, ServiceRuntime, load_edge_names};
+use crate::state::{
+    LoadedProfile, LoadedTransitFeed, ProfileEngine, ServiceRuntime, load_edge_names,
+};
+use netweevil_transit::reroute_transfers_near;
+use netweevil_transit_patterns::TransitFeedRouter;
 
 /// What a scenario changes about the streets, shared by its engines.
 pub(crate) struct ScenarioNetwork {
@@ -32,9 +36,126 @@ pub(crate) struct ScenarioNetwork {
     traffic: Option<Arc<TrafficService>>,
     /// Traffic routers on the engines of this network, by profile.
     routers: Mutex<BTreeMap<String, Arc<TrafficRouter>>>,
+    /// Names the street state for caches of ways and walks:
+    /// `<dataset>#scenario-<key>`.
+    pub(crate) host_id: String,
+    /// Feeds with their routed transfers on this network, by feed id, with
+    /// the loaded feed they were made of.
+    feeds: Mutex<BTreeMap<String, (Weak<LoadedTransitFeed>, Arc<LoadedTransitFeed>)>>,
 }
 
+/// Fastest walk that a routed transfer can have: a stop whose longest walk
+/// cannot reach a changed street at this speed keeps its transfers.
+const MAX_WALK_SPEED_MPS: f64 = 2.0;
+
 impl ScenarioNetwork {
+    /// `feed` on this network. Its routed transfer tables are routed again
+    /// for the stops near a changed street, once per network; the feed stays
+    /// as it is when nothing is near or the routing fails.
+    pub(crate) fn transit_feed(
+        &self,
+        runtime: &ServiceRuntime,
+        feed: Arc<LoadedTransitFeed>,
+    ) -> Arc<LoadedTransitFeed> {
+        if feed.router.transfer_profile_ids().is_empty() {
+            return feed;
+        }
+        let feed_id = feed.manifest.feed_id.clone();
+        let mut feeds = self.feeds.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some((base, made)) = feeds.get(&feed_id)
+            && std::ptr::eq(base.as_ptr(), Arc::as_ptr(&feed))
+        {
+            return Arc::clone(made);
+        }
+        let started = Instant::now();
+        let made = match self.reroute(runtime, &feed) {
+            Ok(Some((router, origins))) => {
+                info!(
+                    feed_id,
+                    origins,
+                    ms = started.elapsed().as_millis() as u64,
+                    "routed the transfers near the changed streets again"
+                );
+                Arc::new(feed.with_router(router))
+            }
+            Ok(None) => Arc::clone(&feed),
+            Err(error) => {
+                tracing::warn!(feed_id, "transfers of the scenario: {error:#}");
+                Arc::clone(&feed)
+            }
+        };
+        feeds.insert(feed_id, (Arc::downgrade(&feed), Arc::clone(&made)));
+        made
+    }
+
+    /// The router with every transfer table of `feed` routed again near the
+    /// changed edges, and the number of stops that were.
+    fn reroute(
+        &self,
+        runtime: &ServiceRuntime,
+        feed: &LoadedTransitFeed,
+    ) -> Result<Option<(TransitFeedRouter, usize)>> {
+        let segments = self.changed_segments();
+        if segments.is_empty() {
+            return Ok(None);
+        }
+        let stops = feed.router.stops();
+        let mut tables = Vec::new();
+        let mut routed = 0;
+        for profile_id in feed.router.transfer_profile_ids() {
+            let table = feed
+                .router
+                .transfer_table(profile_id)
+                .context("a listed transfer table")?;
+            let Some(profile) = runtime.profiles.get(profile_id) else {
+                tables.push(table.clone());
+                continue;
+            };
+            let engine = Arc::clone(&profile.engine);
+            let estimator = crate::transit::TransferWalkEstimator::new(profile_id, engine);
+            match reroute_transfers_near(&stops, table, &estimator, &segments, MAX_WALK_SPEED_MPS)?
+            {
+                Some((table, origins)) => {
+                    routed += origins;
+                    tables.push(table);
+                }
+                None => tables.push(table.clone()),
+            }
+        }
+        if routed == 0 {
+            return Ok(None);
+        }
+        Ok(Some((feed.router.with_transfer_tables(tables)?, routed)))
+    }
+
+    /// The pieces of the edges that the changes touch, as they are before
+    /// and after.
+    fn changed_segments(&self) -> Vec<[[f64; 2]; 2]> {
+        let patch = &self.street.patch;
+        let mut edges = patch.edges().to_vec();
+        edges.extend(patch.adjustments().iter().map(|adjustment| adjustment.edge));
+        edges.sort_unstable();
+        edges.dedup();
+        let mut segments = Vec::new();
+        for edge in edges {
+            let edge = edge as usize;
+            let mut add = |topology: &netweevil_core::TopologyBundle| {
+                if edge >= topology.edge_count() {
+                    return;
+                }
+                let points = topology.edge_geometry(edge);
+                segments.extend(
+                    points
+                        .windows(2)
+                        .map(|pair| [[pair[0][0], pair[0][1]], [pair[1][0], pair[1][1]]]),
+                );
+            };
+            add(patch.base());
+            add(patch.topology());
+        }
+        segments
+    }
+
     /// The engine of a profile that the dataset has no engine for, with
     /// `acceleration` as the hierarchy of the dataset.
     pub(crate) fn compile(
@@ -231,6 +352,12 @@ fn derive(runtime: &ServiceRuntime, changes: &StreetChanges) -> Result<ServiceRu
         dataset_names: Arc::clone(&runtime.edge_names),
         traffic,
         routers: Mutex::default(),
+        host_id: format!(
+            "{}#scenario-{}",
+            runtime.active.dataset_id,
+            changes.key_hash()
+        ),
+        feeds: Mutex::default(),
     });
     let profiles = runtime
         .profiles

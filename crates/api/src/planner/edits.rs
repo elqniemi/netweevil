@@ -166,6 +166,7 @@ fn answer_step(
         topology: dataset.topology,
         names: dataset.context.names,
         unknown_elements: None,
+        transit: None,
     };
     // Names and notes change no street.
     let same = matches!(step, Step::Name { .. });

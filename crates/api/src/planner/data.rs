@@ -7,7 +7,7 @@ use netweevil_core::TopologyBundle;
 use netweevil_h3::CellLayer;
 use netweevil_scenario::compare::Analysis;
 use netweevil_scenario::{
-    DataChanges, DataShare, IndoorOperation, ResolvedScenario, ScenarioError,
+    DataChanges, DataShare, IndoorOperation, ResolvedScenario, ScenarioError, TransitChanges,
 };
 use netweevil_site::SiteCatalog;
 use netweevil_site::netweevil_indoor::Closure;
@@ -25,17 +25,47 @@ pub(crate) struct ScenarioData {
     pub(crate) sites: Option<SiteCatalog>,
 }
 
-/// What the `demand`, `places` and `indoor` changes make of one request.
+/// What the `demand`, `places`, `indoor`, `transit` and `feeds` changes
+/// make of one request.
 #[derive(Default)]
 pub(super) struct Data {
     pub(super) share: DataShare,
     pub(super) inactive: Vec<String>,
     /// Empty when nothing of the request differs.
     pub(super) key: String,
+    /// The timetable edits that the scenario adds, for the vehicle figures.
+    pub(super) transit_edits: Vec<Value>,
 }
 
 impl Data {
     pub(super) fn of(
+        state: &ApiState,
+        scenario: &ResolvedScenario,
+        topology: &TopologyBundle,
+        analysis: Analysis,
+        body: &Bytes,
+    ) -> Result<Self, ApiError> {
+        let mut data = Self::of_data(state, scenario, topology, analysis, body)?;
+        let transit = TransitChanges::of(scenario, topology)?;
+        data.inactive.extend(transit.inactive.iter().cloned());
+        if transit.is_empty() {
+            return Ok(data);
+        }
+        let lookup = super::transit::Lookup::new(state);
+        let current = data.share.body.as_deref().unwrap_or(body);
+        let share = transit.apply(analysis, current, &lookup)?;
+        if share.body.is_some() {
+            data.share.body = share.body;
+            data.key = format!("{}{}", data.key, share.key);
+            data.transit_edits = share.edits;
+        }
+        data.share.applied.extend(share.applied);
+        data.share.not_applicable.extend(share.not_applicable);
+        data.share.warnings.extend(share.warnings);
+        Ok(data)
+    }
+
+    fn of_data(
         state: &ApiState,
         scenario: &ResolvedScenario,
         topology: &TopologyBundle,
