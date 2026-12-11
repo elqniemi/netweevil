@@ -71,6 +71,19 @@ All notable changes to NetWeevil are in this file.
   the changes that do not match any more. `--migrate-scenarios` (API:
   `migrate_scenarios`) stores new versions with the new edge ids. References to a
   migrated version follow it.
+- Scenario planner: a simulation in a plan gives the same report and exports
+  as the other analyses: indicators of travel time, delay, vehicle kilometres,
+  link speed and emissions, the spread over the seeds, and maps of agents and
+  links, also on new streets. An analysis of a plan can have a `label`, which
+  the report shows. Example: `examples/scenarios/groningen_simulation_plan.yml`.
+- Scenario planner: all kinds of change of the street side and of the data side
+  work together. A `traffic` change applies on a network with new and removed
+  streets and signals; location-allocation takes a new street with changes of
+  demand and candidates.
+- Restoring a dataset state, `edits apply` and `dataset compact` check the
+  stored planner documents like an update does. A document that names edges or
+  nodes of another build of the dataset is refused with `409`; one that names
+  no ids runs with a warning.
 - `DELETE /v1/workspace/jobs/{job_id}` cancels the job of a plan. Jobs have
   the new state `cancelled`.
 - Overlay files, `scenario-batch` requests and `experiment` studies convert

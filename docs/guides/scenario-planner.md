@@ -343,6 +343,41 @@ on origins, `weight` on destinations, `trips` on OD pairs, and `population` next
 to the `request` of a service area. See
 [Indicators](../concepts/scenarios.md#indicators).
 
+### A report with a simulation
+
+The file `examples/scenarios/groningen_simulation_plan.yml` adds a simulation
+of the evening peak to a route, a catchment and a matrix. Each analysis has a
+`label`; the report shows it as the title of the analysis.
+
+```yaml
+- id: evening_peak
+  label: Evening peak, trips out of the south of the city
+  analysis: simulation/run
+  request:
+    seeds: 3
+    simulation: {...}
+```
+
+1. Run it like the plan above:
+
+    ```bash
+    netweevil plan run examples/scenarios/groningen_simulation_plan.yml \
+      --dataset groningen --profile examples/profiles/car_research_v1.yml \
+      --report report.html --out results --export gpkg
+    ```
+
+2. The simulation has the same parts in the report and the exports as the
+   other analyses: indicators of travel time, delay, vehicle kilometres,
+   speed on the links and emissions; a table of the spread over the seeds with
+   a 95 % interval and a p-value for each change; and a map of the links with
+   the largest change in traffic. New streets of a scenario are on the map
+   with their own geometry.
+
+3. In the exports, the differences have a column `list`: `difference` for the
+   agents and `edges` for the links. The indicators table has the columns of
+   the spread (`seeds`, `change_sd`, `change_low_95`, `change_high_95`,
+   `p_value`, `significant`) when the plan ran more than one seed.
+
 ## Run a long plan as a job
 
 ```bash
@@ -485,7 +520,14 @@ a scenario at a date.
 
 `netweevil dataset update` checks the stored documents that were made on the
 dataset and names the changes that do not match any more. `--migrate-scenarios`
-stores new versions of the documents that name edges by id.
+stores new versions of the documents that name edges by id. Restoring a
+dataset state, `edits apply` and `dataset compact` give the same check; the
+answer of the job has it in `planner`.
+
+A document that names edges or nodes by id and was made on another build of
+the dataset does not run. The answer is `409` with the name of the document
+and the command that moves it. A document from another build that names no
+ids runs, and the answer names it under `warnings`.
 
 Select streets by name, feature id or area when you can. Edge ids change with
 each import. `--kind edits` does the same for edit logs. A document that uses them needs `--dataset` and `--profile` when
@@ -526,7 +568,10 @@ netweevil scenario convert base.yml --variant more_cars.yml --out plan.json
 - With traffic data, a higher speed limit does not change a measured speed. Use
   a `traffic` change for the speed that you expect. See
   [Traffic](../concepts/scenarios.md#traffic).
-- `analyze route-batch` takes `--scenario`, not `--plan`.
+- `analyze route-batch` takes `--scenario`, not `--plan`. Its routes are
+  separate requests, each with its own options, and a plan compares one
+  response for each analysis. Use `analyze od --plan` for many routes with the
+  same options, or a plan with one `route` analysis for each request.
 - `analyze location-allocation` uses `--network-scenario`. Its `--scenario`
   names a demand scenario.
 

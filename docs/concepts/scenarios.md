@@ -703,6 +703,12 @@ that a speed was measured under the old limit.
 A scenario whose time limits stay in the rules of the edges uses the
 exact time-dependent search.
 
+On a network with new streets, the speeds apply to the edges of the dataset.
+New edges keep their profile speed unless a `traffic` change names them, for
+example with `where: {refs: [road]}`. The departure bucket of such a network is
+customized for it; the bucket of the loaded network is patched only when the
+edges are the same.
+
 ### Simulation
 
 The network of a simulation is the patched topology of the scenario, with
@@ -876,6 +882,7 @@ their result.
 | OD | `trips` (or `weight`) and `groups` of a pair | `trips_served`, `vehicle_km`, `vehicle_hours`, `delay_h`, `time_saved_h`, `trip_mean_travel_time_s`, `trips_gained`, `trips_lost`, `equity_gap_s` |
 | Service area | `population` next to `request`: `{"points": []}`, `{"cells": []}` or `{"layer_id": "", "column": ""}` | `people_in_catchment`, with each person one time for each threshold. The request must return polygons |
 | Vehicle routing | | `vehicle_km` |
+| Simulation | The fleets and demand of the simulation document | `mean_travel_time_s`, `mean_delay_s`, `mean_distance_m`, `vehicle_km`, `vehicle_hours`, `delay_hours`, `mean_link_speed_kph`, `co2_kg`, `fuel_l`, `agents_unfinished`, `agents_never_departed`, `dispatch_failed`, `total_reroutes`. With more than one seed, each has an entry in `spread` |
 
 - `groups` holds weights by population group. Each indicator of people then
   has one more value for each group.
@@ -884,8 +891,11 @@ their result.
 - An indicator has `category` (a category of places, a threshold) and `group`
   where they apply.
 
-Traffic simulation and transit have no indicators yet. Their names are in
-`netweevil_scenario::weighted::reserved`.
+Transit has no indicators yet. Its names are in
+`netweevil_scenario::weighted::reserved`, next to those of the simulation.
+
+An analysis of a plan can have a `label`. The result has it as
+`plan.analysis_label`, and the report shows it in place of the endpoint.
 
 ### Charts, geometry and a second run
 
@@ -907,8 +917,8 @@ programs. Both read the result of a plan only, so they need no dataset.
 
 | Format | Content |
 | --- | --- |
-| `html` | Scenarios, indicators, charts, difference maps, largest differences, changes, conflicts, warnings, and the data for a second run |
-| `geojson` | One feature for each listed item. An item that moved has a second one with `side: baseline`. The indicators are a member of the collection |
+| `html` | Scenarios, indicators, charts, the spread over seeds, difference maps, largest differences, changes, conflicts, warnings, and the data for a second run |
+| `geojson` | One feature for each listed item. An item that moved has a second one with `side: baseline`. The indicators, and `spread` when there is one, are members of the collection |
 | `gpkg` | The tables `indicators` and `differences`, and the layers `differences_point`, `differences_line` and `differences_polygon` |
 | `csv` | One table. The geometry is WKT |
 | `parquet`, `arrow` | One table. The geometry is WKB, and the Parquet file is GeoParquet |
@@ -917,6 +927,13 @@ The table `differences` has the columns `scenario`, `state`, the members of the
 key, and for each value `baseline_<name>`, `scenario_<name>` and
 `change_<name>`. The table `indicators` has one row for each indicator and
 scenario.
+
+A simulation lists two kinds of items: the agents in `difference` and the
+links in `edges`. Its tables then have the column `list` after `state`, and
+the report has one map for each. A link of a new street takes its geometry
+from the network of its scenario. With a `spread`, the table `indicators` has
+the columns `seeds`, `change_sd`, `change_low_95`, `change_high_95`, `p_value`
+and `significant`.
 
 ### Jobs
 
@@ -949,9 +966,11 @@ area and class need no migration.
 | Kind | Check |
 | --- | --- |
 | Street kinds, `traffic` | The edges of `where`, and the features of `updates` |
-| `demand`, `places` | Always `ok`. They count on the data of a request |
+| `signals` | The edges of `where`, and the nodes of `where.nodes` by their position |
+| `network_edit` | The edge and node ids in its operations. One missing edge breaks the change |
+| `demand`, `places`, `simulation` | Always `ok`. They count on the data of a request |
 | `indoor` | The elements and spaces that the site does not have |
-| `signals`, `network_edit`, `transit`, `feeds`, `simulation` | `not_supported_yet` |
+| `transit`, `feeds` | `not_supported_yet` |
 
 An update of a dataset (`netweevil dataset update`, or `POST
 /v1/workspace/datasets/{id}/update`) checks the newest version of each stored
@@ -962,6 +981,17 @@ the ids and the base of the new build, and
 references to the migrated version (`id@3`) move with it. An older version that
 another document names is reported but not migrated: its copy would become the
 newest version.
+
+Restoring a dataset state, applying an edit log to the dataset, and compacting
+it make another build too. Their jobs and commands run the same check without
+`migrate` and report it in `planner`.
+
+A request, plan, job or simulation compares the `base` of each document that
+it uses with the loaded dataset. A document of another build that names edges
+or nodes by id is refused with `409`: its ids can stand for other streets now.
+A document of another build that names no ids applies, with a warning. Edit
+logs of another build are refused also for `compare`, `file`, `snap` and dry
+runs.
 
 ## Older documents
 

@@ -1,0 +1,97 @@
+# One plan with a route, a catchment, a matrix and a simulation of the
+# evening peak, for one report. It holds its scenarios, so nothing needs to be
+# stored first:
+#
+#   netweevil plan run examples/scenarios/groningen_simulation_plan.yml \
+#     --dataset groningen --profile examples/profiles/car_research_v1.yml \
+#     --report report.html --out results --export gpkg
+#
+# The numbers of people and trips are made up.
+schema: netweevil.plan/1
+id: groningen_simulation
+label: Works at the Herebrug, with traffic
+scenarios:
+  - id: bridge
+    label: Herebrug closed
+    changes:
+      - id: bridge
+        kind: close
+        where: {names: [Herebrug], required: true}
+        except_modes: [foot]
+  - id: calmed
+    label: Herebrug closed, 30 km/h on the streets around it
+    changes:
+      - id: bridge
+        kind: close
+        where: {names: [Herebrug], required: true}
+        except_modes: [foot]
+      - id: calm
+        kind: set_edges
+        where:
+          near: {lon: 6.5705, lat: 53.2095, radius_m: 600}
+          highway: [secondary, tertiary, unclassified, residential]
+          max_speed_kph: {above: 30}
+        set: {max_speed_kph: 30}
+analyses:
+  - id: route
+    label: From the Hereweg to the city centre
+    analysis: route
+    request:
+      request:
+        route_id: south_centre
+        origin: {id: hereweg, lon: 6.5722, lat: 53.2050}
+        destination: {id: centre, lon: 6.5700, lat: 53.2140}
+        snap: {max_distance_m: 500}
+        returns: {geometry: full}
+  - id: catchment
+    label: People within ten minutes of the fire station
+    analysis: service-area
+    request:
+      request:
+        analysis_id: fire_station
+        origins: [{id: fire_station, lon: 6.5741, lat: 53.2050}]
+        thresholds: [{id: ten_minutes, limit: 600, metric: travel_time_s}]
+        snap: {max_distance_m: 500}
+        returns: {polygons: true}
+      population:
+        points:
+          - {id: helpman, lon: 6.5800, lat: 53.1975, weight: 1800}
+          - {id: centre, lon: 6.5665, lat: 53.2172, weight: 2600}
+          - {id: beijum, lon: 6.5960, lat: 53.2440, weight: 1500}
+          - {id: zernike, lon: 6.5363, lat: 53.2403, weight: 600}
+  - id: travel_times
+    label: Travel times from homes to places
+    analysis: matrix
+    request:
+      request:
+        origins:
+          points:
+            - {id: helpman, lon: 6.5800, lat: 53.1975, weight: 1800}
+            - {id: rivierenbuurt, lon: 6.5668, lat: 53.2075, weight: 900}
+            - {id: centre, lon: 6.5665, lat: 53.2172, weight: 2600}
+          snap: {max_distance_m: 500}
+        destinations:
+          points:
+            - {id: station, lon: 6.5646, lat: 53.2107, weight: 300}
+            - {id: hospital, lon: 6.5741, lat: 53.2213, weight: 900}
+            - {id: campus, lon: 6.5363, lat: 53.2403, weight: 700}
+          snap: {max_distance_m: 500}
+  - id: evening_peak
+    label: Evening peak, trips out of the south of the city
+    analysis: simulation/run
+    request:
+      # Each scenario runs with the same three seeds; the report gives the
+      # spread over them and whether a change is more than chance.
+      seeds: 3
+      simulation:
+        scenario: {id: evening_peak, label: Trips out of the south, seed: 7}
+        time: {engine: queue, duration_s: 3600, stop_when_all_arrived: true}
+        fleets:
+          - fleet_id: commuters
+            profile_id: car_research_v1
+            agent_count: 400
+            demand:
+              origins: {kind: random_bbox, bbox: [6.560, 53.195, 6.585, 53.212]}
+              destinations: {kind: random_bbox, bbox: [6.540, 53.210, 6.600, 53.240]}
+            departures: {kind: peak, mean_s: 900, std_s: 450}
+        output: {emissions: true, store_trajectories: false}

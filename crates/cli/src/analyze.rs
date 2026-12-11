@@ -894,7 +894,9 @@ pub(crate) fn analyze_route_batch(paths: &WorkspacePaths, args: RouteBatchArgs) 
     }
     anyhow::ensure!(
         args.temporal.planner.plan.is_none(),
-        "a route batch takes --scenario only; use `analyze od` or `plan run` for a plan"
+        "a route batch takes --scenario only: its routes are separate requests, and a plan \
+         compares one response per analysis; use `analyze od --plan` for many routes with the \
+         same options, or `plan run` with one route analysis per request"
     );
     let call = Call {
         dataset: &args.dataset,
