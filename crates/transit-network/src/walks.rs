@@ -1,219 +1,248 @@
-//! Routed walks to and from the stops that edits add.
+//! Walks between the stops of a network, as a search takes them.
 //!
-//! A feed has its routed transfers in a table that was built for its own
-//! stops, so a transfer profile knows no walk for an added stop. The host
-//! builds these few walks with the same profile and gives them to
-//! [`TransitNetworks::view_with_walks`](crate::TransitNetworks::view_with_walks).
+//! A route search gains nothing from a walk to a stop that no vehicle leaves,
+//! and joined feeds have many of those: each feed can have its own copy of a
+//! stop, and often only one of the copies has service. [`RouteWalks`] joins
+//! the walks inside the feeds with the links between them and leaves the
+//! useless ones out. It depends only on the prepared feeds, so live data and
+//! edits use the same one; what they add is in [`ExtraWalks`]. A service area
+//! reports the stops that are only reached on foot, and so takes all walks.
 
-use std::collections::{BTreeSet, HashMap};
-use std::sync::Arc;
+use std::collections::HashMap;
 
-use anyhow::Result;
-use netweevil_transit::internals::{
-    Csr, StopCandidate, build_packed_transfer_table_where, index_transit_transfers,
-};
-use netweevil_transit::{
-    PackedTransitTransferTable, PreparedTransitRouter, StreetTimeEstimator, TransitBundle,
-    TransitStop, TransitStreetPath, TransitTransferBuildOptions,
-};
+use netweevil_transit::PreparedTransitRouter;
+use netweevil_transit::internals::{Csr, StopCandidate};
+use rayon::prelude::*;
 
-use crate::network::TransitNetwork;
-use crate::overlay::FeedOverlay;
+use crate::links::LinkRows;
+use crate::numbers::Numbering;
 
-/// The name of the small bundle that holds the stops of the table.
-const TABLE_FEED: &str = "added-stops";
-
-/// Walks between added stops and the stops around them, for one profile.
-pub struct AddedStopWalks {
-    /// The stops of the table: feed and number in the feed.
-    stops: Vec<(String, u32)>,
-    walks: Csr<StopCandidate>,
-    table: PackedTransitTransferTable,
-    /// Added stops with stops around them, but with no way to or from any.
-    cut_off: Vec<String>,
+/// The walks a route search can use between the stops of the prepared feeds,
+/// nearest first.
+pub(crate) struct RouteWalks {
+    /// By start: walks to stops that a vehicle leaves.
+    pub(crate) forward: Csr<StopCandidate>,
+    /// By end: walks from stops where a vehicle arrives. `stop_index` is the
+    /// start.
+    pub(crate) reverse: Csr<StopCandidate>,
 }
 
-impl AddedStopWalks {
-    /// Routes the walks. `feeds` are all feeds of the request, with their
-    /// edits; `estimator` is made for the stops that it gets. `None` when no
-    /// edit adds a stop.
-    pub fn build<E: StreetTimeEstimator>(
-        feeds: &[(Arc<PreparedTransitRouter>, Option<Arc<FeedOverlay>>)],
-        options: &TransitTransferBuildOptions,
-        estimator: impl FnOnce(&[TransitStop]) -> Result<E>,
-    ) -> Result<Option<Self>> {
-        let mut added = Vec::new();
-        for (feed, (router, overlay)) in feeds.iter().enumerate() {
-            let first = router.bundle().stops.len() as u32;
-            let stops = overlay.iter().flat_map(|overlay| overlay.added_stops());
-            added.extend(
-                stops
-                    .zip(first..)
-                    .map(|(stop, number)| (feed, number, stop)),
-            );
-        }
-        if added.is_empty() {
-            return Ok(None);
-        }
-        let mut near = BTreeSet::new();
-        // The id of each added stop, and whether no stop of the feeds is near.
-        let mut added_ids = Vec::new();
-        for (_, _, stop) in &added {
-            let mut alone = true;
-            for (feed, (router, _)) in feeds.iter().enumerate() {
-                let found = router.stop_spatial_index().nearby_stops(
-                    router.bundle(),
-                    stop.lon,
-                    stop.lat,
-                    options.max_transfer_distance_m,
-                );
-                alone &= found.is_empty();
-                near.extend(found.iter().map(|found| (feed, found.stop_index)));
-            }
-            added_ids.push((stop.stop_id.clone(), alone));
-        }
-        let added_count = added.len();
-        let mut numbers = Vec::new();
-        let mut records = Vec::new();
-        let near = near.into_iter().map(|(feed, number)| {
-            let stop = &feeds[feed].0.bundle().stops[number as usize];
-            (feed, number, stop)
+/// All walks between different stops of the prepared feeds, with their start.
+fn all_walks<'a>(
+    stops: &'a Numbering,
+    inside: &'a [&'a Csr<StopCandidate>],
+    links: &'a LinkRows,
+    feed: usize,
+) -> impl Iterator<Item = (u32, StopCandidate)> + Clone + 'a {
+    let first = stops.first(feed);
+    let rows = inside[feed];
+    (0..rows.len() as u32).flat_map(move |stop| {
+        let from = first + stop;
+        let inside = rows[stop as usize].iter().map(move |walk| {
+            let mut walk = *walk;
+            walk.stop_index += first;
+            walk
         });
-        for (feed, number, stop) in added.into_iter().chain(near) {
-            numbers.push((feeds[feed].0.bundle().feed_id.clone(), number));
-            records.push(TransitStop {
-                // Two feeds can use the same stop id.
-                stop_id: format!("{feed}/{number}"),
-                ..stop.clone()
-            });
+        inside
+            .filter(move |walk| walk.stop_index != from)
+            .chain(links.leaving(from).iter().copied())
+            .map(move |walk| (from, walk))
+    })
+}
+
+fn sorted(mut rows: Csr<StopCandidate>) -> Csr<StopCandidate> {
+    rows.for_each_row_mut(|row| row.sort_by(|a, b| a.distance_m.total_cmp(&b.distance_m)));
+    rows
+}
+
+impl RouteWalks {
+    /// `inside` has the walks inside each feed, in the numbers of the feed.
+    pub(crate) fn build(
+        routers: &[&PreparedTransitRouter],
+        stops: &Numbering,
+        inside: &[&Csr<StopCandidate>],
+        links: &LinkRows,
+    ) -> Self {
+        let departs = routers
+            .iter()
+            .flat_map(|router| router.departure_index().by_stop.rows())
+            .map(|row| !row.is_empty())
+            .collect::<Vec<_>>();
+        let arrives = routers
+            .par_iter()
+            .map(|router| router.arrival_stops())
+            .collect::<Vec<_>>()
+            .concat();
+        let count = stops.base_len() as usize;
+        let walks = (0..routers.len()).flat_map(|feed| all_walks(stops, inside, links, feed));
+        let (forward, reverse) = rayon::join(
+            || {
+                sorted(Csr::group(
+                    count,
+                    walks
+                        .clone()
+                        .filter(|(_, walk)| departs[walk.stop_index as usize]),
+                ))
+            },
+            || {
+                sorted(Csr::group(
+                    count,
+                    walks
+                        .clone()
+                        .filter(|(from, _)| arrives[*from as usize])
+                        .map(turned),
+                ))
+            },
+        );
+        Self { forward, reverse }
+    }
+
+    pub(crate) fn bytes(&self) -> usize {
+        self.forward.bytes() + self.reverse.bytes()
+    }
+}
+
+/// A walk by its end.
+fn turned((from, mut walk): (u32, StopCandidate)) -> (u32, StopCandidate) {
+    let to = walk.stop_index;
+    walk.stop_index = from;
+    (to, walk)
+}
+
+type WalkRows = HashMap<u32, Vec<StopCandidate>>;
+
+/// Stops that only an overlay serves: they have no departures, or no
+/// arrivals, in the prepared feed.
+#[derive(Default)]
+pub(crate) struct NewlyServed {
+    pub(crate) departs: Vec<u32>,
+    pub(crate) arrives: Vec<u32>,
+}
+
+impl NewlyServed {
+    pub(crate) fn is_empty(&self) -> bool {
+        self.departs.is_empty() && self.arrives.is_empty()
+    }
+}
+
+/// Walks that the overlays of a network add, nearest first.
+#[derive(Default)]
+pub(crate) struct ExtraWalks {
+    /// To and from added stops, by start.
+    added: WalkRows,
+    /// The same by end. Absent for straight lines, which are the same both
+    /// ways.
+    added_back: Option<WalkRows>,
+    /// The same with the walks that [`RouteWalks`] leaves out and that the
+    /// overlays make useful, by start and by end. Absent when there are none.
+    route: Option<[WalkRows; 2]>,
+}
+
+impl ExtraWalks {
+    pub(crate) fn new(
+        added: WalkRows,
+        added_back: Option<WalkRows>,
+        served: &NewlyServed,
+        stops: &Numbering,
+        inside: &[&Csr<StopCandidate>],
+        links: &LinkRows,
+    ) -> Self {
+        if served.is_empty() {
+            return Self {
+                added,
+                added_back,
+                route: None,
+            };
         }
-        let estimator = estimator(&records)?;
-        let bundle = stops_only(feeds[0].0.bundle(), records);
-        let table = build_packed_transfer_table_where(&bundle, options, &estimator, |from, to| {
-            from < added_count || to < added_count
-        })?;
-        let by_id = (bundle.stops.iter())
-            .map(|stop| stop.stop_id.as_str())
-            .zip(0_u32..)
-            .collect::<HashMap<_, _>>();
-        let walks = index_transit_transfers(
-            TABLE_FEED,
-            bundle.stops.len(),
-            |id| by_id.get(id).copied(),
-            &table,
-        )?;
-        // A walk to an added stop is there when one from it is, except on
-        // one-way ways, so both directions count.
-        let mut reached = vec![false; added_count];
-        for (from, row) in walks.rows().enumerate() {
-            for stop in [from]
-                .into_iter()
-                .filter(|_| !row.is_empty())
-                .chain(row.iter().map(|walk| walk.stop_index as usize))
-            {
-                if let Some(reached) = reached.get_mut(stop) {
-                    *reached = true;
+        let by_end = added_back.as_ref().unwrap_or(&added).clone();
+        let mut route = [added.clone(), by_end];
+        let marked = |list: &[u32]| {
+            let mut marks = vec![false; stops.base_len() as usize];
+            for stop in list {
+                marks[*stop as usize] = true;
+            }
+            marks
+        };
+        let (departs, arrives) = (marked(&served.departs), marked(&served.arrives));
+        for feed in 0..inside.len() {
+            for (from, walk) in all_walks(stops, inside, links, feed) {
+                if departs[walk.stop_index as usize] {
+                    route[0].entry(from).or_default().push(walk);
+                }
+                if arrives[from as usize] {
+                    let (to, walk) = turned((from, walk));
+                    route[1].entry(to).or_default().push(walk);
                 }
             }
         }
-        let cut_off = (added_ids.into_iter().zip(reached))
-            .filter(|((_, alone), reached)| !alone && !reached)
-            .map(|((id, _), _)| id)
-            .collect();
-        Ok(Some(Self {
-            stops: numbers,
-            walks,
-            table,
-            cut_off,
-        }))
-    }
-
-    pub fn profile_id(&self) -> &str {
-        &self.table.profile_id
-    }
-
-    /// Number of directed walks.
-    pub fn len(&self) -> usize {
-        self.table.len()
-    }
-
-    pub fn is_empty(&self) -> bool {
-        self.table.is_empty()
-    }
-
-    /// Ids of the added stops that have other stops near them but no walk to
-    /// any: the profile has no connected street at their place.
-    pub fn cut_off(&self) -> &[String] {
-        &self.cut_off
-    }
-
-    /// Adds the walks to the rows of their stops, nearest first. Gives the
-    /// same walks by the stop where they end.
-    pub(crate) fn add_to(
-        &self,
-        network: &TransitNetwork,
-        rows: &mut HashMap<u32, Vec<StopCandidate>>,
-    ) -> HashMap<u32, Vec<StopCandidate>> {
-        let numbers = self
-            .stops
-            .iter()
-            .map(|(feed_id, stop)| {
-                let feed = network.feed_index(feed_id)?;
-                let number = network.stops.global(feed, *stop);
-                (number < network.stops.len()).then_some(number)
-            })
-            .collect::<Vec<_>>();
-        let mut changed = BTreeSet::new();
-        let mut back = HashMap::<u32, Vec<StopCandidate>>::new();
-        for (from, walks) in self.walks.rows().enumerate() {
-            let Some(from) = numbers[from] else { continue };
-            for walk in walks {
-                let Some(to) = numbers[walk.stop_index as usize] else {
-                    continue;
-                };
-                let mut there = *walk;
-                there.stop_index = to;
-                rows.entry(from).or_default().push(there);
-                let mut back_there = *walk;
-                back_there.stop_index = from;
-                back.entry(to).or_default().push(back_there);
-                changed.insert(from);
-            }
+        for row in route.iter_mut().flat_map(WalkRows::values_mut) {
+            row.sort_by(|a, b| a.distance_m.total_cmp(&b.distance_m));
         }
-        for stop in changed {
-            if let Some(row) = rows.get_mut(&stop) {
-                row.sort_by(|left, right| {
-                    left.distance_m
-                        .total_cmp(&right.distance_m)
-                        .then_with(|| left.stop_index.cmp(&right.stop_index))
-                });
-            }
+        Self {
+            added,
+            added_back,
+            route: Some(route),
         }
-        back
     }
 
-    pub(crate) fn path(&self, transfer: u32) -> Result<TransitStreetPath> {
-        self.table.path(transfer)
+    /// Walks to and from added stops, by start or by end.
+    pub(crate) fn of_added(&self, by_end: bool) -> &WalkRows {
+        match &self.added_back {
+            Some(back) if by_end => back,
+            _ => &self.added,
+        }
+    }
+
+    /// Rows for a route search, by start or by end.
+    pub(crate) fn for_routes(&self, by_end: bool) -> &WalkRows {
+        match &self.route {
+            Some(route) => &route[usize::from(by_end)],
+            None => self.of_added(by_end),
+        }
     }
 }
 
-/// A bundle with stops and nothing else.
-fn stops_only(like: &TransitBundle, stops: Vec<TransitStop>) -> TransitBundle {
-    TransitBundle {
-        schema_version: like.schema_version,
-        feed_id: TABLE_FEED.to_owned(),
-        source_label: String::new(),
-        service_dates: Vec::new(),
-        agency_timezone: like.agency_timezone.clone(),
-        time_origin_unix_s: 0,
-        stops,
-        routes: Vec::new(),
-        trips: Vec::new(),
-        shapes: Vec::new(),
-        connections: Vec::new(),
-        transfer_rules: Vec::new(),
-        import_diagnostics: Vec::new(),
-        fares: None,
-        details: None,
+/// Up to three sorted rows of walks as one, nearest first. Of walks as long as
+/// each other, those of the earlier row come first.
+pub(crate) struct Nearest<'a> {
+    /// Walks inside a feed, and what to add to their stop numbers.
+    pub(crate) inside: &'a [StopCandidate],
+    pub(crate) first: u32,
+    pub(crate) links: &'a [StopCandidate],
+    pub(crate) extra: &'a [StopCandidate],
+    pub(crate) max_distance_m: f64,
+}
+
+impl Iterator for Nearest<'_> {
+    type Item = StopCandidate;
+
+    #[inline]
+    fn next(&mut self) -> Option<StopCandidate> {
+        let mut from = &mut self.inside;
+        let mut first = self.first;
+        if !self.links.is_empty() && nearer(self.links, from) {
+            from = &mut self.links;
+            first = 0;
+        }
+        if !self.extra.is_empty() && nearer(self.extra, from) {
+            from = &mut self.extra;
+            first = 0;
+        }
+        let (walk, rest) = from.split_first()?;
+        if walk.distance_m > self.max_distance_m {
+            return None;
+        }
+        *from = rest;
+        let mut walk = *walk;
+        walk.stop_index += first;
+        Some(walk)
     }
+}
+
+/// Whether the first walk of `row` is nearer than that of `other`.
+#[inline]
+fn nearer(row: &[StopCandidate], other: &[StopCandidate]) -> bool {
+    other
+        .first()
+        .is_none_or(|other| row[0].distance_m < other.distance_m)
 }

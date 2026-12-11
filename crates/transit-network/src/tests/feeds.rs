@@ -109,18 +109,11 @@ fn journey(result: &TransitRouteResult) -> (TransitOutcome, u8, Vec<(String, Str
     )
 }
 
-#[test]
-fn a_split_feed_gives_the_journeys_of_the_whole_one_in_any_order() {
-    let whole = load("whole", grid(|_| true));
-    let parts = [0, 1, 2].map(|part| load(&format!("part{part}"), grid(|line| line % 3 == part)));
-    let view = joined(&[&parts[0], &parts[1], &parts[2]]);
-    let shuffled = joined(&[&parts[2], &parts[0], &parts[1]]);
-    let mut transfers_between_feeds = 0;
+/// Fails when the view has other journeys or catchments than the whole feed.
+fn assert_same_as_whole(whole: &PreparedTransitRouter, view: &NetworkView) {
     for arrive_by in [false, true] {
         for number in 0..60 {
             let request = grid_request(number, arrive_by);
-            let one = whole.execute_route(&request).unwrap();
-            let three = route(&view, &request);
             let times = |result: &TransitRouteResult| {
                 let (outcome, boardings, _) = journey(result);
                 (
@@ -130,7 +123,45 @@ fn a_split_feed_gives_the_journeys_of_the_whole_one_in_any_order() {
                     result.summary.arrival_s,
                 )
             };
-            assert_eq!(times(&one), times(&three), "{request:?}");
+            assert_eq!(
+                times(&whole.execute_route(&request).unwrap()),
+                times(&route(view, &request)),
+                "{request:?}"
+            );
+        }
+        // The same catchment, stop by stop.
+        let area = stops_area(
+            point("origin", 6.0005),
+            grid_request(3, arrive_by).time,
+            TransitModeOptions::default(),
+        );
+        let one = whole.execute_service_area(&area).unwrap();
+        let joined = view.execute_service_area(&area, None).unwrap();
+        let times = |stops: &[TransitServiceAreaStop]| {
+            let mut best = std::collections::BTreeMap::new();
+            for stop in stops {
+                let time = best.entry(stop.stop_id.clone()).or_insert(u32::MAX);
+                *time = (*time).min(stop.travel_time_s);
+            }
+            best
+        };
+        assert!(one.stops.len() > 20);
+        assert_eq!(times(&one.stops), times(&joined.stops));
+    }
+}
+
+#[test]
+fn a_split_feed_gives_the_journeys_of_the_whole_one_in_any_order() {
+    let whole = load("whole", grid(|_| true));
+    let parts = [0, 1, 2].map(|part| load(&format!("part{part}"), grid(|line| line % 3 == part)));
+    let view = joined(&[&parts[0], &parts[1], &parts[2]]);
+    let shuffled = joined(&[&parts[2], &parts[0], &parts[1]]);
+    assert_same_as_whole(&whole, &view);
+    let mut transfers_between_feeds = 0;
+    for arrive_by in [false, true] {
+        for number in 0..60 {
+            let request = grid_request(number, arrive_by);
+            let three = route(&view, &request);
             assert_eq!(
                 serde_json::to_string(&three).unwrap(),
                 serde_json::to_string(&route(&shuffled, &request)).unwrap()
@@ -143,26 +174,60 @@ fn a_split_feed_gives_the_journeys_of_the_whole_one_in_any_order() {
         }
     }
     assert!(transfers_between_feeds > 40, "{transfers_between_feeds}");
-    // The same catchment, stop by stop.
-    for arrive_by in [false, true] {
-        let area = stops_area(
-            point("origin", 6.0005),
-            grid_request(3, arrive_by).time,
-            TransitModeOptions::default(),
-        );
-        let one = whole.execute_service_area(&area).unwrap();
-        let three = view.execute_service_area(&area, None).unwrap();
-        let times = |stops: &[TransitServiceAreaStop]| {
-            let mut best = std::collections::BTreeMap::new();
-            for stop in stops {
-                let time = best.entry(stop.stop_id.clone()).or_insert(u32::MAX);
-                *time = (*time).min(stop.travel_time_s);
-            }
-            best
-        };
-        assert!(one.stops.len() > 20);
-        assert_eq!(times(&one.stops), times(&three.stops));
+}
+
+/// The first feed runs lines 0 to 7. Its overlay hides lines 0 to 3, which the
+/// second feed runs, and adds lines 8 to 15, which serve stops that had no
+/// service in the first feed.
+#[test]
+fn feeds_with_overlays_give_the_journeys_of_the_whole_one() {
+    let whole = load("whole", grid(|_| true));
+    let first = load("first", grid(|line| line < 8));
+    let second = load("second", grid(|line| !(4..16).contains(&line)));
+    let mut builder = OverlayBuilder::new(&first);
+    let hidden = RunLookup::new(Arc::clone(&first)).unwrap();
+    for (trip, number) in first.bundle().trips.iter().zip(0..) {
+        if trip.trip_id.starts_with("X0") || trip.trip_id.starts_with("Y0") {
+            hidden
+                .runs(number)
+                .for_each(|run| builder.remove_run(run.run));
+        }
     }
+    // All feeds have the same stops.
+    let added = RunLookup::new(load("added", grid(|line| (8..16).contains(&line)))).unwrap();
+    let bundle = added.router().bundle();
+    let first_route = first.bundle().routes.len() as u32;
+    for route in &bundle.routes {
+        builder.add_route(route.clone());
+    }
+    for (trip, number) in bundle.trips.iter().zip(0..) {
+        let mut own = trip.clone();
+        own.route_index += first_route;
+        let own = builder.add_trip(own).unwrap();
+        for run in added.runs(number) {
+            let calls = added.calls(&run);
+            let status = None;
+            builder
+                .add_run(NewRun {
+                    trip: own,
+                    calls,
+                    status,
+                })
+                .unwrap();
+        }
+    }
+    let edited = NetworkFeed {
+        router: first,
+        edits: Some(builder.finish()),
+        live: LiveFeed::Missing(String::new()),
+    };
+    let view = TransitNetworks::new()
+        .view(
+            vec![edited, NetworkFeed::scheduled(second)],
+            &NetworkOptions::new(0),
+        )
+        .unwrap();
+    assert_same_as_whole(&whole, &view);
 }
 
 /// `two_line_feed` as two feeds: A -> B1 in the first, B2 -> C in the second.

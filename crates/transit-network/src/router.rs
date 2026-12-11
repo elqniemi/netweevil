@@ -17,13 +17,13 @@ use netweevil_transit::{
 };
 use serde::{Deserialize, Serialize};
 
+use crate::added_stop_walks::AddedStopWalks;
 use crate::fares::NetworkFares;
 use crate::links::{LinkCorrections, PairTable};
 use crate::network::{Layer, LinkInputs, NetworkBase, PairCache, StopLink, TransitNetwork};
 use crate::network_time::utc;
 use crate::overlay::FeedOverlay;
 use crate::realtime::{DEFAULT_MAX_AGE_S, RealtimeSnapshot};
-use crate::walks::AddedStopWalks;
 
 /// One feed of a request.
 #[derive(Clone)]

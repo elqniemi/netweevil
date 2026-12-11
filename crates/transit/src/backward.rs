@@ -488,7 +488,7 @@ fn backward_search<N: SearchNetwork>(
     let access_by_stop = access
         .iter()
         .map(|candidate| (candidate.stop_index, candidate))
-        .collect::<HashMap<_, _>>();
+        .collect::<StateMap<_, _>>();
     let mut best_final: Option<BackwardFinalCandidate> = None;
     let mut final_candidates = Vec::<BackwardFinalCandidate>::new();
     let collect_alternatives = request.alternatives.max_routes > 1;

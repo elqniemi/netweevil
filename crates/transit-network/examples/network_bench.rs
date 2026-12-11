@@ -5,6 +5,7 @@
 //!     <local datetime> <queries> <bundle>... [--against <bundle>]
 //!     [--live <seconds around the request>] [--patch '<json for modes>']
 //!     [--service-area <max travel time in seconds>] [--keep-duplicates]
+//!     [--request '<json merged into each route request>'] [--out <results.jsonl>]
 //! ```
 //!
 //! It draws seeded pairs of stops and runs each query on the joined feeds.
@@ -12,7 +13,10 @@
 //! times and the boardings, as for a feed that was split into parts. `--live`
 //! makes trip updates with delays for the runs near the request time, and
 //! compares the overlay with a router rebuilt from a changed timetable.
+//! `--out` writes the results of the joined feeds, so that two builds can be
+//! compared byte for byte.
 
+use std::io::Write;
 use std::sync::Arc;
 use std::time::Instant;
 
@@ -100,6 +104,18 @@ fn key(result: &TransitRouteResult) -> Option<(i64, i64, u8)> {
     })
 }
 
+fn write<T: serde::Serialize>(
+    out: &mut Option<std::io::BufWriter<std::fs::File>>,
+    results: &[T],
+) -> Result<()> {
+    let Some(out) = out else { return Ok(()) };
+    for result in results {
+        serde_json::to_writer(&mut *out, result)?;
+        out.write_all(b"\n")?;
+    }
+    Ok(())
+}
+
 fn main() -> Result<()> {
     let mut args = std::env::args().skip(1).collect::<Vec<_>>();
     let mut flag = |name: &str, has_value: bool| -> Option<String> {
@@ -115,6 +131,11 @@ fn main() -> Result<()> {
     let live = flag("--live", true);
     let patch = flag("--patch", true);
     let area_s = flag("--service-area", true);
+    let request_patch = flag("--request", true);
+    let mut out = flag("--out", true)
+        .map(std::fs::File::create)
+        .transpose()?
+        .map(std::io::BufWriter::new);
     let keep = flag("--keep-duplicates", false).is_some();
     ensure!(args.len() >= 3, "usage: see the file header");
     let datetime = args[0].clone();
@@ -130,6 +151,11 @@ fn main() -> Result<()> {
         modes.as_object_mut().context("modes")?.extend(patch);
     }
     let modes = serde_json::from_value::<TransitModeOptions>(modes)?;
+
+    let request_patch = request_patch
+        .map(|patch| serde_json::from_str::<serde_json::Map<_, serde_json::Value>>(&patch))
+        .transpose()?
+        .unwrap_or_default();
 
     let mut places = Vec::new();
     for router in &routers {
@@ -167,14 +193,18 @@ fn main() -> Result<()> {
         pairs
             .iter()
             .map(|(origin, destination)| {
-                serde_json::from_value(serde_json::json!({
+                let mut request = serde_json::json!({
                     "route_id": "probe",
                     "origin": origin,
                     "destination": destination,
                     "time": {"datetime": datetime, "arrive_by": arrive_by, "search_window_s": 7200},
                     "modes": modes,
-                }))
-                .map_err(Into::into)
+                });
+                request
+                    .as_object_mut()
+                    .context("request")?
+                    .extend(request_patch.clone());
+                serde_json::from_value(request).map_err(Into::into)
             })
             .collect::<Result<Vec<TransitRouteRequest>>>()
     };
@@ -223,6 +253,7 @@ fn main() -> Result<()> {
         let joined = timed(&format!("{label}, joined"), &requests, |request| {
             view.execute_route(request, None)
         })?;
+        write(&mut out, &joined)?;
         let Some(one) = &one else { continue };
         let single = timed(&format!("{label}, one feed"), &requests, |request| {
             one.execute_route(request)
@@ -273,6 +304,13 @@ fn main() -> Result<()> {
             );
             anyhow::Ok(())
         };
+        if out.is_some() {
+            let results = areas
+                .iter()
+                .map(|area| view.execute_service_area(area, None))
+                .collect::<Result<Vec<_>>>()?;
+            write(&mut out, &results)?;
+        }
         time("joined", &|area| {
             Ok(view.execute_service_area(area, None)?.stops.len())
         })?;
@@ -291,6 +329,7 @@ fn main() -> Result<()> {
             around_s.parse()?,
             &requests,
             options,
+            &mut out,
         )?;
     }
     Ok(())
@@ -303,6 +342,7 @@ fn live_probe(
     around_s: u32,
     requests: &[TransitRouteRequest],
     mut options: NetworkOptions,
+    out: &mut Option<std::io::BufWriter<std::fs::File>>,
 ) -> Result<()> {
     let now = view.network().request_unix_s(&requests[0].time.datetime)?;
     options.now_unix_s = now;
@@ -383,6 +423,7 @@ fn live_probe(
     let overlaid = timed("depart-at, overlay", requests, |request| {
         live.execute_route(request, None)
     })?;
+    write(out, &overlaid)?;
     if let ([router], [feed]) = (routers, feeds.as_slice()) {
         let LiveFeed::Snapshot(snapshot) = &feed.live else {
             unreachable!("made above")

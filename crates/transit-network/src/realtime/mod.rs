@@ -14,7 +14,9 @@ mod source;
 pub use http::{HttpSource, HttpSourceLimits};
 pub use matching::{MatchReport, RealtimeMatcher, RealtimeSnapshot};
 pub use poll::{LiveData, LiveFeedStatus, MIN_POLL_INTERVAL, SourceStatus};
-pub use source::{Conditional, RealtimeSource, RealtimeSourceConfig, SourceData, SourceResponse};
+pub use source::{
+    Conditional, RealtimeSource, RealtimeSourceConfig, SourceData, SourceResponse, TryLater,
+};
 
 /// Live data older than this is not used, unless the host sets another limit.
 pub const DEFAULT_MAX_AGE_S: i64 = 300;

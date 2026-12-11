@@ -9,11 +9,12 @@ use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 
 use anyhow::{Context, Result, bail, ensure};
-use netweevil_transit::internals::{parse_iso_date, service_time_basis};
+use netweevil_transit::internals::{Csr, parse_iso_date, service_time_basis};
 use netweevil_transit::{
     PreparedTransitRouter, TransitBundle, TransitConnection, TransitRoute, TransitRunDetails,
     TransitRunStatus, TransitShape, TransitStop, TransitTrip, TransitTripDetail,
 };
+use rayon::prelude::*;
 
 /// What to do with a feed that has no run details.
 pub fn reimport_message(feed_id: &str) -> String {
@@ -95,6 +96,43 @@ impl RunSet {
     }
 }
 
+/// Rows of a timetable, one bit for each.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct RowSet {
+    words: Vec<u64>,
+}
+
+impl RowSet {
+    /// The rows whose runs are not in `hidden`. Empty when `hidden` is.
+    fn visible(rows: &[TransitConnection], hidden: &RunSet) -> Self {
+        if hidden.is_empty() {
+            return Self::default();
+        }
+        let word = |rows: &[TransitConnection]| {
+            rows.iter().enumerate().fold(0, |word, (bit, row)| {
+                word | u64::from(!hidden.contains(row.run_index)) << bit
+            })
+        };
+        Self {
+            words: rows.par_chunks(64).with_min_len(1024).map(word).collect(),
+        }
+    }
+
+    /// The bits of a word that are between `start` and `end`.
+    #[inline]
+    pub(crate) fn word(&self, word: usize, start: usize, end: usize) -> u64 {
+        let first = word * 64;
+        let mut bits = self.words[word];
+        if start > first {
+            bits &= !0 << (start - first);
+        }
+        if end < first + 64 {
+            bits &= !(!0 << (end - first));
+        }
+        bits
+    }
+}
+
 trait CheckedTrailingZeros {
     fn checked_trailing_zeros(self) -> Option<u32>;
 }
@@ -145,34 +183,6 @@ pub struct NewRun {
     pub status: Option<TransitRunStatus>,
 }
 
-/// Rows for some stops only.
-#[derive(Debug, Clone, Default)]
-struct SparseRows {
-    stops: HashMap<u32, (u32, u32)>,
-    items: Vec<u32>,
-}
-
-impl SparseRows {
-    fn group(mut pairs: Vec<(u32, u32, u32)>) -> Self {
-        // By stop, then time, then number.
-        pairs.sort_unstable();
-        let mut rows = Self::default();
-        for (stop, _, item) in pairs {
-            let end = rows.items.len() as u32 + 1;
-            rows.stops.entry(stop).or_insert((end - 1, end)).1 = end;
-            rows.items.push(item);
-        }
-        rows
-    }
-
-    #[inline]
-    fn get(&self, stop: u32) -> &[u32] {
-        self.stops.get(&stop).map_or(&[], |&(start, end)| {
-            &self.items[start as usize..end as usize]
-        })
-    }
-}
-
 /// Changes to one prepared feed. Immutable; share it with an `Arc`.
 ///
 /// Stops, routes, trips, shapes, runs and connections keep the numbers of the
@@ -182,6 +192,8 @@ pub struct FeedOverlay {
     pub(crate) sizes: Sizes,
     /// Base runs that are removed or replaced.
     pub(crate) hidden: Arc<RunSet>,
+    /// Base connections of the other runs. Not set when nothing is hidden.
+    pub(crate) visible: RowSet,
     pub(crate) stops: Vec<TransitStop>,
     pub(crate) routes: Vec<TransitRoute>,
     pub(crate) trips: Vec<TransitTrip>,
@@ -194,8 +206,10 @@ pub struct FeedOverlay {
     pub(crate) scheduled: Vec<(u32, u32)>,
     pub(crate) next: Vec<u32>,
     pub(crate) previous: Vec<u32>,
-    departures: SparseRows,
-    arrivals: SparseRows,
+    /// Positions in `connections` by the stop they leave, in time order.
+    departures: Csr<u32>,
+    /// The same by the stop where they end, by arrival.
+    arrivals: Csr<u32>,
     runs: BTreeMap<u32, NewRun>,
     added_runs: u32,
     pub(crate) max_ride_s: u32,
@@ -356,7 +370,7 @@ impl FeedOverlay {
     /// Connections of the overlay that leave a stop at or after `from_s`, as
     /// positions in `connections`.
     pub(crate) fn departures_from(&self, stop: u32, from_s: u32) -> &[u32] {
-        let row = self.departures.get(stop);
+        let row = self.departures.get(stop as usize).unwrap_or_default();
         let start =
             row.partition_point(|index| self.connections[*index as usize].departure_s < from_s);
         &row[start..]
@@ -365,14 +379,24 @@ impl FeedOverlay {
     /// Connections of the overlay that end at a stop by `limit_s`, in time
     /// order.
     pub(crate) fn arrivals_until(&self, stop: u32, limit_s: u32) -> &[u32] {
-        let row = self.arrivals.get(stop);
+        let row = self.arrivals.get(stop as usize).unwrap_or_default();
         let end =
             row.partition_point(|index| self.connections[*index as usize].arrival_s <= limit_s);
         &row[..end]
     }
 
+    /// Whether a connection of the overlay ends at a stop.
+    pub(crate) fn reaches(&self, stop: u32) -> bool {
+        self.arrivals
+            .get(stop as usize)
+            .is_some_and(|row| !row.is_empty())
+    }
+
+    /// Whether a connection of the overlay leaves a stop.
     pub(crate) fn touches(&self, stop: u32) -> bool {
-        self.departures.stops.contains_key(&stop)
+        self.departures
+            .get(stop as usize)
+            .is_some_and(|row| !row.is_empty())
     }
 
     pub(crate) fn run_status(&self, run: u32) -> Option<TransitRunStatus> {
@@ -383,8 +407,10 @@ impl FeedOverlay {
     pub fn bytes(&self) -> usize {
         let calls = self.runs.values().map(|run| run.calls.len()).sum::<usize>();
         self.hidden.bytes()
-            + self.connections.len() * (size_of::<TransitConnection>() + 8 + 8 + 8)
-            + (self.departures.stops.len() + self.arrivals.stops.len()) * 16
+            + self.visible.words.len() * 8
+            + self.connections.len() * (size_of::<TransitConnection>() + 8 + 8)
+            + self.departures.bytes()
+            + self.arrivals.bytes()
             + self.runs.len() * size_of::<NewRun>()
             + calls * size_of::<RunCall>()
     }
@@ -595,19 +621,26 @@ impl OverlayBuilder {
             }
         }
         let connections = rows.iter().map(|row| row.0).collect::<Vec<_>>();
-        let pairs = |key: fn(&TransitConnection) -> (u32, u32)| {
-            connections
-                .iter()
-                .enumerate()
-                .map(|(index, connection)| {
-                    let (stop, time_s) = key(connection);
-                    (stop, time_s, index as u32)
-                })
-                .collect::<Vec<_>>()
+        let stops = self.sizes.stops as usize + self.stops.len();
+        let by_stop = |key: fn(&TransitConnection) -> u32| {
+            Csr::group(
+                stops,
+                connections
+                    .iter()
+                    .enumerate()
+                    .map(|(index, connection)| (key(connection), index as u32)),
+            )
         };
+        // The connections are in order of departure, and so is each row.
+        let departures = by_stop(|connection| connection.from_stop_index);
+        let mut arrivals = by_stop(|connection| connection.to_stop_index);
+        arrivals.for_each_row_mut(|row| {
+            row.sort_by_key(|index| connections[*index as usize].arrival_s);
+        });
         Arc::new(FeedOverlay {
-            departures: SparseRows::group(pairs(|row| (row.from_stop_index, row.departure_s))),
-            arrivals: SparseRows::group(pairs(|row| (row.to_stop_index, row.arrival_s))),
+            departures,
+            arrivals,
+            visible: RowSet::visible(&self.base.connections, &self.hidden),
             max_ride_s: connections
                 .iter()
                 .map(|connection| connection.arrival_s.saturating_sub(connection.departure_s))

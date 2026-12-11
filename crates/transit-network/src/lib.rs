@@ -11,6 +11,7 @@
 //! next to each other the two would change how the compiler lays out the code
 //! of a search in one feed.
 
+mod added_stop_walks;
 mod bounds;
 mod duplicates;
 mod fares;
@@ -26,6 +27,7 @@ mod selection;
 mod store;
 mod walks;
 
+pub use added_stop_walks::AddedStopWalks;
 pub use links::{
     LINK_CORRECTIONS_SCHEMA_VERSION, LinkCorrection, LinkCorrections, LinkStop, PairTable,
 };
@@ -41,7 +43,6 @@ pub use router::{
 
 pub use selection::{EditSource, EditUse, FeedSelection, is_catalog_reference};
 pub use store::{FeedSet, LinkTableEntry, LinkTableFeed, NetworkStore, RealtimeSources};
-pub use walks::AddedStopWalks;
 
 #[cfg(test)]
 use netweevil_transit::*;

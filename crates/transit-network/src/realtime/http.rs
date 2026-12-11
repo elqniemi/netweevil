@@ -3,12 +3,12 @@
 
 use std::io::Read;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use anyhow::{Context, Result, bail, ensure};
-use netweevil_fetch::{HttpRequest, HttpTransport, Secrets};
+use netweevil_fetch::{HttpRequest, HttpTransport, Secrets, retry_after};
 
-use super::{Conditional, RealtimeSource, RealtimeSourceConfig, SourceResponse};
+use super::{Conditional, RealtimeSource, RealtimeSourceConfig, SourceResponse, TryLater};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct HttpSourceLimits {
@@ -129,7 +129,13 @@ impl RealtimeSource for HttpSource {
                 "the server refuses access (HTTP {}); check the key",
                 response.status
             ),
-            status => bail!("the server answers with HTTP {status}"),
+            status => {
+                let asked = response.header("retry-after");
+                match asked.and_then(|value| retry_after(value, SystemTime::now())) {
+                    Some(wait) => return Err(TryLater { status, wait }.into()),
+                    None => bail!("the server answers with HTTP {status}"),
+                }
+            }
         }
         let header = |name: &str| response.header(name).map(str::to_owned);
         let conditional = Conditional {
@@ -219,6 +225,7 @@ mod tests {
                 "HTTP/1.1 302 Found\r\nLocation: http://127.0.0.1:1/?key=secret-value\r\n{closed}\r\n"
             ),
             format!("HTTP/1.1 503 Busy\r\n{closed}\r\n"),
+            format!("HTTP/1.1 429 Slow down\r\nRetry-After: 900\r\n{closed}\r\n"),
         ]);
         let mut config = RealtimeSourceConfig::new(url);
         config.headers.insert("X-Key".into(), "abc".into());
@@ -243,6 +250,9 @@ mod tests {
             let error = format!("{:#}", source.fetch(&conditional).unwrap_err());
             assert!(error.contains(part) && !error.contains("secret"), "{error}");
         }
+        let error = source.fetch(&conditional).unwrap_err();
+        let wait = Duration::from_secs(900);
+        assert_eq!(error.downcast_ref(), Some(&TryLater { status: 429, wait }));
         let requests = server.join().unwrap();
         assert!(
             requests[0].contains("x-key: abc") && requests[0].contains("user-agent: netweevil/")

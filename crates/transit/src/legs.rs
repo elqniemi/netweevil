@@ -772,6 +772,9 @@ fn push_unique_point(points: &mut Vec<[f64; 2]>, point: [f64; 2]) {
     }
 }
 
+/// Walks between stops are priced with it in the inner loops, so it stays
+/// inline, and rounds up without the library call of `ceil`.
+#[inline]
 pub fn seconds_for_distance(distance_m: f64, speed_kph: f64) -> u32 {
     if speed_kph <= 0.0 {
         return u32::MAX / 4;
@@ -779,7 +782,11 @@ pub fn seconds_for_distance(distance_m: f64, speed_kph: f64) -> u32 {
     if distance_m == 0.0 && speed_kph.is_finite() {
         return 0;
     }
-    ((distance_m / (speed_kph * 1000.0 / 3600.0)).ceil() as u32).max(1)
+    let time_s = distance_m / (speed_kph * 1000.0 / 3600.0);
+    let whole_s = time_s as u32;
+    whole_s
+        .saturating_add(u32::from(f64::from(whole_s) < time_s))
+        .max(1)
 }
 
 pub fn haversine_m(lon_a: f64, lat_a: f64, lon_b: f64, lat_b: f64) -> f64 {
@@ -790,4 +797,25 @@ pub fn haversine_m(lon_a: f64, lat_a: f64, lon_b: f64, lat_b: f64) -> f64 {
     let dlon = (lon_b - lon_a).to_radians();
     let a = (dlat / 2.0).sin().powi(2) + lat1.cos() * lat2.cos() * (dlon / 2.0).sin().powi(2);
     2.0 * earth_radius_m * a.clamp(0.0, 1.0).sqrt().asin()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::seconds_for_distance;
+
+    #[test]
+    fn walking_times_round_up() {
+        for speed_kph in [4.5, 4.8, 5.0, 15.0, 0.001, f64::INFINITY, f64::NAN] {
+            let distances = (0..20_000).map(|step| f64::from(step) * 0.0625);
+            for distance_m in distances.chain([1e-12, 1e9, 1e300, f64::NAN, f64::INFINITY]) {
+                let expected = if distance_m == 0.0 && speed_kph.is_finite() {
+                    0
+                } else {
+                    ((distance_m / (speed_kph * 1000.0 / 3600.0)).ceil() as u32).max(1)
+                };
+                let time_s = seconds_for_distance(distance_m, speed_kph);
+                assert_eq!(time_s, expected, "{distance_m} m at {speed_kph} km/h");
+            }
+        }
+    }
 }

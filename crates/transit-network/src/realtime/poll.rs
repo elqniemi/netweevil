@@ -18,7 +18,7 @@ use serde::Serialize;
 use super::proto::FeedMessage;
 use super::{
     Conditional, MatchReport, RealtimeMatcher, RealtimeSnapshot, RealtimeSource, SourceData,
-    SourceResponse,
+    SourceResponse, TryLater,
 };
 use crate::network_time::utc;
 use crate::overlay::FeedOverlay;
@@ -28,6 +28,8 @@ use crate::router::LiveFeed;
 pub const MIN_POLL_INTERVAL: Duration = Duration::from_secs(30);
 /// The longest wait after failures.
 const MAX_BACK_OFF: Duration = Duration::from_secs(30 * 60);
+/// The longest wait that a server can ask for.
+const MAX_ASKED_WAIT: Duration = Duration::from_secs(24 * 60 * 60);
 /// Snapshots on edited timetables that are kept per feed.
 const EDITED_SNAPSHOTS: usize = 4;
 
@@ -257,6 +259,11 @@ impl LiveData {
                 changed
             });
             let failed = result.as_ref().err().map(|error| format!("{error:#}"));
+            let asked = result
+                .as_ref()
+                .err()
+                .and_then(|error| error.downcast_ref::<TryLater>())
+                .map(|error| error.wait);
             if let Some(error) = &failed {
                 state.status.consecutive_failures += 1;
                 state.status.last_error = Some(error.clone());
@@ -264,6 +271,7 @@ impl LiveData {
             let wait = next_wait(
                 interval,
                 state.status.consecutive_failures,
+                asked,
                 random_share(&(feed_id, index)),
             );
             state.next_unix_s = now_unix_s + wait.as_secs_f64().ceil() as i64;
@@ -457,15 +465,19 @@ impl LiveData {
 
 /// The wait before the next request: the interval, doubled with each failure
 /// in a row, and up to a fifth longer or shorter so that servers do not get
-/// the requests of all clients at once. It is never under the interval.
-fn next_wait(interval: Duration, failures: u32, random: f64) -> Duration {
+/// the requests of all clients at once. It is never under the interval, nor
+/// under the wait that the server asked for, up to a day.
+fn next_wait(interval: Duration, failures: u32, asked: Option<Duration>, random: f64) -> Duration {
     let interval = interval.max(MIN_POLL_INTERVAL);
     if failures == 0 {
         return interval.mul_f64(1.0 + 0.1 * random);
     }
     let longest = MAX_BACK_OFF.max(interval);
     let wait = interval.saturating_mul(1 << failures.min(10)).min(longest);
-    wait.mul_f64(0.8 + 0.4 * random).max(interval)
+    let asked = asked.unwrap_or_default().min(MAX_ASKED_WAIT);
+    wait.mul_f64(0.8 + 0.4 * random)
+        .max(interval)
+        .max(asked.mul_f64(1.0 + 0.1 * random))
 }
 
 /// A number in 0..1 that differs between calls.
@@ -481,11 +493,19 @@ mod tests {
     #[test]
     fn the_wait_grows_with_failures_and_has_a_limit() {
         let interval = Duration::from_secs(60);
-        assert_eq!(next_wait(interval, 0, 0.0), interval);
-        assert_eq!(next_wait(Duration::from_secs(1), 0, 0.0), MIN_POLL_INTERVAL);
-        assert_eq!(next_wait(interval, 1, 0.5), Duration::from_secs(120));
-        assert_eq!(next_wait(interval, 3, 0.0), Duration::from_secs(384));
-        assert!(next_wait(interval, 40, 1.0) <= MAX_BACK_OFF.mul_f64(1.2));
+        assert_eq!(next_wait(interval, 0, None, 0.0), interval);
+        assert_eq!(
+            next_wait(Duration::from_secs(1), 0, None, 0.0),
+            MIN_POLL_INTERVAL
+        );
+        assert_eq!(next_wait(interval, 1, None, 0.5), Duration::from_secs(120));
+        assert_eq!(next_wait(interval, 3, None, 0.0), Duration::from_secs(384));
+        assert!(next_wait(interval, 40, None, 1.0) <= MAX_BACK_OFF.mul_f64(1.2));
+        // What the server asks for counts when it is longer.
+        let asked = |seconds| next_wait(interval, 1, Some(Duration::from_secs(seconds)), 0.0);
+        assert_eq!(asked(5), Duration::from_secs(96));
+        assert_eq!(asked(7200), Duration::from_secs(7200));
+        assert_eq!(asked(u64::MAX), MAX_ASKED_WAIT);
         assert!((0.0..1.0).contains(&random_share(&"feed")));
     }
 }

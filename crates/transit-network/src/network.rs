@@ -1,9 +1,8 @@
 //! Several feeds, with their overlays, as one timetable.
 
 use std::collections::{BTreeSet, HashMap, HashSet};
-use std::iter::Peekable;
 use std::ops::Deref;
-use std::sync::{Arc, Mutex, Weak};
+use std::sync::{Arc, Mutex, OnceLock, Weak};
 
 use anyhow::{Context, Result, bail, ensure};
 use netweevil_transit::internals::{
@@ -16,6 +15,7 @@ use netweevil_transit::{
     TransitShape, TransitStop, TransitStreetPath, TransitTimeContext, TransitTrip,
 };
 
+use crate::added_stop_walks::AddedStopWalks;
 use crate::bounds::{NetworkReach, NetworkReached};
 use crate::duplicates::{Merged, RunPair, merge, run_pairs};
 use crate::fares::{FareRules, NetworkFares};
@@ -24,9 +24,9 @@ use serde::Serialize;
 use crate::links::{
     LinkCorrections, LinkRows, LinkStop, PairLinks, PairSource, PairTable, folded, link_reason,
 };
-use crate::numbers::Numbering;
-use crate::overlay::{FeedOverlay, NONE, RunSet};
-use crate::walks::AddedStopWalks;
+use crate::numbers::{ItemNumbers, Numbering};
+use crate::overlay::{FeedOverlay, NONE, RowSet, RunSet};
+use crate::walks::{ExtraWalks, Nearest, NewlyServed, RouteWalks};
 
 /// A connection with the numbers of the network.
 pub struct NetworkConnection(TransitConnection);
@@ -141,7 +141,15 @@ pub(crate) struct LinkInputs {
     pub(crate) tables: Vec<Arc<PairTable>>,
 }
 
-type LinkSet = (Arc<LinkRows>, Arc<Vec<String>>);
+/// The links of one transfer profile or radius.
+struct LinkSet {
+    key: String,
+    rows: LinkRows,
+    /// What is wrong with the corrections.
+    problems: Vec<String>,
+    /// Built on the first route request over several feeds.
+    route_walks: OnceLock<RouteWalks>,
+}
 
 /// The part of a network that only depends on the prepared feeds. Live data
 /// and edits come on top without a change here.
@@ -155,8 +163,8 @@ pub(crate) struct NetworkBase {
     connections_sorted: bool,
     pub(crate) pairs: Arc<PairCache>,
     inputs: Arc<LinkInputs>,
-    /// `(profile or radius, links)`, the latest last.
-    links: Mutex<Vec<(String, LinkSet)>>,
+    /// The latest used last.
+    links: Mutex<Vec<Arc<LinkSet>>>,
 }
 
 impl NetworkBase {
@@ -221,16 +229,16 @@ impl NetworkBase {
         })
     }
 
-    fn links(&self, modes: &TransitModeOptions) -> Result<LinkSet> {
+    fn links(&self, modes: &TransitModeOptions) -> Result<Arc<LinkSet>> {
         let key = match &modes.transfer_profile_id {
             Some(profile_id) => format!("profile {profile_id}"),
             None => format!("radius {:016x}", modes.max_transfer_distance_m.to_bits()),
         };
         {
             let mut links = self.links.lock().expect("link cache is poisoned");
-            if let Some(position) = links.iter().position(|(known, _)| *known == key) {
+            if let Some(position) = links.iter().position(|known| known.key == key) {
                 links[position..].rotate_left(1);
-                return Ok(links.last().expect("a link set was found").1.clone());
+                return Ok(Arc::clone(links.last().expect("a link set was found")));
             }
         }
         let bundles = self
@@ -277,9 +285,14 @@ impl NetworkBase {
                 "no link table between the feeds for transfer profile '{profile_id}'; build one to transfer between feeds"
             ));
         }
-        let set = (Arc::new(rows), Arc::new(problems));
+        let set = Arc::new(LinkSet {
+            key,
+            rows,
+            problems,
+            route_walks: OnceLock::new(),
+        });
         let mut links = self.links.lock().expect("link cache is poisoned");
-        links.push((key, set.clone()));
+        links.push(Arc::clone(&set));
         if links.len() > Self::LINK_SETS {
             links.remove(0);
         }
@@ -289,11 +302,15 @@ impl NetworkBase {
     /// Memory beside the prepared feeds, about.
     pub(crate) fn bytes(&self) -> usize {
         let links = self.links.lock().expect("link cache is poisoned");
-        self.stop_feed.len() * 2 + links.iter().map(|(_, set)| set.0.bytes()).sum::<usize>()
+        self.stop_feed.len() * 2
+            + links
+                .iter()
+                .map(|set| set.rows.bytes() + set.route_walks.get().map_or(0, RouteWalks::bytes))
+                .sum::<usize>()
     }
 
     pub(crate) fn link_count(&self, modes: &TransitModeOptions) -> Result<usize> {
-        Ok(self.links(modes)?.0.len())
+        Ok(self.links(modes)?.rows.len())
     }
 }
 
@@ -311,6 +328,12 @@ impl Layer {
     pub(crate) fn hidden(&self) -> Option<&RunSet> {
         let overlay = self.overlay.as_deref()?;
         (!overlay.hidden.is_empty()).then_some(&*overlay.hidden)
+    }
+
+    /// The rows of the other base runs, when some are gone.
+    pub(crate) fn visible(&self) -> Option<&RowSet> {
+        let overlay = self.overlay.as_deref()?;
+        (!overlay.hidden.is_empty()).then_some(&overlay.visible)
     }
 }
 
@@ -355,6 +378,20 @@ pub struct StopLink {
     pub reason: TransitLinkReason,
 }
 
+/// The walks that overlays add, and what they were made from.
+struct KnownWalks {
+    links: Weak<LinkSet>,
+    routed: Option<Weak<AddedStopWalks>>,
+    walks: Arc<ExtraWalks>,
+}
+
+impl KnownWalks {
+    fn is_for(&self, links: &Arc<LinkSet>, routed: Option<&Arc<AddedStopWalks>>) -> bool {
+        std::ptr::eq(self.links.as_ptr(), Arc::as_ptr(links))
+            && self.routed.as_ref().map(Weak::as_ptr) == routed.map(Arc::as_ptr)
+    }
+}
+
 /// Joined feeds with their overlays: an immutable view that a search reads.
 pub struct TransitNetwork {
     pub(crate) base: Arc<NetworkBase>,
@@ -373,6 +410,9 @@ pub struct TransitNetwork {
     /// Results name the feed of each stop and leg.
     pub(crate) name_feeds: bool,
     pub(crate) fare_rules: Mutex<Option<(String, Arc<FareRules>)>>,
+    newly_served: NewlyServed,
+    /// What the overlays add to a link set, for the sets in recent use.
+    extra_walks: Mutex<Vec<KnownWalks>>,
 }
 
 impl TransitNetwork {
@@ -461,7 +501,10 @@ impl TransitNetwork {
             merged,
             name_feeds,
             fare_rules: Mutex::new(None),
+            newly_served: NewlyServed::default(),
+            extra_walks: Mutex::new(Vec::new()),
         };
+        network.newly_served = network.find_newly_served();
         network.starts = (0..network.feed_count())
             .map(|feed| {
                 let start = |numbers: &Numbering| numbers.first(feed);
@@ -516,6 +559,21 @@ impl TransitNetwork {
     /// Stops of all feeds; their numbers are the positions in this list.
     pub fn stop_count(&self) -> usize {
         self.stops.len() as usize
+    }
+
+    pub(crate) fn stop_numbers(&self, feed: usize) -> ItemNumbers {
+        self.stops.of_feed(feed)
+    }
+
+    pub(crate) fn route_numbers(&self, feed: usize) -> ItemNumbers {
+        self.routes.of_feed(feed)
+    }
+
+    /// Whether a connection of a feed is in the overlay, and its position in
+    /// the base or the overlay.
+    #[inline]
+    pub(crate) fn feed_row(&self, feed: usize, connection: u32) -> (bool, u32) {
+        self.connections.row(feed, connection)
     }
 
     #[inline]
@@ -594,7 +652,8 @@ impl TransitNetwork {
         &self,
         modes: &TransitModeOptions,
     ) -> Result<(Vec<StopLink>, Vec<String>)> {
-        let (rows, problems) = self.base.links(modes)?;
+        let set = self.base.links(modes)?;
+        let rows = &set.rows;
         let end = |stop: u32| LinkStop {
             feed_id: self.stop_feed_id(stop).to_owned(),
             stop_id: self.stop(stop).stop_id.clone(),
@@ -602,7 +661,7 @@ impl TransitNetwork {
         let mut links = Vec::new();
         for from in 0..self.stops.base_len() {
             for walk in rows.leaving(from) {
-                let Some(reason) = self.link_reason(&rows, from, walk.stop_index) else {
+                let Some(reason) = self.link_reason(rows, from, walk.stop_index) else {
                     continue;
                 };
                 links.push(StopLink {
@@ -616,7 +675,7 @@ impl TransitNetwork {
                 });
             }
         }
-        Ok((links, problems.to_vec()))
+        Ok((links, set.problems.clone()))
     }
 
     /// The feed of a stop.
@@ -679,10 +738,6 @@ impl TransitNetwork {
         }
     }
 
-    pub(crate) fn run_count(&self) -> usize {
-        self.runs.len() as usize
-    }
-
     pub(crate) fn connections_sorted(&self) -> bool {
         self.base.connections_sorted
     }
@@ -737,6 +792,67 @@ impl TransitNetwork {
                 .is_some_and(|overlay| within(&overlay.connections)))
     }
 
+    /// One feed uses its own walks, which leave no stop out.
+    fn find_newly_served(&self) -> NewlyServed {
+        let mut served = NewlyServed::default();
+        if self.feed_count() == 1 {
+            return served;
+        }
+        for (feed, router) in self.base.routers.iter().enumerate() {
+            let Some(overlay) = self.overlay(feed).filter(|o| !o.connections.is_empty()) else {
+                continue;
+            };
+            let first = self.stops.first(feed);
+            let departures = &router.departure_index().by_stop;
+            for (stop, arrives) in router.arrival_stops().iter().enumerate() {
+                if departures[stop].is_empty() && overlay.touches(stop as u32) {
+                    served.departs.push(first + stop as u32);
+                }
+                if !arrives && overlay.reaches(stop as u32) {
+                    served.arrives.push(first + stop as u32);
+                }
+            }
+        }
+        served
+    }
+
+    fn extra_walks(
+        &self,
+        modes: &TransitModeOptions,
+        links: &Arc<LinkSet>,
+        feeds: &[SearchParts],
+        routed: Option<&Arc<AddedStopWalks>>,
+    ) -> Arc<ExtraWalks> {
+        let added = self.stops.len() > self.stops.base_len();
+        if !added && self.newly_served.is_empty() {
+            return Arc::default();
+        }
+        let mut cache = self.extra_walks.lock().expect("walk cache is poisoned");
+        if let Some(known) = cache.iter().find(|known| known.is_for(links, routed)) {
+            return Arc::clone(&known.walks);
+        }
+        let mut added = self.added_walks(modes);
+        let added_back = routed.map(|walks| walks.add_to(self, &mut added));
+        let inside = feeds.iter().map(SearchParts::walks).collect::<Vec<_>>();
+        let walks = Arc::new(ExtraWalks::new(
+            added,
+            added_back,
+            &self.newly_served,
+            &self.stops,
+            &inside,
+            &links.rows,
+        ));
+        cache.push(KnownWalks {
+            links: Arc::downgrade(links),
+            routed: routed.map(Arc::downgrade),
+            walks: Arc::clone(&walks),
+        });
+        if cache.len() > NetworkBase::LINK_SETS {
+            cache.remove(0);
+        }
+        walks
+    }
+
     /// Walks between added stops and everything near them.
     fn added_walks(&self, modes: &TransitModeOptions) -> HashMap<u32, Vec<StopCandidate>> {
         let mut walks = HashMap::<u32, Vec<StopCandidate>>::new();
@@ -745,7 +861,7 @@ impl TransitNetwork {
             let here = self.stop(stop);
             let row = walks.entry(stop).or_default();
             row.push(StopCandidate::straight_line(stop, 0.0));
-            // With a transfer profile the walks are routed: see `parts`.
+            // With a transfer profile the walks are routed: see `extra_walks`.
             if modes.transfer_profile_id.is_some() {
                 continue;
             }
@@ -810,19 +926,14 @@ impl TransitNetwork {
                     .with_context(|| format!("feed '{}'", router.bundle().feed_id))
             })
             .collect::<Result<Vec<_>>>()?;
-        let (links, problems) = self.base.links(modes)?;
-        let mut added_walks = self.added_walks(modes);
-        let routed_walks =
+        let links = self.base.links(modes)?;
+        let routed =
             routed.filter(|walks| modes.transfer_profile_id.as_deref() == Some(walks.profile_id()));
-        let added_walks_back = routed_walks.map(|walks| walks.add_to(self, &mut added_walks));
-        let routed_walks = routed_walks.cloned();
         Ok(NetworkParts {
+            extra: self.extra_walks(modes, &links, &feeds, routed),
             feeds,
             links,
-            problems,
-            added_walks,
-            added_walks_back,
-            routed_walks,
+            routed_walks: routed.cloned(),
         })
     }
 
@@ -846,14 +957,42 @@ impl TransitNetwork {
                     runtime
                 }
             })
-            .collect();
+            .collect::<Vec<_>>();
+        // The allowed routes of the feeds, then what the overlays change.
+        let mut route_allowed = Vec::with_capacity(self.routes.len() as usize);
+        for feed in &feeds {
+            route_allowed.extend_from_slice(&feed.allowed_routes);
+        }
+        let allowed = |route: &TransitRoute| modes.transit.contains(&route.mode);
+        for feed in 0..feeds.len() {
+            let Some(overlay) = self.overlay(feed) else {
+                continue;
+            };
+            for (route, changed) in &overlay.changed_routes {
+                route_allowed[self.routes.global(feed, *route) as usize] = allowed(changed);
+            }
+            route_allowed.extend(overlay.routes.iter().map(allowed));
+        }
+        let route_walks = (bounded && feeds.len() > 1).then(|| {
+            parts.links.route_walks.get_or_init(|| {
+                RouteWalks::build(
+                    &self.base.routers.iter().map(|r| &**r).collect::<Vec<_>>(),
+                    &self.stops,
+                    &parts
+                        .feeds
+                        .iter()
+                        .map(SearchParts::walks)
+                        .collect::<Vec<_>>(),
+                    &parts.links.rows,
+                )
+            })
+        });
         NetworkRuntime {
             network: self,
             feeds,
             parts,
-            route_allowed: (0..self.routes.len())
-                .map(|route| modes.transit.contains(&self.route(route).mode))
-                .collect(),
+            route_walks,
+            route_allowed,
             estimator,
             bounded: bounded && self.connections_sorted(),
             fares: None,
@@ -887,12 +1026,8 @@ impl TransitNetwork {
 
 pub(crate) struct NetworkParts {
     feeds: Vec<SearchParts>,
-    links: Arc<LinkRows>,
-    problems: Arc<Vec<String>>,
-    added_walks: HashMap<u32, Vec<StopCandidate>>,
-    /// The same walks by the stop where they end. Absent for straight lines,
-    /// which are the same both ways.
-    added_walks_back: Option<HashMap<u32, Vec<StopCandidate>>>,
+    links: Arc<LinkSet>,
+    extra: Arc<ExtraWalks>,
     /// The paths of the walks to and from added stops.
     routed_walks: Option<Arc<AddedStopWalks>>,
 }
@@ -902,73 +1037,101 @@ pub struct NetworkRuntime<'a> {
     pub(crate) network: &'a TransitNetwork,
     pub(crate) feeds: Vec<TransitRuntime<'a>>,
     parts: &'a NetworkParts,
+    /// The walks of a route search over several feeds.
+    route_walks: Option<&'a RouteWalks>,
     route_allowed: Vec<bool>,
     estimator: Option<&'a dyn StreetTimeEstimator>,
     bounded: bool,
     pub(crate) fares: Option<NetworkFares<'a>>,
 }
 
-/// Two sorted iterators as one. `later(a, b)` tells that `a` comes after `b`;
-/// otherwise the item of the first iterator goes first.
-struct InOrder<A: Iterator, B: Iterator, F> {
-    first: Peekable<A>,
-    second: Peekable<B>,
-    later: F,
+/// The departures of a stop after a time, or its arrivals before one, with
+/// those of the overlay in between. At the same time the base goes first.
+struct StopRows<'a, const ARRIVALS: bool> {
+    network: &'a TransitNetwork,
+    feed: usize,
+    start: &'a FeedStart,
+    hidden: Option<&'a RunSet>,
+    /// Positions in `rows`, and in `added_rows`.
+    base: &'a [u32],
+    added: &'a [u32],
+    rows: &'a [TransitConnection],
+    added_rows: &'a [TransitConnection],
 }
 
-fn merged<T, A, B, F>(first: A, second: B, later: F) -> InOrder<A, B, F>
-where
-    A: Iterator<Item = T>,
-    B: Iterator<Item = T>,
-    F: Fn(&T, &T) -> bool,
-{
-    InOrder {
-        first: first.peekable(),
-        second: second.peekable(),
-        later,
+impl<'a, const ARRIVALS: bool> StopRows<'a, ARRIVALS> {
+    /// The next position, and the others.
+    #[inline]
+    fn split(positions: &[u32]) -> Option<(u32, &[u32])> {
+        if ARRIVALS {
+            positions.split_last()
+        } else {
+            positions.split_first()
+        }
+        .map(|(next, rest)| (*next, rest))
+    }
+
+    /// Whether the next row of the overlay goes before this one of the base.
+    #[inline]
+    fn added_first(&self, row: &TransitConnection) -> bool {
+        Self::split(self.added).is_some_and(|(index, _)| {
+            let added = &self.added_rows[index as usize];
+            if ARRIVALS {
+                added.arrival_s > row.arrival_s
+            } else {
+                added.departure_s < row.departure_s
+            }
+        })
     }
 }
 
-impl<T, A, B, F> Iterator for InOrder<A, B, F>
-where
-    A: Iterator<Item = T>,
-    B: Iterator<Item = T>,
-    F: Fn(&T, &T) -> bool,
-{
-    type Item = T;
+impl<const ARRIVALS: bool> Iterator for StopRows<'_, ARRIVALS> {
+    type Item = (u32, NetworkConnection);
 
     #[inline]
-    fn next(&mut self) -> Option<T> {
-        match (self.first.peek(), self.second.peek()) {
-            (Some(first), Some(second)) if (self.later)(first, second) => self.second.next(),
-            (Some(_), _) => self.first.next(),
-            (None, _) => self.second.next(),
+    fn next(&mut self) -> Option<Self::Item> {
+        while let Some((index, rest)) = Self::split(self.base) {
+            let row = &self.rows[index as usize];
+            if self
+                .hidden
+                .is_some_and(|hidden| hidden.contains(row.run_index))
+            {
+                self.base = rest;
+                continue;
+            }
+            if self.added_first(row) {
+                break;
+            }
+            self.base = rest;
+            return Some((self.start.connection + index, self.start.adopt(row)));
         }
+        let (index, rest) = Self::split(self.added)?;
+        self.added = rest;
+        let row = &self.added_rows[index as usize];
+        Some((
+            self.network
+                .global_connection(self.feed, self.rows.len() as u32 + index),
+            self.network.adopt(self.feed, row),
+        ))
     }
-}
-
-fn farther(a: &StopCandidate, b: &StopCandidate) -> bool {
-    a.distance_m > b.distance_m
 }
 
 impl<'a> NetworkRuntime<'a> {
-    fn added_walks(&self, stop: u32) -> &[StopCandidate] {
-        if self.parts.added_walks.is_empty() {
+    fn extra_walks(&self, stop: u32, by_end: bool) -> &'a [StopCandidate] {
+        let extra = &self.parts.extra;
+        let rows = if self.route_walks.is_some() {
+            extra.for_routes(by_end)
+        } else {
+            extra.of_added(by_end)
+        };
+        if rows.is_empty() {
             return &[];
         }
-        self.parts.added_walks.get(&stop).map_or(&[], Vec::as_slice)
+        rows.get(&stop).map_or(&[], Vec::as_slice)
     }
 
-    /// Walks of added stops that end at `stop`; `stop_index` is the start.
-    fn added_walks_to(&self, stop: u32) -> &[StopCandidate] {
-        match &self.parts.added_walks_back {
-            Some(rows) => rows.get(&stop).map_or(&[], Vec::as_slice),
-            None => self.added_walks(stop),
-        }
-    }
-
-    /// Visits `(stop, seconds)` for the walks that start at `stop`, in no
-    /// useful order.
+    /// Visits `(stop, seconds)` for the walks that start at `stop` and that a
+    /// route search can use, in no useful order.
     #[inline]
     pub(crate) fn walks_from(
         &self,
@@ -976,43 +1139,46 @@ impl<'a> NetworkRuntime<'a> {
         modes: &TransitModeOptions,
         mut visit: impl FnMut(u32, u32),
     ) {
-        let max_m = modes.max_transfer_distance_m;
-        let (feed, local) = self.network.feed_stop(stop);
-        if let Some(local) = local {
-            let first = self.network.stops.first(feed);
-            for walk in self.feeds[feed].transfers_from(local, max_m) {
-                visit(first + walk.stop_index, walk.walk_s(modes.walk_speed_kph));
-            }
-        }
-        for rows in [self.parts.links.leaving(stop), self.added_walks(stop)] {
-            for walk in rows.iter().take_while(|walk| walk.distance_m <= max_m) {
+        let inside = match self.route_walks {
+            Some(walks) => &walks.forward,
+            // The numbers of the stops of a single feed are those of the feed.
+            None => self.feeds[0].all_transfer_candidates(),
+        };
+        let row = inside.get(stop as usize).unwrap_or_default();
+        for row in [row, self.extra_walks(stop, false)] {
+            for walk in row
+                .iter()
+                .take_while(|walk| walk.distance_m <= modes.max_transfer_distance_m)
+            {
                 visit(walk.stop_index, walk.walk_s(modes.walk_speed_kph));
             }
         }
     }
 
     /// Visits `(stop, seconds)` for the walks that end at `stop`.
+    #[inline]
     pub(crate) fn walks_to(
         &self,
         stop: u32,
         modes: &TransitModeOptions,
         mut visit: impl FnMut(u32, u32),
     ) {
-        let (feed, local) = self.network.feed_stop(stop);
-        if let (Some(local), Some(bounds)) = (local, &self.feeds[feed].search_bounds) {
-            bounds.walks.for_each(local, modes, |from, walk_s| {
-                visit(self.network.stops.global(feed, from), walk_s);
-            });
-        }
-        for walk in self
-            .parts
-            .links
-            .reaching(stop)
-            .iter()
-            .chain(self.added_walks_to(stop))
+        let mut inside: &[StopCandidate] = &[];
+        if let Some(walks) = self.route_walks {
+            inside = walks.reverse.get(stop as usize).unwrap_or_default();
+        } else if let Some(bounds) = &self.feeds[0].search_bounds
+            && stop < self.network.stops.base_len()
         {
-            if walk.distance_m <= modes.max_transfer_distance_m && walk.stop_index != stop {
-                visit(walk.stop_index, walk.walk_s(modes.walk_speed_kph));
+            bounds.walks.for_each(stop, modes, &mut visit);
+        }
+        for row in [inside, self.extra_walks(stop, true)] {
+            for walk in row
+                .iter()
+                .take_while(|walk| walk.distance_m <= modes.max_transfer_distance_m)
+            {
+                if walk.stop_index != stop {
+                    visit(walk.stop_index, walk.walk_s(modes.walk_speed_kph));
+                }
             }
         }
     }
@@ -1030,6 +1196,63 @@ impl<'a> NetworkRuntime<'a> {
             rules.has_destination(connection.from_stop_index)
         };
         if applies { connection_index } else { NONE }
+    }
+
+    /// Positions and rows of a stop in its feed and in the overlay.
+    #[inline]
+    fn rows_of<const ARRIVALS: bool>(
+        &self,
+        feed: usize,
+        base: &'a [u32],
+        added: &'a [u32],
+    ) -> StopRows<'a, ARRIVALS> {
+        let network = self.network;
+        let layer = &network.layers[feed];
+        StopRows {
+            network,
+            feed,
+            start: network.start(feed),
+            hidden: layer.hidden(),
+            base,
+            added,
+            rows: &network.bundle(feed).connections,
+            added_rows: layer.overlay.as_deref().map_or(&[], |o| &o.connections),
+        }
+    }
+
+    #[inline]
+    fn departures(&self, stop: u32, from_s: u32) -> StopRows<'a, false> {
+        let network = self.network;
+        let (feed, local) = network.local_stop(stop);
+        let from_s = from_s.saturating_sub(network.shift_s(feed));
+        let rows = &network.bundle(feed).connections;
+        // An added stop has no row in the base.
+        let base = self.feeds[feed]
+            .departures_by_stop
+            .by_stop
+            .get(local as usize)
+            .unwrap_or_default();
+        let start = base.partition_point(|index| rows[*index as usize].departure_s < from_s);
+        let added = network.layers[feed]
+            .overlay
+            .as_deref()
+            .map_or(&[][..], |overlay| overlay.departures_from(local, from_s));
+        self.rows_of(feed, &base[start..], added)
+    }
+
+    /// The same for arrivals, latest first.
+    #[inline]
+    fn arrivals(&self, stop: u32, limit_s: u32) -> StopRows<'a, true> {
+        let network = self.network;
+        let (feed, local) = network.local_stop(stop);
+        let Some(limit_s) = limit_s.checked_sub(network.shift_s(feed)) else {
+            return self.rows_of(feed, &[], &[]);
+        };
+        let added = network.layers[feed]
+            .overlay
+            .as_deref()
+            .map_or(&[][..], |overlay| overlay.arrivals_until(local, limit_s));
+        self.rows_of(feed, self.feeds[feed].arrival_row(local, limit_s), added)
     }
 
     fn overlay_connection(&self, connection_index: u32) -> Option<(usize, &'a FeedOverlay, usize)> {
@@ -1163,34 +1386,7 @@ impl<'a> SearchNetwork for NetworkRuntime<'a> {
         stop_index: u32,
         from_s: u32,
     ) -> impl Iterator<Item = (u32, NetworkConnection)> {
-        let network = self.network;
-        let (feed, local) = self.network.local_stop(stop_index);
-        let from_s = from_s.saturating_sub(network.shift_s(feed));
-        let layer = &network.layers[feed];
-        let start = network.start(feed);
-        let hidden = layer.hidden();
-        // The row of an added stop is empty in the base.
-        let base = self.feeds[feed]
-            .departures_from(local, from_s)
-            .filter(move |(_, row)| hidden.is_none_or(|hidden| !hidden.contains(row.run_index)))
-            .map(move |(index, row)| (start.connection + index, start.adopt(row)));
-        let base_count = network.base_connection_count(feed);
-        let added = layer
-            .overlay
-            .as_deref()
-            .into_iter()
-            .flat_map(move |overlay| {
-                overlay
-                    .departures_from(local, from_s)
-                    .iter()
-                    .map(move |index| {
-                        (
-                            network.global_connection(feed, base_count + index),
-                            network.adopt(feed, &overlay.connections[*index as usize]),
-                        )
-                    })
-            });
-        merged(base, added, |a, b| a.1.departure_s > b.1.departure_s)
+        self.departures(stop_index, from_s)
     }
 
     #[inline]
@@ -1199,33 +1395,21 @@ impl<'a> SearchNetwork for NetworkRuntime<'a> {
         stop_index: u32,
         limit_s: u32,
     ) -> impl Iterator<Item = (u32, NetworkConnection)> {
-        let network = self.network;
+        self.arrivals(stop_index, limit_s)
+    }
+
+    #[inline]
+    fn has_departures(&self, stop_index: u32) -> bool {
         let (feed, local) = self.network.local_stop(stop_index);
-        let layer = &network.layers[feed];
-        let start = network.start(feed);
-        let hidden = layer.hidden();
-        let limit_s = limit_s.checked_sub(network.shift_s(feed));
-        let base = limit_s
-            .into_iter()
-            .flat_map(move |limit_s| self.feeds[feed].arrivals_until(local, limit_s))
-            .filter(move |(_, row)| hidden.is_none_or(|hidden| !hidden.contains(row.run_index)))
-            .map(move |(index, row)| (start.connection + index, start.adopt(row)));
-        let base_count = network.base_connection_count(feed);
-        let added = layer.overlay.as_deref().zip(limit_s).into_iter().flat_map(
-            move |(overlay, limit_s)| {
-                overlay
-                    .arrivals_until(local, limit_s)
-                    .iter()
-                    .rev()
-                    .map(move |index| {
-                        (
-                            network.global_connection(feed, base_count + index),
-                            network.adopt(feed, &overlay.connections[*index as usize]),
-                        )
-                    })
-            },
-        );
-        merged(base, added, |a, b| a.1.arrival_s < b.1.arrival_s)
+        self.feeds[feed]
+            .departures_by_stop
+            .by_stop
+            .get(local as usize)
+            .is_some_and(|departures| !departures.is_empty())
+            || self
+                .network
+                .overlay(feed)
+                .is_some_and(|overlay| overlay.touches(local))
     }
 
     #[inline]
@@ -1234,30 +1418,24 @@ impl<'a> SearchNetwork for NetworkRuntime<'a> {
         stop_index: u32,
         max_distance_m: f64,
     ) -> impl Iterator<Item = StopCandidate> {
-        let (feed, local) = self.network.feed_stop(stop_index);
-        let own = local.into_iter().flat_map(move |local| {
-            self.feeds[feed]
-                .transfers_from(local, max_distance_m)
-                .map(move |mut walk| {
-                    walk.stop_index = self.network.stops.global(feed, walk.stop_index);
-                    walk
-                })
-        });
-        let near = move |rows: &'a [StopCandidate]| {
-            rows.iter()
-                .take_while(move |walk| walk.distance_m <= max_distance_m)
-                .copied()
+        let mut walks = Nearest {
+            inside: &[],
+            first: 0,
+            links: &[],
+            extra: self.extra_walks(stop_index, false),
+            max_distance_m,
         };
-        let links = near(self.parts.links.leaving(stop_index));
-        let added = if self.parts.added_walks.is_empty() {
-            &[]
-        } else {
-            self.parts
-                .added_walks
-                .get(&stop_index)
-                .map_or(&[][..], Vec::as_slice)
-        };
-        merged(merged(own, links, farther), near(added), farther)
+        if let Some(route_walks) = self.route_walks {
+            walks.inside = route_walks
+                .forward
+                .get(stop_index as usize)
+                .unwrap_or_default();
+        } else if let (feed, Some(local)) = self.network.feed_stop(stop_index) {
+            walks.inside = &self.feeds[feed].all_transfer_candidates()[local as usize];
+            walks.first = self.network.stops.first(feed);
+            walks.links = self.parts.links.rows.leaving(stop_index);
+        }
+        walks
     }
 
     #[inline]
@@ -1267,8 +1445,11 @@ impl<'a> SearchNetwork for NetworkRuntime<'a> {
         max_distance_m: f64,
         walk_speed_kph: f64,
     ) -> impl Iterator<Item = ReverseTransferWalk> {
-        let (feed, local) = self.network.feed_stop(stop_index);
-        let own = local.into_iter().flat_map(move |local| {
+        let (feed, local) = match self.route_walks {
+            Some(_) => (0, None),
+            None => self.network.feed_stop(stop_index),
+        };
+        let inside = local.into_iter().flat_map(move |local| {
             self.feeds[feed]
                 .transfers_to(local, max_distance_m, walk_speed_kph)
                 .map(move |mut walk| {
@@ -1276,11 +1457,14 @@ impl<'a> SearchNetwork for NetworkRuntime<'a> {
                     walk
                 })
         });
-        let links = self.parts.links.reaching(stop_index);
-        own.chain(
+        let links = match self.route_walks {
+            Some(walks) => walks.reverse.get(stop_index as usize).unwrap_or_default(),
+            None => self.parts.links.rows.reaching(stop_index),
+        };
+        inside.chain(
             links
                 .iter()
-                .chain(self.added_walks_to(stop_index))
+                .chain(self.extra_walks(stop_index, true))
                 .filter(move |walk| {
                     walk.distance_m <= max_distance_m && walk.stop_index != stop_index
                 })
@@ -1311,7 +1495,7 @@ impl<'a> SearchNetwork for NetworkRuntime<'a> {
         if feed == to_feed {
             SearchNetwork::transfer_path(&self.feeds[feed], from, to, network_transfer)
         } else {
-            self.parts.links.path(transfer)
+            self.parts.links.rows.path(transfer)
         }
     }
 
@@ -1412,7 +1596,7 @@ impl<'a> SearchNetwork for NetworkRuntime<'a> {
                     }
                 })
             })
-            .chain(self.parts.problems.iter().cloned())
+            .chain(self.parts.links.problems.iter().cloned())
             .filter(|text| seen.insert(text.clone()))
             .collect()
     }
@@ -1501,7 +1685,7 @@ impl<'a> SearchNetwork for NetworkRuntime<'a> {
 
     fn link_reason(&self, from_stop: u32, to_stop: u32) -> Option<TransitLinkReason> {
         self.network
-            .link_reason(&self.parts.links, from_stop, to_stop)
+            .link_reason(&self.parts.links.rows, from_stop, to_stop)
     }
 
     fn reported_run(&self, connection: &TransitConnection) -> u32 {

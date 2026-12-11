@@ -1,5 +1,5 @@
 use std::cmp::Ordering;
-use std::collections::{BinaryHeap, HashMap};
+use std::collections::{BinaryHeap, HashMap, HashSet};
 use std::hash::{BuildHasher, BuildHasherDefault, Hasher};
 
 use anyhow::Result;
@@ -157,12 +157,20 @@ impl StopSpatialIndex {
         let max_col = ((lon + lon_radius) / self.cell_degrees).floor() as i32;
         let min_row = (((lat - lat_radius).max(-90.0)) / self.cell_degrees).floor() as i32;
         let max_row = (((lat + lat_radius).min(90.0)) / self.cell_degrees).floor() as i32;
+        let (lat_reach, lon_reach) = (lat_radius * 1.000_001, lon_radius * 1.000_001);
         let mut candidates = Vec::new();
         let cell_count = (i64::from(max_col) - i64::from(min_col) + 1)
             .saturating_mul(i64::from(max_row) - i64::from(min_row) + 1);
         let mut visit = |stop_indexes: &[u32]| {
             for &stop_index in stop_indexes {
                 let stop = &bundle.stops[stop_index as usize];
+                // Most stops of the cells are out of reach. The box, a little
+                // wider than the circle, tells so without the trigonometry.
+                if (stop.lat - lat).abs() > lat_reach
+                    || (!wraps_longitude && (stop.lon - lon).abs() > lon_reach)
+                {
+                    continue;
+                }
                 let distance_m = haversine_m(lon, lat, stop.lon, stop.lat);
                 if distance_m <= max_distance_m {
                     candidates.push(StopCandidate::straight_line(stop_index, distance_m));
@@ -424,6 +432,16 @@ impl<'a> TransitRuntime<'a> {
             .expect("arrive-by searches have a reverse index")
     }
 
+    /// Connections that end at a stop no later than `limit_s`, in time order.
+    #[inline]
+    pub fn arrival_row(&self, stop_index: u32, limit_s: u32) -> &'a [u32] {
+        let connections = &self.bundle.connections;
+        let arrivals = self.backward().arrivals(stop_index);
+        let end =
+            arrivals.partition_point(|index| connections[*index as usize].arrival_s <= limit_s);
+        &arrivals[..end]
+    }
+
     pub(crate) fn with_transfer_paths(mut self, paths: &'a PackedTransitTransferTable) -> Self {
         self.transfer_paths = Some(paths);
         self
@@ -494,7 +512,7 @@ impl<'a> TransitRuntime<'a> {
 
     /// Whole transfer table, used to build and read the reverse adjacency an
     /// arrive-by scan walks.
-    pub(crate) fn all_transfer_candidates(&self) -> &'a Csr<StopCandidate> {
+    pub fn all_transfer_candidates(&self) -> &'a Csr<StopCandidate> {
         self.transfer_candidates
     }
 }
@@ -593,7 +611,7 @@ pub fn best_street_candidates_of<'a>(
         crate::model::TransitStreetAccessModel::Network
     );
     let network_estimator = use_network.then_some(street_estimator).flatten();
-    let mut best = HashMap::<u32, StreetCandidate>::new();
+    let mut best = StateMap::<u32, StreetCandidate>::default();
     for &mode in street_modes {
         let max_distance_m = if egress {
             mode.max_egress_distance_m(options)
@@ -739,6 +757,7 @@ impl Hasher for StateHasher {
 
 /// Hash map keyed by search states.
 pub type StateMap<K, V> = HashMap<K, V, BuildHasherDefault<StateHasher>>;
+pub(crate) type StateSet<K> = HashSet<K, BuildHasherDefault<StateHasher>>;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct StateKey {
@@ -775,10 +794,6 @@ pub(crate) fn arriving_connection(state: StateKey) -> u32 {
     } else {
         state.connection_index
     }
-}
-
-pub(crate) fn can_start_transfer_walk(state: StateKey) -> bool {
-    state.boardings > 0 && state.can_alight
 }
 
 pub(crate) fn can_finish_with_egress(state: StateKey) -> bool {

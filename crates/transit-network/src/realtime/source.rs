@@ -1,6 +1,7 @@
 //! Where live data comes from, and the state of one source.
 
 use std::collections::BTreeMap;
+use std::time::Duration;
 
 use anyhow::{Result, ensure};
 use serde::{Deserialize, Serialize};
@@ -74,6 +75,27 @@ pub enum SourceResponse {
         conditional: Conditional,
     },
 }
+
+/// The error of a server that says when to ask again. A source gives it, with
+/// or without context, and the poller does not ask before that.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TryLater {
+    pub status: u16,
+    pub wait: Duration,
+}
+
+impl std::fmt::Display for TryLater {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            formatter,
+            "the server answers with HTTP {} and asks to wait {} s",
+            self.status,
+            self.wait.as_secs()
+        )
+    }
+}
+
+impl std::error::Error for TryLater {}
 
 /// Gives the bytes of one source. [`super::HttpSource`] does it over the
 /// transport of the host.

@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, BinaryHeap, HashMap, HashSet};
+use std::collections::{BTreeMap, BinaryHeap};
 
 use anyhow::{Result, bail};
 use rayon::prelude::*;
@@ -15,10 +15,11 @@ use crate::model::{
 };
 use crate::network::SearchNetwork;
 use crate::runtime::{
-    PrevStep, QueueEntry, StateKey, StopSpatialIndex, TransitRuntime, arriving_connection,
-    best_street_candidates, boarding_slack_s, build_departures_by_stop, build_transfer_candidates,
-    can_start_transfer_walk, relax_state,
+    PrevStep, QueueEntry, StateKey, StateMap, StateSet, StopSpatialIndex, TransitRuntime,
+    arriving_connection, best_street_candidates, boarding_slack_s, build_departures_by_stop,
+    build_transfer_candidates, relax_state,
 };
+use crate::settled::Settled;
 
 /// Time anchor a service area is measured against: the query departure for a
 /// depart-after sweep, or the arrival deadline for an arrive-by sweep. Both
@@ -355,9 +356,10 @@ pub(crate) struct OriginSearchOutput {
 #[derive(Default)]
 pub(crate) struct OriginSearchScratch {
     heap: BinaryHeap<QueueEntry>,
-    pub(crate) best: HashMap<StateKey, u32>,
-    pub(crate) prev: HashMap<StateKey, PrevStep>,
-    seen_segment_refs: HashSet<TransitServiceAreaSegmentRef>,
+    pub(crate) best: StateMap<StateKey, u32>,
+    pub(crate) prev: StateMap<StateKey, PrevStep>,
+    settled: Settled,
+    seen_segment_refs: StateSet<TransitServiceAreaSegmentRef>,
 }
 
 impl OriginSearchScratch {
@@ -365,6 +367,7 @@ impl OriginSearchScratch {
         self.heap.clear();
         self.best.clear();
         self.prev.clear();
+        self.settled.clear();
         self.seen_segment_refs.clear();
     }
 }
@@ -404,6 +407,7 @@ pub(crate) fn search_service_area_origin<N: SearchNetwork>(
         heap,
         best,
         prev,
+        settled,
         seen_segment_refs,
     } = scratch;
     let mut segment_refs = Vec::new();
@@ -452,7 +456,8 @@ pub(crate) fn search_service_area_origin<N: SearchNetwork>(
             continue;
         }
 
-        if can_start_transfer_walk(entry.state) {
+        let todo = settled.plan(network, entry.state, entry.time_s, &request.modes);
+        if todo.walks {
             let transfer_departure_s = entry.time_s.saturating_add(request.modes.transfer_slack_s);
             for transfer in network.transfers_from(
                 entry.state.stop_index,
@@ -471,15 +476,17 @@ pub(crate) fn search_service_area_origin<N: SearchNetwork>(
                     boardings: entry.state.boardings,
                     connection_index: u32::MAX,
                     can_alight: false,
-                    transfer_from_connection: network
-                        .transfer_walk_context(entry.state.connection_index),
+                    transfer_from_connection: todo.walk_context,
                 };
-                relax_state(
-                    heap,
-                    best,
-                    prev,
+                if best
+                    .get(&next_state)
+                    .is_some_and(|known| arrival_s >= *known)
+                {
+                    continue;
+                }
+                best.insert(next_state, arrival_s);
+                prev.insert(
                     next_state,
-                    arrival_s,
                     PrevStep::Transfer {
                         previous: entry.state,
                         departure_s: transfer_departure_s,
@@ -487,14 +494,20 @@ pub(crate) fn search_service_area_origin<N: SearchNetwork>(
                         network_transfer: None,
                     },
                 );
+                // Where nothing leaves, the walk is the end of the journey.
+                if network.has_departures(next_state.stop_index) {
+                    heap.push(QueueEntry {
+                        time_s: arrival_s,
+                        state: next_state,
+                    });
+                }
             }
         }
 
         {
-            let next_index = network.next_connection(entry.state.connection_index);
+            let next_index = todo.next_connection;
             let arrived_on = arriving_connection(entry.state);
-            for (index, connection) in network.departures_from(entry.state.stop_index, entry.time_s)
-            {
+            for (index, connection) in todo.departures(network, entry.state, entry.time_s) {
                 if connection.departure_s > search_end_s || connection.departure_s > time_limit_s {
                     break;
                 }
@@ -649,9 +662,9 @@ pub(crate) fn search_service_area_origin<N: SearchNetwork>(
 #[derive(Default)]
 pub(crate) struct BackwardOriginSearchScratch {
     heap: BinaryHeap<BackwardQueueEntry>,
-    pub(crate) best: HashMap<BackwardStateKey, u32>,
-    pub(crate) next: HashMap<BackwardStateKey, BackwardStep>,
-    seen_segment_refs: HashSet<TransitServiceAreaSegmentRef>,
+    pub(crate) best: StateMap<BackwardStateKey, u32>,
+    pub(crate) next: StateMap<BackwardStateKey, BackwardStep>,
+    seen_segment_refs: StateSet<TransitServiceAreaSegmentRef>,
 }
 
 impl BackwardOriginSearchScratch {
@@ -948,9 +961,9 @@ pub(crate) fn search_service_area_target<N: SearchNetwork>(
 fn ride_backward_in_service_area(
     request: &TransitServiceAreaRequest,
     heap: &mut BinaryHeap<BackwardQueueEntry>,
-    best: &mut HashMap<BackwardStateKey, u32>,
-    next: &mut HashMap<BackwardStateKey, BackwardStep>,
-    seen_segment_refs: &mut HashSet<TransitServiceAreaSegmentRef>,
+    best: &mut StateMap<BackwardStateKey, u32>,
+    next: &mut StateMap<BackwardStateKey, BackwardStep>,
+    seen_segment_refs: &mut StateSet<TransitServiceAreaSegmentRef>,
     segment_refs: &mut Vec<TransitServiceAreaSegmentRef>,
     origin_index: usize,
     connection: TransitConnection,
@@ -1064,7 +1077,7 @@ fn materialize_transit_service_area_segments<N: SearchNetwork>(
 }
 
 fn access_mode_for_state(
-    prev: &HashMap<StateKey, PrevStep>,
+    prev: &StateMap<StateKey, PrevStep>,
     mut state: StateKey,
 ) -> Option<AccessMode> {
     loop {
@@ -1078,7 +1091,7 @@ fn access_mode_for_state(
 
 /// Street mode of the egress leg that finishes the journey at the target.
 fn egress_mode_for_state(
-    next: &HashMap<BackwardStateKey, BackwardStep>,
+    next: &StateMap<BackwardStateKey, BackwardStep>,
     mut state: BackwardStateKey,
 ) -> Option<AccessMode> {
     loop {

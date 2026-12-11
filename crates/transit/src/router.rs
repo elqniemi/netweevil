@@ -26,9 +26,10 @@ use crate::runtime::{
     DepartureIndex, PrevStep, SearchBounds, StateKey, StateMap, StopCandidate, StopSpatialIndex,
     StreetCandidate, StreetTimeEstimator, TransitRuntime, arriving_connection,
     best_street_candidates, boarding_slack_s, build_departures_by_stop, build_transfer_candidates,
-    can_finish_with_egress, can_start_transfer_walk, relax_state,
+    can_finish_with_egress, relax_state,
 };
 use crate::service_area::execute_service_area_on;
+use crate::settled::Settled;
 use crate::transfer_pack::PackedTransitTransferTable;
 
 /// Completed journey candidate: a transit state plus the egress leg that
@@ -149,10 +150,19 @@ pub struct PreparedTransitRouter {
     backward_timetable: OnceLock<Arc<BackwardTimetable>>,
     /// Built on the first route request.
     timetable_shape: OnceLock<TimetableShape>,
+    /// Built on the first request on joined feeds.
+    arrival_stops: OnceLock<Vec<bool>>,
     /// Built on the first request with fares.
     fare_index: OnceLock<FareIndex>,
     /// Fare rules compiled for the latest fare options seen.
     fare_engine: Mutex<Option<(String, Arc<FareEngine>)>>,
+}
+
+impl SearchParts {
+    /// The walks between the stops of the feed.
+    pub fn walks(&self) -> &Csr<StopCandidate> {
+        self.transfers.candidates()
+    }
 }
 
 impl PreparedTransitRouter {
@@ -169,6 +179,7 @@ impl PreparedTransitRouter {
             network_backward_indexes: Mutex::new(HashMap::new()),
             backward_timetable: OnceLock::new(),
             timetable_shape: OnceLock::new(),
+            arrival_stops: OnceLock::new(),
             fare_index: OnceLock::new(),
             fare_engine: Mutex::new(None),
         }
@@ -224,6 +235,7 @@ impl PreparedTransitRouter {
             network_backward_indexes: Mutex::new(HashMap::new()),
             backward_timetable: OnceLock::new(),
             timetable_shape: OnceLock::new(),
+            arrival_stops: OnceLock::new(),
             fare_index: OnceLock::new(),
             fare_engine: Mutex::new(None),
         })
@@ -435,6 +447,20 @@ impl PreparedTransitRouter {
     pub fn timetable_shape(&self) -> &TimetableShape {
         self.timetable_shape
             .get_or_init(|| TimetableShape::build(self.bundle.as_ref()))
+    }
+
+    /// Per stop, whether a vehicle arrives there.
+    #[doc(hidden)]
+    pub fn arrival_stops(&self) -> &[bool] {
+        self.arrival_stops.get_or_init(|| {
+            let mut stops = vec![false; self.bundle.stops.len()];
+            for connection in &self.bundle.connections {
+                if let Some(stop) = stops.get_mut(connection.to_stop_index as usize) {
+                    *stop = true;
+                }
+            }
+            stops
+        })
     }
 
     #[doc(hidden)]
@@ -776,6 +802,7 @@ fn forward_search<N: SearchNetwork>(
     let mut heap = BinaryHeap::new();
     let mut best = StateMap::<StateKey, u32>::default();
     let mut prev = StateMap::<StateKey, PrevStep>::default();
+    let mut settled = Settled::default();
     for candidate in access {
         let state = StateKey {
             stop_index: candidate.stop_index,
@@ -810,7 +837,7 @@ fn forward_search<N: SearchNetwork>(
     let egress_by_stop = egress
         .iter()
         .map(|candidate| (candidate.stop_index, candidate))
-        .collect::<HashMap<_, _>>();
+        .collect::<StateMap<_, _>>();
     let mut best_final: Option<FinalCandidate> = None;
     let mut final_candidates = Vec::<FinalCandidate>::new();
     let collect_alternatives = request.alternatives.max_routes > 1;
@@ -865,7 +892,8 @@ fn forward_search<N: SearchNetwork>(
             }
         }
 
-        if can_start_transfer_walk(entry.state) {
+        let todo = settled.plan(network, entry.state, entry.time_s, &request.modes);
+        if todo.walks {
             let transfer_departure_s = entry.time_s.saturating_add(request.modes.transfer_slack_s);
             for transfer in network.transfers_from(
                 entry.state.stop_index,
@@ -884,8 +912,7 @@ fn forward_search<N: SearchNetwork>(
                     boardings: entry.state.boardings,
                     connection_index: u32::MAX,
                     can_alight: false,
-                    transfer_from_connection: network
-                        .transfer_walk_context(entry.state.connection_index),
+                    transfer_from_connection: todo.walk_context,
                 };
                 relax_state(
                     &mut heap,
@@ -904,10 +931,9 @@ fn forward_search<N: SearchNetwork>(
         }
 
         {
-            let next_index = network.next_connection(entry.state.connection_index);
+            let next_index = todo.next_connection;
             let arrived_on = arriving_connection(entry.state);
-            for (index, connection) in network.departures_from(entry.state.stop_index, entry.time_s)
-            {
+            for (index, connection) in todo.departures(network, entry.state, entry.time_s) {
                 if connection.departure_s > search_end_s
                     || reachable.is_some_and(|reachable| {
                         !reachable.departure_in_time(entry.state.stop_index, connection.departure_s)
