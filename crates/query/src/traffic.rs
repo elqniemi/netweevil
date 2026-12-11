@@ -633,6 +633,7 @@ impl TemporalTraffic {
     }
 
     /// Whether any traffic data can affect `edge_index`.
+    #[inline]
     pub(crate) fn affects_edge(&self, edge_index: usize) -> bool {
         self.historical
             .as_ref()
@@ -660,6 +661,7 @@ impl TemporalTraffic {
     }
 
     /// Whether a live closure ever applies to `edge_index`.
+    #[inline]
     pub(crate) fn has_closure(&self, edge_index: usize) -> bool {
         self.live
             .as_ref()
@@ -749,7 +751,9 @@ impl TemporalTraffic {
     /// Seconds needed to cover `profile_seconds` of profile-speed travel on
     /// `edge_index` entered at `entry`, with `rule_factor` applied on top of
     /// the traffic speed. Integrating the piecewise-constant speed keeps the
-    /// traversal FIFO.
+    /// traversal FIFO. Out of line, so that the closure of `evaluate_edge_at`
+    /// that calls it stays small enough to inline.
+    #[inline(never)]
     pub(crate) fn traversal_seconds(
         &self,
         topology: &TopologyBundle,

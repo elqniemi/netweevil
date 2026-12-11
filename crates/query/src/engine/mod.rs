@@ -58,7 +58,8 @@ use std::sync::Arc;
 
 use anyhow::Result;
 use netweevil_core::{
-    CompiledProfileBundle, DatasetAccelerationBundle, EDGE_FLAG_ROUNDABOUT, TopologyBundle,
+    CompiledProfileBundle, DatasetAccelerationBundle, EDGE_FLAG_JUNCTION_CONTROL,
+    EDGE_FLAG_ROUNDABOUT, EDGE_FLAG_TARGET_TRAFFIC_SIGNAL, TopologyBundle,
 };
 use netweevil_profile::ReturnConfig;
 
@@ -1077,14 +1078,67 @@ pub(crate) fn turn_penalty_seconds(
     if previous.to != next.from {
         return 0.0;
     }
+    // Junction control (scenarios only) reads a table. It stays out of line
+    // so that the common path keeps its registers: inline, it cost the
+    // time-dependent search 1.5 % of its instructions.
+    if previous.flags & EDGE_FLAG_JUNCTION_CONTROL != 0 {
+        return controlled_turn_penalty_seconds(
+            topology,
+            metrics,
+            previous_edge_index,
+            next_edge_index,
+        );
+    }
+    let penalty_s = if previous.flags & EDGE_FLAG_TARGET_TRAFFIC_SIGNAL != 0 {
+        metrics.turn_costs.traffic_signal_penalty_s
+    } else {
+        0.0
+    };
+    turn_penalty_after_junction(
+        topology,
+        metrics,
+        previous_edge_index,
+        next_edge_index,
+        penalty_s,
+    )
+}
 
-    let mut penalty_s = netweevil_core::junction_penalty_s(
+/// [`turn_penalty_seconds`] after an edge with junction control.
+#[cold]
+#[inline(never)]
+fn controlled_turn_penalty_seconds(
+    topology: &TopologyBundle,
+    metrics: &CompiledProfileBundle,
+    previous_edge_index: usize,
+    next_edge_index: usize,
+) -> f64 {
+    let penalty_s = netweevil_core::junction_penalty_s(
         topology.edge_layers.junctions.as_deref(),
-        previous.flags,
+        topology.routing_edge(previous_edge_index).flags,
         previous_edge_index,
         metrics.mode.access_bit(),
         metrics.turn_costs.traffic_signal_penalty_s,
     );
+    turn_penalty_after_junction(
+        topology,
+        metrics,
+        previous_edge_index,
+        next_edge_index,
+        penalty_s,
+    )
+}
+
+/// The rest of [`turn_penalty_seconds`], given the penalty of the junction.
+#[inline(always)]
+fn turn_penalty_after_junction(
+    topology: &TopologyBundle,
+    metrics: &CompiledProfileBundle,
+    previous_edge_index: usize,
+    next_edge_index: usize,
+    mut penalty_s: f64,
+) -> f64 {
+    let previous = topology.routing_edge(previous_edge_index);
+    let next = topology.routing_edge(next_edge_index);
     if previous.flags & EDGE_FLAG_ROUNDABOUT == 0 && next.flags & EDGE_FLAG_ROUNDABOUT != 0 {
         penalty_s += metrics.turn_costs.roundabout_entry_penalty_s;
     }
