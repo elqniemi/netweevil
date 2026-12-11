@@ -763,10 +763,11 @@ export interface RequestFeeds {
  * Whether an edit fits the feeds of a request: each feed the edit was made
  * for is among them, or the request names the edit's feed set. An edit with
  * no base, and catalogue ids of a base, fit any request, as in the engine.
- * With no feed known, every edit fits.
+ * With no feed known, such as a feed set whose feeds were not read yet,
+ * every edit fits.
  */
 export function editFits(edit: Pick<EditSummary, "feed_ids" | "feed_set">, request: RequestFeeds, sets: Record<string, { feed_ids: string[] }> = {}): boolean {
-  if (!request.feedIds.length && !request.feedSet) return true;
+  if (!request.feedIds.length) return true;
   if (edit.feed_set) {
     if (edit.feed_set === request.feedSet) return true;
     const members = sets[edit.feed_set]?.feed_ids;

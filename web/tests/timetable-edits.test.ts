@@ -182,7 +182,8 @@ describe("edits with the feed choice", () => {
     expect(editFits(onSet, { feedIds: ["bus", "rail"] }, sets)).toBe(true);
     expect(editFits(onSet, { feedIds: ["bus"] }, sets)).toBe(false);
     expect(editFits(onBus, { feedIds: sets.north.feed_ids, feedSet: "north" }, sets)).toBe(true);
-    // No feed known yet: nothing is hidden.
+    // No feed known yet, or a set whose feeds were not read: nothing is hidden.
     expect(editFits(onRail, { feedIds: [] })).toBe(true);
+    expect(editFits(onRail, { feedIds: [], feedSet: "unread" })).toBe(true);
   });
 });

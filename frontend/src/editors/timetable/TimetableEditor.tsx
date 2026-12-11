@@ -570,14 +570,16 @@ function EditView({
               className="tt-input tt-small"
               aria-label="Open a version"
               value=""
-              onChange={(event) =>
-                event.target.value &&
+              onChange={(event) => {
+                // Read now: the select goes back to its empty value before the request ends.
+                const version = event.target.value;
+                if (!version) return;
                 void act("Opening the version", async () => {
-                  const old = await host.call<TransitEdit>("GET", editPath(doc.edit_id, `?version=${event.target.value}`));
+                  const old = await host.call<TransitEdit>("GET", editPath(doc.edit_id, `?version=${version}`));
                   setDoc({ ...old, version: draft.stored });
-                  return `Version ${event.target.value} is open. Save it to make it the newest version again.`;
-                })
-              }
+                  return `Version ${version} is open. Save it to make it the newest version again.`;
+                });
+              }}
             >
               <option value="">Versions…</option>
               {storedSummary.versions.map((version) => (
@@ -614,7 +616,19 @@ function EditView({
           <div className="tt-conflict" role="alert">
             <p>Someone saved this edit after you opened it. {conflict}</p>
             <div className="tt-bar">
-              <button type="button" className="btn btn-small" onClick={() => void act("Opening the stored edit", async () => (setConflict(null), show(await host.call<TransitEdit>("GET", editPath(doc.edit_id)), list.find((entry) => entry.edit_id === doc.edit_id)?.version ?? 1)))}>
+              <button
+                type="button"
+                className="btn btn-small"
+                onClick={() =>
+                  void act("Opening the stored edit", async () => {
+                    // The stored version, and the list read again so that its versions show.
+                    const latest = await host.call<TransitEdit>("GET", editPath(doc.edit_id));
+                    setConflict(null);
+                    await refresh();
+                    show(latest, latest.version ?? 1);
+                  })
+                }
+              >
                 Open the stored one
               </button>
               <button
