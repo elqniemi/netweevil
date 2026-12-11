@@ -9,9 +9,9 @@ use serde::Deserialize;
 use crate::csr::Csr;
 use crate::model::{
     AccessMode, TRANSIT_STOP_BINDING_SCHEMA_VERSION, TRANSIT_TRANSFER_TABLE_SCHEMA_VERSION,
-    TransitBundle, TransitNetworkTransfer, TransitStopBinding, TransitStopBindingSummary,
-    TransitStopBindingTable, TransitStopBindingTarget, TransitStreetPath,
-    TransitTransferBuildOptions, TransitTransferTable,
+    TransitBundle, TransitNetworkTransfer, TransitStop, TransitStopBinding,
+    TransitStopBindingSummary, TransitStopBindingTable, TransitStopBindingTarget,
+    TransitStreetPath, TransitTransferBuildOptions, TransitTransferTable,
 };
 use crate::runtime::{StopCandidate, StopSpatialIndex, StreetTimeEstimator};
 use crate::transfer_pack::{
@@ -312,45 +312,16 @@ pub fn build_packed_transfer_table_where(
     for batch in origins.chunks(TRANSFER_BUILD_BATCH_STOPS) {
         let routed = batch
             .par_iter()
-            .map(
-                |&from_index| -> Result<Vec<(usize, f64, TransitStreetPath)>> {
-                    let from = &bundle.stops[from_index];
-                    let mut candidates = spatial_index.nearby_stops(
-                        bundle,
-                        from.lon,
-                        from.lat,
-                        options.max_transfer_distance_m,
-                    );
-                    candidates.retain(|candidate| {
-                        let to_index = candidate.stop_index as usize;
-                        to_index != from_index && wanted(from_index, to_index)
-                    });
-                    candidates.sort_by(|left, right| {
-                        left.distance_m
-                            .total_cmp(&right.distance_m)
-                            .then_with(|| left.stop_index.cmp(&right.stop_index))
-                    });
-                    candidates.truncate(options.max_candidates_per_stop);
-                    let mut transfers = Vec::new();
-                    for candidate in candidates {
-                        let to = &bundle.stops[candidate.stop_index as usize];
-                        let Some(path) = estimator.stop_to_stop_path(AccessMode::Walk, from, to)
-                        else {
-                            continue;
-                        };
-                        validate_network_path(from.stop_id.as_str(), to.stop_id.as_str(), &path)?;
-                        transfers.push((candidate.stop_index as usize, candidate.distance_m, path));
-                    }
-                    transfers.sort_by(|left, right| {
-                        left.1.total_cmp(&right.1).then_with(|| {
-                            bundle.stops[left.0]
-                                .stop_id
-                                .cmp(&bundle.stops[right.0].stop_id)
-                        })
-                    });
-                    Ok(transfers)
-                },
-            )
+            .map(|&from_index| {
+                route_origin(
+                    bundle,
+                    &spatial_index,
+                    options,
+                    estimator,
+                    from_index,
+                    &wanted,
+                )
+            })
             .collect::<Result<Vec<_>>>()?;
         for (&from_index, transfers) in batch.iter().zip(&routed) {
             packer.push_group(
@@ -364,6 +335,163 @@ pub fn build_packed_transfer_table_where(
     let table = packer.finish();
     validate_transfer_table_header(&table)?;
     Ok(table)
+}
+
+/// The transfers of one origin stop, as a table build routes them: the
+/// nearest stops within the distance, then the street path to each, ordered
+/// by straight-line distance and stop id.
+fn route_origin(
+    bundle: &TransitBundle,
+    spatial_index: &StopSpatialIndex,
+    options: &TransitTransferBuildOptions,
+    estimator: &dyn StreetTimeEstimator,
+    from_index: usize,
+    wanted: &(impl Fn(usize, usize) -> bool + Sync),
+) -> Result<Vec<(usize, f64, TransitStreetPath)>> {
+    let from = &bundle.stops[from_index];
+    let mut candidates =
+        spatial_index.nearby_stops(bundle, from.lon, from.lat, options.max_transfer_distance_m);
+    candidates.retain(|candidate| {
+        let to_index = candidate.stop_index as usize;
+        to_index != from_index && wanted(from_index, to_index)
+    });
+    candidates.sort_by(|left, right| {
+        left.distance_m
+            .total_cmp(&right.distance_m)
+            .then_with(|| left.stop_index.cmp(&right.stop_index))
+    });
+    candidates.truncate(options.max_candidates_per_stop);
+    let mut transfers = Vec::new();
+    for candidate in candidates {
+        let to = &bundle.stops[candidate.stop_index as usize];
+        let Some(path) = estimator.stop_to_stop_path(AccessMode::Walk, from, to) else {
+            continue;
+        };
+        validate_network_path(from.stop_id.as_str(), to.stop_id.as_str(), &path)?;
+        transfers.push((candidate.stop_index as usize, candidate.distance_m, path));
+    }
+    transfers.sort_by(|left, right| {
+        left.1.total_cmp(&right.1).then_with(|| {
+            bundle.stops[left.0]
+                .stop_id
+                .cmp(&bundle.stops[right.0].stop_id)
+        })
+    });
+    Ok(transfers)
+}
+
+/// Routes again the transfers of the stops near changed streets, for a
+/// scenario that changes the streets under a routed transfer table.
+///
+/// `segments` are the changed streets as straight lines `[[lon, lat], [lon,
+/// lat]]`. An origin stop is routed again when a segment is closer to it than
+/// its longest walk would go at `max_walk_speed_mps`, and at least than the
+/// transfer distance of the table: only then can a path of the stop use the
+/// street, before or after the change. Other origins keep their transfers.
+/// `None` when no stop is that close. The second value is the number of
+/// origins that were routed again.
+pub fn reroute_transfers_near(
+    bundle: &TransitBundle,
+    table: &PackedTransitTransferTable,
+    estimator: &dyn StreetTimeEstimator,
+    segments: &[[[f64; 2]; 2]],
+    max_walk_speed_mps: f64,
+) -> Result<Option<(PackedTransitTransferTable, usize)>> {
+    if segments.is_empty() {
+        return Ok(None);
+    }
+    let longest = table.longest_walk_s();
+    let reach_m = |stop: &TransitStop| {
+        let walk_s = longest.get(stop.stop_id.as_str()).copied().unwrap_or(0);
+        (f64::from(walk_s) * max_walk_speed_mps).max(table.max_transfer_distance_m)
+    };
+    let widest_m = bundle
+        .stops
+        .iter()
+        .map(reach_m)
+        .fold(table.max_transfer_distance_m, f64::max);
+    let (mut west, mut south, mut east, mut north) = (180.0_f64, 90.0_f64, -180.0_f64, -90.0_f64);
+    for point in segments.iter().flatten() {
+        west = west.min(point[0]);
+        east = east.max(point[0]);
+        south = south.min(point[1]);
+        north = north.max(point[1]);
+    }
+    let margin_lat = widest_m / 111_000.0;
+    let margin_lon = margin_lat / ((south.abs().max(north.abs())).to_radians().cos().max(0.05));
+    let origins = bundle
+        .stops
+        .iter()
+        .enumerate()
+        .filter(|(_, stop)| {
+            stop.lon >= west - margin_lon
+                && stop.lon <= east + margin_lon
+                && stop.lat >= south - margin_lat
+                && stop.lat <= north + margin_lat
+        })
+        .filter(|(_, stop)| {
+            let reach = reach_m(stop);
+            segments
+                .iter()
+                .any(|segment| distance_to_segment_m(stop.lon, stop.lat, segment) <= reach)
+        })
+        .map(|(index, _)| index)
+        .collect::<Vec<_>>();
+    if origins.is_empty() {
+        return Ok(None);
+    }
+    let options = TransitTransferBuildOptions {
+        dataset_id: table.dataset_id.clone(),
+        profile_id: table.profile_id.clone(),
+        max_transfer_distance_m: table.max_transfer_distance_m,
+        max_candidates_per_stop: table
+            .most_transfers_per_origin()
+            .max(TransitTransferBuildOptions::default().max_candidates_per_stop),
+    };
+    let spatial_index = StopSpatialIndex::new(&bundle.stops);
+    let everything = |_: usize, _: usize| true;
+    let routed = origins
+        .par_iter()
+        .map(|&from_index| {
+            let transfers = route_origin(
+                bundle,
+                &spatial_index,
+                &options,
+                estimator,
+                from_index,
+                &everything,
+            )?;
+            Ok((
+                bundle.stops[from_index].stop_id.clone(),
+                transfers
+                    .into_iter()
+                    .map(|(to, distance_m, path)| {
+                        (bundle.stops[to].stop_id.clone(), distance_m, path)
+                    })
+                    .collect(),
+            ))
+        })
+        .collect::<Result<Vec<_>>>()?;
+    let count = routed.len();
+    Ok(Some((table.with_origins_replaced(&routed)?, count)))
+}
+
+/// Metres from a point to a straight line between two places, in a plane
+/// around the point.
+fn distance_to_segment_m(lon: f64, lat: f64, segment: &[[f64; 2]; 2]) -> f64 {
+    let scale_x = 111_320.0 * lat.to_radians().cos();
+    let scale_y = 110_540.0;
+    let to_plane = |point: [f64; 2]| [(point[0] - lon) * scale_x, (point[1] - lat) * scale_y];
+    let (a, b) = (to_plane(segment[0]), to_plane(segment[1]));
+    let (dx, dy) = (b[0] - a[0], b[1] - a[1]);
+    let length = dx * dx + dy * dy;
+    let share = if length > 0.0 {
+        (-(a[0] * dx + a[1] * dy) / length).clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    let (x, y) = (a[0] + share * dx, a[1] + share * dy);
+    (x * x + y * y).sqrt()
 }
 
 /// Writes the packed binary layout, or an expanded JSON document for paths

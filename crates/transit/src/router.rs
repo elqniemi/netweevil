@@ -241,6 +241,13 @@ impl PreparedTransitRouter {
         })
     }
 
+    /// The routed transfer table of a profile.
+    pub fn transfer_table(&self, profile_id: &str) -> Option<&PackedTransitTransferTable> {
+        self.network_transfers
+            .get(profile_id)
+            .map(|transfers| &transfers.table)
+    }
+
     pub fn transfer_profile_ids(&self) -> Vec<&str> {
         let mut ids = self
             .network_transfers

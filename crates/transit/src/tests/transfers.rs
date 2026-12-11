@@ -391,3 +391,46 @@ fn invalid_and_unsupported_transfer_rules_are_rejected() {
         );
     }
 }
+
+/// A changed street near platform B1 routes the transfers of B1 and B2
+/// again; a street far away routes none.
+#[test]
+fn transfers_near_a_changed_street_are_routed_again() {
+    let bundle = import(two_line_feed(), 1);
+    let options = TransitTransferBuildOptions {
+        dataset_id: "d".into(),
+        profile_id: "foot".into(),
+        max_transfer_distance_m: 100.0,
+        max_candidates_per_stop: 8,
+    };
+    let built = build_transit_transfer_table(&bundle, &options, &FixedStreetTime::both(60))
+        .expect("the table builds");
+    assert_eq!(built.transfers.len(), 2, "B1 -> B2 and B2 -> B1");
+    let packed = PackedTransitTransferTable::from_table(&built).unwrap();
+    let near_b1 = [[[6.0099, 53.0], [6.0099, 53.0005]]];
+
+    // The same streets give the same table.
+    let (same, origins) =
+        reroute_transfers_near(&bundle, &packed, &FixedStreetTime::both(60), &near_b1, 2.0)
+            .unwrap()
+            .expect("B1 is near");
+    assert_eq!(origins, 2);
+    assert_eq!(same.to_table().unwrap(), built);
+
+    let (slower, _) =
+        reroute_transfers_near(&bundle, &packed, &FixedStreetTime::both(90), &near_b1, 2.0)
+            .unwrap()
+            .expect("B1 is near");
+    let times = slower
+        .to_table()
+        .unwrap()
+        .transfers
+        .iter()
+        .map(|transfer| transfer.path.travel_time_s)
+        .collect::<Vec<_>>();
+    assert_eq!(times, [90, 90]);
+
+    let far = [[[6.5, 53.5], [6.5, 53.51]]];
+    let none = reroute_transfers_near(&bundle, &packed, &FixedStreetTime::both(90), &far, 2.0);
+    assert!(none.unwrap().is_none());
+}

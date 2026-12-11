@@ -61,7 +61,7 @@ pub use fare_model::{
 pub use fusion::{
     apply_transit_stop_bindings, build_packed_transit_transfer_table, build_transit_transfer_table,
     load_transit_stop_bindings, network_transfer, read_packed_transit_transfer_table,
-    read_transit_transfer_table, write_transit_transfer_table,
+    read_transit_transfer_table, reroute_transfers_near, write_transit_transfer_table,
 };
 pub use gtfs::{
     import_gtfs, read_transit_bundle, read_transit_bundle_stops, transit_import_summary,

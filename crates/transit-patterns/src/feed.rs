@@ -128,6 +128,14 @@ impl TransitFeedRouter {
         }
     }
 
+    /// The routed transfer table of a profile.
+    pub fn transfer_table(&self, profile_id: &str) -> Option<&PackedTransitTransferTable> {
+        match self {
+            Self::Connections(router) => router.transfer_table(profile_id),
+            Self::Patterns(router) => router.transfer_table(profile_id),
+        }
+    }
+
     pub fn transfer_profile_ids(&self) -> Vec<&str> {
         match self {
             Self::Connections(router) => router.transfer_profile_ids(),

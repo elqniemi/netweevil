@@ -89,6 +89,11 @@ impl PatternTransitRouter {
         self.network_walks.keys().map(String::as_str).collect()
     }
 
+    /// The routed transfer table of a profile.
+    pub fn transfer_table(&self, profile_id: &str) -> Option<&PackedTransitTransferTable> {
+        self.network_walks.get(profile_id)?.table.as_ref()
+    }
+
     /// The error for a feature that needs the connection timetable.
     pub fn unsupported(feed_id: &str, feature: &str) -> anyhow::Error {
         anyhow::anyhow!(
