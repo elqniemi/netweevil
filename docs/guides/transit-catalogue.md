@@ -57,6 +57,7 @@ takes the service window, the timetable layout and the region options of
 | `--import` | Import the downloaded feeds |
 | `--update` | Ask for newer files, and import changed feeds again |
 | `--mirror` | Allow the [copy of Transitous](#the-mirror) |
+| `--realtime`, `--no-realtime` | Keep, or leave out, the details that [live data](#live-data) needs. Default: keep them when the catalogue has live data for the feed |
 | `--force` | Download again, also when the file is current |
 | `--sizes` | Ask for the size of each file, also for more than 50 feeds |
 
@@ -102,13 +103,58 @@ its file must be downloaded.
 
 | Command | With `catalog:<region>/<name>` |
 | --- | --- |
-| `analyze transit-route`, `analyze transit-batch` | The days of the requests |
+| `analyze transit-route`, `analyze transit-batch`, `bench transit` | The days of the requests. `catalog:<region>` gives all usable feeds of the region |
 | `analyze location-allocation` | The days of the transit modes. `catalog:<region>` gives all feeds of the region. A mode names the feed as `fi_hsl` |
 | `transit bindings apply`, `transit transfers build` | The stored feed, with the days that it has |
+| `transit links list`, `transit links build` | The stored feeds. `catalog:<region>` gives the stored feeds of the region |
+| `transit feed-set save` | The set keeps the name. The feeds are fetched when a command uses the set |
+| `transit realtime add`, `remove`, `check` | The stored feed |
 | `api serve --transit-feed` | The days around today, before the service starts. `catalog:<region>` gives all feeds of the region |
 
-Most commands route on one feed. `catalog:fi` with such a command is an error
-that lists the feeds of the region, unless the region has only one.
+`transit bindings apply` and `transit transfers build` change one feed.
+`catalog:fi` with these is an error that lists the feeds of the region,
+unless the region has only one.
+
+### Several feeds
+
+Repeat `--feed`, or name a region, to search feeds as
+[one network](transit.md#journeys-over-several-feeds):
+
+```bash
+netweevil analyze transit-route --feed catalog:fi/nysse --feed catalog:fi/digitraffic \
+  --feed catalog:fi/hsl --request request.json
+netweevil analyze transit-route --feed catalog:fi --request request.json
+```
+
+A feed of a region that cannot be fetched gives a warning, and the others are
+used. A feed that you name by its own id must work. A region can have many
+feeds: `transit fetch fi --dry-run` shows them with their sizes.
+
+## Live data
+
+The catalogue links live data (GTFS Realtime) to its timetables. `transit
+catalog list --realtime` shows the feeds that have it. You add no address:
+
+```bash
+netweevil transit fetch fi/hsl --import
+netweevil analyze transit-route --feed catalog:fi/hsl --realtime auto --request request.json
+netweevil api serve --transit-feed catalog:fi/hsl --transit-realtime
+```
+
+- The import keeps the details that live data needs when the catalogue has
+  live data for the feed. They add 2 % to 5 % to the file. `--no-realtime`
+  leaves them out. A feed that was imported without them says that it must be
+  imported again with `--realtime`.
+- A source that needs a key uses [your own key](#keys). Without it, the feed
+  has no live data. The result, or `GET /v1/transit-realtime`, then names the
+  feed and the page to get a key. NetWeevil reads the key for each request to
+  the source, so a running server takes a new key from the file.
+- Sources that have only vehicle positions are not read.
+- Sources that you add with `transit realtime add` are used too. An added
+  source with the same address takes the place of the one of the catalogue.
+- `transit realtime list` shows all sources, and `transit realtime check
+  catalog:fi/hsl` reads them once.
+- `--offline` reads no live data.
 
 The id of the stored feed is `<region>_<name>`, such as `fi_hsl`. An id with
 other characters than letters, digits, `-` and `_` gets a short hash at its
@@ -131,7 +177,10 @@ curl -X POST http://127.0.0.1:8080/v1/transit-catalog/import \
 A request names feeds by id. It cannot give an address or a key. A route
 request never starts a download: a request with `catalog:fi/hsl` gives a 404
 that names the import operation until the feed is loaded. Then both
-`fi_hsl` and `catalog:fi/hsl` work. See the [API reference](../api/index.md).
+`fi_hsl` and `catalog:fi/hsl` work, in `feed_id`, `feed_ids` and feed sets.
+`catalog:fi` is all loaded feeds of the region. `service.feeds_not_loaded`
+then lists the usable feeds of the region that the server does not have. See
+the [API reference](../api/index.md).
 
 ## Keys
 
@@ -187,7 +236,9 @@ Each publisher sets the licence of its feed. You must follow it.
   address, the time of the download, the SHA-256 of the file, the licence and
   the attribution.
 - Results have a `credit` with the feed, the licence and the attribution
-  text. The CLI prints it. Show this text with the results that you publish.
+  text. Results over several feeds have `credits`, with one entry for each
+  feed. The CLI prints them. Show this text with the results that you
+  publish.
 
 The catalogue comes from three projects:
 

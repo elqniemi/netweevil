@@ -1662,9 +1662,12 @@ paths:
         Sends the state of each GTFS Realtime source of the loaded feeds: the
         last success, the age of the data, the share of the trip updates that
         fit the timetable and the last error. The server reads the sources
-        when it runs with `--transit-realtime`. `netweevil transit realtime
-        add` sets them. The addresses in the response have no query, because
-        it can hold a key.
+        when it runs with `--transit-realtime`. A feed of the feed catalogue
+        has the sources that the catalogue links to it. `netweevil transit
+        realtime add` adds others. The response has no key: the address of an
+        added source has no query, and the address of a catalogue source is
+        the public one. `last_error` of a source that needs your own key
+        names the feed and the page to get a key.
       responses:
         '200':
           description: The state of the sources.
@@ -1705,7 +1708,9 @@ paths:
       summary: Save a feed set
       description: |
         Saves a feed set under a name. It replaces the set with the same
-        name. Each feed must be imported. A request can use the set when its
+        name. Each feed must be imported. A name can also be
+        `catalog:<region>/<name>` or `catalog:<region>`; the set keeps it, and
+        it must be in the feed catalogue. A request can use the set when its
         feeds are loaded.
       parameters:
         - $ref: '#/components/parameters/FeedSetIdPath'
@@ -8226,6 +8231,11 @@ components:
         dataset_id: {type: string}
         stored_layer:
           $ref: '#/components/schemas/CellLayerSummary'
+        credits:
+          type: array
+          description: Credit of each transit feed that came from the feed catalogue.
+          items:
+            $ref: '#/components/schemas/TransitNamedCredit'
         result:
           type: object
           required: [direction, demand_count, candidate_count, mode_names, modes, sites, solution, timings]
@@ -9780,7 +9790,14 @@ components:
         currency: {type: string, description: Currency of `amount`. Present when the journey has fares in several.}
     TransitFeedIds:
       type: array
-      description: Ids of loaded feeds that are searched as one network. The order has no effect on the result.
+      description: |
+        Loaded feeds that are searched as one network. The order has no effect
+        on the result. An entry is a feed id, `catalog:<region>/<name>`, or
+        `catalog:<region>` for all loaded feeds of a region of the feed
+        catalogue. A catalogue feed that is not loaded gives 404 with the
+        request that imports it. For a region, `service.feeds_not_loaded`
+        lists the usable feeds that the service does not have; 404 when it has
+        none.
       items: {type: string}
     TransitFeedSetName:
       type: string
@@ -10061,6 +10078,20 @@ components:
         egress_profile_id: {type: string}
         credit:
           $ref: '#/components/schemas/TransitFeedCredit'
+        credits:
+          type: array
+          description: |
+            In place of `credit` for a request with several feeds: the credit
+            of each feed that came from the feed catalogue.
+          items:
+            $ref: '#/components/schemas/TransitNamedCredit'
+        feeds_not_loaded:
+          type: array
+          description: |
+            For `catalog:<region>`: the catalogue ids of the usable feeds of
+            the region that the service does not have. The answer does not
+            include them.
+          items: {type: string}
     TransitTimeContext:
       type: object
       required: [agency_timezone, time_origin_unix_s]
@@ -12518,6 +12549,19 @@ components:
         attribution:
           type: string
           description: The text to show with results.
+    TransitNamedCredit:
+      type: object
+      description: Licence and attribution of one feed of several.
+      required: [feed_id, catalog_id, license]
+      properties:
+        feed_id: {type: string, example: fi_hsl}
+        catalog_id: {type: string, example: fi/hsl}
+        license:
+          type: string
+          description: '`unknown` when the catalogue does not have it.'
+        attribution:
+          type: string
+          description: The text to show with results.
     TransitCatalogFeed:
       type: object
       required: [id, region, name, kind, usable, needs_key, realtime_sources, license, mirrored, feed_ids]
@@ -12621,6 +12665,12 @@ components:
           type: boolean
           default: false
           description: Continue the weekly calendar after its last date. The added days are not from the publisher.
+        realtime_details:
+          type: boolean
+          description: |
+            Keep the details that live data needs. Default: `true` when the
+            catalogue has live data for the feed. Not for `timetable:
+            patterns`.
         mirror:
           type: boolean
           default: false

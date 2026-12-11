@@ -806,6 +806,8 @@ graph TD
     feedstore --> persist
     feedstore --> transit
     feedstore --> patterns
+    feedstore --> network
+    network --> fetch
     feedstore --> core
     api --> site
     api --> h3
@@ -2005,7 +2007,8 @@ their overlays. Nothing is copied from the base timetable.
 | Live data: decoding, matching, snapshot | `crates/transit-network`, `realtime` |
 | Fares over several feeds | `crates/transit-network`, `fares` |
 | Poll state, back-off, status of the sources | `crates/transit-network`, `realtime` (`LiveData`) |
-| Fetching | `realtime::HttpSource` behind the trait `RealtimeSource`, in the feature `http` |
+| Fetching | `realtime::HttpSource` behind the trait `RealtimeSource`, over the `HttpTransport` of `crates/fetch` |
+| Sources and keys of catalogue feeds | `crates/feedstore`, `FeedStore::realtime_sources` |
 | Poll worker and endpoints; one-time fetch | `crates/api`, `transit_feeds`; `crates/cli`, `transit_network` |
 | Feed sets, sources, corrections, link tables | `crates/transit-network`, `NetworkStore`, in `.netweevil/transit-networks/` |
 
@@ -2172,14 +2175,26 @@ What does not match is counted by reason and left out.
 
 ### Fetching
 
-A source has a URL and headers. They are in `.netweevil/transit-networks/realtime-sources.json`, which only
-the user can read, because they can hold keys. The API has no endpoint that sets a URL: a server that
-fetches any address it is sent could be used to reach private machines. Status and errors name a source
-without its query.
+The sources of a feed come from two places. `FeedStore::realtime_sources` joins them.
+
+- The feed catalogue links sources to a feed. The manifest of the feed has the catalogue id, and nothing
+  about the sources is stored. The source reads the user's key from the environment or the credentials file
+  for each request. Without the key it fails before a request, with the name of the feed and the page to get
+  a key. A source that contains only vehicle positions is not read. Most entries do not say what they
+  contain; then the path of the address tells.
+- `transit realtime add` adds a source with a URL and headers. They are in
+  `.netweevil/transit-networks/realtime-sources.json`, which only the user can read, because they can hold
+  keys.
+
+All requests go through `netweevil_fetch::send`, as the downloads do. It follows redirects, drops the headers
+when a redirect leaves the host, and stops a redirect that would take a key in the address to another host.
+The host gives the transport: sockets in the native build; a browser page can give its own. The API has no
+endpoint that sets a URL: a server that fetches any address it is sent could be used to reach private
+machines. Status and errors name a source without its key.
 
 Each source has its own state and its own thread while a request runs, so a slow source delays nothing
-else. A request has a timeout of 20 seconds and a limit of 128 MB, and sends `If-None-Match` and
-`If-Modified-Since`. The interval is at least 30 seconds. After a failure the time to the next request
+else. A request has a timeout of 20 seconds and a limit of 128 MB after decompression. It sends
+`If-None-Match` and `If-Modified-Since`. The interval is at least 30 seconds. After a failure the time to the next request
 doubles, up to 30 minutes, with 20 % jitter. The last good snapshot stays until it is too old.
 
 ### Request field
@@ -2198,6 +2213,10 @@ service areas.
 A network sorts its feeds by feed id, so the order in a request has no effect. Stops, routes, trips, runs
 and connections of all feeds are numbered one feed after another, then the items of the overlays. The
 numbers are internal. Results name the feed of each leg and each stop, with the ids of that feed.
+
+`FeedSelection::resolve` turns the names of a request into feed ids. A name that starts with `catalog:` goes to
+the host: the CLI fetches the feed or the region, the API takes what is loaded. A feed that two names give
+counts once. A result carries the credit of each feed that came from the catalogue.
 
 ### Time
 
@@ -6649,6 +6668,9 @@ Requests can use GTFS Realtime data: delays, cancelled trips, added trips,
 skipped stops and alerts. Vehicle positions are not used, and NetWeevil makes
 no predictions of its own.
 
+A feed of the [feed catalogue](transit-catalogue.md#live-data) has its
+sources from the catalogue: steps 1 and 2 are then not needed.
+
 1. Import the feed with the details that live data needs. This adds 2 % to
    5 % to the file. In the API the field is `realtime_details: true`.
 
@@ -7245,6 +7267,7 @@ takes the service window, the timetable layout and the region options of
 | `--import` | Import the downloaded feeds |
 | `--update` | Ask for newer files, and import changed feeds again |
 | `--mirror` | Allow the [copy of Transitous](#the-mirror) |
+| `--realtime`, `--no-realtime` | Keep, or leave out, the details that [live data](#live-data) needs. Default: keep them when the catalogue has live data for the feed |
 | `--force` | Download again, also when the file is current |
 | `--sizes` | Ask for the size of each file, also for more than 50 feeds |
 
@@ -7290,13 +7313,58 @@ its file must be downloaded.
 
 | Command | With `catalog:<region>/<name>` |
 | --- | --- |
-| `analyze transit-route`, `analyze transit-batch` | The days of the requests |
+| `analyze transit-route`, `analyze transit-batch`, `bench transit` | The days of the requests. `catalog:<region>` gives all usable feeds of the region |
 | `analyze location-allocation` | The days of the transit modes. `catalog:<region>` gives all feeds of the region. A mode names the feed as `fi_hsl` |
 | `transit bindings apply`, `transit transfers build` | The stored feed, with the days that it has |
+| `transit links list`, `transit links build` | The stored feeds. `catalog:<region>` gives the stored feeds of the region |
+| `transit feed-set save` | The set keeps the name. The feeds are fetched when a command uses the set |
+| `transit realtime add`, `remove`, `check` | The stored feed |
 | `api serve --transit-feed` | The days around today, before the service starts. `catalog:<region>` gives all feeds of the region |
 
-Most commands route on one feed. `catalog:fi` with such a command is an error
-that lists the feeds of the region, unless the region has only one.
+`transit bindings apply` and `transit transfers build` change one feed.
+`catalog:fi` with these is an error that lists the feeds of the region,
+unless the region has only one.
+
+### Several feeds
+
+Repeat `--feed`, or name a region, to search feeds as
+[one network](transit.md#journeys-over-several-feeds):
+
+```bash
+netweevil analyze transit-route --feed catalog:fi/nysse --feed catalog:fi/digitraffic \
+  --feed catalog:fi/hsl --request request.json
+netweevil analyze transit-route --feed catalog:fi --request request.json
+```
+
+A feed of a region that cannot be fetched gives a warning, and the others are
+used. A feed that you name by its own id must work. A region can have many
+feeds: `transit fetch fi --dry-run` shows them with their sizes.
+
+## Live data
+
+The catalogue links live data (GTFS Realtime) to its timetables. `transit
+catalog list --realtime` shows the feeds that have it. You add no address:
+
+```bash
+netweevil transit fetch fi/hsl --import
+netweevil analyze transit-route --feed catalog:fi/hsl --realtime auto --request request.json
+netweevil api serve --transit-feed catalog:fi/hsl --transit-realtime
+```
+
+- The import keeps the details that live data needs when the catalogue has
+  live data for the feed. They add 2 % to 5 % to the file. `--no-realtime`
+  leaves them out. A feed that was imported without them says that it must be
+  imported again with `--realtime`.
+- A source that needs a key uses [your own key](#keys). Without it, the feed
+  has no live data. The result, or `GET /v1/transit-realtime`, then names the
+  feed and the page to get a key. NetWeevil reads the key for each request to
+  the source, so a running server takes a new key from the file.
+- Sources that have only vehicle positions are not read.
+- Sources that you add with `transit realtime add` are used too. An added
+  source with the same address takes the place of the one of the catalogue.
+- `transit realtime list` shows all sources, and `transit realtime check
+  catalog:fi/hsl` reads them once.
+- `--offline` reads no live data.
 
 The id of the stored feed is `<region>_<name>`, such as `fi_hsl`. An id with
 other characters than letters, digits, `-` and `_` gets a short hash at its
@@ -7319,7 +7387,10 @@ curl -X POST http://127.0.0.1:8080/v1/transit-catalog/import \
 A request names feeds by id. It cannot give an address or a key. A route
 request never starts a download: a request with `catalog:fi/hsl` gives a 404
 that names the import operation until the feed is loaded. Then both
-`fi_hsl` and `catalog:fi/hsl` work. See the [API reference](../api/index.md).
+`fi_hsl` and `catalog:fi/hsl` work, in `feed_id`, `feed_ids` and feed sets.
+`catalog:fi` is all loaded feeds of the region. `service.feeds_not_loaded`
+then lists the usable feeds of the region that the server does not have. See
+the [API reference](../api/index.md).
 
 ## Keys
 
@@ -7375,7 +7446,9 @@ Each publisher sets the licence of its feed. You must follow it.
   address, the time of the download, the SHA-256 of the file, the licence and
   the attribution.
 - Results have a `credit` with the feed, the licence and the attribution
-  text. The CLI prints it. Show this text with the results that you publish.
+  text. Results over several feeds have `credits`, with one entry for each
+  feed. The CLI prints them. Show this text with the results that you
+  publish.
 
 The catalogue comes from three projects:
 
@@ -15469,6 +15542,12 @@ Options:
 
       --extend-calendar
           Continue the weekly calendar after its last date. The added service days are not from the publisher
+
+      --realtime
+          Keep the trip and stop details that live data needs [default: when the catalogue has live data for the feed]
+
+      --no-realtime
+          Leave out the details that live data needs, for a smaller feed
 
   -h, --help
           Print help (see a summary with '-h')

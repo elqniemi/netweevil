@@ -37,6 +37,15 @@ All notable changes to NetWeevil are in this file.
   `GET /v1/transit-realtime` shows their state. Import a feed with
   `--realtime` (`realtime_details` in the API) to use it; older imports keep
   working with the schedule.
+- Transit: the feed catalogue, several feeds and live data work together.
+  `catalog:<region>/<name>` and `catalog:<region>` are accepted in
+  `feed_ids`, feed sets and a repeated `--feed`. A catalogue feed gets its
+  GTFS Realtime sources from the catalogue, with your own keys, for
+  `--realtime` and `api serve --transit-realtime`. `transit fetch --import`
+  and the import job keep the details for live data when the catalogue has
+  live data for the feed; `--no-realtime` (`realtime_details: false`) leaves
+  them out. Results over several feeds have `credits`, with the licence and
+  the attribution of each feed.
 - `netweevil bench transit`: latency and a result digest of transit routes
   and service areas.
 - Transit: a second timetable layout for very large feeds and long

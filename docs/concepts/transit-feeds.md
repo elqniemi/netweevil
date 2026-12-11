@@ -26,7 +26,8 @@ their overlays. Nothing is copied from the base timetable.
 | Live data: decoding, matching, snapshot | `crates/transit-network`, `realtime` |
 | Fares over several feeds | `crates/transit-network`, `fares` |
 | Poll state, back-off, status of the sources | `crates/transit-network`, `realtime` (`LiveData`) |
-| Fetching | `realtime::HttpSource` behind the trait `RealtimeSource`, in the feature `http` |
+| Fetching | `realtime::HttpSource` behind the trait `RealtimeSource`, over the `HttpTransport` of `crates/fetch` |
+| Sources and keys of catalogue feeds | `crates/feedstore`, `FeedStore::realtime_sources` |
 | Poll worker and endpoints; one-time fetch | `crates/api`, `transit_feeds`; `crates/cli`, `transit_network` |
 | Feed sets, sources, corrections, link tables | `crates/transit-network`, `NetworkStore`, in `.netweevil/transit-networks/` |
 
@@ -193,14 +194,26 @@ What does not match is counted by reason and left out.
 
 ### Fetching
 
-A source has a URL and headers. They are in `.netweevil/transit-networks/realtime-sources.json`, which only
-the user can read, because they can hold keys. The API has no endpoint that sets a URL: a server that
-fetches any address it is sent could be used to reach private machines. Status and errors name a source
-without its query.
+The sources of a feed come from two places. `FeedStore::realtime_sources` joins them.
+
+- The feed catalogue links sources to a feed. The manifest of the feed has the catalogue id, and nothing
+  about the sources is stored. The source reads the user's key from the environment or the credentials file
+  for each request. Without the key it fails before a request, with the name of the feed and the page to get
+  a key. A source that contains only vehicle positions is not read. Most entries do not say what they
+  contain; then the path of the address tells.
+- `transit realtime add` adds a source with a URL and headers. They are in
+  `.netweevil/transit-networks/realtime-sources.json`, which only the user can read, because they can hold
+  keys.
+
+All requests go through `netweevil_fetch::send`, as the downloads do. It follows redirects, drops the headers
+when a redirect leaves the host, and stops a redirect that would take a key in the address to another host.
+The host gives the transport: sockets in the native build; a browser page can give its own. The API has no
+endpoint that sets a URL: a server that fetches any address it is sent could be used to reach private
+machines. Status and errors name a source without its key.
 
 Each source has its own state and its own thread while a request runs, so a slow source delays nothing
-else. A request has a timeout of 20 seconds and a limit of 128 MB, and sends `If-None-Match` and
-`If-Modified-Since`. The interval is at least 30 seconds. After a failure the time to the next request
+else. A request has a timeout of 20 seconds and a limit of 128 MB after decompression. It sends
+`If-None-Match` and `If-Modified-Since`. The interval is at least 30 seconds. After a failure the time to the next request
 doubles, up to 30 minutes, with 20 % jitter. The last good snapshot stays until it is too old.
 
 ### Request field
@@ -219,6 +232,10 @@ service areas.
 A network sorts its feeds by feed id, so the order in a request has no effect. Stops, routes, trips, runs
 and connections of all feeds are numbered one feed after another, then the items of the overlays. The
 numbers are internal. Results name the feed of each leg and each stop, with the ids of that feed.
+
+`FeedSelection::resolve` turns the names of a request into feed ids. A name that starts with `catalog:` goes to
+the host: the CLI fetches the feed or the region, the API takes what is loaded. A feed that two names give
+counts once. A result carries the credit of each feed that came from the catalogue.
 
 ### Time
 

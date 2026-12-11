@@ -770,6 +770,9 @@ Requests can use GTFS Realtime data: delays, cancelled trips, added trips,
 skipped stops and alerts. Vehicle positions are not used, and NetWeevil makes
 no predictions of its own.
 
+A feed of the [feed catalogue](transit-catalogue.md#live-data) has its
+sources from the catalogue: steps 1 and 2 are then not needed.
+
 1. Import the feed with the details that live data needs. This adds 2 % to
    5 % to the file. In the API the field is `realtime_details: true`.
 

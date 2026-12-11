@@ -422,6 +422,12 @@ Options:
       --extend-calendar
           Continue the weekly calendar after its last date. The added service days are not from the publisher
 
+      --realtime
+          Keep the trip and stop details that live data needs [default: when the catalogue has live data for the feed]
+
+      --no-realtime
+          Leave out the details that live data needs, for a smaller feed
+
   -h, --help
           Print help (see a summary with '-h')
 

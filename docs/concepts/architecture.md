@@ -101,6 +101,8 @@ graph TD
     feedstore --> persist
     feedstore --> transit
     feedstore --> patterns
+    feedstore --> network
+    network --> fetch
     feedstore --> core
     api --> site
     api --> h3
