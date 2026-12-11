@@ -133,7 +133,10 @@ impl NetworkPatchBuilder {
             }
             let original = base_edit(&base, edge);
             let same_rules = original.rules == edit.rules;
-            if same_rules && original.flags == edit.flags && original.attributes_equal(&edit) {
+            if same_rules
+                && original.flags == edit.flags
+                && original.attributes.same_as(&edit.attributes)
+            {
                 continue;
             }
             let mut routing = base.routing_edge(edge as usize);
@@ -189,13 +192,6 @@ fn base_edit(base: &TopologyBundle, edge: u32) -> EdgeEdit {
             .and_then(|id| base.temporal_rule_sets.get(id as usize))
             .map(|set| set.rules.clone())
             .unwrap_or_default(),
-    }
-}
-
-impl EdgeEdit {
-    fn attributes_equal(&self, other: &Self) -> bool {
-        // The fields have exact text forms, and floats print round-trip.
-        format!("{:?}", self.attributes) == format!("{:?}", other.attributes)
     }
 }
 

@@ -333,6 +333,11 @@ type ProfileRowKey = (
 );
 
 impl EdgeProfileAttributes {
+    /// Whether every attribute has the same bits.
+    pub fn same_as(&self, other: &Self) -> bool {
+        self.row_key() == other.row_key()
+    }
+
     fn row_key(&self) -> ProfileRowKey {
         (
             self.duration_s.map(f64::to_bits),

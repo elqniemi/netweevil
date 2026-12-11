@@ -20,6 +20,7 @@ mod diagnostics;
 mod dispatch;
 mod documents;
 mod edge_paths;
+mod edge_selection;
 mod edge_spatial_index;
 mod engine;
 mod expansion;
@@ -66,6 +67,9 @@ pub(crate) use cost_model::{ensure_no_cost_model, reject_cost_model};
 pub use diagnostics::*;
 pub use dispatch::*;
 pub use documents::*;
+pub use edge_selection::{
+    PolygonRings, distance_to_segment_m, edges_in_polygons, edges_near, select_edges,
+};
 pub use engine::*;
 pub use expansion::*;
 pub(crate) use geometry::*;
@@ -86,7 +90,7 @@ pub use temporal::{
     HolidayCalendarDocument, ScenarioFeatureOverride, ScenarioOverlay, TemporalContext,
     TemporalOverlayDocument, TemporalOverlayRow, TemporalOverlaySeries, everyday_mask,
     load_holiday_calendar, load_scenario_overlay, load_temporal_overlay, parse_datetime,
-    with_exhaustive_label_search,
+    rule_active, with_exhaustive_label_search,
 };
 pub use trace_matching::*;
 pub use traffic::{

@@ -711,7 +711,8 @@ fn evaluate_rules(
     }
 }
 
-pub(crate) fn rule_active(
+/// Whether a rule applies at a local time.
+pub fn rule_active(
     rule: &TemporalRule,
     timestamp: OffsetDateTime,
     holidays: &HashSet<Date>,
