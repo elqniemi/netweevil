@@ -13,6 +13,9 @@ use time::{Date, OffsetDateTime, PrimitiveDateTime, Time};
 
 use crate::{DayName, Result, ScenarioError, When};
 
+/// Public holidays.
+pub(crate) type Holidays = HashSet<Date>;
+
 const DAY_END: u16 = 24 * 60;
 
 /// A local date, with a time of day when the text has one.

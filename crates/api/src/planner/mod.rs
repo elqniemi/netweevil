@@ -6,16 +6,19 @@
 //! of the scenario; for a plan it runs once for each different network
 //! (`plan`). The handlers do not know about scenarios.
 
+mod data;
 mod documents;
 mod edits;
+mod geometry;
 mod network;
 mod plan;
+mod results;
 mod simulation;
 #[cfg(test)]
 mod tests;
+mod updates;
 
 use std::borrow::Cow;
-use std::collections::BTreeSet;
 use std::sync::{Arc, LazyLock};
 use std::time::Instant;
 
@@ -30,9 +33,10 @@ use axum::routing::{MethodRouter, get, post};
 use memchr::memmem::{self, Finder};
 use netweevil_query::PreparedRoutingEngine;
 use netweevil_scenario::compare::Analysis;
+use netweevil_scenario::weighted::MATRIX_THRESHOLDS_S;
 use netweevil_scenario::{
     AppliedChange, Conflict, ConflictPolicy, Engine, FileStore, ResolvedScenario, ScenarioError,
-    StreetChanges, resolve_plan, resolve_scenario,
+    Source, StreetChanges, key_hash, resolve_plan, resolve_scenario,
 };
 use serde::de::{MapAccess, Visitor};
 use serde::{Deserialize, Deserializer, Serialize};
@@ -42,12 +46,15 @@ use tower::ServiceExt;
 
 use crate::error::ApiError;
 use crate::state::{ApiState, ServiceRuntime};
+use data::Data;
 
+pub(crate) use data::ScenarioData;
 pub(crate) use documents::routes;
 pub(crate) use edits::EditStates;
 pub(crate) use network::{ScenarioCache, ScenarioEngine, ScenarioNetwork};
 pub(crate) use plan::parallel_scenarios;
 pub(crate) use simulation::{PlannedSimulation, is_planned_simulation, ready_simulations};
+pub use updates::{PlannerUpdate, check_planner_documents};
 
 /// Facts about the scenario of a response that is not JSON.
 const SCENARIO_HEADER: &str = "x-netweevil-scenario";
@@ -76,6 +83,9 @@ fn endpoint(analysis: Analysis) -> MethodRouter<ApiState> {
         }
         Analysis::Vrp => post(crate::vrp::vrp_handler),
         Analysis::Dispatch => post(crate::h3::layers::dispatch_handler),
+        Analysis::Surge => post(crate::h3::layers::surge_handler),
+        Analysis::IndoorRoute => post(crate::indoor::indoor_route_handler),
+        Analysis::DoorToDoor => post(crate::indoor::door_to_door_handler),
         Analysis::H3Network => get(crate::h3::h3_network_handler),
         Analysis::NetworkEdges => post(crate::network::network_edges_handler),
         Analysis::Simulation => post(simulation::run_handler),
@@ -110,16 +120,19 @@ impl Planned {
         }
     }
 
-    /// Runs the handler on a network; `None` is the loaded one.
+    /// Runs the handler on a network; `None` is the loaded one. `state`
+    /// has the data of the scenario.
     async fn call(
         &self,
+        state: Option<ApiState>,
         network: Option<Arc<ServiceRuntime>>,
         parts: &Parts,
         body: Bytes,
     ) -> Response {
+        let state = state.unwrap_or_else(|| self.state.clone());
         let state = match network {
-            Some(network) => self.state.on_scenario(network),
-            None => self.state.clone(),
+            Some(network) => state.on_scenario(network),
+            None => state,
         };
         let request = Request::from_parts(parts.clone(), Body::from(body));
         match self
@@ -169,7 +182,14 @@ pub(crate) struct PlanOptions {
     /// Listed items for each scenario.
     max_differences: usize,
     /// In place of the policy of the plan.
+    #[serde(skip_serializing_if = "Option::is_none")]
     conflicts: Option<ConflictPolicy>,
+    /// Give the listed items a GeoJSON geometry. A run as a job does it
+    /// unless this is false.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    geometry: Option<bool>,
+    /// Travel times for the weighted destinations of a matrix.
+    thresholds_s: Vec<f64>,
 }
 
 impl Default for PlanOptions {
@@ -178,6 +198,8 @@ impl Default for PlanOptions {
             responses: true,
             max_differences: 1000,
             conflicts: None,
+            geometry: None,
+            thresholds_s: MATRIX_THRESHOLDS_S.to_vec(),
         }
     }
 }
@@ -353,7 +375,7 @@ async fn answer(planned: &Planned, parts: Parts, body: Bytes, asked: Asked) -> R
         }
         (None, Some(plan)) => run_plan(planned, &parts, body, &plan, &asked.options).await,
         // Both are null.
-        (None, None) => Ok(planned.call(None, &parts, body).await),
+        (None, None) => Ok(planned.call(None, None, &parts, body).await),
     };
     result.unwrap_or_else(IntoResponse::into_response)
 }
@@ -374,11 +396,21 @@ async fn run_scenario(
     if planned.analysis == Analysis::Simulation {
         return simulation::run_on_scenario(&planned.state, &body, resolved, options).await;
     }
-    let input = Input::of(planned.analysis, parts, &body)?;
+    let mut data = Data::of(
+        &planned.state,
+        &resolved,
+        &runtime.topology,
+        planned.analysis,
+        &body,
+    )?;
+    let body = data.share.body.take().map_or(body, Bytes::from);
+    let input = Input::of(planned.analysis, parts, &body);
     let changes = StreetChanges::of(&resolved, &runtime.topology, &input.engines)?;
     let policy = options.conflicts.unwrap_or_default();
-    let prepared = prepare(&runtime, &resolved, changes, &input, policy).await?;
-    let response = planned.call(prepared.network, parts, body).await;
+    let mut prepared = prepare(&runtime, &resolved, changes, &input, policy).await?;
+    prepared.info.add_data(&data);
+    let state = data.state(&planned.state);
+    let response = planned.call(state, prepared.network, parts, body).await;
     Ok(describe(response, &prepared.info).await)
 }
 
@@ -402,10 +434,8 @@ pub(crate) async fn engine_on(
     let runtime = state.runtime()?;
     let scenario = resolve_scenario(&store(state), scenario)?;
     let input = Input {
-        engines: vec![Engine::Street],
-        has_time: true,
         text: Bytes::from(profile_id.to_string()),
-        names_profile: true,
+        ..Input::street()
     };
     let changes = StreetChanges::of(&scenario, &runtime.topology, &input.engines)?;
     let policy = ConflictPolicy::default();
@@ -428,30 +458,39 @@ struct Input {
     /// the request can leave it out.
     text: Bytes,
     names_profile: bool,
+    /// It also routes on a timetable, which takes no scenario yet.
+    uses_transit: bool,
 }
 
 impl Input {
-    fn of(analysis: Analysis, parts: &Parts, body: &Bytes) -> Result<Self, ApiError> {
+    /// The street network alone, for no request in particular.
+    fn street() -> Self {
+        Self {
+            engines: vec![Engine::Street],
+            has_time: true,
+            text: Bytes::new(),
+            names_profile: true,
+            uses_transit: false,
+        }
+    }
+
+    fn of(analysis: Analysis, parts: &Parts, body: &Bytes) -> Self {
         let text = if body.is_empty() {
             Bytes::from(parts.uri.query().unwrap_or("").to_string())
         } else {
             body.clone()
         };
         let nested = matches!(analysis, Analysis::LocationAllocation | Analysis::Vrp);
-        if analysis == Analysis::LocationAllocation && uses_transit(body) {
-            return Err(ScenarioError::not_supported(
-                Engine::Transit,
-                None,
-                "location-allocation with a transit mode uses its timetable",
-            )
-            .into());
-        }
-        Ok(Self {
-            engines: analysis.engines().to_vec(),
+        let uses_transit = analysis == Analysis::LocationAllocation && uses_transit(body);
+        let mut engines = analysis.engines().to_vec();
+        engines.extend(uses_transit.then_some(Engine::Transit));
+        Self {
+            engines,
+            uses_transit,
             has_time: states_a_time(&text),
             names_profile: !nested && memmem::find(&text, b"profile_id").is_some(),
             text,
-        })
+        }
     }
 
     fn profiles(&self, runtime: &ServiceRuntime) -> Vec<String> {
@@ -525,9 +564,14 @@ struct NetworkFacts {
 impl NetworkFacts {
     fn of(network: &ServiceRuntime) -> Self {
         let network = network.scenario.as_ref();
-        let street = &network.expect("a scenario network has its changes").street;
+        let network = network.expect("a scenario network has its changes");
+        let street = &network.street;
+        let mut edges = network.changed_edges();
+        edges.extend(street.traffic.overlay.edges());
+        edges.sort_unstable();
+        edges.dedup();
         Self {
-            changed_edges: changed_edges(&street.patch).len(),
+            changed_edges: edges.len(),
             applied: street.applied.clone(),
             conflicts: street.conflicts.clone(),
             warnings: street.warnings.clone(),
@@ -543,10 +587,13 @@ pub(crate) struct ScenarioInfo {
     label: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     version: Option<u32>,
-    /// Equal keys stand for equal networks.
+    /// Equal keys stand for equal networks and equal data.
     key: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     at: Option<String>,
+    /// The stored documents behind the scenario.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    sources: Vec<Source>,
     /// Edges whose attributes, access, rules or cost differ.
     changed_edges: usize,
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -569,13 +616,16 @@ pub(crate) struct ScenarioInfo {
 
 impl ScenarioInfo {
     /// The facts that need no look at the network.
-    fn of(scenario: &ResolvedScenario, changes: Option<&StreetChanges>, input: &Input) -> Self {
+    fn of(scenario: &ResolvedScenario, changes: Option<(&StreetChanges, &Input)>) -> Self {
         let mut info = Self {
             id: scenario.id.clone(),
             label: scenario.label.clone(),
             version: scenario.version,
-            key: changes.map(StreetChanges::key_hash).unwrap_or_default(),
+            key: changes
+                .map(|(changes, _)| changes.key_hash())
+                .unwrap_or_default(),
             at: scenario.at.clone(),
+            sources: scenario.sources.clone(),
             changed_edges: 0,
             changes: Vec::new(),
             conflicts: Vec::new(),
@@ -585,7 +635,7 @@ impl ScenarioInfo {
             prepare_ms: 0.0,
             cached: true,
         };
-        if let Some(changes) = changes {
+        if let Some((changes, input)) = changes {
             info.inactive.clone_from(&changes.inactive);
             info.not_applicable.clone_from(&changes.not_applicable);
             if !input.has_time {
@@ -600,9 +650,10 @@ impl ScenarioInfo {
     /// with equal changes, so the changes get the names of this one.
     fn add(&mut self, facts: &NetworkFacts, changes: &StreetChanges) {
         self.changed_edges = facts.changed_edges;
-        self.changes.clone_from(&facts.applied);
+        // Facts about the data are there already.
+        let data = std::mem::replace(&mut self.changes, facts.applied.clone());
+        let data_warnings = std::mem::replace(&mut self.warnings, facts.warnings.clone());
         self.conflicts.clone_from(&facts.conflicts);
-        self.warnings.clone_from(&facts.warnings);
         for (applied, change) in self.changes.iter_mut().zip(&changes.changes) {
             let old = std::mem::replace(&mut applied.change, change.origin.clone());
             if old == change.origin {
@@ -619,6 +670,20 @@ impl ScenarioInfo {
                 *warning = warning.replace(&format!("'{old}'"), &format!("'{}'", change.origin));
             }
         }
+        self.changes.extend(data);
+        self.warnings.extend(data_warnings);
+    }
+
+    /// Adds what the changes of the data did.
+    fn add_data(&mut self, data: &Data) {
+        if !data.key.is_empty() {
+            self.key = key_hash(&format!("{}{}", self.key, data.key));
+        }
+        self.inactive.extend(data.inactive.iter().cloned());
+        self.not_applicable
+            .extend(data.share.not_applicable.iter().cloned());
+        self.changes.extend(data.share.applied.iter().cloned());
+        self.warnings.extend(data.share.warnings.iter().cloned());
     }
 
     fn header(&self) -> HeaderValue {
@@ -643,12 +708,20 @@ async fn prepare(
     policy: ConflictPolicy,
 ) -> Result<Prepared, ApiError> {
     let started = Instant::now();
-    let mut info = ScenarioInfo::of(scenario, Some(&changes), input);
+    let mut info = ScenarioInfo::of(scenario, Some((&changes, input)));
     if changes.is_empty() {
         return Ok(Prepared {
             network: None,
             info,
         });
+    }
+    if input.uses_transit {
+        return Err(ScenarioError::not_supported(
+            Engine::Transit,
+            None,
+            "location-allocation with a transit mode uses its timetable",
+        )
+        .into());
     }
     let (network, cached) = runtime.scenarios.network(runtime, &changes).await?;
     let street = &network
@@ -679,11 +752,6 @@ async fn prepare(
         network: Some(network),
         info,
     })
-}
-
-fn changed_edges(patch: &netweevil_query::NetworkPatch) -> BTreeSet<u32> {
-    let adjusted = patch.adjustments().iter().map(|adjustment| adjustment.edge);
-    patch.edges().iter().copied().chain(adjusted).collect()
 }
 
 fn is_json(headers: &HeaderMap) -> bool {

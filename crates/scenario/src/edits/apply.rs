@@ -726,6 +726,7 @@ impl Evaluator<'_> {
             self.adjust_edge(EdgeAdjustment {
                 edge,
                 modes: cost.modes.bits(),
+                traffic_speed_kph: None,
                 speed_factor: speed,
                 cost_factor: costs,
                 add_time_s: time * share,

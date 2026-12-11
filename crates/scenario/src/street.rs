@@ -4,6 +4,9 @@
 //! [`StreetChanges::of`] needs no look at the network and gives the key of
 //! the prepared state. [`StreetState::prepare`] does the work for a new key.
 
+mod timed;
+mod traffic;
+
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
@@ -20,8 +23,11 @@ use serde::Serialize;
 use serde_json::{Map, Value};
 
 use netweevil_ingest::network_edit::GroundHeights;
+pub use traffic::TrafficState;
 
 use crate::edits::{Edited, OperationReport, Progress, edited};
+use timed::{TimedValue, TimedWrite};
+
 use crate::time::{parse_holidays, parse_moment};
 use crate::{
     AccessValue, AdjustChange, ChangeKind, CloseChange, DirectionValue, EdgeValues, Engine, Near,
@@ -52,6 +58,16 @@ pub struct StreetChanges {
     /// `simulation` changes, for [`crate::simulation::apply`]. They change no
     /// engine.
     pub simulation: Vec<StreetChange>,
+    /// Public holidays of the scenario.
+    pub holidays: Vec<String>,
+}
+
+impl StreetChange {
+    /// Only a request with a departure time sees all of it.
+    pub fn is_timed(&self) -> bool {
+        self.when.is_some()
+            || matches!(&self.kind, ChangeKind::Traffic(traffic) if traffic.has_periods())
+    }
 }
 
 impl StreetChanges {
@@ -74,6 +90,13 @@ impl StreetChanges {
         let mut key = Vec::new();
         for resolved in &scenario.changes {
             let (origin, change) = (&resolved.origin, &resolved.change);
+            if matches!(
+                change.kind,
+                ChangeKind::Demand(_) | ChangeKind::Places(_) | ChangeKind::Indoor(_)
+            ) {
+                // `DataChanges` takes them.
+                continue;
+            }
             let affected = change
                 .kind
                 .affects()
@@ -116,18 +139,38 @@ impl StreetChanges {
                 }
                 continue;
             }
+            let mut kind = change.kind.clone();
+            if let (ChangeKind::Traffic(traffic), Some(moment)) = (&kind, moment) {
+                match traffic
+                    .at(moment, &holidays)
+                    .map_err(|error| error.within(format!("change '{origin}'")))?
+                {
+                    Some(fixed) => kind = ChangeKind::Traffic(fixed),
+                    None => {
+                        result.inactive.push(origin.clone());
+                        continue;
+                    }
+                }
+            }
             let content = crate::Change {
                 id: None,
                 note: None,
                 when: when.clone(),
-                kind: change.kind.clone(),
+                kind: kind.clone(),
             };
             key.push(content.to_value());
             result.changes.push(StreetChange {
                 origin: origin.clone(),
-                kind: change.kind.clone(),
+                kind,
                 when,
             });
+        }
+        let dated = |change: &StreetChange| {
+            matches!(change.kind, ChangeKind::Traffic(_)) && change.is_timed()
+        };
+        if !scenario.holidays.is_empty() && result.changes.iter().any(dated) {
+            key.push(serde_json::json!({ "holidays": scenario.holidays }));
+            result.holidays.clone_from(&scenario.holidays);
         }
         if !key.is_empty() {
             result.key = Value::Array(key).to_string();
@@ -144,7 +187,7 @@ impl StreetChanges {
     pub fn timed(&self) -> impl Iterator<Item = &str> {
         self.changes
             .iter()
-            .filter(|change| change.when.is_some())
+            .filter(|change| change.is_timed())
             .map(|change| change.origin.as_str())
     }
 
@@ -172,6 +215,7 @@ fn is_street_kind(kind: &ChangeKind) -> bool {
             | ChangeKind::Profile(_)
             | ChangeKind::NetworkEdit(_)
             | ChangeKind::Signals(_)
+            | ChangeKind::Traffic(_)
     )
 }
 
@@ -185,6 +229,12 @@ pub struct AppliedChange {
     /// Turns that it banned or allowed.
     #[serde(skip_serializing_if = "is_zero")]
     pub turns: usize,
+    /// Points, pairs or cells that it changed.
+    #[serde(skip_serializing_if = "is_zero")]
+    pub items: usize,
+    /// The data that those items belong to.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub data: Vec<String>,
 }
 
 fn is_zero(value: &usize) -> bool {
@@ -209,6 +259,7 @@ pub struct StreetState {
     pub profiles: Vec<(Option<String>, Map<String, Value>)>,
     /// Some edge has time rules that the base does not have.
     pub has_time_rules: bool,
+    pub traffic: TrafficState,
     pub applied: Vec<AppliedChange>,
     pub conflicts: Vec<Conflict>,
     pub warnings: Vec<String>,
@@ -300,6 +351,11 @@ impl StreetState {
             has_time_rules: false,
             applied: Vec::new(),
             warnings: Vec::new(),
+            traffic: TrafficState::default(),
+            holidays: &changes.holidays,
+            limits: Vec::new(),
+            overlaps: FxHashMap::default(),
+            timed: FxHashMap::default(),
         };
         for (index, change) in changes.changes.iter().enumerate() {
             evaluator.index = index as u32;
@@ -309,6 +365,7 @@ impl StreetState {
             }
             applied.map_err(|error| error.within(format!("change '{}'", change.origin)))?;
         }
+        evaluator.traffic.overlay.sort();
         let origin = |index: u32| changes.changes[index as usize].origin.clone();
         let mut edited = evaluator.edited;
         edited.pieces = evaluator.progress.pieces;
@@ -318,6 +375,7 @@ impl StreetState {
             patch,
             profiles: evaluator.profiles,
             has_time_rules: evaluator.has_time_rules,
+            traffic: evaluator.traffic,
             applied: evaluator.applied,
             conflicts: evaluator
                 .conflicts
@@ -358,6 +416,8 @@ enum Property {
     Smoothness,
     Lanes,
     Toll,
+    TrafficSpeed,
+    Direction,
     /// Access of the mode with this bit number.
     Access(u8),
     /// What controls the junction at the end of the edge.
@@ -374,6 +434,8 @@ impl Property {
             Self::Lanes => "lanes".into(),
             Self::Toll => "toll".into(),
             Self::JunctionControl => "junction_control".into(),
+            Self::TrafficSpeed => "speed_kph".into(),
+            Self::Direction => "direction".into(),
             Self::Access(bit) => {
                 let mode = [
                     "car",
@@ -413,6 +475,13 @@ pub(crate) struct Evaluator<'a> {
     pub(crate) has_time_rules: bool,
     applied: Vec<AppliedChange>,
     warnings: Vec<String>,
+    traffic: TrafficState,
+    holidays: &'a [String],
+    /// Time limits that changes use, and which pairs of them overlap.
+    limits: Vec<When>,
+    overlaps: FxHashMap<(usize, usize), bool>,
+    /// What changes with time limits set on each edge.
+    timed: FxHashMap<u32, Vec<TimedWrite>>,
 }
 
 impl Evaluator<'_> {
@@ -462,6 +531,10 @@ impl Evaluator<'_> {
                 }
                 applied.approaches.len()
             }
+            ChangeKind::Traffic(traffic) => {
+                let holidays = self.holidays;
+                self.traffic(index, traffic, when, holidays)?
+            }
             other => {
                 return Err(ScenarioError::not_supported(
                     Engine::Street,
@@ -470,14 +543,15 @@ impl Evaluator<'_> {
                 ));
             }
         };
-        let silent = matches!(
-            change.kind,
+        let chooses_edges = match &change.kind {
             ChangeKind::Turns(_)
-                | ChangeKind::Profile(_)
-                | ChangeKind::NetworkEdit(_)
-                | ChangeKind::Signals(_)
-        );
-        if edges == 0 && !silent {
+            | ChangeKind::Profile(_)
+            | ChangeKind::NetworkEdit(_)
+            | ChangeKind::Signals(_) => false,
+            ChangeKind::Traffic(traffic) => traffic.selector.is_some(),
+            _ => true,
+        };
+        if edges == 0 && chooses_edges {
             self.warnings
                 .push(format!("change '{}' matches no edge", change.origin));
         }
@@ -486,6 +560,8 @@ impl Evaluator<'_> {
             kind: change.kind.name(),
             edges,
             turns,
+            items: 0,
+            data: Vec::new(),
         });
         Ok(())
     }
@@ -551,6 +627,7 @@ impl Evaluator<'_> {
             match when {
                 Some(when) => {
                     let bound = if modes == AccessMask::ALL { 0 } else { modes };
+                    self.write_timed(index, edge, TimedValue::Access(modes, false), when)?;
                     self.add_rules(edge, when, TemporalEffect::Closed, bound)?;
                 }
                 None => self.set_access(index, edge, modes, AccessValue::No),
@@ -574,7 +651,7 @@ impl Evaluator<'_> {
         }
         let edges = self.select(&change.selector)?;
         match when {
-            Some(when) => self.set_edges_timed(&edges, set, when)?,
+            Some(when) => self.set_edges_timed(index, &edges, set, when)?,
             None => self.set_values(index, &edges, set)?,
         }
         Ok(edges.len())
@@ -630,7 +707,13 @@ impl Evaluator<'_> {
     }
 
     /// Time limits work for what the time rules of an edge can say.
-    fn set_edges_timed(&mut self, edges: &[u32], set: &EdgeValues, when: &When) -> Result<()> {
+    fn set_edges_timed(
+        &mut self,
+        index: u32,
+        edges: &[u32],
+        set: &EdgeValues,
+        when: &When,
+    ) -> Result<()> {
         let fixed = [
             ("highway", set.highway.is_some()),
             ("surface", set.surface.is_some()),
@@ -651,9 +734,14 @@ impl Evaluator<'_> {
         }
         for &edge in edges {
             if let Some(speed) = set.max_speed_kph {
-                self.add_rules(edge, when, TemporalEffect::MaxSpeed(speed), 0)?;
+                let value = TimedValue::MaxSpeed(speed.to_bits());
+                if self.write_timed(index, edge, value, when)? {
+                    self.add_rules(edge, when, TemporalEffect::MaxSpeed(speed), 0)?;
+                }
             }
             for (&mode, &value) in &set.access {
+                let timed = TimedValue::Access(mode.bits(), value != AccessValue::No);
+                self.write_timed(index, edge, timed, when)?;
                 if value == AccessValue::No {
                     self.add_rules(edge, when, TemporalEffect::Closed, mode.bits())?;
                     continue;
@@ -673,6 +761,8 @@ impl Evaluator<'_> {
                     _ => TemporalEffect::BackwardOnly,
                 };
                 let modes = set.direction_modes.bits_or(AccessMask::VEHICLES);
+                let value = TimedValue::Direction(modes, direction == DirectionValue::Forward);
+                self.write_timed(index, edge, value, when)?;
                 self.add_rules(edge, when, effect, modes)?;
             }
         }
@@ -783,6 +873,7 @@ impl Evaluator<'_> {
                 None => self.adjust_edge(EdgeAdjustment {
                     edge,
                     modes,
+                    traffic_speed_kph: None,
                     speed_factor: speed,
                     cost_factor: cost,
                     add_time_s: time,
@@ -933,10 +1024,11 @@ pub fn select(
         || !selector.attributes.is_empty()
         || selector.area.is_some()
         || selector.within.is_some()
-        || selector.near.is_some();
+        || selector.near.is_some()
+        || !selector.cells.is_empty();
     if !anchored {
         return Err(ScenarioError::invalid(
-            "'where' needs one of edges, refs, features, area, within, near, names, attributes or all: true",
+            "'where' needs one of edges, refs, features, area, within, near, cells, names, attributes or all: true",
         ));
     }
     if let Some(unknown) = selector
@@ -1040,6 +1132,17 @@ pub fn select(
         }
         lists.push(edges_near(topology, near.lon, near.lat, near.radius_m));
     }
+    let cells = (!selector.cells.is_empty())
+        .then(|| netweevil_h3::CellSet::parse(&selector.cells))
+        .transpose()
+        .map_err(|error| ScenarioError::invalid(format!("'cells': {error:#}")))?;
+    let test = |edge: usize| {
+        test(edge)
+            && cells.as_ref().is_none_or(|cells| {
+                let (lon, lat) = netweevil_h3::edge_midpoint(topology, edge);
+                cells.contains(lon, lat)
+            })
+    };
     let mut edges = if lists.is_empty() {
         select_edges(topology, test)
     } else {

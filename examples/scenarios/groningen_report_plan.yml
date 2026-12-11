@@ -1,0 +1,85 @@
+# A plan with a route, a catchment and a matrix, for a report with maps.
+# It holds its scenarios, so nothing needs to be stored first:
+#
+#   netweevil plan run examples/scenarios/groningen_report_plan.yml \
+#     --dataset groningen --profile examples/profiles/car_research_v1.yml \
+#     --report report.html --out results --export gpkg
+#
+# The numbers of people and places are made up.
+schema: netweevil.plan/1
+id: groningen_report
+label: Works at the Herebrug
+scenarios:
+  - id: bridge
+    label: Herebrug closed
+    changes:
+      - id: bridge
+        kind: close
+        where: {names: [Herebrug], required: true}
+        except_modes: [foot]
+  - id: works
+    label: Closed bridge, slow detours, new homes and a moved clinic
+    changes:
+      - id: bridge
+        kind: close
+        where: {names: [Herebrug], required: true}
+        except_modes: [foot]
+      # The streets around the works are slower.
+      - id: detours
+        kind: traffic
+        where: {near: {lon: 6.5705, lat: 53.2095, radius_m: 700}}
+        factor: 0.6
+      # 400 more people in the south.
+      - id: homes
+        kind: demand
+        add: [{id: new_homes, lon: 6.5832, lat: 53.1930, weight: 400, groups: {without_car: 160, with_car: 240}}]
+      - id: clinic
+        kind: places
+        layer: destinations
+        set: [{id: clinic, lon: 6.5790, lat: 53.1990}]
+analyses:
+  - id: route
+    label: From the Hereweg to the city centre
+    analysis: route
+    request:
+      request:
+        route_id: south_centre
+        origin: {id: hereweg, lon: 6.5722, lat: 53.2050}
+        destination: {id: centre, lon: 6.5700, lat: 53.2140}
+        snap: {max_distance_m: 500}
+        returns: {geometry: full}
+  - id: catchment
+    label: People within ten minutes of the fire station
+    analysis: service-area
+    request:
+      request:
+        analysis_id: fire_station
+        origins: [{id: fire_station, lon: 6.5741, lat: 53.2050}]
+        thresholds: [{id: ten_minutes, limit: 600, metric: travel_time_s}]
+        snap: {max_distance_m: 500}
+        returns: {polygons: true}
+      population:
+        points:
+          - {id: helpman, lon: 6.5800, lat: 53.1975, weight: 1800, groups: {without_car: 500, with_car: 1300}}
+          - {id: centre, lon: 6.5665, lat: 53.2172, weight: 2600, groups: {without_car: 1900, with_car: 700}}
+          - {id: beijum, lon: 6.5960, lat: 53.2440, weight: 1500, groups: {without_car: 400, with_car: 1100}}
+          - {id: zernike, lon: 6.5363, lat: 53.2403, weight: 600, groups: {without_car: 400, with_car: 200}}
+  - id: travel_times
+    label: Travel times from homes to places
+    analysis: matrix
+    request:
+      request:
+        origins:
+          points:
+            - {id: helpman, lon: 6.5800, lat: 53.1975, weight: 1800, groups: {without_car: 500, with_car: 1300}}
+            - {id: rivierenbuurt, lon: 6.5668, lat: 53.2075, weight: 900, groups: {without_car: 500, with_car: 400}}
+            - {id: centre, lon: 6.5665, lat: 53.2172, weight: 2600, groups: {without_car: 1900, with_car: 700}}
+            - {id: beijum, lon: 6.5960, lat: 53.2440, weight: 1500, groups: {without_car: 400, with_car: 1100}}
+          snap: {max_distance_m: 500}
+        destinations:
+          points:
+            - {id: station, lon: 6.5646, lat: 53.2107, weight: 300}
+            - {id: hospital, lon: 6.5741, lat: 53.2213, weight: 900}
+            - {id: clinic, lon: 6.5722, lat: 53.2160, weight: 80}
+            - {id: campus, lon: 6.5363, lat: 53.2403, weight: 700}
+          snap: {max_distance_m: 500}

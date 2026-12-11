@@ -75,15 +75,22 @@ pub fn decode_ipc_stream(reader: impl Read) -> Result<(SchemaRef, Vec<RecordBatc
 }
 
 /// Joins Arrow IPC streams with one schema into one stream. A first column
-/// `column` holds the name that each stream came with.
-pub fn join_ipc_streams(column: &str, streams: &[(&str, &[u8])]) -> Result<Vec<u8>> {
+/// `column` holds the name that each stream came with. `metadata` goes into
+/// the schema.
+pub fn join_ipc_streams(
+    column: &str,
+    streams: &[(&str, &[u8])],
+    metadata: &[(&str, String)],
+) -> Result<Vec<u8>> {
     let mut writer = None::<(SchemaRef, SchemaRef, StreamWriter<Vec<u8>>)>;
     for (name, bytes) in streams {
         let (schema, batches) = decode_ipc_stream(*bytes)?;
         if writer.is_none() {
             let mut fields = vec![Arc::new(Field::new(column, DataType::Utf8, false))];
             fields.extend(schema.fields().iter().cloned());
-            let joined = Arc::new(Schema::new_with_metadata(fields, schema.metadata().clone()));
+            let mut notes = schema.metadata().clone();
+            notes.extend(metadata.iter().map(|(k, v)| (k.to_string(), v.clone())));
+            let joined = Arc::new(Schema::new_with_metadata(fields, notes));
             let stream = StreamWriter::try_new(Vec::new(), &joined)?;
             writer = Some((Arc::clone(&schema), joined, stream));
         }

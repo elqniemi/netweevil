@@ -106,19 +106,13 @@ pub fn prepare_indoor_end(
         .map(|e| crate::door_to_door::entrance_loc(e))
         .collect();
     let costs = site
-        .with_ctx(|ctx| {
-            if outbound {
-                site.router.costs_to(ctx, &cp, &loc, &locs)
-            } else {
-                site.router.costs_from(ctx, &cp, &locs, &loc)
-            }
-        })
+        .durations(&cp, &loc, &locs, outbound)
         .map_err(anyhow::Error::msg)
         .context(side)?;
     let mut order: Vec<(usize, f64)> = costs
         .iter()
         .enumerate()
-        .filter_map(|(i, c)| c.map(|c| (i, c.duration)))
+        .filter_map(|(i, c)| c.map(|c| (i, c)))
         .collect();
     order.sort_by(|a, b| a.1.total_cmp(&b.1));
     order.truncate(settings.max_entrances.clamp(1, MAX_ENTRANCE_CANDIDATES));

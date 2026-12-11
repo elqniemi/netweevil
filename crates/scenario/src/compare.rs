@@ -37,6 +37,9 @@ pub enum Analysis {
     LocationAllocation,
     Vrp,
     Dispatch,
+    Surge,
+    IndoorRoute,
+    DoorToDoor,
     H3Network,
     NetworkEdges,
     Simulation,
@@ -50,7 +53,7 @@ pub enum Analysis {
 }
 
 impl Analysis {
-    pub const ALL: [Self; 28] = [
+    pub const ALL: [Self; 31] = [
         Self::Route,
         Self::Directions,
         Self::BarebonesRoute,
@@ -69,6 +72,9 @@ impl Analysis {
         Self::LocationAllocation,
         Self::Vrp,
         Self::Dispatch,
+        Self::Surge,
+        Self::IndoorRoute,
+        Self::DoorToDoor,
         Self::H3Network,
         Self::NetworkEdges,
         Self::Simulation,
@@ -102,6 +108,9 @@ impl Analysis {
             Self::LocationAllocation => "/v1/location-allocation",
             Self::Vrp => "/v1/vrp",
             Self::Dispatch => "/v1/dispatch",
+            Self::Surge => "/v1/h3/surge",
+            Self::IndoorRoute => "/v1/indoor/route",
+            Self::DoorToDoor => "/v1/door-to-door/route",
             Self::H3Network => "/v1/h3/network",
             Self::NetworkEdges => "/v1/network/edges",
             Self::Simulation => "/v1/simulation/run",
@@ -139,6 +148,10 @@ impl Analysis {
             Self::LocationAllocation => &[Engine::Street, Engine::Siting],
             Self::Vrp | Self::Dispatch => &[Engine::Street, Engine::Fleet],
             Self::Simulation => &[Engine::Street, Engine::Simulation],
+            Self::DoorToDoor => &[Engine::Street, Engine::DoorToDoor],
+            Self::IndoorRoute => &[Engine::Indoor],
+            // It needs no network.
+            Self::Surge => &[],
             _ => &[Engine::Street],
         }
     }
@@ -257,7 +270,8 @@ pub struct Table {
     /// within a threshold. More is better.
     pub counts: Vec<String>,
     pub rows: Vec<Row>,
-    /// Figures of the whole result.
+    /// Figures of the whole result. [`crate::weighted::reserved`] lists the
+    /// names for engines that have no table yet.
     pub totals: Vec<Total>,
 }
 
@@ -908,7 +922,8 @@ impl ResultTable {
                         .map(|facility| Row {
                             key: vec![match facility.id {
                                 Some(id) => id.into(),
-                                None => facility.candidate.into(),
+                                // As the solver names it where it needs a text.
+                                None => facility.candidate.to_string().into(),
                             }],
                             reached: true,
                             values: vec![Some(facility.weight), facility.mean_impedance],
@@ -1009,6 +1024,67 @@ impl ResultTable {
                     ..Default::default()
                 }
             }
+            Analysis::Surge => {
+                #[derive(Deserialize)]
+                struct View {
+                    cells: Vec<BalanceRow>,
+                }
+                #[derive(Deserialize)]
+                struct BalanceRow {
+                    cell: String,
+                    demand: f64,
+                    supply: f64,
+                    multiplier: f64,
+                }
+                Table {
+                    key: &["cell"],
+                    measures: const {
+                        &[
+                            total("demand", "", "total_demand", ""),
+                            total("supply", "", "total_supply", ""),
+                            mean("multiplier", "", "mean_multiplier"),
+                        ]
+                    },
+                    rows: serde_json::from_slice::<View>(text)?
+                        .cells
+                        .into_iter()
+                        .map(|cell| Row {
+                            key: vec![cell.cell.into()],
+                            reached: true,
+                            values: vec![
+                                Some(cell.demand),
+                                Some(cell.supply),
+                                Some(cell.multiplier),
+                            ],
+                        })
+                        .collect(),
+                    ..Default::default()
+                }
+            }
+            Analysis::IndoorRoute | Analysis::DoorToDoor => {
+                #[derive(Deserialize)]
+                struct View {
+                    #[serde(default)]
+                    route_id: Option<String>,
+                    summary: Walk,
+                }
+                #[derive(Deserialize)]
+                struct Walk {
+                    duration_s: f64,
+                    length_m: f64,
+                }
+                let view = serde_json::from_slice::<View>(text)?;
+                Table {
+                    key: &["route_id"],
+                    measures: const { TRAVEL.split_at(2).0 },
+                    rows: vec![Row {
+                        key: vec![view.route_id.unwrap_or_default().into()],
+                        reached: true,
+                        values: vec![Some(view.summary.duration_s), Some(view.summary.length_m)],
+                    }],
+                    ..Default::default()
+                }
+            }
             Analysis::H3Network => Table {
                 key: &["cell"],
                 measures: const {
@@ -1099,6 +1175,12 @@ pub struct DifferenceItem {
     pub scenario: Map<String, Value>,
     #[serde(default, skip_serializing_if = "Map::is_empty")]
     pub change: Map<String, Value>,
+    /// GeoJSON geometry of the item on the scenario.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub geometry: Option<Value>,
+    /// Its geometry on the baseline, when that is another one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub baseline_geometry: Option<Value>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -1111,6 +1193,9 @@ pub struct Difference {
     pub gained: usize,
     /// Reached in the baseline only.
     pub lost: usize,
+    /// Name of the first value, which orders the items.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub measure: String,
     /// Lost items first, then gained ones, then the largest changes of the
     /// first value.
     pub items: Vec<DifferenceItem>,
@@ -1149,7 +1234,10 @@ fn join<'a>(baseline: &'a Table, scenario: &'a Table) -> Vec<(Option<&'a Row>, O
 }
 
 pub fn difference(baseline: &Table, scenario: &Table, max_items: usize) -> Difference {
-    let mut result = Difference::default();
+    let mut result = Difference {
+        measure: scenario.value_names().next().unwrap_or("").into(),
+        ..Default::default()
+    };
     let mut items = Vec::<(ItemState, f64, Option<&Row>, Option<&Row>)>::new();
     for (before, after) in join(baseline, scenario) {
         result.compared += 1;
@@ -1225,6 +1313,8 @@ pub fn difference(baseline: &Table, scenario: &Table, max_items: usize) -> Diffe
                 baseline: before_values,
                 scenario: after_values,
                 change,
+                geometry: None,
+                baseline_geometry: None,
             }
         })
         .collect();
@@ -1243,6 +1333,12 @@ fn number(value: f64) -> Value {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Indicator {
     pub name: String,
+    /// What it counts for, such as a category of places or a threshold.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub category: Option<String>,
+    /// The population group; everybody when absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub group: Option<String>,
     pub unit: String,
     /// `lower`, `higher`, or empty when neither is better.
     pub better: String,
@@ -1261,6 +1357,30 @@ pub struct IndicatorValue {
     pub change_percent: Option<f64>,
 }
 
+impl Indicator {
+    /// The name with its category and group.
+    pub fn title(&self) -> String {
+        let mut title = self.name.clone();
+        for part in [&self.category, &self.group].into_iter().flatten() {
+            title.push_str(", ");
+            title.push_str(part);
+        }
+        title
+    }
+}
+
+/// The first value of the items that both results reach.
+pub(crate) fn joined_first_values(baseline: &Table, scenario: &Table) -> Vec<(f64, f64)> {
+    let first = |row: Option<&Row>| {
+        row.filter(|row| row.reached)
+            .and_then(|row| row.values.first().copied().flatten())
+    };
+    join(baseline, scenario)
+        .into_iter()
+        .filter_map(|(before, after)| first(before).zip(first(after)))
+        .collect()
+}
+
 /// Summary figures of a plan. A scenario without a table has no values.
 pub fn indicators(baseline: &Table, scenarios: &[(&str, Option<&Table>)]) -> Vec<Indicator> {
     let mut result = Vec::new();
@@ -1275,6 +1395,8 @@ pub fn indicators(baseline: &Table, scenarios: &[(&str, Option<&Table>)]) -> Vec
         let before = reached(baseline);
         result.push(Indicator {
             name: "reached_items".into(),
+            category: None,
+            group: None,
             unit: String::new(),
             better: "higher".into(),
             baseline: Some(before),
@@ -1345,6 +1467,8 @@ pub fn indicators(baseline: &Table, scenarios: &[(&str, Option<&Table>)]) -> Vec
         };
         result.push(Indicator {
             name,
+            category: None,
+            group: None,
             unit: measure.unit.into(),
             better: measure.better.into(),
             baseline: whole(baseline),
@@ -1384,6 +1508,8 @@ pub fn indicators(baseline: &Table, scenarios: &[(&str, Option<&Table>)]) -> Vec
     for total in &baseline.totals {
         result.push(Indicator {
             name: total.name.into(),
+            category: None,
+            group: None,
             unit: total.unit.into(),
             better: total.better.into(),
             baseline: Some(total.value),

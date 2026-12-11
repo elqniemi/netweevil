@@ -13,7 +13,10 @@ use netweevil_core::{
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
-use crate::{Engine, Result, ScenarioError, SignalsChange, SimulationChange};
+use crate::{
+    DemandChange, Engine, IndoorChange, PlacesChange, Result, ScenarioError, SignalsChange,
+    SimulationChange, TrafficChange,
+};
 
 pub const PART_SCHEMA: &str = "netweevil.part/1";
 pub const SCENARIO_SCHEMA: &str = "netweevil.scenario/1";
@@ -478,8 +481,7 @@ impl ChangeKind {
             | Self::Profile(_)
             | Self::NetworkEdit(_) => &[Street, Transit, DoorToDoor, Simulation, Siting, Fleet],
             Self::Signals(_) | Self::Traffic(_) => &[Street, DoorToDoor, Simulation, Siting, Fleet],
-            Self::Demand(_) => &[Siting, Fleet, Simulation],
-            Self::Places(_) => &[Siting, Fleet],
+            Self::Demand(_) | Self::Places(_) => &[Street, Siting, Fleet, Simulation],
             Self::Transit(_) | Self::Feeds(_) => &[Transit, DoorToDoor],
             Self::Indoor(_) => &[Indoor, DoorToDoor],
             Self::Simulation(_) => &[Simulation],
@@ -630,50 +632,6 @@ pub struct NetworkEditChange {
     pub operations: Vec<Value>,
 }
 
-/// Speeds and flows by time of week.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct TrafficChange {
-    #[serde(default, rename = "where", skip_serializing_if = "Option::is_none")]
-    pub selector: Option<Selector>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub speed_kph: Option<Value>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub factor: Option<Value>,
-    /// Id of a traffic set.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub set: Option<String>,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct DemandChange {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub layer: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub factor: Option<f64>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub add: Vec<Value>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub r#move: Vec<Value>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub mode_share: Option<Value>,
-}
-
-/// Facilities, depots and candidate sites.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct PlacesChange {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub layer: Option<String>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub add: Vec<Value>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub remove: Vec<Value>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub set: Vec<Value>,
-}
-
 /// Timetable changes of one feed.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -697,13 +655,6 @@ pub struct FeedsChange {
     pub remove: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub replace: Option<Vec<String>>,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct IndoorChange {
-    pub site_id: String,
-    pub operations: Vec<Value>,
 }
 
 /// One mode or a group of modes.
@@ -787,6 +738,10 @@ pub struct Selector {
     pub within: Option<Area>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub near: Option<Near>,
+    /// H3 cells, of one or more resolutions, that hold the middle of the
+    /// edge.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub cells: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub highway: Vec<HighwayClass>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]

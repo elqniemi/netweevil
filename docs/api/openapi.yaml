@@ -36,13 +36,15 @@ info:
 
     ## Scenarios and plans
 
-    Every street analysis accepts `scenario` or `plan` next to `request`.
+    Every street analysis, indoor and door-to-door routes and H3 surge accept
+    `scenario` or `plan` next to `request`.
     The value is a reference (`id` or `id@version`) or a document.
 
     - With `scenario`, the analysis runs on the changed network. The response
       is the normal response with the member `scenario` at the start.
     - With `plan`, the response is a `PlanResult`: the baseline, each
-      scenario, the differences and the indicators.
+      scenario, the differences, the indicators and chart data. The reports and
+      exports of a plan run are at `GET /v1/plans/runs/{run_id}/{analysis_id}`.
 
     Arrow operations, `GET /v1/h3/network` and the tiles take a reference in
     the query parameter `scenario` or `plan`. `POST /v1/simulation/run` and
@@ -2137,7 +2139,10 @@ paths:
       description: |
         Examines if each change still finds the same edges after an update of
         the dataset. With `migrate`, the response has the documents with the new
-        edge ids. With `save`, these are stored as new versions.
+        edge ids. With `save`, these are stored as new versions, and references to
+        a migrated version move to the new one. Changes of demand and places are
+        always `ok`. An indoor change names the elements that its site does not
+        have.
       requestBody:
         required: true
         content:
@@ -2268,6 +2273,10 @@ paths:
                             edges:
                               type: array
                               items: {type: integer}
+                            data:
+                              type: array
+                              description: Changes of demand, places and indoor sites. They count on the data of a request.
+                              items: {type: string}
         '400':
           $ref: '#/components/responses/BadRequest'
         '404':
@@ -2338,23 +2347,31 @@ paths:
     get:
       tags: [Scenario planner]
       operationId: getPlanRun
-      summary: Show what a plan run has finished
+      summary: Show what a plan run has finished, or get its report
       description: |
         Gives the analyses that are complete and, for `simulation/run`, each
         simulation that has finished with its figures and files. The answer is
-        available during the run and after it.
+        available during the run and after it. With `format=html`, sends one
+        report of all JSON results.
       parameters:
         - name: run_id
           in: path
           required: true
           schema: {type: string}
+        - name: format
+          in: query
+          schema: {type: string, enum: [json, html], default: json}
       responses:
         '200':
-          description: The state of the run.
+          description: The state of the run, or the report.
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/PlanRun'
+            text/html:
+              schema: {type: string}
+        '400':
+          $ref: '#/components/responses/BadRequest'
         '404':
           $ref: '#/components/responses/NotFound'
 
@@ -2365,7 +2382,12 @@ paths:
       summary: Get a result of a plan run
       description: |
         Sends the `PlanResult` of one analysis. An Arrow analysis gives an Arrow
-        IPC stream with the scenario id in the first column.
+        IPC stream with the scenario id in the first column, and what a second
+        run needs in the schema metadata `netweevil.rerun`.
+
+        `format` gives a report or an export of a JSON result. GeoJSON and
+        GeoPackage hold the differences and the indicators. CSV, Parquet and
+        Arrow hold one of them, see `table`.
       parameters:
         - name: run_id
           in: path
@@ -2375,6 +2397,13 @@ paths:
           in: path
           required: true
           schema: {type: string}
+        - name: format
+          in: query
+          schema: {type: string, enum: [json, html, geojson, gpkg, csv, parquet, arrow], default: json}
+        - name: table
+          in: query
+          description: The table of a CSV, Parquet or Arrow export.
+          schema: {type: string, enum: [differences, indicators], default: differences}
       responses:
         '200':
           description: The result.
@@ -2384,6 +2413,19 @@ paths:
                 $ref: '#/components/schemas/PlanResult'
             application/vnd.apache.arrow.stream:
               schema: {type: string, contentEncoding: binary}
+            text/html:
+              schema: {type: string}
+            application/geo+json:
+              schema:
+                $ref: '#/components/schemas/GeoJsonFeatureCollection'
+            application/geopackage+sqlite3:
+              schema: {type: string, contentEncoding: binary}
+            text/csv:
+              schema: {type: string}
+            application/vnd.apache.parquet:
+              schema: {type: string, contentEncoding: binary}
+        '400':
+          $ref: '#/components/responses/BadRequest'
         '404':
           $ref: '#/components/responses/NotFound'
 
@@ -3248,7 +3290,9 @@ paths:
         content:
           application/json:
             schema:
-              $ref: '#/components/schemas/SurgeRequest'
+              allOf:
+                - $ref: '#/components/schemas/SurgeRequest'
+                - $ref: '#/components/schemas/PlannerMembers'
             example:
               demand: {layer_id: city, column: riders}
               supply: {layer_id: city, column: drivers}
@@ -4497,7 +4541,9 @@ paths:
         '200':
           description: |
             The job started. The job `result` has `dataset_id`, `last_update`,
-            `stage_seconds` and `reloaded`.
+            `stage_seconds`, `reloaded` and `planner`. `planner` names the stored
+            scenarios, parts and plans that the new build affects. It is null
+            without stored documents.
           content:
             application/json:
               schema:
@@ -5066,7 +5112,9 @@ paths:
         content:
           application/json:
             schema:
-              $ref: '#/components/schemas/IndoorRouteRequest'
+              allOf:
+                - $ref: '#/components/schemas/IndoorRouteRequest'
+                - $ref: '#/components/schemas/PlannerMembers'
             example:
               route_id: workshop-to-1.14
               site_id: demo
@@ -5125,7 +5173,9 @@ paths:
         content:
           application/json:
             schema:
-              $ref: '#/components/schemas/DoorToDoorExecutionRequest'
+              allOf:
+                - $ref: '#/components/schemas/DoorToDoorExecutionRequest'
+                - $ref: '#/components/schemas/PlannerMembers'
             example:
               profile_id: pedestrian_research_v1
               request:
@@ -5720,6 +5770,14 @@ components:
           type: string
           enum: [last_wins, error]
           description: In place of the policy of the plan.
+        geometry:
+          type: boolean
+          description: Give each listed item a GeoJSON geometry. The default is `true` for a plan run and `false` for the other operations.
+        thresholds_s:
+          type: array
+          default: [900, 1800]
+          description: Travel times in seconds for the opportunities of a matrix. The other analyses have thresholds in their request.
+          items: {type: number}
     PlannerMembers:
       type: object
       description: Members for the scenario planner. Give `scenario` or `plan`, not both.
@@ -5938,6 +5996,16 @@ components:
         version: {type: integer}
         key: {type: string, description: Equal keys stand for equal networks.}
         at: {type: string}
+        sources:
+          type: array
+          description: The stored documents that the scenario uses, with their versions and the topology bundle that each was made on.
+          items:
+            type: object
+            properties:
+              kind: {type: string, enum: [part, scenario, plan]}
+              id: {type: string}
+              version: {type: integer}
+              topology: {type: string}
         changed_edges: {type: integer}
         changes:
           type: array
@@ -5948,6 +6016,8 @@ components:
               kind: {type: string}
               edges: {type: integer}
               turns: {type: integer}
+              items: {type: integer, description: Items of the request that a change of demand or places touches.}
+              data: {type: string, description: The data that the change counts for.}
         conflicts:
           type: array
           items:
@@ -5986,6 +6056,7 @@ components:
             unchanged: {type: integer}
             gained: {type: integer, description: Items that only the scenario reaches.}
             lost: {type: integer, description: Items that only the baseline reaches.}
+            measure: {type: string, description: Name of the first value. It orders the items.}
             items_omitted: {type: integer}
             items:
               type: array
@@ -5997,6 +6068,10 @@ components:
                   baseline: {type: object, additionalProperties: true}
                   scenario: {type: object, additionalProperties: true}
                   change: {type: object, additionalProperties: true}
+                  geometry:
+                    $ref: '#/components/schemas/GeoJsonGeometry'
+                  baseline_geometry:
+                    $ref: '#/components/schemas/GeoJsonGeometry'
         edges:
           type: object
           description: |
@@ -6034,6 +6109,8 @@ components:
             type: object
             properties:
               name: {type: string}
+              category: {type: string, description: 'What the indicator counts for, such as a category of places.'}
+              group: {type: string, description: The population group. Everybody when absent.}
               unit: {type: string}
               better: {type: string, enum: [lower, higher, '']}
               baseline: {type: [number, 'null']}
@@ -6051,6 +6128,42 @@ components:
           description: Only for `simulation/run` with more than one seed.
           items:
             $ref: '#/components/schemas/SeedSpread'
+        charts:
+          type: array
+          description: Numbers for charts of the indicators and of the differences.
+          items:
+            type: object
+            properties:
+              id: {type: string}
+              kind: {type: string, enum: [bar, histogram]}
+              title: {type: string}
+              unit: {type: string}
+              axis:
+                type: array
+                description: The categories, or the bounds of the bins of a histogram.
+                items: {type: string}
+              series:
+                type: array
+                items:
+                  type: object
+                  properties:
+                    scenario: {type: string}
+                    values:
+                      type: array
+                      items: {type: [number, 'null']}
+        rerun:
+          type: object
+          description: What a second run needs. Without `base`, the object is a body of `POST /v1/plans/run`.
+          properties:
+            analysis: {type: string}
+            request: {type: object, additionalProperties: true}
+            plan: {type: object, additionalProperties: true, description: The plan with every change written out.}
+            plan_options:
+              $ref: '#/components/schemas/PlanOptions'
+            base:
+              type: object
+              description: The software, the dataset build, the compiled profiles and the traffic set of the run.
+              additionalProperties: true
     SeedSpread:
       type: object
       description: One figure over the seeds.
@@ -13454,6 +13567,10 @@ components:
     DatasetUpdateRequest:
       type: object
       properties:
+        migrate_scenarios:
+          type: boolean
+          default: false
+          description: Store new versions of the scenarios, parts and plans that name edges by id.
         diffs:
           type: array
           description: osmChange upload names in `.netweevil/uploads/`. The service applies them in order.

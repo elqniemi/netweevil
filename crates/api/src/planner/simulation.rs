@@ -218,6 +218,7 @@ impl Study {
                 has_time: false,
                 text: profiles.join("\n").into(),
                 names_profile: true,
+                uses_transit: false,
             },
             profiles,
             scenarios,
@@ -283,7 +284,7 @@ impl Study {
 
     /// What a response says about the scenario.
     fn info(&self, case: &Case, facts: Option<&NetworkFacts>) -> ScenarioInfo {
-        let mut info = ScenarioInfo::of(&case.scenario, Some(&case.changes), &self.input);
+        let mut info = ScenarioInfo::of(&case.scenario, Some((&case.changes, &self.input)));
         if let Some(facts) = facts {
             info.add(facts, &case.changes);
         }
@@ -293,6 +294,8 @@ impl Study {
             kind: change.kind.name(),
             edges: 0,
             turns: 0,
+            items: 0,
+            data: Vec::new(),
         }));
         info.conflicts.extend(case.conflicts.iter().cloned());
         info
@@ -337,7 +340,16 @@ fn case(
     scenario: ResolvedScenario,
 ) -> Result<Case, ApiError> {
     let engines = Analysis::Simulation.engines();
-    let changes = StreetChanges::of(&scenario, &runtime.topology, engines)?;
+    let mut changes = StreetChanges::of(&scenario, &runtime.topology, engines)?;
+    // A simulation takes its demand from its own document, so these say
+    // nothing to it; they are listed, not left out in silence.
+    let data = scenario.changes.iter().filter(|resolved| {
+        use netweevil_scenario::ChangeKind::{Demand, Indoor, Places};
+        matches!(resolved.change.kind, Demand(_) | Places(_) | Indoor(_))
+    });
+    changes
+        .not_applicable
+        .extend(data.map(|resolved| resolved.origin.clone()));
     let mut patched = simulation.clone();
     let conflicts = apply(&mut patched, &changes.simulation)?;
     let wrong = |error: String| {
@@ -611,13 +623,18 @@ pub(super) async fn run(
     if watch.cancelled() {
         return Err(cancelled());
     }
+    let asked = Bytes::copy_from_slice(body);
+    let read_answer = |response| {
+        let layers = state.cell_layers();
+        Answer::read(Analysis::Simulation, asked.clone(), response, layers)
+    };
     let mut read = Vec::new();
     for answer in answers {
         let (response, facts) = match answer {
             Ok((body, facts)) => (json_response(body), facts),
             Err(error) => (error.into_response(), None),
         };
-        let answer = Answer::read(Analysis::Simulation, response).await?;
+        let answer = read_answer(response).await?;
         read.push((Arc::new(answer), facts));
     }
 
@@ -635,11 +652,11 @@ pub(super) async fn run(
             }
             (Err(error), _) => {
                 let response = error.clone().into_response();
-                let answer = Answer::read(Analysis::Simulation, response).await?;
+                let answer = read_answer(response).await?;
                 Outcome {
                     id: scenario.id.clone(),
                     label: scenario.label.clone(),
-                    info: ScenarioInfo::of(scenario, None, &study.input),
+                    info: ScenarioInfo::of(scenario, None),
                     answer: Arc::new(answer),
                 }
             }
@@ -650,6 +667,9 @@ pub(super) async fn run(
     Ok(PlanRun {
         baseline: outcomes.next().expect("a plan has a baseline"),
         scenarios: outcomes.collect(),
+        analysis: Analysis::Simulation,
+        request: serde_json::from_slice(body).unwrap_or_default(),
+        runtime: state.runtime()?,
     })
 }
 

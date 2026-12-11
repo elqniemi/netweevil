@@ -9,19 +9,22 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use serde::Serialize;
 use serde_json::Value;
 
-use crate::bundle::StoredDocument;
+use crate::bundle::{StoredDocument, closure};
 use crate::edits::around;
 use crate::edits::log::EditEntry;
 use crate::params::{parameter_values, substitute, used_parameters};
-use crate::store::DocumentKind;
+use crate::store::{DocumentKind, PlannerStore, Reference, SaveOptions, save, visit_references};
 use crate::street::select;
 use crate::{
-    BaseInfo, Change, ChangeKind, EdgeAnchor, JunctionNode, NodeAnchor, ParameterValues, Part,
-    Result, Scenario, ScenarioError, Selector,
+    BaseInfo, Change, ChangeKind, EdgeAnchor, IndoorOperation, JunctionNode, NodeAnchor,
+    ParameterValues, Part, Result, Scenario, ScenarioError, Selector,
 };
 
 /// An end of an edge may move this far between two builds.
 const ANCHOR_TOLERANCE_M: f64 = 10.0;
+
+/// Gives the ids of operations that an indoor site does not have.
+pub type UnknownElements<'a> = dyn Fn(&str, &[IndoorOperation]) -> Result<Vec<String>> + 'a;
 
 /// The loaded dataset, for anchors and checks.
 #[derive(Clone, Copy)]
@@ -31,6 +34,8 @@ pub struct Base<'a> {
     pub topology_id: &'a str,
     pub topology: &'a TopologyBundle,
     pub names: Option<&'a [String]>,
+    /// Without it, `indoor` changes stay unchecked.
+    pub unknown_elements: Option<&'a UnknownElements<'a>>,
 }
 
 /// A place in a document that holds ids of the dataset.
@@ -203,6 +208,9 @@ pub struct ChangeCheck {
     lost_edge: bool,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub missing_features: Vec<i64>,
+    /// Elements that the indoor site does not have.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub missing_elements: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub message: Option<String>,
 }
@@ -252,11 +260,132 @@ pub fn check(documents: &[StoredDocument], base: Base<'_>, migrate: bool) -> Res
     Ok(report)
 }
 
+/// The newest version of every stored document with everything it refers to,
+/// each after its references.
+pub fn stored_documents(store: &dyn PlannerStore) -> Result<Vec<StoredDocument>> {
+    let mut all = Vec::<StoredDocument>::new();
+    for kind in DocumentKind::ALL {
+        for id in store.ids(kind)? {
+            let value = store.find(kind, &Reference::parse(&id)?)?;
+            // A reference to a deleted document does not stop the check of
+            // the others.
+            let found = closure(store, kind, value.clone())
+                .unwrap_or_else(|_| vec![StoredDocument { kind, value }]);
+            for document in found {
+                if !all.contains(&document) {
+                    all.push(document);
+                }
+            }
+        }
+    }
+    Ok(all)
+}
+
+/// A version that [`save_migrated`] wrote.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct SavedVersion {
+    pub kind: DocumentKind,
+    pub id: String,
+    pub version: u32,
+}
+
+/// Stores the migrated documents of a report as new versions. References to
+/// a migrated version move to the new one. An older version that another
+/// document names is not migrated, because the copy would become the newest
+/// version of its document.
+pub fn save_migrated(
+    store: &dyn PlannerStore,
+    documents: &[StoredDocument],
+    report: &CheckReport,
+    options: &SaveOptions,
+) -> Result<Vec<SavedVersion>> {
+    let mut saved = Vec::new();
+    let mut moved = BTreeMap::<(DocumentKind, String), (u32, u32)>::new();
+    for document in documents {
+        let (kind, id, version) = (document.kind, document.id(), document.version());
+        let newest = store.versions(kind, id)?.last().copied();
+        if version > 0 && newest.is_some_and(|newest| newest != version) {
+            continue;
+        }
+        let migrated = report.migrated.iter().find(|value| {
+            DocumentKind::of(value) == Some(kind)
+                && value["id"] == *id
+                && value["version"] == document.value["version"]
+        });
+        let mut changed = migrated.is_some();
+        let value = migrated.unwrap_or(&document.value);
+        let value = visit_references(kind, value, &mut |kind, raw| {
+            let mut reference = Reference::parse(raw)?;
+            let Some((from, to)) = moved.get(&(kind, reference.id.clone())) else {
+                return Ok(None);
+            };
+            if reference.version != Some(*from) {
+                return Ok(None);
+            }
+            changed = true;
+            reference.version = Some(*to);
+            Ok(Some(reference.to_string()))
+        })?;
+        if !changed {
+            continue;
+        }
+        let stored = save(store, kind, &value, options)?;
+        let now = stored["version"].as_u64().unwrap_or(0) as u32;
+        moved.insert((kind, id.to_string()), (version, now));
+        saved.push(SavedVersion {
+            kind,
+            id: id.to_string(),
+            version: now,
+        });
+    }
+    Ok(saved)
+}
+
+/// The changes inside the scenarios of a plan, with the parameters beside
+/// them.
+fn inline_changes(value: &Value, found: &mut Vec<(Value, ParameterValues)>) {
+    match value {
+        Value::Array(items) => items.iter().for_each(|item| inline_changes(item, found)),
+        Value::Object(object) => {
+            if let Some(Value::Array(changes)) = object.get("changes") {
+                let parameters = object.get("parameters").and_then(Value::as_object);
+                let values = parameters
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|(name, value)| {
+                        // A part declares a parameter, a scenario gives a value.
+                        let value = match value {
+                            Value::Object(declared) => declared.get("default")?,
+                            value => value,
+                        };
+                        Some((name.clone(), value.clone()))
+                    });
+                let values = values.collect::<ParameterValues>();
+                found.extend(
+                    changes
+                        .iter()
+                        .map(|change| (change.clone(), values.clone())),
+                );
+            }
+            for (name, item) in object {
+                if !matches!(name.as_str(), "analyses" | "base" | "changes") {
+                    inline_changes(item, found);
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
 fn check_document(
     document: &StoredDocument,
     base: Base<'_>,
 ) -> Result<(DocumentCheck, Option<Value>)> {
-    let (info, changes, values) = match document.kind {
+    let with = |changes: Vec<Value>, values: ParameterValues| {
+        let each = changes.into_iter().map(|change| (change, values.clone()));
+        each.collect::<Vec<_>>()
+    };
+    let (info, changes) = match document.kind {
         DocumentKind::Part => {
             let part = Part::from_value(&document.value)?;
             let values = parameter_values(&part.parameters, [])?;
@@ -267,7 +396,7 @@ fn check_document(
                     .filter_map(|variant| variant.changes)
                     .flatten(),
             );
-            (part.info, changes, values)
+            (part.info, with(changes, values))
         }
         DocumentKind::Scenario => {
             let scenario = Scenario::from_value(&document.value)?;
@@ -280,18 +409,20 @@ fn check_document(
                     changes.extend(Part::from_value(&entry.part)?.changes);
                 }
             }
-            (scenario.info, changes, scenario.parameters)
+            (scenario.info, with(changes, scenario.parameters))
         }
         DocumentKind::Plan => {
             let plan = crate::Plan::from_value(&document.value)?;
-            (plan.info, Vec::new(), ParameterValues::new())
+            let mut found = Vec::new();
+            inline_changes(&document.value, &mut found);
+            (plan.info, found)
         }
         DocumentKind::Edits => {
             let entry = EditEntry::from_value(&document.value)?;
             let edit = serde_json::json!({
                 "id": entry.info.id, "kind": "network_edit", "operations": entry.operations,
             });
-            (entry.info, vec![edit], ParameterValues::new())
+            (entry.info, with(vec![edit], ParameterValues::new()))
         }
     };
     let made_on = info.base.unwrap_or_default();
@@ -307,7 +438,9 @@ fn check_document(
     let checks = changes
         .iter()
         .enumerate()
-        .map(|(index, change)| check_change(index, change, &values, same_base, &found, base))
+        .map(|(index, (change, values))| {
+            check_change(index, change, values, same_base, &found, base)
+        })
         .collect::<Vec<_>>();
 
     let moves = checks
@@ -470,7 +603,8 @@ fn selectors(kind: &ChangeKind) -> Option<Vec<&Selector>> {
         ChangeKind::Adjust(change) => vec![&change.selector],
         ChangeKind::Schedule(change) => vec![&change.selector],
         ChangeKind::Turns(change) => change.from.iter().chain(&change.to).collect(),
-        ChangeKind::Profile(_) => Vec::new(),
+        ChangeKind::Profile(_) | ChangeKind::Demand(_) | ChangeKind::Places(_) => Vec::new(),
+        ChangeKind::Traffic(change) => change.selector.iter().collect(),
         ChangeKind::Signals(change) => {
             let phases = change.plan.iter().flat_map(|plan| &plan.phases);
             // These choose among the approaches of a junction, so they are
@@ -572,6 +706,7 @@ fn check_change(
         missing_nodes: Vec::new(),
         lost_edge: false,
         missing_features: Vec::new(),
+        missing_elements: Vec::new(),
         message: None,
     };
     let mut names = Default::default();
@@ -594,6 +729,53 @@ fn check_change(
         check_network_edit(&mut check, raw, same_base, found, base);
         return check;
     }
+    if let ChangeKind::Indoor(change) = &change.kind {
+        let found = base
+            .unknown_elements
+            .map(|unknown| unknown(&change.site_id, &change.operations));
+        check.status = match found {
+            None => CheckStatus::Unchecked,
+            Some(Ok(missing)) if missing.is_empty() => CheckStatus::Ok,
+            Some(Ok(missing)) => {
+                check.missing_elements = missing;
+                CheckStatus::Broken
+            }
+            Some(Err(error)) => {
+                check.message = Some(error.to_string());
+                CheckStatus::Broken
+            }
+        };
+        return check;
+    }
+    if matches!(change.kind, ChangeKind::Demand(_) | ChangeKind::Places(_)) {
+        check.message = Some("counts on the data of a request, not on the streets".into());
+        return check;
+    }
+    let mut missing_features = |features: &[i64]| {
+        let wanted = features.iter().copied().collect::<FxHashSet<_>>();
+        let way = |edge| base.topology.edge_source_way_id(edge);
+        let present = select_edges(base.topology, |edge| wanted.contains(&way(edge)));
+        let ways = present.iter().map(|&edge| way(edge as usize));
+        let ways = ways.collect::<FxHashSet<_>>();
+        let mut missing = wanted.difference(&ways).copied().collect::<Vec<_>>();
+        missing.sort_unstable();
+        check.missing_features.extend(missing);
+        present.len()
+    };
+    // Live states name their streets without a selector.
+    let updated = match &change.kind {
+        ChangeKind::Traffic(change) if !change.updates.is_empty() => {
+            let ways = change.updates.iter().map(|update| update.feature_id);
+            missing_features(&ways.collect::<Vec<_>>())
+        }
+        _ => 0,
+    };
+    check.edges += updated;
+    let everywhere = match &change.kind {
+        ChangeKind::Profile(_) => true,
+        ChangeKind::Traffic(change) => change.selector.is_none(),
+        _ => false,
+    };
     let Some(selectors) = selectors(&change.kind) else {
         check.status = CheckStatus::NotSupportedYet;
         return check;
@@ -623,16 +805,7 @@ fn check_change(
             selector.edges = edges;
         }
         if !selector.features.is_empty() {
-            let wanted = selector.features.iter().copied().collect::<FxHashSet<_>>();
-            let present = select_edges(base.topology, |edge| {
-                wanted.contains(&base.topology.edge_source_way_id(edge))
-            })
-            .into_iter()
-            .map(|edge| base.topology.edge_source_way_id(edge as usize))
-            .collect::<FxHashSet<_>>();
-            let mut missing = wanted.difference(&present).copied().collect::<Vec<_>>();
-            missing.sort_unstable();
-            check.missing_features.extend(missing);
+            missing_features(&selector.features);
         }
         match select(base.topology, base.names, &selector) {
             Ok(edges) => check.edges += edges.len(),
@@ -648,8 +821,7 @@ fn check_change(
         });
         check_nodes(&mut check, ids.collect(), same_base, found, base);
     }
-    let matches_nothing =
-        check.edges == 0 && !named_nodes && !matches!(change.kind, ChangeKind::Profile(_));
+    let matches_nothing = check.edges == 0 && !named_nodes && !everywhere;
     let missing = !check.missing_edges.is_empty()
         || !check.missing_nodes.is_empty()
         || !check.missing_features.is_empty();

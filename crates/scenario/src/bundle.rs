@@ -20,11 +20,11 @@ pub struct StoredDocument {
 }
 
 impl StoredDocument {
-    fn id(&self) -> &str {
+    pub(crate) fn id(&self) -> &str {
         self.value.get("id").and_then(Value::as_str).unwrap_or("")
     }
 
-    fn version(&self) -> u32 {
+    pub(crate) fn version(&self) -> u32 {
         self.value
             .get("version")
             .and_then(Value::as_u64)

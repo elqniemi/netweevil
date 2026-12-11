@@ -96,8 +96,9 @@ pub use temporal::{
 pub use trace_matching::*;
 pub use traffic::{
     HistoricalTraffic, LiveSwapReport, LiveTrafficDirection, LiveTrafficEntry, LiveTrafficSnapshot,
-    LiveTrafficUpdate, TrafficBucketInfo, TrafficProfileStatus, TrafficRouter, TrafficSelection,
-    TrafficService, TrafficSpeedPolicy, TrafficStatus,
+    LiveTrafficUpdate, TrafficBucketInfo, TrafficChanges, TrafficEffect, TrafficOverlay,
+    TrafficProfileStatus, TrafficRouter, TrafficRule, TrafficSelection, TrafficService,
+    TrafficSpeedPolicy, TrafficStatus,
 };
 pub use trip::solver as trip_solver;
 pub use trip::{

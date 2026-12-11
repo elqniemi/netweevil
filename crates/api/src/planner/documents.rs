@@ -11,20 +11,22 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use netweevil_persist::manifest::now_rfc3339;
-use netweevil_scenario::base::{Base, check, stamp};
+use netweevil_scenario::base::{Base, check, save_migrated, stamp};
 use netweevil_scenario::bundle::{PlannerBundle, closure, export, import};
 use netweevil_scenario::compare::Analysis;
 use netweevil_scenario::store::{SaveOptions, delete, list, save, validate};
 use netweevil_scenario::{
-    ConflictPolicy, DocumentKind, Engine, PlannedAnalysis, PlannerStore, Reference, ResolvedPlan,
+    ConflictPolicy, DocumentKind, PlannedAnalysis, PlannerStore, Reference, ResolvedPlan,
     ScenarioError, StreetChanges, convert, key_hash, resolve_plan, resolve_scenario,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
+use super::data::unknown_elements;
 use super::plan::Watch;
+use super::results::{ResultQuery, get_plan_result, render_run, run_dir};
 use super::simulation::{RunFiles, finished_runs, plan_of, write_whole};
-use super::{Input, PlanOptions, Planned, changed_edges, is_get, plan, prepare, store};
+use super::{Input, PlanOptions, Planned, is_get, plan, prepare, store};
 use crate::error::ApiError;
 use crate::jobs::{JobHandle, spawn_async_job};
 use crate::state::{ApiState, ServiceRuntime, load_edge_names};
@@ -90,6 +92,7 @@ struct SaveRequest {
 
 /// Calls `work` with the loaded dataset, or with `None` in setup mode.
 fn with_base<T>(
+    state: &ApiState,
     runtime: Option<&ServiceRuntime>,
     document: &Value,
     work: impl FnOnce(Option<Base<'_>>) -> T,
@@ -107,11 +110,17 @@ fn with_base<T>(
         .topology_bundle
         .as_ref()
         .map_or("", |bundle| bundle.bundle_id.0.as_str());
+    let sites = state.indoor_sites();
+    let unknown = |site: &str, operations: &[_]| {
+        unknown_elements(&sites, site, operations)
+            .map_err(|error| ScenarioError::invalid(error.into_parts().1))
+    };
     Ok(work(Some(Base {
         dataset_id: &runtime.dataset_manifest.dataset_id.0,
         topology_id,
         topology: &runtime.topology,
         names: names.as_ref().map(|names| names.names.as_slice()),
+        unknown_elements: Some(&unknown),
     })))
 }
 
@@ -129,7 +138,7 @@ async fn save_document(
     if !has_base {
         let runtime = state.runtime().ok();
         let copy = document.clone();
-        with_base(runtime.as_deref(), &copy, |base| match base {
+        with_base(&state, runtime.as_deref(), &copy, |base| match base {
             Some(base) => stamp(&mut document, base),
             None => Ok(()),
         })??;
@@ -242,27 +251,19 @@ async fn check_document(
     let documents = closure(&store, kind, document)?;
     let texts = documents.iter().map(|document| document.value.clone());
     let all = Value::Array(texts.collect());
-    let report = with_base(Some(&runtime), &all, |base| {
+    let report = with_base(&state, Some(&runtime), &all, |base| {
         let base = base.expect("a dataset is loaded");
         check(&documents, base, request.migrate || request.save)
     })??;
     let mut body = serde_json::to_value(&report).map_err(ScenarioError::internal)?;
     if request.save {
-        let mut saved = Vec::new();
-        for document in &report.migrated {
-            let kind = DocumentKind::of(document).expect("a checked document has its schema");
-            let options = SaveOptions {
-                author: request.author.clone(),
-                comment: Some(format!("Migrated to {}", report.topology)),
-                created_at: now_rfc3339().ok(),
-                ..Default::default()
-            };
-            let stored = save(&store, kind, document, &options)?;
-            saved.push(json!({
-                "kind": kind, "id": stored["id"], "version": stored["version"],
-            }));
-        }
-        body["saved"] = saved.into();
+        let options = SaveOptions {
+            author: request.author,
+            comment: Some(format!("Migrated to {}", report.topology)),
+            created_at: now_rfc3339().ok(),
+            ..Default::default()
+        };
+        body["saved"] = json!(save_migrated(&store, &documents, &report, &options)?);
     }
     Ok(Json(body).into_response())
 }
@@ -335,12 +336,7 @@ async fn resolve_document(
         _ => return Err(ScenarioError::invalid("give 'scenario' or 'plan'").into()),
     };
     let runtime = state.runtime()?;
-    let input = Input {
-        engines: vec![Engine::Street],
-        has_time: true,
-        text: Bytes::new(),
-        names_profile: true,
-    };
+    let input = Input::street();
     let mut resolved = Vec::new();
     for scenario in &scenarios {
         let changes = StreetChanges::of(scenario, &runtime.topology, &input.engines)?;
@@ -349,10 +345,21 @@ async fn resolve_document(
         let prepared = prepare(&runtime, scenario, changes, &input, last_wins).await?;
         let mut value = serde_json::to_value(&prepared.info).map_err(ScenarioError::internal)?;
         value["timed"] = timed.into();
+        let data = scenario.changes.iter().filter(|resolved| {
+            use netweevil_scenario::ChangeKind::{Demand, Indoor, Places};
+            matches!(resolved.change.kind, Demand(_) | Places(_) | Indoor(_))
+        });
+        let data = data
+            .map(|resolved| resolved.origin.as_str())
+            .collect::<Vec<_>>();
+        if !data.is_empty() {
+            // They count on the data of a request.
+            value["data"] = data.into();
+        }
         if request.edges {
             let network = prepared.network.as_ref();
             let network = network.and_then(|network| network.scenario.as_ref());
-            let edges = network.map(|network| changed_edges(&network.street.patch));
+            let edges = network.map(|network| network.changed_edges());
             value["edges"] = json!(edges.unwrap_or_default());
         }
         let network = prepared.network.as_ref();
@@ -494,7 +501,8 @@ async fn run_plan_job(
     let guard = RunGuard(directory.clone());
     run.write(&directory)?;
     let label = format!("Plan '{}'", plan.label.as_deref().unwrap_or(&plan.id));
-    let options = request.plan_options;
+    let mut options = request.plan_options;
+    options.geometry.get_or_insert(true);
     let answer_id = run_id.clone();
     let workspace = Arc::clone(&state.workspace);
     let job_id = spawn_async_job(workspace, "plan", &label, move |job| async move {
@@ -567,12 +575,23 @@ fn run_files(directory: &std::path::Path, analysis_id: &str) -> RunFiles {
 
 /// `GET /v1/plans/runs/{run_id}`: the finished analyses, and the finished
 /// runs of simulations, also while the job goes on.
+/// With `format=html`, the report of all finished analyses.
 async fn get_plan_run(
     State(state): State<ApiState>,
     Path(run_id): Path<String>,
-) -> Result<Json<Value>, ApiError> {
+    Query(query): Query<ResultQuery>,
+) -> Result<Response, ApiError> {
     let directory = run_dir(&state, checked_run_id(&run_id)?);
     let run = RunState::read(&directory)?;
+    if let Some(format) = query.format()? {
+        let documents = run
+            .results
+            .iter()
+            .filter_map(|result| result["path"].as_str());
+        let documents = documents.filter(|path| path.ends_with(".json"));
+        let documents = documents.map(PathBuf::from).collect();
+        return render_run(&run_id, format, documents).await;
+    }
     let under_way = RUNNING
         .lock()
         .unwrap_or_else(|e| e.into_inner())
@@ -600,7 +619,8 @@ async fn get_plan_run(
         Ok(Json(json!({
             "run_id": run_id, "plan_id": run.plan_id, "running": under_way,
             "analyses": run.results, "simulations": simulations,
-        })))
+        }))
+        .into_response())
     })
     .await
     .map_err(|error| ApiError::internal(error.to_string()))?
@@ -632,10 +652,6 @@ async fn get_run_file(
         .map_err(|error| ApiError::internal(error.to_string()))?
         .map_err(|_| unknown())?;
     Ok(([(header::CONTENT_TYPE, kind)], bytes).into_response())
-}
-
-fn run_dir(state: &ApiState, run_id: &str) -> PathBuf {
-    state.workspace.paths.runs_dir.join(run_id)
 }
 
 async fn run_analyses(
@@ -679,7 +695,7 @@ async fn run_analyses(
         let (plan, options) = (Arc::clone(&plan), options.clone());
         let (written, bytes, summary) = crate::rt::spawn_blocking(move || {
             let (bytes, summary) = if analysis.is_arrow() {
-                (run.to_arrow()?, None)
+                (run.to_arrow(&plan, &options)?, None)
             } else {
                 let (bytes, summary) = run.to_json(&plan, analysis, &options)?;
                 (bytes, Some(summary))
@@ -749,29 +765,4 @@ fn analysis_request(
         .header(header::CONTENT_TYPE, "application/json")
         .body(())?;
     Ok((request.into_parts().0, body))
-}
-
-/// `GET /v1/plans/runs/{run_id}/{analysis_id}`
-async fn get_plan_result(
-    State(state): State<ApiState>,
-    Path((run_id, analysis_id)): Path<(String, String)>,
-) -> Result<Response, ApiError> {
-    netweevil_scenario::store::check_id(&analysis_id)?;
-    let directory = run_dir(&state, checked_run_id(&run_id)?);
-    for (extension, kind) in [
-        ("json", "application/json"),
-        ("arrow", "application/vnd.apache.arrow.stream"),
-    ] {
-        let path = directory.join(format!("{analysis_id}.{extension}"));
-        if path.is_file() {
-            let bytes = crate::rt::spawn_blocking(move || std::fs::read(path))
-                .await
-                .map_err(|error| ApiError::internal(error.to_string()))?
-                .map_err(|error| ApiError::internal(error.to_string()))?;
-            return Ok(([(header::CONTENT_TYPE, kind)], bytes).into_response());
-        }
-    }
-    Err(ApiError::not_found(format!(
-        "the run '{run_id}' has no result '{analysis_id}'"
-    )))
 }

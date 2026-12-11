@@ -1566,6 +1566,10 @@ pub(crate) struct DatasetUpdateRequest {
     /// snapshot with this compaction.
     #[serde(default)]
     pub(crate) compaction: Option<CompactionRequest>,
+    /// Store new versions of the scenarios, parts and plans that name edges
+    /// by id. Without it the job only reports changes that differ.
+    #[serde(default)]
+    pub(crate) migrate_scenarios: bool,
 }
 
 /// Applies change files (or a newer extract) to an OSM dataset in the
@@ -1638,8 +1642,20 @@ pub(crate) async fn update_dataset_handler(
                 |event| job.progress(event.stage.label(), &event.message, event.stage_percent),
             )?;
             let reloaded = reload_if_loaded(&workspace, &dataset_id, &job)?;
+            // The update is done; a document that fails the check does not
+            // take that back.
+            let planner = crate::planner::check_planner_documents(
+                &workspace.paths,
+                &dataset_id,
+                payload.migrate_scenarios,
+            );
+            let planner = match planner {
+                Ok(found) => json!(found),
+                Err(error) => json!({ "error": format!("{error:#}") }),
+            };
             Ok(json!({
                 "dataset_id": dataset_id,
+                "planner": planner,
                 "last_update": report.manifest.last_update,
                 "stage_seconds": report.stage_seconds,
                 "reloaded": reloaded,

@@ -196,9 +196,19 @@ async fn a_job_compares_seeds_exports_files_and_resumes() {
         .await
         .body;
     let direct = with(&request["request"], "plan", request["plan"].clone());
-    let mut direct = direct;
+    // A job places the items on the map by default.
+    let mut direct = with(&direct, "plan_options", json!({"geometry": true}));
     direct.as_object_mut().unwrap().remove("exports");
-    assert_eq!(String::from_utf8(body).unwrap(), run(&state, &direct).await);
+    // Only `rerun` tells the two apart: it names the files of the job.
+    let without_rerun = |text: &str| {
+        let mut document: Value = serde_json::from_str(text).unwrap();
+        document.as_object_mut().unwrap().remove("rerun");
+        document
+    };
+    assert_eq!(
+        without_rerun(&String::from_utf8(body).unwrap()),
+        without_rerun(&run(&state, &direct).await)
+    );
 
     let result: Value = serde_json::from_str(&run(&state, &direct).await).unwrap();
     let (closed, growth) = (&result["scenarios"][0], &result["scenarios"][1]);

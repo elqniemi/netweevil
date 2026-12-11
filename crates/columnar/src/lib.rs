@@ -74,7 +74,7 @@ pub(crate) fn status_array(codes: impl Iterator<Item = i8>, labels: &[&str]) -> 
 /// A WKB geometry column tagged as GeoArrow `geoarrow.wkb` in longitude and
 /// latitude (OGC:CRS84), which GeoPandas, DuckDB spatial and GDAL read as
 /// geometry.
-pub(crate) fn geometry_field(name: &str) -> Field {
+pub fn geometry_field(name: &str) -> Field {
     Field::new(name, DataType::Binary, true).with_metadata(
         [
             (

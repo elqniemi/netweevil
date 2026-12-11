@@ -1,5 +1,6 @@
 //! Scenarios and plans on the command line: `--scenario` and `--plan` of the
-//! analyses, `netweevil scenario` for the documents, `netweevil plan run`.
+//! analyses, `netweevil scenario` for the documents, and `netweevil plan` for
+//! runs, reports and exports.
 //!
 //! The work happens in the API crate, loaded into this process
 //! ([`Service`]): a scenario gives the engine that an analysis runs on, and
@@ -18,6 +19,7 @@ use netweevil_query::{
     AnalysisKind, PreparedRoutingEngine, load_experiment, load_od_pairs, load_point_set,
     load_route_request, load_service_area_request,
 };
+use netweevil_report::plan::{PlanFormat, PlanResult, PlanTableKind, render_plan_html, write_plan};
 use netweevil_scenario::convert::{StudyAnalysis, study_plan};
 use netweevil_scenario::{DocumentKind, parse_text};
 use netweevil_simulate::load_scenario;
@@ -219,9 +221,11 @@ fn run_analysis(
     let traffic = target.traffic.map(str::to_string);
     let service = open(paths, target.dataset, target.profiles, traffic)?;
     body["plan"] = plan.clone();
+    // Reports and exports of the result draw maps.
+    body["plan_options"] = json!({ "geometry": true });
     let uri = format!("/v1/{}", target.analysis);
     let bytes = call(&service, "POST", &uri, Some(&body))?;
-    let result = serde_json::from_slice::<PlanFigures>(&bytes)?;
+    let result = PlanResult::from_slice(&bytes)?;
     print_figures(&result);
     let out = target.out.map(Path::to_path_buf).unwrap_or_else(|| {
         paths.runs_dir.join(format!(
@@ -238,39 +242,7 @@ fn run_analysis(
     Ok(())
 }
 
-#[derive(serde::Deserialize)]
-struct PlanFigures {
-    plan: PlanName,
-    scenarios: Vec<ScenarioFigures>,
-    indicators: Vec<netweevil_scenario::compare::Indicator>,
-    #[serde(default)]
-    spread: Vec<netweevil_scenario::simulation::Spread>,
-}
-
-#[derive(serde::Deserialize)]
-struct PlanName {
-    id: String,
-}
-
-#[derive(serde::Deserialize)]
-struct ScenarioFigures {
-    id: String,
-    status: u16,
-    #[serde(default)]
-    difference: Option<Counts>,
-    #[serde(default)]
-    error: Option<Value>,
-}
-
-#[derive(serde::Deserialize)]
-struct Counts {
-    compared: usize,
-    changed: usize,
-    gained: usize,
-    lost: usize,
-}
-
-fn print_figures(result: &PlanFigures) {
+fn print_figures(result: &PlanResult) {
     for scenario in &result.scenarios {
         match (&scenario.difference, &scenario.error) {
             (Some(found), _) => println!(
@@ -299,7 +271,7 @@ fn print_figures(result: &PlanFigures) {
         };
         println!(
             "{}{unit}: baseline {}, {}",
-            indicator.name,
+            indicator.title(),
             indicator
                 .baseline
                 .map_or("-".into(), |value| format!("{value:.2}")),
@@ -755,6 +727,69 @@ fn study(file: &Path) -> Result<Value> {
 pub(crate) enum PlanCommand {
     /// Run the analyses of a plan for the baseline and each scenario.
     Run(PlanRunArgs),
+    /// Make one HTML report from the results of a plan.
+    Report {
+        /// Result files (JSON) of `plan run` or of an analysis with `--plan`.
+        #[arg(required = true)]
+        results: Vec<PathBuf>,
+        /// Report file (HTML).
+        #[arg(long)]
+        out: PathBuf,
+    },
+    /// Write the differences or indicators of a plan result as a table.
+    Export {
+        /// Result file (JSON) of `plan run` or of an analysis with `--plan`.
+        result: PathBuf,
+        /// Output file: `.geojson`, `.gpkg`, `.csv`, `.parquet`, `.arrow` or
+        /// `.html`. GeoJSON and GeoPackage hold both tables.
+        #[arg(long)]
+        out: PathBuf,
+        /// Table for a format that holds one.
+        #[arg(long, value_enum, default_value = "differences")]
+        table: TableArg,
+    },
+}
+
+#[derive(Debug, Clone, Copy, ValueEnum)]
+pub(crate) enum TableArg {
+    /// One row for each item that differs.
+    Differences,
+    /// One row for each indicator and scenario.
+    Indicators,
+}
+
+fn read_result(path: &Path) -> Result<PlanResult> {
+    let bytes = std::fs::read(path).with_context(|| format!("reading {}", path.display()))?;
+    PlanResult::from_slice(&bytes).with_context(|| format!("parsing {}", path.display()))
+}
+
+fn write_report(results: &[PlanResult], out: &Path) -> Result<()> {
+    if let Some(parent) = out.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    std::fs::write(out, render_plan_html(results))
+        .with_context(|| format!("writing {}", out.display()))?;
+    println!("plan report written to {}", out.display());
+    Ok(())
+}
+
+/// Writes one result in the format of the file extension.
+fn write_export(result: &PlanResult, table: PlanTableKind, out: &Path) -> Result<()> {
+    let extension = out.extension().and_then(|found| found.to_str());
+    let format = PlanFormat::parse(extension.unwrap_or_default())
+        .with_context(|| format!("writing {}", out.display()))?;
+    write_plan(result, format, table, out)?;
+    println!("plan export written to {}", out.display());
+    for scenario in &result.scenarios {
+        let omitted = scenario.difference.as_ref().map_or(0, |d| d.items_omitted);
+        if omitted > 0 && table == PlanTableKind::Differences {
+            println!(
+                "scenario '{}': {omitted} more items differ; run the plan with a larger --max-differences",
+                scenario.id
+            );
+        }
+    }
+    Ok(())
 }
 
 #[derive(Args, Debug)]
@@ -778,14 +813,49 @@ pub(crate) struct PlanRunArgs {
     /// Request body (JSON/YAML) of `--analysis`.
     #[arg(long, requires = "analysis")]
     request: Option<PathBuf>,
+    /// Report (HTML) of all analyses of the run.
+    #[arg(long)]
+    report: Option<PathBuf>,
+    /// Directory for a copy of each result and its exports.
+    #[arg(long)]
+    out: Option<PathBuf>,
+    /// Format to write to `--out` besides JSON: geojson, gpkg, csv, parquet
+    /// or arrow. Repeat it for more.
+    #[arg(long, requires = "out")]
+    export: Vec<String>,
+    /// Items that differ to list for each scenario.
+    #[arg(long, default_value_t = 1000)]
+    max_differences: usize,
 }
 
 pub(crate) fn plan_command(paths: &WorkspacePaths, command: PlanCommand) -> Result<()> {
-    let PlanCommand::Run(args) = command;
+    match command {
+        PlanCommand::Run(args) => run_plan(paths, args),
+        PlanCommand::Report { results, out } => {
+            let results = results.iter().map(|path| read_result(path));
+            write_report(&results.collect::<Result<Vec<_>>>()?, &out)
+        }
+        PlanCommand::Export { result, out, table } => {
+            let table = match table {
+                TableArg::Differences => PlanTableKind::Differences,
+                TableArg::Indicators => PlanTableKind::Indicators,
+            };
+            write_export(&read_result(&result)?, table, &out)
+        }
+    }
+}
+
+fn run_plan(paths: &WorkspacePaths, args: PlanRunArgs) -> Result<()> {
+    // A wrong name shows before the work, not after it.
+    let formats = args.export.iter().map(|name| PlanFormat::parse(name));
+    let formats = formats.collect::<Result<Vec<_>>>()?;
     let dataset = &args.dataset;
     let mut body = match (&args.resume, &args.plan) {
         (Some(run_id), _) => json!({ "resume": run_id }),
-        (None, Some(plan)) => json!({ "plan": read_document(plan)? }),
+        (None, Some(plan)) => json!({
+            "plan": read_document(plan)?,
+            "plan_options": { "max_differences": args.max_differences },
+        }),
         (None, None) => bail!("give a plan or --resume"),
     };
     if let (Some(analysis), Some(request)) = (&args.analysis, &args.request) {
@@ -793,16 +863,43 @@ pub(crate) fn plan_command(paths: &WorkspacePaths, command: PlanCommand) -> Resu
         body["request"] = read_file(request)?;
     }
     let service = open(paths, &dataset.dataset, &dataset.profile, args.traffic)?;
-    run_job(&service, &body)?;
+    let (_, results) = run_job(&service, &body)?;
+    let mut documents = Vec::new();
+    for (id, path, result) in results {
+        if let Some(out) = &args.out {
+            std::fs::create_dir_all(out)?;
+            let name = path.file_name().context("a result is a file")?;
+            std::fs::copy(&path, out.join(name))?;
+            if let Some(result) = &result {
+                for format in &formats {
+                    let file = out.join(format!("{id}.{}", format.extension()));
+                    write_export(result, PlanTableKind::Differences, &file)?;
+                }
+            }
+        }
+        documents.extend(result);
+    }
+    if let Some(report) = &args.report {
+        ensure!(
+            !documents.is_empty(),
+            "the run has no JSON result to report"
+        );
+        write_report(&documents, report)?;
+    }
     Ok(())
 }
 
-/// Runs a plan as a job and prints its figures. Returns the run id.
-pub(crate) fn run_job(service: &Service, body: &Value) -> Result<String> {
+/// One analysis of a run: its id, its file and, for JSON, its document.
+pub(crate) type RunResult = (String, std::path::PathBuf, Option<PlanResult>);
+
+/// Runs a plan as a job and prints its figures. Returns the run id and the
+/// results.
+pub(crate) fn run_job(service: &Service, body: &Value) -> Result<(String, Vec<RunResult>)> {
     let started = call_json(service, "POST", "/v1/plans/run", Some(body))?;
     let run_id = started["run_id"].as_str().unwrap_or_default();
     eprintln!("plan run {run_id}");
     let result = wait_for_job(service, &started)?;
+    let mut results = Vec::new();
     for analysis in result["analyses"].as_array().into_iter().flatten() {
         let id = analysis["id"].as_str().unwrap_or_default();
         println!(
@@ -810,13 +907,17 @@ pub(crate) fn run_job(service: &Service, body: &Value) -> Result<String> {
             analysis["analysis"].as_str().unwrap_or_default()
         );
         let path = analysis["path"].as_str().unwrap_or_default();
-        if path.ends_with(".json") {
-            let bytes = std::fs::read(path).with_context(|| format!("reading {path}"))?;
-            print_figures(&serde_json::from_slice(&bytes)?);
+        let result = path
+            .ends_with(".json")
+            .then(|| read_result(Path::new(path)))
+            .transpose()?;
+        if let Some(result) = &result {
+            print_figures(result);
         }
         println!("plan result written to {path}");
+        results.push((id.to_string(), path.into(), result));
     }
-    Ok(run_id.to_string())
+    Ok((run_id.to_string(), results))
 }
 
 /// Reports the progress of a job and gives its result.

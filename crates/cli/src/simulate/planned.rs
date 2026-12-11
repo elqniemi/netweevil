@@ -70,7 +70,7 @@ pub(super) fn run(
         "plan_options": { "responses": !args.summary_only },
     });
     let service = open(paths, &args.data.dataset, &args.data.profiles, None)?;
-    let run_id = run_job(&service, &body)?;
+    let (run_id, _) = run_job(&service, &body)?;
     let directory = paths.runs_dir.join(&run_id);
     match &args.out_dir {
         None => print_out_dir(&directory),

@@ -12,7 +12,9 @@ categories.workspace = true
 [dependencies]
 anyhow.workspace = true
 libm = "0.2"
+memchr = "2"
 netweevil-core = { path = "../core" }
+netweevil-h3 = { path = "../h3" }
 netweevil-ingest = { path = "../ingest" }
 netweevil-persist = { path = "../persist" }
 netweevil-query = { path = "../query" }

@@ -1,6 +1,8 @@
 //! Scenarios and plans through the router, on a small grid of streets. The
 //! proof is a second dataset: the same grid built with the change in it.
 
+mod kinds;
+
 use std::sync::Arc;
 
 use axum::body::Body;
@@ -14,8 +16,8 @@ mod simulation;
 
 use super::SCENARIO_HEADER;
 use crate::dynamic_profiles::compile_engine;
-use crate::state::ApiState;
 use crate::state::test_support::test_runtime;
+use crate::state::{ApiState, ServiceRuntime};
 
 const COLUMNS: u32 = 6;
 const ROWS: u32 = 5;
@@ -47,6 +49,10 @@ fn grid() -> Vec<DirectedEdge> {
 }
 
 fn api(edges: &[DirectedEdge], rules: Vec<TemporalRuleSet>) -> ApiState {
+    ApiState::for_test(Arc::new(fresh_runtime(edges, rules)))
+}
+
+fn fresh_runtime(edges: &[DirectedEdge], rules: Vec<TemporalRuleSet>) -> ServiceRuntime {
     let nodes = (0..COLUMNS * ROWS)
         .map(|id| {
             let (row, column) = (id / COLUMNS, id % COLUMNS);
@@ -81,7 +87,7 @@ fn api(edges: &[DirectedEdge], rules: Vec<TemporalRuleSet>) -> ApiState {
     runtime.profiles.get_mut(&profile_id).unwrap().engine = engine.into();
     let names = netweevil_core::EdgeNameBundle::default();
     assert!(runtime.edge_names.set(Arc::new(names)).is_ok());
-    ApiState::for_test(Arc::new(runtime))
+    runtime
 }
 
 struct Answer {
@@ -300,6 +306,23 @@ async fn a_timed_closure_equals_a_rule_in_the_dataset() {
     }
 }
 
+fn job_path(started: &Value) -> String {
+    let id = started["job_id"].as_str().expect("a started job");
+    format!("/v1/workspace/jobs/{id}")
+}
+
+async fn finished(state: &ApiState, started: &Value) -> Value {
+    loop {
+        let job = call(state, "GET", &job_path(started), &Value::Null)
+            .await
+            .json();
+        if job["state"] != "running" {
+            return job;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+    }
+}
+
 #[tokio::test]
 async fn stored_plans_run_as_jobs_and_report_differences() {
     let state = api(&grid(), Vec::new());
@@ -327,17 +350,8 @@ async fn stored_plans_run_as_jobs_and_report_differences() {
 
     let started = call(&state, "POST", "/v1/plans/run", &json!({"plan": "works"})).await;
     assert_eq!(started.status, StatusCode::OK, "{}", started.json());
-    let path = format!(
-        "/v1/workspace/jobs/{}",
-        started.json()["job_id"].as_str().unwrap()
-    );
-    let job = loop {
-        let job = call(&state, "GET", &path, &Value::Null).await.json();
-        if job["state"] != "running" {
-            break job;
-        }
-        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
-    };
+    let path = job_path(&started.json());
+    let job = finished(&state, &started.json()).await;
     assert_eq!(job["state"], "done", "{job}");
     let late = call(&state, "DELETE", &path, &Value::Null).await;
     assert_eq!(late.status, StatusCode::CONFLICT);
@@ -348,10 +362,55 @@ async fn stored_plans_run_as_jobs_and_report_differences() {
         &state,
         "POST",
         "/v1/matrix",
-        &with(&matrix, "plan", json!("works")),
+        &with(
+            &with(&matrix, "plan", json!("works")),
+            "plan_options",
+            json!({"geometry": true}),
+        ),
     )
     .await;
     assert_eq!(stored, direct.json());
+
+    // The body in the result gives the same result again.
+    let mut rerun = stored["rerun"].clone();
+    rerun.as_object_mut().unwrap().remove("base");
+    let rerun = call(&state, "POST", "/v1/plans/run", &rerun).await;
+    let job = finished(&state, &rerun.json()).await;
+    let url = job["result"]["analyses"][0]["url"].as_str().unwrap();
+    let again = call(&state, "GET", url, &Value::Null).await.json();
+    assert_eq!(again["indicators"], stored["indicators"]);
+    assert_eq!(
+        again["scenarios"][0]["response"],
+        stored["scenarios"][0]["response"]
+    );
+
+    let run = job["result"]["run_id"].as_str().unwrap();
+    let list = call(
+        &state,
+        "GET",
+        &format!("/v1/plans/runs/{run}"),
+        &Value::Null,
+    )
+    .await;
+    assert_eq!(list.json()["analyses"][0]["url"], url);
+    for (query, start) in [
+        (
+            format!("/v1/plans/runs/{run}?format=html"),
+            &b"<!DOCTYPE html>"[..],
+        ),
+        (format!("{url}?format=gpkg"), b"SQLite format 3"),
+        (
+            format!("{url}?format=csv&table=indicators"),
+            b"indicator,category",
+        ),
+        (format!("{url}?format=parquet"), b"PAR1"),
+    ] {
+        let found = call(&state, "GET", &query, &Value::Null).await;
+        assert_eq!(found.status, StatusCode::OK, "{query}");
+        assert!(found.body.starts_with(start), "{query}");
+    }
+    let wrong = call(&state, "GET", &format!("{url}?format=xls"), &Value::Null).await;
+    assert_eq!(wrong.status, StatusCode::BAD_REQUEST);
     let scenarios = stored["scenarios"].as_array().unwrap();
     assert_eq!(scenarios.len(), 2);
     assert_eq!(scenarios[0]["response"], scenarios[1]["response"]);
@@ -373,11 +432,33 @@ async fn engines_without_scenarios_say_so() {
     assert_eq!(refused.json()["code"], "not_supported_yet");
     assert_eq!(refused.json()["engine"], "transit");
 
+    // A street analysis leaves a timetable change out; a door-to-door
+    // route would use it and cannot yet.
+    let timetable = json!({"kind": "transit", "feed_id": "f", "operations": []});
+    let edit = json!({"id": "x", "changes": [timetable]});
     let (path, request) = requests().swap_remove(0);
-    let edit = json!({"id": "x", "changes": [{"kind": "traffic", "factor": 0.5}]});
-    let refused = call(&state, "POST", path, &with(&request, "scenario", edit)).await;
-    assert_eq!(refused.status, StatusCode::NOT_IMPLEMENTED);
-    assert_eq!(refused.json()["change_kind"], "traffic");
+    let answer = call(
+        &state,
+        "POST",
+        path,
+        &with(&request, "scenario", edit.clone()),
+    )
+    .await;
+    assert_eq!(answer.status, StatusCode::OK);
+    let refused = call(
+        &state,
+        "POST",
+        "/v1/door-to-door/route",
+        &json!({"origin": {"lon": 6.5, "lat": 53.2}, "destination": {"lon": 6.505, "lat": 53.204}, "scenario": edit}),
+    )
+    .await;
+    assert_eq!(
+        refused.status,
+        StatusCode::NOT_IMPLEMENTED,
+        "{}",
+        refused.json()
+    );
+    assert_eq!(refused.json()["change_kind"], "transit");
 }
 
 /// What a map editor does: edits one by one, undo, names, comparison, and

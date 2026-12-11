@@ -185,6 +185,9 @@ Options:
           
           [default: 1.1]
 
+      --migrate-scenarios
+          Store new versions of the scenarios, parts and plans that name edges by id. Without it the command only reports changes that differ
+
   -h, --help
           Print help (see a summary with '-h')
 ```
@@ -2471,8 +2474,10 @@ Compare the scenarios of a plan over its analyses
 Usage: netweevil plan [OPTIONS] <COMMAND>
 
 Commands:
-  run   Run the analyses of a plan for the baseline and each scenario
-  help  Print this message or the help of the given subcommand(s)
+  run     Run the analyses of a plan for the baseline and each scenario
+  report  Make one HTML report from the results of a plan
+  export  Write the differences or indicators of a plan result as a table
+  help    Print this message or the help of the given subcommand(s)
 
 Options:
       --output <OUTPUT>  Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
@@ -2490,14 +2495,80 @@ Arguments:
   [PLAN]  Id of a stored plan, or a plan file (JSON/YAML)
 
 Options:
-      --output <OUTPUT>      Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
-      --resume <RUN_ID>      Go on with a run that stopped: the name of its directory in `.netweevil/runs`. Analyses and simulations that are done stay
-      --dataset <DATASET>    Id of an imported dataset
-      --profile <PROFILE>    Routing profile file (YAML or TOML). Repeat it for more profiles; the first is the default
-      --traffic <TRAFFIC>    Id of an imported traffic set
-      --analysis <ANALYSIS>  Run this analysis in place of those of the plan: the path of an endpoint without `/v1/`, such as `matrix`
-      --request <REQUEST>    Request body (JSON/YAML) of `--analysis`
-  -h, --help                 Print help
+      --output <OUTPUT>
+          Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
+      --resume <RUN_ID>
+          Go on with a run that stopped: the name of its directory in `.netweevil/runs`. Analyses and simulations that are done stay
+      --dataset <DATASET>
+          Id of an imported dataset
+      --profile <PROFILE>
+          Routing profile file (YAML or TOML). Repeat it for more profiles; the first is the default
+      --traffic <TRAFFIC>
+          Id of an imported traffic set
+      --analysis <ANALYSIS>
+          Run this analysis in place of those of the plan: the path of an endpoint without `/v1/`, such as `matrix`
+      --request <REQUEST>
+          Request body (JSON/YAML) of `--analysis`
+      --report <REPORT>
+          Report (HTML) of all analyses of the run
+      --out <OUT>
+          Directory for a copy of each result and its exports
+      --export <EXPORT>
+          Format to write to `--out` besides JSON: geojson, gpkg, csv, parquet or arrow. Repeat it for more
+      --max-differences <MAX_DIFFERENCES>
+          Items that differ to list for each scenario [default: 1000]
+  -h, --help
+          Print help
+```
+
+#### `netweevil plan report` { #netweevil-plan-report }
+
+```text
+Make one HTML report from the results of a plan
+
+Usage: netweevil plan report [OPTIONS] --out <OUT> <RESULTS>...
+
+Arguments:
+  <RESULTS>...  Result files (JSON) of `plan run` or of an analysis with `--plan`
+
+Options:
+      --out <OUT>        Report file (HTML)
+      --output <OUTPUT>  Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
+  -h, --help             Print help
+```
+
+#### `netweevil plan export` { #netweevil-plan-export }
+
+```text
+Write the differences or indicators of a plan result as a table
+
+Usage: netweevil plan export [OPTIONS] --out <OUT> <RESULT>
+
+Arguments:
+  <RESULT>
+          Result file (JSON) of `plan run` or of an analysis with `--plan`
+
+Options:
+      --out <OUT>
+          Output file: `.geojson`, `.gpkg`, `.csv`, `.parquet`, `.arrow` or `.html`. GeoJSON and GeoPackage hold both tables
+
+      --output <OUTPUT>
+          Output on stdout: `text`, or `json` for one JSON document when the command ends
+          
+          [default: text]
+          [possible values: text, json]
+
+      --table <TABLE>
+          Table for a format that holds one
+
+          Possible values:
+          - differences: One row for each item that differs
+          - indicators:  One row for each indicator and scenario
+          
+          [default: differences]
+
+  -h, --help
+          Print help (see a summary with '-h')
 ```
 
 ### `netweevil edits` { #netweevil-edits }

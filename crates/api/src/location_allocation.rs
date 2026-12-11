@@ -5,7 +5,6 @@
 //! from the loaded workspace, runs it on a routing worker or as a tracked
 //! job, and shapes the response.
 
-use std::path::PathBuf;
 use std::sync::Arc;
 
 use anyhow::{Context, anyhow};
@@ -24,7 +23,7 @@ use tracing::info;
 use crate::error::ApiError;
 use crate::geojson::geojson_response;
 use crate::jobs::spawn_job;
-use crate::state::{ApiState, ServiceRuntime, execute_on_routing_worker};
+use crate::state::{ApiState, CellLayers, ServiceRuntime, execute_on_routing_worker};
 
 /// Allocation lines of a GeoJSON response unless the request asks for
 /// fewer.
@@ -203,7 +202,7 @@ pub(crate) struct LocationAllocationResponse {
 /// The loaded workspace as the solver's source of engines and layers.
 struct RuntimeHost {
     runtime: Arc<ServiceRuntime>,
-    layers_dir: PathBuf,
+    layers: CellLayers,
 }
 
 impl SitingHost for RuntimeHost {
@@ -231,11 +230,7 @@ impl SitingHost for RuntimeHost {
     }
 
     fn cell_layer(&self, layer_id: &str) -> anyhow::Result<CellLayer> {
-        validate_layer_id(layer_id)?;
-        if !CellLayer::path(&self.layers_dir, layer_id).exists() {
-            anyhow::bail!("no cell layer '{layer_id}'");
-        }
-        CellLayer::load(&self.layers_dir, layer_id)
+        self.layers.get(layer_id)
     }
 }
 
@@ -253,7 +248,7 @@ impl Execution {
         let stored = match &self.store_layer {
             Some(layer_id) => {
                 let layer = outcome.allocation_layer(self.scenario.as_deref(), layer_id)?;
-                let dir = &self.host.layers_dir;
+                let dir = &self.host.layers.directory;
                 if CellLayer::path(dir, layer_id).exists() && !self.replace_layer {
                     anyhow::bail!("cell layer '{layer_id}' exists; set replace_layer");
                 }
@@ -310,7 +305,7 @@ pub(crate) async fn location_allocation_handler(
     let execution = Execution {
         host: RuntimeHost {
             runtime: Arc::clone(&runtime),
-            layers_dir: state.workspace.paths.cell_layers_dir.clone(),
+            layers: state.cell_layers(),
         },
         request,
         store_layer: payload.store_layer,

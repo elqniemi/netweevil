@@ -165,6 +165,7 @@ fn answer_step(
         topology_id: bundle.map_or("", |bundle| bundle.bundle_id.0.as_str()),
         topology: dataset.topology,
         names: dataset.context.names,
+        unknown_elements: None,
     };
     // Names and notes change no street.
     let same = matches!(step, Step::Name { .. });

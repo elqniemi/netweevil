@@ -389,6 +389,31 @@ live expiry. Thus the first request after the boundary finds a ready engine.
 A workspace reload (`/v1/workspace/reload`, dataset updates) carries the live
 state over to the new runtime.
 
+## Traffic in a scenario
+
+A `traffic` change of the [scenario planner](scenario-planner.md) changes speeds
+for one request or one plan. The server keeps its traffic data, and no import is
+needed:
+
+```json
+{"id": "detour", "changes": [
+  {"kind": "traffic", "where": {"names": ["Hereweg"]}, "factor": 0.6},
+  {"kind": "traffic", "where": {"features": [7372849]}, "closed": true,
+   "when": {"hours": ["08:00-10:00"]}}
+]}
+```
+
+- `speed_kph` replaces the measured speed, `factor` multiplies it, and `closed`
+  is an incident. Values can differ by time of the week.
+- `updates` takes the states of `POST /v1/traffic/live` for this scenario only.
+  `"live": "ignore"` leaves out the live states of the server.
+- `set` uses another imported traffic set.
+- A lower speed limit of a scenario holds for measured speeds too. A higher one
+  does not change them.
+
+See [Traffic](../concepts/scenarios.md#traffic-demand-places-and-indoor-kinds)
+for the rules.
+
 ## Result
 
 Responses of traffic-aware analyses carry `service.traffic`. It reports:
