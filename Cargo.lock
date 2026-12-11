@@ -1762,6 +1762,8 @@ dependencies = [
  "chrono",
  "chrono-tz",
  "csv",
+ "memmap2",
+ "netweevil-core",
  "rayon",
  "serde",
  "serde_json",

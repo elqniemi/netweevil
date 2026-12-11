@@ -689,7 +689,7 @@ pub(crate) struct StopTimeRow {
     pub(crate) drop_off_allowed: bool,
 }
 
-fn parse_pickup_drop_off(raw: Option<&str>) -> Result<bool> {
+pub(crate) fn parse_pickup_drop_off(raw: Option<&str>) -> Result<bool> {
     match raw.unwrap_or_default().trim() {
         "" | "0" => Ok(true),
         // Booking and driver coordination are not represented in requests.

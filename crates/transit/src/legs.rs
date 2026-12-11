@@ -622,7 +622,7 @@ fn geometry_if_requested(
     }
 }
 
-fn street_geometry_if_requested(
+pub(crate) fn street_geometry_if_requested(
     request: &TransitRouteRequest,
     path: Option<&crate::model::TransitStreetPath>,
     from: [f64; 2],
@@ -652,7 +652,7 @@ fn transit_connection_geometry_if_requested(
     }
 }
 
-fn transit_geometry_requested(request: &TransitRouteRequest) -> bool {
+pub(crate) fn transit_geometry_requested(request: &TransitRouteRequest) -> bool {
     request.returns.include_geometry
         || request.returns.include_stops
         || request.returns.include_stop_segments
@@ -713,7 +713,7 @@ pub(crate) fn transit_connection_geometry_cached(
     shape_geometry_between_stops(shape, from_point, to_point, from_index, to_index)
 }
 
-fn shape_geometry_between_stops(
+pub(crate) fn shape_geometry_between_stops(
     shape: &TransitShape,
     from: [f64; 2],
     to: [f64; 2],
@@ -742,7 +742,7 @@ fn shape_geometry_between_stops(
 /// The part of a shape between two stops that follow each other in a trip:
 /// the shortest stretch that runs forwards, or the first point of each when
 /// the shape never runs from one to the other.
-fn shape_visit(from: &[usize], to: &[usize]) -> (usize, usize) {
+pub(crate) fn shape_visit(from: &[usize], to: &[usize]) -> (usize, usize) {
     let mut best = (from[0], to[0]);
     if from.len() == 1 && to.len() == 1 {
         return best;
@@ -761,7 +761,7 @@ fn shape_visit(from: &[usize], to: &[usize]) -> (usize, usize) {
 
 /// The points of a shape nearest to a place, in shape order: several when
 /// the shape passes the same point more than once, never none.
-fn nearest_shape_point_indexes(points: &[[f64; 2]], target: [f64; 2]) -> Vec<usize> {
+pub(crate) fn nearest_shape_point_indexes(points: &[[f64; 2]], target: [f64; 2]) -> Vec<usize> {
     let mut nearest = f64::INFINITY;
     let mut indexes = vec![0];
     for (index, point) in points.iter().enumerate() {

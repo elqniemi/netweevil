@@ -414,30 +414,45 @@ pub(crate) fn index_transit_transfer_table(
     bundle: &TransitBundle,
     table: &PackedTransitTransferTable,
 ) -> Result<Vec<Vec<StopCandidate>>> {
-    validate_transfer_table_header(table)?;
-    if table.feed_id != bundle.feed_id {
-        bail!(
-            "transfer table feed_id '{}' does not match transit bundle '{}'",
-            table.feed_id,
-            bundle.feed_id
-        );
-    }
     let stop_by_id = bundle
         .stops
         .iter()
         .enumerate()
         .map(|(index, stop)| (stop.stop_id.as_str(), index as u32))
         .collect::<HashMap<_, _>>();
-    let mut indexed = vec![Vec::<StopCandidate>::new(); bundle.stops.len()];
+    index_transit_transfers(
+        &bundle.feed_id,
+        bundle.stops.len(),
+        |stop_id| stop_by_id.get(stop_id).copied(),
+        table,
+    )
+}
+
+/// [`index_transit_transfer_table`] for any store of stops.
+pub(crate) fn index_transit_transfers(
+    feed_id: &str,
+    stop_count: usize,
+    stop_by_id: impl Fn(&str) -> Option<u32>,
+    table: &PackedTransitTransferTable,
+) -> Result<Vec<Vec<StopCandidate>>> {
+    validate_transfer_table_header(table)?;
+    if table.feed_id != feed_id {
+        bail!(
+            "transfer table feed_id '{}' does not match transit bundle '{}'",
+            table.feed_id,
+            feed_id
+        );
+    }
+    let mut indexed = vec![Vec::<StopCandidate>::new(); stop_count];
     let mut seen = HashSet::with_capacity(table.len());
     for entry in table.entries() {
-        let from_index = *stop_by_id.get(entry.from_stop_id).ok_or_else(|| {
+        let from_index = stop_by_id(entry.from_stop_id).ok_or_else(|| {
             anyhow!(
                 "transfer table references unknown from_stop_id '{}'",
                 entry.from_stop_id
             )
         })?;
-        let to_index = *stop_by_id.get(entry.to_stop_id).ok_or_else(|| {
+        let to_index = stop_by_id(entry.to_stop_id).ok_or_else(|| {
             anyhow!(
                 "transfer table references unknown to_stop_id '{}'",
                 entry.to_stop_id

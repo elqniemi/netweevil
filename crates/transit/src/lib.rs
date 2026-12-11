@@ -17,6 +17,7 @@ mod fusion;
 mod gtfs;
 mod legs;
 mod model;
+mod patterns;
 mod region;
 mod router;
 mod runtime;
@@ -67,6 +68,10 @@ pub use model::{
     TransitTrip, TransitWalkingGeometry, load_transit_request,
 };
 pub use model::{TransitCatchmentMode, TransitIsochroneFeature};
+pub use patterns::{
+    MAX_AUTOMATIC_SERVICE_DAYS, PatternImportOptions, PatternImportSummary, PatternTimetable,
+    PatternTransitRouter, import_gtfs_patterns,
+};
 pub use region::GtfsRegion;
 pub use router::{PreparedTransitRouter, execute_transit_route};
 pub use runtime::StreetTimeEstimator;
