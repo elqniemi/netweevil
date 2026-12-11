@@ -99,7 +99,8 @@ impl<'a> Stream<'a> {
         until_s: u32,
         mut step: impl FnMut(usize, &TransitConnection) -> bool,
     ) -> Option<usize> {
-        if MASKED && let Some(visible) = self.visible {
+        if MASKED {
+            let visible = self.visible.expect("some rows are hidden");
             for word in start / 64..end.div_ceil(64) {
                 let mut bits = visible.word(word, start, end);
                 while bits != 0 {
@@ -136,7 +137,8 @@ impl<'a> Stream<'a> {
         from_s: u32,
         mut step: impl FnMut(usize, &TransitConnection),
     ) -> usize {
-        if MASKED && let Some(visible) = self.visible {
+        if MASKED {
+            let visible = self.visible.expect("some rows are hidden");
             for word in (start / 64..end.div_ceil(64)).rev() {
                 let mut bits = visible.word(word, start, end);
                 while bits != 0 {
