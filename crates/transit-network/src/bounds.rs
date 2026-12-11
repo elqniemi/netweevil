@@ -288,8 +288,11 @@ pub(crate) fn earliest_arrival_estimate(
                 alighted[stop] = alighted_s;
                 earliest(&mut ready[stop], alighted_s);
                 runtime.walks_from(connection.to_stop_index, modes, |to_stop, walk_s| {
-                earliest(&mut ready[to_stop as usize], alighted_s.saturating_add(walk_s));
-            });
+                    earliest(
+                        &mut ready[to_stop as usize],
+                        alighted_s.saturating_add(walk_s),
+                    );
+                });
             }
             true
         },
@@ -504,8 +507,11 @@ pub(crate) fn forward_reach<'a>(
                 let ready_s = connection.arrival_s.saturating_add(modes.transfer_slack_s);
                 earliest(&mut earliest_on_foot[stop], ready_s);
                 runtime.walks_from(connection.to_stop_index, modes, |to_stop, walk_s| {
-                earliest(&mut earliest_on_foot[to_stop as usize], ready_s.saturating_add(walk_s));
-            });
+                    earliest(
+                        &mut earliest_on_foot[to_stop as usize],
+                        ready_s.saturating_add(walk_s),
+                    );
+                });
             }
             true
         },

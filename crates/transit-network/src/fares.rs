@@ -496,7 +496,7 @@ impl FarePricing for NetworkFares<'_> {
             class if class < NO_ZONE => class,
             _ => return None,
         };
-        (feed < 1 << (32 - CLASS_BITS)).then(|| (feed as u32) << CLASS_BITS | class)
+        (feed < 1 << (32 - CLASS_BITS)).then_some((feed as u32) << CLASS_BITS | class)
     }
 
     fn transitions(

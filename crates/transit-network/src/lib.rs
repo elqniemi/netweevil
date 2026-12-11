@@ -32,4 +32,15 @@ pub use router::{
 };
 
 #[cfg(test)]
+use netweevil_transit::*;
+/// The fixtures name their feed type by its path in `netweevil-transit`.
+#[cfg(test)]
+mod gtfs {
+    pub(crate) use netweevil_transit::internals::{GtfsFiles, build_bundle_from_files};
+}
+#[cfg(test)]
+#[path = "../../transit/src/tests/fixtures.rs"]
+#[allow(dead_code)]
+mod fixtures;
+#[cfg(test)]
 mod tests;

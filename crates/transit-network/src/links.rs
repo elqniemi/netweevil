@@ -432,13 +432,13 @@ impl LinkRows {
 
     /// Walks from a stop, nearest first. Empty for added stops.
     #[inline]
-    pub(crate) fn from_stop(&self, stop: u32) -> &[StopCandidate] {
+    pub(crate) fn leaving(&self, stop: u32) -> &[StopCandidate] {
         self.forward.get(stop as usize).unwrap_or_default()
     }
 
     /// Walks to a stop, nearest first; `stop_index` is where each starts.
     #[inline]
-    pub(crate) fn to_stop(&self, stop: u32) -> &[StopCandidate] {
+    pub(crate) fn reaching(&self, stop: u32) -> &[StopCandidate] {
         self.reverse
             .get_or_init(|| {
                 let mut reverse = Csr::group(

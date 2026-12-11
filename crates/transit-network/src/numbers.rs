@@ -59,7 +59,14 @@ impl Numbering {
     pub(crate) fn local(&self, global: u32) -> (usize, u32) {
         // Most requests with live data have one feed.
         if let &[_, end] = self.base.as_slice() {
-            return (0, if global < end { global } else { global - self.added[0] + end });
+            return (
+                0,
+                if global < end {
+                    global
+                } else {
+                    global - self.added[0] + end
+                },
+            );
         }
         if global < self.base_len() {
             let feed = self.base.partition_point(|start| *start <= global) - 1;

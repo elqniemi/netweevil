@@ -105,7 +105,11 @@ fn main() -> Result<()> {
     let mut flag = |name: &str, has_value: bool| -> Option<String> {
         let at = args.iter().position(|arg| arg == name)?;
         args.remove(at);
-        Some(if has_value { args.remove(at) } else { String::new() })
+        Some(if has_value {
+            args.remove(at)
+        } else {
+            String::new()
+        })
     };
     let against = flag("--against", true);
     let live = flag("--live", true);
@@ -115,7 +119,10 @@ fn main() -> Result<()> {
     ensure!(args.len() >= 3, "usage: see the file header");
     let datetime = args[0].clone();
     let count = args[1].parse::<usize>()?;
-    let routers = args[2..].iter().map(|path| load(path)).collect::<Result<Vec<_>>>()?;
+    let routers = args[2..]
+        .iter()
+        .map(|path| load(path))
+        .collect::<Result<Vec<_>>>()?;
 
     let mut modes = serde_json::to_value(TransitModeOptions::default())?;
     if let Some(patch) = patch {
@@ -270,7 +277,9 @@ fn main() -> Result<()> {
             Ok(view.execute_service_area(area, None)?.stops.len())
         })?;
         if let Some(one) = &one {
-            time("one feed", &|area| Ok(one.execute_service_area(area)?.stops.len()))?;
+            time("one feed", &|area| {
+                Ok(one.execute_service_area(area)?.stops.len())
+            })?;
         }
     }
     if let Some(around_s) = live {
@@ -417,7 +426,10 @@ fn live_probe(
         let plain = timed("depart-at, rebuilt", requests, |request| {
             rebuilt.execute_route(request)
         })?;
-        let different = overlaid.iter().zip(&plain).filter(|(a, b)| key(a) != key(b));
+        let different = overlaid
+            .iter()
+            .zip(&plain)
+            .filter(|(a, b)| key(a) != key(b));
         println!("{} journeys differ", different.count());
     }
     Ok(())

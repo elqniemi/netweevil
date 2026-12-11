@@ -870,7 +870,7 @@ impl<'a> NetworkRuntime<'a> {
                 visit(first + walk.stop_index, walk.walk_s(modes.walk_speed_kph));
             }
         }
-        for rows in [self.parts.links.from_stop(stop), self.added_walks(stop)] {
+        for rows in [self.parts.links.leaving(stop), self.added_walks(stop)] {
             for walk in rows.iter().take_while(|walk| walk.distance_m <= max_m) {
                 visit(walk.stop_index, walk.walk_s(modes.walk_speed_kph));
             }
@@ -893,7 +893,7 @@ impl<'a> NetworkRuntime<'a> {
         for walk in self
             .parts
             .links
-            .to_stop(stop)
+            .reaching(stop)
             .iter()
             .chain(self.added_walks(stop))
         {
@@ -1134,7 +1134,7 @@ impl<'a> SearchNetwork for NetworkRuntime<'a> {
                 .take_while(move |walk| walk.distance_m <= max_distance_m)
                 .copied()
         };
-        let links = near(self.parts.links.from_stop(stop_index));
+        let links = near(self.parts.links.leaving(stop_index));
         let added = if self.parts.added_walks.is_empty() {
             &[]
         } else {
@@ -1162,7 +1162,7 @@ impl<'a> SearchNetwork for NetworkRuntime<'a> {
                     walk
                 })
         });
-        let links = self.parts.links.to_stop(stop_index);
+        let links = self.parts.links.reaching(stop_index);
         own.chain(
             links
                 .iter()
@@ -1336,7 +1336,7 @@ impl<'a> SearchNetwork for NetworkRuntime<'a> {
         min_arrival_s: u32,
         deadline_s: u32,
     ) -> Option<NetworkReach<'a>> {
-        self.bounded.then(|| ())?;
+        self.bounded.then_some(())?;
         crate::bounds::reachability(
             self,
             egress,
@@ -1355,7 +1355,7 @@ impl<'a> SearchNetwork for NetworkRuntime<'a> {
         min_arrival_s: u32,
         deadline_s: u32,
     ) -> Option<NetworkReached<'a>> {
-        self.bounded.then(|| ())?;
+        self.bounded.then_some(())?;
         crate::bounds::forward_reach(
             self,
             access,
