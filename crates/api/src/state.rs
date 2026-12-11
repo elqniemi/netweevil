@@ -41,6 +41,9 @@ pub struct ApiServeOptions {
     pub transit_feeds: Vec<String>,
     /// Historical traffic set to load with the dataset.
     pub traffic: Option<String>,
+    /// Poll the GTFS Realtime sources of the loaded feeds, with this many
+    /// seconds between two requests to a source.
+    pub transit_realtime: Option<u64>,
     /// Directory of the built web console to serve at `/`.
     pub console_dir: Option<PathBuf>,
 }
@@ -91,16 +94,26 @@ pub(crate) struct Workspace {
     /// Indoor sites, loaded on first use. They belong to the workspace, not to
     /// the loaded street dataset, so they work in setup mode too.
     pub(crate) indoor: netweevil_site::SiteCatalog,
+    /// Joined transit feeds and their live data. They follow the loaded feeds.
+    pub(crate) transit: crate::transit_feeds::TransitHost,
 }
 
 impl Workspace {
     pub(crate) fn new(paths: WorkspacePaths, runtime: Option<ServiceRuntime>) -> Self {
-        Self {
+        let workspace = Self {
+            transit: crate::transit_feeds::TransitHost::new(&paths),
             indoor: netweevil_site::SiteCatalog::new(paths.clone()),
             paths,
             runtime: RwLock::new(runtime.map(Arc::new)),
             jobs: JobRegistry::default(),
-        }
+        };
+        workspace.transit_feeds_changed();
+        workspace
+    }
+
+    /// Call after transit feeds were loaded, replaced or removed.
+    pub(crate) fn transit_feeds_changed(&self) {
+        self.transit.follow(self.runtime().as_deref());
     }
 
     pub(crate) fn runtime(&self) -> Option<Arc<ServiceRuntime>> {
@@ -112,6 +125,7 @@ impl Workspace {
 
     pub(crate) fn set_runtime(&self, runtime: Option<Arc<ServiceRuntime>>) {
         *self.runtime.write().unwrap_or_else(|e| e.into_inner()) = runtime;
+        self.transit_feeds_changed();
     }
 }
 

@@ -30,8 +30,8 @@ pub use links::{
 pub use network::{StopLink, TransitNetwork};
 pub use overlay::{FeedOverlay, NewRun, OverlayBuilder, RunCall, RunLookup, RunRef, RunSet};
 pub use router::{
-    DuplicateRuns, LiveFeed, NetworkFeed, NetworkOptions, NetworkView, RealtimeUnavailable,
-    TransitNetworks,
+    DuplicateRuns, LiveFeed, NetworkFeed, NetworkOptions, NetworkReport, NetworkView,
+    RealtimeUnavailable, TransitNetworks,
 };
 
 pub use selection::FeedSelection;

@@ -37,13 +37,14 @@ use netweevil_facility::{
 };
 use netweevil_h3::CellLayer;
 use netweevil_query::PreparedRoutingEngine;
-use netweevil_transit::PreparedTransitRouter;
+use netweevil_transit_network::FeedSelection;
 
 pub use interchange::*;
 pub use netweevil_facility as facility;
 pub use request::*;
 pub use resolve::{Resolved, ResolvedPoint};
 pub use result::*;
+pub use transit::StopNetwork;
 
 /// A street profile's engine.
 #[derive(Clone)]
@@ -57,7 +58,8 @@ pub trait SitingHost {
     /// The engine of a street profile; the default profile for `None`.
     fn street_engine(&self, profile_id: Option<&str>) -> Result<StreetEngine>;
 
-    fn transit_router(&self, feed_id: &str) -> Result<Arc<PreparedTransitRouter>>;
+    /// The timetable of the feeds of a transit mode.
+    fn stop_network(&self, feeds: &FeedSelection) -> Result<Arc<dyn StopNetwork>>;
 
     /// A stored H3 cell layer.
     fn cell_layer(&self, layer_id: &str) -> Result<CellLayer>;
@@ -117,6 +119,7 @@ pub fn run(host: &dyn SitingHost, request: &SitingRequest) -> Result<SitingOutco
     let layers_started = Instant::now();
     let mut reports = Vec::with_capacity(request.modes.len());
     let mut layers = Vec::with_capacity(request.modes.len());
+    let mut warnings = Vec::new();
     for mode in &request.modes {
         let mode_started = Instant::now();
         let name = mode.name().to_string();
@@ -185,6 +188,10 @@ pub fn run(host: &dyn SitingHost, request: &SitingRequest) -> Result<SitingOutco
             }
             TravelMode::Transit {
                 feed_id,
+                feed_ids,
+                feed_set,
+                realtime,
+                duplicates,
                 datetime,
                 search_window_s,
                 window,
@@ -195,13 +202,20 @@ pub fn run(host: &dyn SitingHost, request: &SitingRequest) -> Result<SitingOutco
                 value_of_time_per_hour,
                 ..
             } => {
-                let router = host
-                    .transit_router(feed_id)
+                let feeds = FeedSelection {
+                    feed_id: feed_id.clone(),
+                    feed_ids: feed_ids.clone(),
+                    feed_set: feed_set.clone(),
+                    realtime: *realtime,
+                    duplicates: *duplicates,
+                };
+                let network = host
+                    .stop_network(&feeds)
                     .with_context(|| format!("mode '{name}'"))?;
                 report.network = "transit".into();
-                report.feed_id = Some(feed_id.clone());
-                transit::transit_layer(
-                    &router,
+                report.feed_id.clone_from(feed_id);
+                let costs = transit::transit_layer(
+                    &*network,
                     &resolved.demand_points,
                     &resolved.candidate_points,
                     request.direction,
@@ -218,7 +232,18 @@ pub fn run(host: &dyn SitingHost, request: &SitingRequest) -> Result<SitingOutco
                     },
                     &mut report,
                 )
-                .with_context(|| format!("mode '{name}'"))?
+                .with_context(|| format!("mode '{name}'"))?;
+                if let Some(network) = report.stop_network.take() {
+                    report.feeds = network.feeds;
+                    report.realtime = network.realtime;
+                    warnings.extend(
+                        network
+                            .diagnostics
+                            .into_iter()
+                            .map(|text| format!("mode '{name}': {text}")),
+                    );
+                }
+                costs
             }
         };
         report.build_ms = milliseconds(mode_started);
@@ -227,7 +252,6 @@ pub fn run(host: &dyn SitingHost, request: &SitingRequest) -> Result<SitingOutco
     }
     let layers_ms = milliseconds(layers_started);
 
-    let mut warnings = Vec::new();
     for report in &reports {
         if report.pairs == 0 {
             warnings.push(format!(

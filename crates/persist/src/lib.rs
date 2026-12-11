@@ -67,6 +67,11 @@ pub struct WorkspacePaths {
 }
 
 impl WorkspacePaths {
+    /// Feed sets, realtime sources, and links between transit feeds.
+    pub fn transit_networks_dir(&self) -> PathBuf {
+        self.state_dir.join("transit-networks")
+    }
+
     pub fn discover(root: impl AsRef<Path>) -> Result<Self> {
         let root = root.as_ref().to_path_buf();
         let state_dir = root.join(".netweevil");

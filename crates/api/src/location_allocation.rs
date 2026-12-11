@@ -14,9 +14,10 @@ use axum::extract::{Query, State};
 use axum::response::{IntoResponse, Response};
 use netweevil_h3::{CellLayer, CellLayerSummary, validate_layer_id};
 use netweevil_siting::{
-    FeatureTable, SitingHost, SitingOutcome, SitingRequest, SitingResult, StreetEngine, Table,
+    FeatureTable, SitingHost, SitingOutcome, SitingRequest, SitingResult, StopNetwork,
+    StreetEngine, Table,
 };
-use netweevil_transit::PreparedTransitRouter;
+use netweevil_transit_network::FeedSelection;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use tracing::info;
@@ -25,6 +26,7 @@ use crate::error::ApiError;
 use crate::geojson::geojson_response;
 use crate::jobs::spawn_job;
 use crate::state::{ApiState, ServiceRuntime, execute_on_routing_worker};
+use crate::transit_feeds::{RequestFeeds, request_feeds};
 
 /// Allocation lines of a GeoJSON response unless the request asks for
 /// fewer.
@@ -202,6 +204,7 @@ pub(crate) struct LocationAllocationResponse {
 
 /// The loaded workspace as the solver's source of engines and layers.
 struct RuntimeHost {
+    state: ApiState,
     runtime: Arc<ServiceRuntime>,
     layers_dir: PathBuf,
 }
@@ -220,14 +223,21 @@ impl SitingHost for RuntimeHost {
         })
     }
 
-    fn transit_router(&self, feed_id: &str) -> anyhow::Result<Arc<PreparedTransitRouter>> {
-        let feed = self
-            .runtime
-            .transit_feed(feed_id)
-            .ok_or_else(|| anyhow!("transit feed '{feed_id}' is not loaded"))?;
-        feed.router
-            .connections("location-allocation with a transit mode")
-            .cloned()
+    fn stop_network(&self, feeds: &FeedSelection) -> anyhow::Result<Arc<dyn StopNetwork>> {
+        if let Some(feed_id) = &feeds.feed_id
+            && self.runtime.transit_feed(feed_id).is_none()
+        {
+            anyhow::bail!("transit feed '{feed_id}' is not loaded");
+        }
+        let feeds = request_feeds(&self.state, &self.runtime, feeds)
+            .map_err(|error| anyhow!("{}", error.into_parts().1))?;
+        Ok(match feeds {
+            RequestFeeds::One(feed) => feed
+                .router
+                .connections("location-allocation with a transit mode")
+                .cloned()?,
+            RequestFeeds::Network(feeds) => Arc::new(feeds.view()?),
+        })
     }
 
     fn cell_layer(&self, layer_id: &str) -> anyhow::Result<CellLayer> {
@@ -309,6 +319,7 @@ pub(crate) async fn location_allocation_handler(
     let dataset_id = runtime.dataset_manifest.dataset_id.0.clone();
     let execution = Execution {
         host: RuntimeHost {
+            state: state.clone(),
             runtime: Arc::clone(&runtime),
             layers_dir: state.workspace.paths.cell_layers_dir.clone(),
         },

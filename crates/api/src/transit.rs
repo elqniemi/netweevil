@@ -14,10 +14,10 @@ use netweevil_site::transit_access::{
     IndoorStreetEstimator, is_indoor_point, prepare_indoor_transit_request,
 };
 use netweevil_transit::{
-    AccessMode, StreetTimeEstimator, TransitCatchmentMode, TransitIsochroneFeature, TransitLeg,
-    TransitLegType, TransitModeOptions, TransitPoint, TransitRouteResult,
-    TransitServiceAreaRequest, TransitStop, TransitStopBindingTarget, TransitStreetAccessModel,
-    TransitStreetPath, TransitTimetableLayout, TransitWalkingGeometry,
+    AccessMode, StreetTimeEstimator, TransitCatchmentMode, TransitFeedManifest,
+    TransitIsochroneFeature, TransitLeg, TransitLegType, TransitModeOptions, TransitPoint,
+    TransitRouteResult, TransitServiceAreaRequest, TransitStop, TransitStopBindingTarget,
+    TransitStreetAccessModel, TransitStreetPath, TransitTimetableLayout, TransitWalkingGeometry,
 };
 use tracing::{info, warn};
 
@@ -31,6 +31,7 @@ use crate::geojson::{geojson_response, transit_service_area_result_geojson, want
 use crate::state::{
     ApiState, LoadedProfile, ServiceRuntime, execute_on_routing_worker, resolve_profile,
 };
+use crate::transit_feeds::{FindStop, RequestFeeds, network_context, request_feeds, unavailable};
 
 #[derive(Debug, serde::Deserialize)]
 pub(crate) struct TransitBindingsQuery {
@@ -126,12 +127,10 @@ pub(crate) async fn transit_route_handler(
     Json(payload): Json<TransitRouteExecutionRequest>,
 ) -> Result<Json<TransitRouteExecutionResponse>, ApiError> {
     let runtime = state.runtime()?;
-    let feed = runtime.transit_feed(&payload.feed_id).ok_or_else(|| {
-        ApiError::not_found(format!("unknown transit feed '{}'", payload.feed_id))
-    })?;
+    let feeds = request_feeds(&state, &runtime, &payload.feeds)?;
     info!(
         endpoint = "transit_route",
-        feed_id = %payload.feed_id,
+        feeds = ?payload.feeds,
         route_id = %payload.request.route_id,
         "request"
     );
@@ -157,8 +156,6 @@ pub(crate) async fn transit_route_handler(
         } else {
             None
         };
-    let router = feed.router.clone();
-    let manifest = feed.manifest.clone();
     let route_id = request.route_id.clone();
     let pedestrian_profile_id = street_engines
         .as_ref()
@@ -173,7 +170,7 @@ pub(crate) async fn transit_route_handler(
     let replace_geometry = matches!(walking_geometry, TransitWalkingGeometry::Network);
     let indoor_settings = payload.indoor;
     let workspace = state.workspace.clone();
-    let result = execute_on_routing_worker(runtime.as_ref(), move || {
+    let (mut service, result) = execute_on_routing_worker(runtime.as_ref(), move || {
         let estimator = street_engines
             .as_ref()
             .filter(|_| network_street_access)
@@ -200,42 +197,80 @@ pub(crate) async fn transit_route_handler(
             Some(composite) => Some(composite),
             None => estimator.as_ref().map(|e| e as &dyn StreetTimeEstimator),
         };
-        let mut result = router.execute_route_with_street_estimator(&request, street)?;
-        let feed = router.result_stops(&result);
-        if replace_geometry && let Some(engines) = street_engines.as_ref() {
-            replace_transit_street_leg_geometries(&mut result, engines, &feed.stops, &request);
-        }
-        anchor_transit_platform_geometry(&mut result, &feed, &topology);
-        Ok(result)
+        let replace = |result: &mut TransitRouteResult, find_stop: FindStop<'_>| {
+            if replace_geometry && let Some(engines) = street_engines.as_ref() {
+                replace_transit_street_leg_geometries(result, engines, find_stop, &request);
+            }
+        };
+        Ok(match feeds {
+            RequestFeeds::One(feed) => {
+                let mut result = feed
+                    .router
+                    .execute_route_with_street_estimator(&request, street)?;
+                let bundle = feed.router.result_stops(&result);
+                replace(&mut result, &|_, stop_id| {
+                    bundle.stops.iter().find(|stop| stop.stop_id == stop_id)
+                });
+                let stops = bundle.stops.iter().map(|stop| (None, stop));
+                anchor_transit_platform_geometry(&mut result, stops, &topology);
+                let engine = match feed.manifest.timetable {
+                    TransitTimetableLayout::Connections => {
+                        "scheduled_connection_scan_street_transit"
+                    }
+                    TransitTimetableLayout::Patterns => "trip_pattern_rounds_street_transit",
+                };
+                (feed_context(&feed.manifest, engine), result)
+            }
+            RequestFeeds::Network(feeds) => {
+                let view = feeds.view()?;
+                let network = view.network();
+                let mut result = view.execute_route(&request, street)?;
+                replace(&mut result, &|feed_id, stop_id| {
+                    network.find_stop(feed_id, stop_id)
+                });
+                let named = network.feed_count() > 1;
+                let stops = network.feeds().flat_map(|bundle| {
+                    let feed_id = named.then_some(bundle.feed_id.as_str());
+                    bundle.stops.iter().map(move |stop| (feed_id, stop))
+                });
+                anchor_transit_platform_geometry(&mut result, stops, &topology);
+                let engine = "joined_connection_scan_street_transit";
+                (network_context(&view, engine), result)
+            }
+        })
     })
     .await
     .map_err(|error| {
         warn!(endpoint = "transit_route", route_id = %route_id, %error, "request failed");
-        ApiError::bad_request(error.to_string())
+        unavailable(&error).unwrap_or_else(|| ApiError::bad_request(error.to_string()))
     })?;
-    Ok(Json(TransitRouteExecutionResponse {
-        service: TransitExecutionContext {
-            feed_id: manifest.feed_id,
-            service_start_date: manifest.service_start_date,
-            service_days: manifest.service_days,
-            agency_timezone: manifest.agency_timezone,
-            time_origin_unix_s: manifest.time_origin_unix_s,
-            route_engine: match manifest.timetable {
-                TransitTimetableLayout::Connections => "scheduled_connection_scan_street_transit",
-                TransitTimetableLayout::Patterns => "trip_pattern_rounds_street_transit",
-            }
-            .to_string(),
-            walking_geometry: match walking_geometry {
-                TransitWalkingGeometry::StraightLine => "straight_line".to_string(),
-                TransitWalkingGeometry::Network => "network".to_string(),
-            },
-            transfer_profile_id,
-            pedestrian_profile_id,
-            access_profile_id,
-            egress_profile_id,
-        },
-        result,
-    }))
+    service.walking_geometry = match walking_geometry {
+        TransitWalkingGeometry::StraightLine => "straight_line".to_string(),
+        TransitWalkingGeometry::Network => "network".to_string(),
+    };
+    service.transfer_profile_id = transfer_profile_id;
+    service.pedestrian_profile_id = pedestrian_profile_id;
+    service.access_profile_id = access_profile_id;
+    service.egress_profile_id = egress_profile_id;
+    Ok(Json(TransitRouteExecutionResponse { service, result }))
+}
+
+/// The service block of a response over one feed, without the profiles.
+fn feed_context(manifest: &TransitFeedManifest, route_engine: &str) -> TransitExecutionContext {
+    TransitExecutionContext {
+        feed_id: manifest.feed_id.clone(),
+        feed_ids: Vec::new(),
+        service_start_date: manifest.service_start_date.clone(),
+        service_days: manifest.service_days,
+        agency_timezone: manifest.agency_timezone.clone(),
+        time_origin_unix_s: manifest.time_origin_unix_s,
+        route_engine: route_engine.to_string(),
+        walking_geometry: String::new(),
+        transfer_profile_id: None,
+        pedestrian_profile_id: None,
+        access_profile_id: None,
+        egress_profile_id: None,
+    }
 }
 
 pub(crate) async fn transit_service_area_handler(
@@ -244,20 +279,16 @@ pub(crate) async fn transit_service_area_handler(
     Json(payload): Json<TransitServiceAreaExecutionRequest>,
 ) -> Result<Response, ApiError> {
     let runtime = state.runtime()?;
-    let feed = runtime.transit_feed(&payload.feed_id).ok_or_else(|| {
-        ApiError::not_found(format!("unknown transit feed '{}'", payload.feed_id))
-    })?;
+    let feeds = request_feeds(&state, &runtime, &payload.feeds)?;
     info!(
         endpoint = "transit_service_area",
-        feed_id = %payload.feed_id,
+        feeds = ?payload.feeds,
         analysis_id = %payload.request.analysis_id,
         origins = payload.request.origins.len(),
         max_travel_time_s = payload.request.max_travel_time_s,
         format = query.format.as_deref().unwrap_or("json"),
         "request"
     );
-    let manifest = feed.manifest.clone();
-    let router = feed.router.clone();
     let request = payload.request;
     let transfer_profile_id = request.modes.transfer_profile_id.clone();
     let isochrone = request.catchment_mode == TransitCatchmentMode::StreetIsochrone;
@@ -285,42 +316,47 @@ pub(crate) async fn transit_service_area_handler(
     let egress_profile_id = street_engines
         .as_ref()
         .and_then(|engines| side_profile_ids(&engines.egress));
-    let result = execute_on_routing_worker(runtime.as_ref(), move || {
+    let (mut service, result) = execute_on_routing_worker(runtime.as_ref(), move || {
         let estimator = street_engines.as_ref().map(StreetEngineTimeEstimator::new);
-        router.execute_service_area_with_street_estimator(
-            &request,
-            estimator
-                .as_ref()
-                .map(|estimator| estimator as &dyn StreetTimeEstimator),
-        )
+        let street = estimator
+            .as_ref()
+            .map(|estimator| estimator as &dyn StreetTimeEstimator);
+        Ok(match feeds {
+            RequestFeeds::One(feed) => {
+                let result = feed
+                    .router
+                    .execute_service_area_with_street_estimator(&request, street)?;
+                let engine = match feed.manifest.timetable {
+                    TransitTimetableLayout::Connections => {
+                        "scheduled_connection_scan_transit_service_area"
+                    }
+                    TransitTimetableLayout::Patterns => "trip_pattern_rounds_transit_service_area",
+                };
+                (feed_context(&feed.manifest, engine), result)
+            }
+            RequestFeeds::Network(feeds) => {
+                let view = feeds.view()?;
+                let result = view.execute_service_area(&request, street)?;
+                let engine = "joined_connection_scan_transit_service_area";
+                (network_context(&view, engine), result)
+            }
+        })
     })
     .await
     .map_err(|error| {
         warn!(endpoint = "transit_service_area", %error, "request failed");
         ApiError::from_execution_error(error)
     })?;
-    let service = TransitExecutionContext {
-        feed_id: manifest.feed_id,
-        service_start_date: manifest.service_start_date,
-        service_days: manifest.service_days,
-        agency_timezone: manifest.agency_timezone,
-        time_origin_unix_s: manifest.time_origin_unix_s,
-        route_engine: match manifest.timetable {
-            TransitTimetableLayout::Connections => "scheduled_connection_scan_transit_service_area",
-            TransitTimetableLayout::Patterns => "trip_pattern_rounds_transit_service_area",
-        }
-        .to_string(),
-        walking_geometry: if isochrone {
-            "network"
-        } else {
-            "straight_line"
-        }
-        .to_string(),
-        transfer_profile_id,
-        pedestrian_profile_id,
-        access_profile_id,
-        egress_profile_id,
-    };
+    service.walking_geometry = if isochrone {
+        "network"
+    } else {
+        "straight_line"
+    }
+    .to_string();
+    service.transfer_profile_id = transfer_profile_id;
+    service.pedestrian_profile_id = pedestrian_profile_id;
+    service.access_profile_id = access_profile_id;
+    service.egress_profile_id = egress_profile_id;
     info!(
         endpoint = "transit_service_area",
         analysis_id = %result.analysis_id,
@@ -479,6 +515,10 @@ fn resolve_street_side_engines(
     Ok(engines)
 }
 
+/// A stop as the start or end of a street path. Two feeds can have the same
+/// stop id for different stops, so the position is part of it.
+type StopSide = (AccessMode, bool, String, [u64; 2]);
+
 /// Prices transit access/egress legs with real network travel times using
 /// the loaded street engines, for requests that opt into
 /// `modes.street_access = "network"`. Unreachable pairs or modes without a
@@ -487,7 +527,7 @@ fn resolve_street_side_engines(
 /// street-access mode.
 struct StreetEngineTimeEstimator<'a> {
     engines: &'a TransitStreetEngines,
-    stop_candidates: Mutex<HashMap<(AccessMode, bool, String), Vec<SnappedPoint>>>,
+    stop_candidates: Mutex<HashMap<StopSide, Vec<SnappedPoint>>>,
 }
 
 impl<'a> StreetEngineTimeEstimator<'a> {
@@ -518,7 +558,8 @@ impl<'a> StreetEngineTimeEstimator<'a> {
         stop: &TransitStop,
         is_origin: bool,
     ) -> Option<Vec<SnappedPoint>> {
-        let key = (mode, is_origin, stop.stop_id.clone());
+        let position = [stop.lon.to_bits(), stop.lat.to_bits()];
+        let key = (mode, is_origin, stop.stop_id.clone(), position);
         if let Some(cached) = self.stop_candidates.lock().ok()?.get(&key).cloned() {
             return (!cached.is_empty()).then_some(cached);
         }
@@ -988,7 +1029,7 @@ fn api_route_to_street_path(route: netweevil_query::RouteResult) -> TransitStree
 fn replace_transit_street_leg_geometries(
     result: &mut TransitRouteResult,
     engines: &TransitStreetEngines,
-    stops: &[TransitStop],
+    find_stop: FindStop<'_>,
     request: &netweevil_transit::TransitRouteRequest,
 ) {
     replace_transit_street_leg_geometries_for_legs(
@@ -996,7 +1037,7 @@ fn replace_transit_street_leg_geometries(
         &mut result.legs,
         &mut result.diagnostics,
         engines,
-        stops,
+        find_stop,
         request,
     );
     for alternative in &mut result.alternatives {
@@ -1005,7 +1046,7 @@ fn replace_transit_street_leg_geometries(
             &mut alternative.legs,
             &mut result.diagnostics,
             engines,
-            stops,
+            find_stop,
             request,
         );
     }
@@ -1016,7 +1057,7 @@ fn replace_transit_street_leg_geometries_for_legs(
     legs: &mut [TransitLeg],
     diagnostics: &mut Vec<String>,
     engines: &TransitStreetEngines,
-    stops: &[TransitStop],
+    find_stop: FindStop<'_>,
     request: &netweevil_transit::TransitRouteRequest,
 ) {
     for (index, leg) in legs.iter_mut().enumerate() {
@@ -1097,10 +1138,10 @@ fn replace_transit_street_leg_geometries_for_legs(
         // Geometry-only network requests must honor the same platform constraints
         // as network-priced access. A fresh XY snap can jump to another floor.
         let from_stop = (leg.leg_type != TransitLegType::Access)
-            .then(|| stops.iter().find(|stop| stop.stop_id == leg.from_id))
+            .then(|| find_stop(leg.from_feed_id.as_deref(), &leg.from_id))
             .flatten();
         let to_stop = (leg.leg_type != TransitLegType::Egress)
-            .then(|| stops.iter().find(|stop| stop.stop_id == leg.to_id))
+            .then(|| find_stop(leg.to_feed_id.as_deref(), &leg.to_id))
             .flatten();
         let bound = from_stop.is_some_and(|stop| stop.binding.is_some())
             || to_stop.is_some_and(|stop| stop.binding.is_some());
@@ -1165,18 +1206,23 @@ fn replace_transit_street_leg_geometries_for_legs(
 
 /// Bind vehicle display geometry to the same platform coordinates as network
 /// access. GTFS supplies only XY shapes; interpolated Z is labelled explicitly.
-fn anchor_transit_platform_geometry(
+///
+/// `stops` come with the id of their feed when the result names feeds.
+fn anchor_transit_platform_geometry<'a>(
     result: &mut TransitRouteResult,
-    bundle: &netweevil_transit::TransitBundle,
+    stops: impl Iterator<Item = (Option<&'a str>, &'a TransitStop)>,
     topology: &TopologyBundle,
 ) {
-    let coordinates: HashMap<&str, [f64; 3]> = bundle
-        .stops
-        .iter()
-        .filter_map(|stop| {
-            bound_stop_coordinate(stop, topology).map(|point| (stop.stop_id.as_str(), point))
+    let coordinates: HashMap<(Option<&str>, &str), [f64; 3]> = stops
+        .filter_map(|(feed_id, stop)| {
+            bound_stop_coordinate(stop, topology)
+                .map(|point| ((feed_id, stop.stop_id.as_str()), point))
         })
         .collect();
+    let place = |feed_id: &Option<String>, stop_id: &String| {
+        let key = (feed_id.as_deref(), stop_id.as_str());
+        coordinates.get(&key).copied()
+    };
     for leg in result.legs.iter_mut().chain(
         result
             .alternatives
@@ -1186,8 +1232,8 @@ fn anchor_transit_platform_geometry(
         if leg.leg_type == TransitLegType::Transit {
             leg.geometry_elevation_source = anchor_geometry(
                 &mut leg.geometry,
-                coordinates.get(leg.from_id.as_str()),
-                coordinates.get(leg.to_id.as_str()),
+                place(&leg.from_feed_id, &leg.from_id).as_ref(),
+                place(&leg.to_feed_id, &leg.to_id).as_ref(),
             );
         } else if leg
             .network_path
@@ -1203,7 +1249,7 @@ fn anchor_transit_platform_geometry(
             .iter_mut()
             .flat_map(|alternative| &mut alternative.stops),
     ) {
-        if let Some(point) = coordinates.get(stop.stop_id.as_str()) {
+        if let Some(point) = place(&stop.feed_id, &stop.stop_id) {
             stop.lon = point[0];
             stop.lat = point[1];
             stop.z = Some(point[2]);
@@ -1217,8 +1263,8 @@ fn anchor_transit_platform_geometry(
     ) {
         segment.geometry_elevation_source = anchor_geometry(
             &mut segment.geometry,
-            coordinates.get(segment.from_stop_id.as_str()),
-            coordinates.get(segment.to_stop_id.as_str()),
+            place(&segment.feed_id, &segment.from_stop_id).as_ref(),
+            place(&segment.feed_id, &segment.to_stop_id).as_ref(),
         );
     }
     rebuild_transit_leg_geometry(&mut result.legs, &result.stop_segments);
@@ -1241,6 +1287,7 @@ fn rebuild_transit_leg_geometry(
             .iter()
             .filter(|segment| {
                 segment.trip_id == leg.trip_id
+                    && segment.feed_id == leg.feed_id
                     && segment.departure_s >= leg.departure_s
                     && segment.arrival_s <= leg.arrival_s
             })

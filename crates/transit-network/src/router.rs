@@ -327,6 +327,16 @@ impl LiveState {
     }
 }
 
+/// What a network tells about its feeds.
+#[derive(Debug, Clone, Default)]
+pub struct NetworkReport {
+    /// Empty for a network of one feed.
+    pub feeds: Vec<TransitFeedUse>,
+    /// Present when the request asks for live data.
+    pub realtime: Option<Box<TransitRealtimeReport>>,
+    pub diagnostics: Vec<String>,
+}
+
 /// The network of one request with the live data it uses.
 pub struct NetworkView {
     network: Arc<TransitNetwork>,
@@ -435,26 +445,9 @@ impl NetworkView {
             |runtime| execute_service_area_on(runtime, request),
         )?;
         self.report_feeds(&request.time, &mut result.feeds, &mut result.diagnostics)?;
-        let used = if result.stops.is_empty() {
-            let unix_s = self.network.request_unix_s(&request.time.datetime)?;
-            let mut used = BTreeSet::new();
-            for feed in 0..self.live.len() {
-                if self
-                    .network
-                    .in_service(feed, unix_s, request.time.arrive_by)?
-                {
-                    used.insert(feed);
-                }
-            }
-            used
-        } else {
-            result
-                .stops
-                .iter()
-                .map(|stop| self.feed_of(stop.feed_id.as_deref()))
-                .collect()
-        };
-        self.require_live(used)?;
+        let stops = result.stops.iter();
+        let used = stops.map(|stop| self.feed_of(stop.feed_id.as_deref()));
+        self.require_live_around(used.collect(), &request.time)?;
         result.realtime = self.report_live(&[])?;
         Ok(result)
     }
@@ -470,14 +463,30 @@ impl NetworkView {
             let rules = self.network.fare_rules(options)?;
             NetworkFares::new(&self.network, &rules)?.one_currency()?;
         }
-        self.search(
+        let costs = self.search(
             request.modes,
             request.fares,
             request.time.arrive_by,
             false,
             None,
             |runtime| stop_costs_on(runtime, runtime.fares(), request),
-        )
+        )?;
+        if self.options.realtime == TransitRealtimeMode::Required {
+            let stops = costs.points.iter().flatten();
+            let used = stops.map(|stop| self.network.stop_feed(stop.stop_index));
+            self.require_live_around(used.collect(), &request.time)?;
+        }
+        Ok(costs)
+    }
+
+    /// Which feeds have service at a time, and what is known of their live
+    /// data, as a route result tells it. For callers of
+    /// [`NetworkView::stop_costs`].
+    pub fn report(&self, time: &TransitQueryTime) -> Result<NetworkReport> {
+        let mut report = NetworkReport::default();
+        self.report_feeds(time, &mut report.feeds, &mut report.diagnostics)?;
+        report.realtime = self.report_live(&[])?;
+        Ok(report)
     }
 
     /// The fare of a journey of this network, given as its legs.
@@ -495,6 +504,24 @@ impl NetworkView {
         feed_id
             .and_then(|feed_id| self.network.feed_index(feed_id))
             .unwrap_or(0)
+    }
+
+    /// Requires the live data of the feeds of the reached stops, or of every
+    /// feed in service when no stop was reached.
+    fn require_live_around(
+        &self,
+        mut used: BTreeSet<usize>,
+        time: &TransitQueryTime,
+    ) -> Result<()> {
+        if used.is_empty() && self.options.realtime == TransitRealtimeMode::Required {
+            let unix_s = self.network.request_unix_s(&time.datetime)?;
+            for feed in 0..self.live.len() {
+                if self.network.in_service(feed, unix_s, time.arrive_by)? {
+                    used.insert(feed);
+                }
+            }
+        }
+        self.require_live(used)
     }
 
     fn require_live(&self, used: BTreeSet<usize>) -> Result<()> {
