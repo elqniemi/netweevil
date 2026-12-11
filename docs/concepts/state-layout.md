@@ -31,6 +31,8 @@ The crate `netweevil-persist` defines the layout. The type
     │   ├── credentials.toml           # Your keys, readable only by you
     │   ├── downloads/<feed_id>.json   # Download record of a catalogue feed
     │   └── files/<feed_id>.gtfs.zip   # Files for catalog: references and API jobs
+    ├── transit_edits/
+    │   └── <edit_id>/<version>.json   # Timetable edit, one file for each version
     ├── gtfs_scenarios/
     │   ├── <scenario_id>.json         # GTFS editor scenario
     │   └── <scenario_id>.gtfs.zip     # Exported scenario
@@ -54,6 +56,7 @@ The crate `netweevil-persist` defines the layout. The type
         ├── metrics/       metric-<dataset_id>-<profile_id>.bin
         ├── transit/       transit-<feed_id>.bin or transit-<feed_id>.patterns, transfers-<feed_id>-<dataset_id>-<profile_id>.bin
         ├── traffic/       traffic-<traffic_id>.bin
+        ├── tracks/        <dataset_id>.bin
         └── indoor/        <site_id>/input.json, <site_id>/graph.bin
 ```
 
@@ -105,6 +108,8 @@ flowchart LR
 | `bundles/metrics/` | `profile compile` | The per-edge metrics, the CCH weights and the search arrays of a compiled profile. |
 | `transit_feeds/`, `bundles/transit/` | `transit import`, `transit transfers build` | Transit feed manifests, timetables and transfer tables. |
 | `transit_catalog/` | `transit catalog update`, `transit fetch`, `catalog:` references | The updated feed catalogue, download records and downloaded files. `transit fetch` keeps its zip files in `datasets/` of the workspace. See [Transit feed catalogue](../guides/transit-catalogue.md). |
+| `transit_edits/` | `transit edit save`, `PUT /v1/transit-edits/{edit_id}` | Timetable edits. A stored version does not change. See [Timetable edits](transit-edits.md#storage). |
+| `bundles/tracks/` | `transit edit tracks` | Rail tracks of a dataset, for new lines that follow rail. |
 | `traffic/`, `bundles/traffic/` | `traffic import` | Historical traffic speeds. |
 | `cell_layers/` | `h3 layer import`, `h3 layer paint`, the Cells tool | H3 cell layers: one JSON file for each layer with named columns and one value for each cell. |
 | `indoor_sites/`, `bundles/indoor/` | `indoor import` | Indoor site manifests (anchor, levels, entrances), engine inputs in local metres and compiled indoor graphs. |

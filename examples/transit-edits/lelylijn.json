@@ -1,0 +1,238 @@
+{
+  "schema_version": 1,
+  "edit_id": "lelylijn",
+  "label": "Lelylijn",
+  "description": "A fast railway from Lelystad to Groningen, as an example. The alignments, the speeds and the timetable are assumptions, not a plan of an authority.",
+  "base": {
+    "feed_ids": [
+      "gtfs_nl"
+    ]
+  },
+  "stops": [
+    {
+      "stop_id": "LL_EMM",
+      "name": "Emmeloord Station",
+      "lon": 5.746,
+      "lat": 52.723
+    },
+    {
+      "stop_id": "LL_DRA",
+      "name": "Drachten Station",
+      "lon": 6.088,
+      "lat": 53.096
+    }
+  ],
+  "variants": [
+    {
+      "variant_id": "via_heerenveen",
+      "label": "Lelylijn via Heerenveen",
+      "changes": [
+        {
+          "id": "intercity",
+          "op": "add_line",
+          "line_id": "lelylijn",
+          "short_name": "LL",
+          "long_name": "Lelystad - Groningen",
+          "mode": "rail",
+          "headsign": "Groningen",
+          "reverse_headsign": "Lelystad Centrum",
+          "stops": [
+            {
+              "name": "Lelystad Centrum",
+              "lon": 5.4731,
+              "lat": 52.508
+            },
+            {
+              "stop_id": "LL_EMM",
+              "path": [
+                [5.4731, 52.508],
+                [5.52, 52.55],
+                [5.6, 52.62],
+                [5.69, 52.69],
+                [5.746, 52.723]
+              ]
+            },
+            {
+              "name": "Heerenveen",
+              "lon": 5.9158,
+              "lat": 52.9606,
+              "path": [
+                [5.746, 52.723],
+                [5.79, 52.79],
+                [5.83, 52.86],
+                [5.885, 52.925],
+                [5.9158, 52.9606]
+              ]
+            },
+            {
+              "stop_id": "LL_DRA",
+              "path": [
+                [5.9158, 52.9606],
+                [5.95, 52.995],
+                [6.02, 53.05],
+                [6.088, 53.096]
+              ]
+            },
+            {
+              "name": "Groningen",
+              "lon": 6.564,
+              "lat": 53.2109,
+              "path": [
+                [6.088, 53.096],
+                [6.18, 53.135],
+                [6.3, 53.16],
+                [6.46, 53.185],
+                [6.564, 53.2109]
+              ]
+            }
+          ],
+          "use_stops_within_m": 250.0,
+          "running": {
+            "speed_profile": {
+              "top_speed_kph": 200.0,
+              "acceleration_ms2": 0.5,
+              "braking_ms2": 0.5,
+              "margin": 0.07
+            },
+            "default_dwell_s": 60
+          },
+          "services": [
+            {
+              "days": "weekdays",
+              "windows": [
+                {
+                  "start": "06:00",
+                  "end": "19:30",
+                  "headway_min": 30
+                },
+                {
+                  "start": "20:00",
+                  "end": "23:00",
+                  "headway_min": 60
+                }
+              ]
+            },
+            {
+              "days": "weekend",
+              "windows": [
+                {
+                  "start": "07:00",
+                  "end": "23:00",
+                  "headway_min": 60
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "variant_id": "direct",
+      "label": "Lelylijn direct to Drachten, with a stop in Leek",
+      "stops": [
+        {
+          "stop_id": "LL_LEE",
+          "name": "Leek Station",
+          "lon": 6.384,
+          "lat": 53.156
+        }
+      ],
+      "changes": [
+        {
+          "id": "intercity",
+          "op": "add_line",
+          "line_id": "lelylijn",
+          "short_name": "LL",
+          "long_name": "Lelystad - Groningen",
+          "mode": "rail",
+          "headsign": "Groningen",
+          "reverse_headsign": "Lelystad Centrum",
+          "stops": [
+            {
+              "name": "Lelystad Centrum",
+              "lon": 5.4731,
+              "lat": 52.508
+            },
+            {
+              "stop_id": "LL_EMM",
+              "path": [
+                [5.4731, 52.508],
+                [5.52, 52.55],
+                [5.6, 52.62],
+                [5.69, 52.69],
+                [5.746, 52.723]
+              ]
+            },
+            {
+              "stop_id": "LL_DRA",
+              "path": [
+                [5.746, 52.723],
+                [5.83, 52.82],
+                [5.96, 52.93],
+                [6.04, 53.02],
+                [6.088, 53.096]
+              ]
+            },
+            {
+              "stop_id": "LL_LEE",
+              "path": [
+                [6.088, 53.096],
+                [6.18, 53.13],
+                [6.29, 53.148],
+                [6.384, 53.156]
+              ]
+            },
+            {
+              "name": "Groningen",
+              "lon": 6.564,
+              "lat": 53.2109,
+              "path": [
+                [6.384, 53.156],
+                [6.46, 53.185],
+                [6.564, 53.2109]
+              ]
+            }
+          ],
+          "use_stops_within_m": 250.0,
+          "running": {
+            "speed_profile": {
+              "top_speed_kph": 200.0,
+              "acceleration_ms2": 0.5,
+              "braking_ms2": 0.5,
+              "margin": 0.07
+            },
+            "default_dwell_s": 60
+          },
+          "services": [
+            {
+              "days": "weekdays",
+              "windows": [
+                {
+                  "start": "06:00",
+                  "end": "19:30",
+                  "headway_min": 30
+                },
+                {
+                  "start": "20:00",
+                  "end": "23:00",
+                  "headway_min": 60
+                }
+              ]
+            },
+            {
+              "days": "weekend",
+              "windows": [
+                {
+                  "start": "07:00",
+                  "end": "23:00",
+                  "headway_min": 60
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    }
+  ],
+  "default_variant": "via_heerenveen"
+}

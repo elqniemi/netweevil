@@ -186,7 +186,7 @@ impl Applier<'_> {
                 }
                 (id, Some(lon), Some(lat)) => {
                     let near = use_stops_within_m
-                        .and_then(|within_m| self.stop_near(feed, [lon, lat], within_m));
+                        .and_then(|within_m| self.stop_near(feed, [lon, lat], within_m, mode));
                     Some(near.unwrap_or_else(|| {
                         let stop_id = id.clone();
                         let stop_id = stop_id.unwrap_or_else(|| format!("{new_ids}_{}", index + 1));

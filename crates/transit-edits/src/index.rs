@@ -295,6 +295,15 @@ impl FeedIndex {
         }
     }
 
+    /// The stop of a station with the most departures, for a line that names
+    /// the station.
+    pub(crate) fn busiest_of(&self, station_id: &str) -> Option<u32> {
+        let departures = &self.router.departure_index().by_stop;
+        let count = |stop: &u32| departures.get(*stop as usize).map_or(0, <[u32]>::len);
+        let stops = self.station_stops(station_id).iter().copied();
+        stops.max_by_key(|stop| (count(stop), std::cmp::Reverse(*stop)))
+    }
+
     fn station_stops(&self, station_id: &str) -> &[u32] {
         let stations = self.stops_of_station.get_or_init(|| {
             let mut stations = HashMap::<String, Vec<u32>>::new();

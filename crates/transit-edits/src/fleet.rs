@@ -1,7 +1,7 @@
 //! The vehicles and the vehicle kilometres that lines need, before and after
 //! edits.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, HashMap};
 
 use anyhow::{Context, Result};
 use netweevil_transit::TransitMode;
@@ -11,10 +11,13 @@ use crate::apply::EditedFeeds;
 use crate::course::trip_length_m;
 use crate::days::{Dates, parse_date};
 use crate::index::folded;
+use crate::running::distance_m;
 use crate::work::{FeedWork, WorkTrip};
 
 /// Time at the end of a line before the vehicle can leave again.
 const DEFAULT_LAYOVER_S: u32 = 300;
+/// How much longer the way of an empty vehicle is than the straight line.
+const EMPTY_DETOUR: f64 = 1.3;
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -32,12 +35,17 @@ pub struct FleetOptions {
 #[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
 pub struct FleetFigures {
     pub trip_count: u64,
-    /// Vehicles of which each stays on its route and leaves from where it
-    /// arrived, after the layover.
+    /// Vehicles that the trips need when each stays on its route. After a trip
+    /// and the layover a vehicle takes the next trip from where it is, or
+    /// drives empty to another end of the line.
     pub vehicle_count: u64,
     /// Most trips under way at the same time.
     pub trips_at_peak: u64,
+    /// Kilometres with passengers, along the way of each trip.
     pub vehicle_km: f64,
+    /// Kilometres between two trips of a vehicle, as an estimate. The ways
+    /// from and to the depot are not in it.
+    pub empty_km: f64,
     /// Time from the first to the last stop of each trip.
     pub vehicle_hours: f64,
 }
@@ -51,6 +59,7 @@ impl FleetFigures {
             // no use, so a total over routes is counted on its own.
             trips_at_peak: self.trips_at_peak.max(other.trips_at_peak),
             vehicle_km: self.vehicle_km + other.vehicle_km,
+            empty_km: self.empty_km + other.empty_km,
             vehicle_hours: self.vehicle_hours + other.vehicle_hours,
         }
     }
@@ -90,7 +99,9 @@ pub struct FleetReport {
 /// One trip on one side of the comparison.
 struct Ride {
     from: u32,
+    from_at: [f64; 2],
     to: u32,
+    to_at: [f64; 2],
     start_s: i64,
     end_s: i64,
     km: f64,
@@ -112,31 +123,39 @@ fn at_peak<'a>(rides: impl Iterator<Item = &'a Ride>) -> u64 {
     most as u64
 }
 
-/// Vehicles for the rides, in order of departure: each ride takes a vehicle
-/// that waits at its first stop, or a new one.
-fn vehicles(rides: &[&Ride], layover_s: i64) -> u64 {
-    let mut waiting = HashMap::<u32, BTreeSet<(i64, usize)>>::new();
-    let mut count = 0;
-    for (number, ride) in rides.iter().enumerate() {
-        let here = waiting.entry(ride.from).or_default();
-        // The one that waits the longest.
-        match here
-            .first()
-            .copied()
-            .filter(|first| first.0 <= ride.start_s)
-        {
-            Some(first) => {
-                here.remove(&first);
+/// Vehicles for the rides, in order of departure, and their empty kilometres.
+/// A ride takes the vehicle that has the shortest way to its first stop, and of
+/// several the one that waits the longest. It is a simple rule: a plan that
+/// looks ahead can need fewer vehicles.
+fn vehicles(rides: &[&Ride], layover_s: i64) -> (u64, f64) {
+    // The last ride of each vehicle.
+    let mut last = Vec::<&Ride>::new();
+    let mut empty_km = 0.0;
+    for ride in rides {
+        let free = last.iter().enumerate().filter_map(|(number, before)| {
+            let ready_s = before.end_s + layover_s;
+            if ready_s > ride.start_s {
+                return None;
             }
-            None => count += 1,
+            let km = match before.to == ride.from {
+                true => 0.0,
+                false => distance_m(before.to_at, ride.from_at) / 1000.0 * EMPTY_DETOUR,
+            };
+            // An empty vehicle is as fast as on its last trip.
+            let hours = (before.end_s - before.start_s).max(60) as f64 / 3600.0;
+            let empty_s = km / (before.km / hours).max(5.0) * 3600.0;
+            (ready_s as f64 + empty_s <= ride.start_s as f64).then_some((number, km, ready_s))
+        });
+        let nearest = free.min_by(|a, b| a.1.total_cmp(&b.1).then(a.2.cmp(&b.2)));
+        match nearest {
+            Some((number, km, _)) => {
+                empty_km += km;
+                last[number] = ride;
+            }
+            None => last.push(ride),
         }
-        let ready_s = ride.end_s + layover_s;
-        waiting
-            .entry(ride.to)
-            .or_default()
-            .insert((ready_s, number));
     }
-    count
+    (last.len() as u64, empty_km)
 }
 
 fn figures(rides: &[Ride], date: u32, layover_s: i64) -> FleetFigures {
@@ -144,9 +163,11 @@ fn figures(rides: &[Ride], date: u32, layover_s: i64) -> FleetFigures {
         .iter()
         .filter(|ride| ride.dates.contains(date))
         .collect::<Vec<_>>();
+    let (vehicle_count, empty_km) = vehicles(&today, layover_s);
     FleetFigures {
         trip_count: today.len() as u64,
-        vehicle_count: vehicles(&today, layover_s),
+        vehicle_count,
+        empty_km,
         trips_at_peak: at_peak(today.iter().copied()),
         vehicle_km: today.iter().map(|ride| ride.km).sum(),
         vehicle_hours: today
@@ -179,7 +200,9 @@ fn rides_of(work: &FeedWork, feed: usize, route: u32, places: &mut Places) -> Ro
         };
         Ride {
             from: places.of(work, from),
+            from_at: work.place(from),
             to: places.of(work, to),
+            to_at: work.place(to),
             start_s: trip.start_s(),
             end_s: trip.end_s(),
             km: metres / 1000.0,
@@ -236,7 +259,7 @@ impl Places {
         let here = work.place(stop);
         let near = known
             .iter()
-            .find(|(_, place)| crate::running::distance_m(*place, here) <= 600.0);
+            .find(|(_, place)| distance_m(*place, here) <= 600.0);
         let place = match near {
             Some((place, _)) => *place,
             None => {
@@ -352,7 +375,9 @@ mod tests {
     fn a_vehicle_turns_after_its_layover() {
         let ride = |from, to, start_min: i64| Ride {
             from,
+            from_at: [6.0 + f64::from(from) / 10.0, 53.0],
             to,
+            to_at: [6.0 + f64::from(to) / 10.0, 53.0],
             start_s: start_min * 60,
             end_s: (start_min + 25) * 60,
             km: 10.0,
@@ -365,8 +390,14 @@ mod tests {
         let with = |layover_s| figures(&rides, 0, layover_s);
         assert_eq!(with(300).vehicle_count, 2);
         assert_eq!(with(301).vehicle_count, 4);
+        assert_eq!(with(300).empty_km, 0.0);
         assert_eq!(with(300).trips_at_peak, 2);
         assert_eq!(with(300).vehicle_km, 80.0);
         assert_eq!(figures(&rides, 1, 300).trip_count, 0);
+        // One way only: the empty way back is 8.7 km at 24 km/h.
+        let one_way = (0..4).map(|n| ride(1, 2, n * 30)).collect::<Vec<_>>();
+        let one_way = figures(&one_way, 0, 300);
+        assert_eq!(one_way.vehicle_count, 2);
+        assert!((one_way.empty_km - 2.0 * 8.7).abs() < 0.1, "{one_way:?}");
     }
 }

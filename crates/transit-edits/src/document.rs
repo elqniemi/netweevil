@@ -564,7 +564,8 @@ pub struct EditLine {
     /// A line with its stops as points: see `geojson` of the design page.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub geojson: Option<Value>,
-    /// A stop given by its position uses a base stop within this distance.
+    /// A stop given by its position uses the nearest base stop within this
+    /// distance that vehicles of the same mode serve.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub use_stops_within_m: Option<f64>,
     #[serde(default, skip_serializing_if = "Running::is_empty")]

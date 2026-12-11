@@ -27,6 +27,7 @@ The main production surfaces are:
 - `crates/fetch`: downloads for all crates: the HTTP transport trait, redirects, retries, resume and redaction.
 - `crates/feedstore`: catalogue feeds in a workspace: catalogue updates, feed downloads, the zip check, imports and `catalog:` references.
 - `crates/transit-network`: several feeds as one network, links between feeds, live data (GTFS Realtime) and the overlays that changed timetables use. See `docs/concepts/transit-feeds.md`.
+- `crates/transit-edits`: timetable edits: the edit document, its changes applied to feeds as overlays, storage, GTFS export and comparison, and vehicle figures. It has no server code. See `docs/concepts/transit-edits.md`.
 - `crates/simulate`: agent-based traffic simulation.
 - `crates/facility`: the location-allocation solver: p-median, coverage, p-center, fixed-cost, attendance and market share problems on sparse cost matrices. It has no routing.
 - `crates/siting`: location-allocation on the engines: demand and candidate inputs, street and transit cost layers, mode combination, and tables for GeoJSON, CSV and GeoPackage.

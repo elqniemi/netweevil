@@ -664,10 +664,10 @@ fn fleet(paths: &WorkspacePaths, args: EditFleetArgs) -> Result<()> {
         all_routes: args.all_routes,
     })?;
     println!("{}, {} s between trips", report.date, report.layover_s);
-    println!("route\tname\ttrips\tvehicles\tunder way\tvehicle km\tvehicle hours");
+    println!("route\tname\ttrips\tvehicles\tunder way\tvehicle km\tempty km\tvehicle hours");
     let pair = |before: FleetFigures, after: FleetFigures| {
         format!(
-            "{} -> {}\t{} -> {}\t{} -> {}\t{:.0} -> {:.0}\t{:.1} -> {:.1}",
+            "{} -> {}\t{} -> {}\t{} -> {}\t{:.0} -> {:.0}\t{:.0} -> {:.0}\t{:.1} -> {:.1}",
             before.trip_count,
             after.trip_count,
             before.vehicle_count,
@@ -676,6 +676,8 @@ fn fleet(paths: &WorkspacePaths, args: EditFleetArgs) -> Result<()> {
             after.trips_at_peak,
             before.vehicle_km,
             after.vehicle_km,
+            before.empty_km,
+            after.empty_km,
             before.vehicle_hours,
             after.vehicle_hours
         )

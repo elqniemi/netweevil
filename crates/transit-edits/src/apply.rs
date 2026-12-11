@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 
 use anyhow::{Context, Result, ensure};
-use netweevil_transit::{PreparedTransitRouter, TransitBundle, TransitStop};
+use netweevil_transit::{PreparedTransitRouter, TransitBundle, TransitMode, TransitStop};
 use netweevil_transit_network::FeedOverlay;
 
 use crate::document::{ChangeAction, EditStop, TransitEdit, change_name};
@@ -497,7 +497,11 @@ impl<'a> Applier<'a> {
         let by_id = feeds
             .iter()
             .find_map(|feed| Some((*feed, self.scoped_stop(*feed, stop_id)?)));
-        by_id.or_else(|| {
+        let of_station = || {
+            let mut feeds = feeds.iter();
+            feeds.find_map(|feed| Some((*feed, self.feeds[*feed].index.busiest_of(stop_id)?)))
+        };
+        by_id.or_else(of_station).or_else(|| {
             feeds
                 .iter()
                 .find_map(|feed| Some((*feed, self.renamed_stop(*feed, stop_id)?)))
@@ -617,8 +621,15 @@ impl<'a> Applier<'a> {
         }
     }
 
-    /// The nearest base stop within a distance, for a stop given by its place.
-    pub(crate) fn stop_near(&self, feed: usize, place: [f64; 2], within_m: f64) -> Option<u32> {
+    /// The nearest base stop within a distance that a mode serves, for a stop
+    /// given by its place.
+    pub(crate) fn stop_near(
+        &self,
+        feed: usize,
+        place: [f64; 2],
+        within_m: f64,
+        mode: TransitMode,
+    ) -> Option<u32> {
         let work = &self.feeds[feed];
         let router = &work.index.router;
         let near = router.stop_spatial_index().nearby_stops(
@@ -630,6 +641,14 @@ impl<'a> Applier<'a> {
         let distance = |stop: u32| distance_m(place, work.place(stop));
         near.into_iter()
             .map(|stop| stop.stop_index)
+            .filter(|stop| {
+                let trips = work.index.trips_from([*stop]);
+                let routes = trips.iter().map(|trip| {
+                    let route = work.index.bundle().trips[*trip as usize].route_index;
+                    work.route(route)
+                });
+                routes.into_iter().any(|route| route.mode == mode)
+            })
             .min_by(|a, b| distance(*a).total_cmp(&distance(*b)).then(a.cmp(b)))
     }
 

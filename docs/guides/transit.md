@@ -1269,6 +1269,12 @@ interpolation uses the leg endpoints.
     the actual 3D network. Unknown source elevations stay marked as unknown.
     A display height of zero is not a measurement.
 
+## Change the timetable
+
+An edit is a small document that changes the timetable without a new import: more departures, a closed
+stop, a new line. Put `edits` beside the feed in a request, or use `--edit` on the command line. See
+[Edit a timetable](transit-edits.md).
+
 ## GTFS editor
 
 The web console has a GTFS editor. Use it to draw new lines on the map, copy
@@ -1299,9 +1305,14 @@ not write paths.
 Scenario documents are JSON files in `.netweevil/gtfs_scenarios/<id>.json`.
 Exported archives are `<id>.gtfs.zip` in the same folder.
 
+A scenario can be opened as a [timetable edit](transit-edits.md), with the same
+trips: `netweevil transit edit from-scenario` or
+`POST /v1/transit-edits/convert/scenario`.
+
 ## Related pages
 
 - [Transit feed catalogue](transit-catalogue.md)
+- [Edit a timetable](transit-edits.md)
 - [Multilayer and temporal routing](multilayer-temporal-routing.md) for 3D
   pedestrian networks.
 - [Hong Kong tutorial](hong-kong-tutorial.md) for a full transit example.

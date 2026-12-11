@@ -29,6 +29,7 @@ their overlays. Nothing is copied from the base timetable.
 | Fetching | `realtime::HttpSource` behind the trait `RealtimeSource`, over the `HttpTransport` of `crates/fetch` |
 | Sources and keys of catalogue feeds | `crates/feedstore`, `FeedStore::realtime_sources` |
 | Poll worker and endpoints; one-time fetch | `crates/api`, `transit_feeds`; `crates/cli`, `transit_network` |
+| Timetable edits: documents, changes, storage, export | `crates/transit-edits` |
 | Feed sets, sources, corrections, link tables | `crates/transit-network`, `NetworkStore`, in `.netweevil/transit-networks/` |
 
 ## One search, two networks
@@ -92,6 +93,9 @@ data of a feed on top of an edit, and keeps the result for the last four edits.
 
 ### How the edits map to it
 
+`crates/transit-edits` turns an edit document into these calls. [Timetable edits](transit-edits.md)
+describes the document, the rules and the interface for other programs.
+
 | Edit | Calls |
 |---|---|
 | Frequency, service days | `remove_run` for runs that go, `add_run` for runs that come |
@@ -108,8 +112,12 @@ The cost follows the edit: building reads only the runs that change, and memory 
 `RunLookup` gives the runs of a trip and a date. Ids of base stops, routes, trips and runs never change.
 Added items get their number in the order of the calls, so the same edit gives the same numbers.
 
-Transfers to added stops are found by distance when the network is built. Fares of added routes follow
-the rules of the feed that name no route; a custom fare model can name the added route.
+Transfers to added stops are found by distance when the network is built. For a routed transfer profile
+the host routes the walks of the added stops (`AddedStopWalks`) and gives them to
+`TransitNetworks::view_with_walks`. An added route has the agency and the fare network of the base route
+in `OverlayFares::routes_like`, an added stop the zone of the stop in `stops_like`, and `route_prices`
+sets a price of its own. `FeedOverlay::merged_bundle` gives the feed with its changes as a feed that
+stands alone.
 
 ## Run details in the bundle
 

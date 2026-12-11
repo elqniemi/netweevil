@@ -46,6 +46,20 @@ All notable changes to NetWeevil are in this file.
   live data for the feed; `--no-realtime` (`realtime_details: false`) leaves
   them out. Results over several feeds have `credits`, with the licence and
   the attribution of each feed.
+- Transit: timetable edits. An edit is a small document that changes the
+  timetable on top of one or several feeds, without an import: headways by
+  time of day, service days and hours, running and dwell times, stops that
+  are added, removed, moved or closed, lines that are extended, cut, split,
+  joined or rerouted, single trips, names and modes, and new lines along
+  streets or rail. Changes select trips by route, agency, mode, area and
+  time. Edits have versions and variants, and several edits stack with a
+  report of their conflicts. Transit routes, directions, service areas and
+  location-allocation take `edits`, and the analyses take `--edit`.
+  `transit edit` and `/v1/transit-edits` store, check and report edits
+  (vehicles and vehicle kilometres), show them as GeoJSON, export the result
+  or only the changes as GTFS, make an edit from two feeds or from a GTFS
+  scenario, and build a feed of its own. A request without an edit gives the
+  same bytes as before. See the guide "Edit a timetable".
 - `netweevil bench transit`: latency and a result digest of transit routes
   and service areas.
 - Transit: a second timetable layout for very large feeds and long

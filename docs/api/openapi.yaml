@@ -10577,7 +10577,7 @@ components:
           items:
             $ref: '#/components/schemas/TransitLineStop'
         geojson: {type: object, description: 'A `FeatureCollection` with one `LineString` and a `Point` for each stop, in place of `stops`.'}
-        use_stops_within_m: {type: number, description: 'A stop given by its position uses a base stop within this distance.'}
+        use_stops_within_m: {type: number, description: 'A stop given by its position uses the nearest base stop within this distance that vehicles of the same mode serve.'}
         running:
           $ref: '#/components/schemas/TransitRunning'
         bidirectional: {type: boolean, default: true}
@@ -11039,12 +11039,13 @@ components:
         features: {type: array, items: {type: object}}
     TransitFleetFigures:
       type: object
-      required: [trip_count, vehicle_count, trips_at_peak, vehicle_km, vehicle_hours]
+      required: [trip_count, vehicle_count, trips_at_peak, vehicle_km, empty_km, vehicle_hours]
       properties:
         trip_count: {type: integer}
-        vehicle_count: {type: integer, description: 'Vehicles that the trips need, when a vehicle stays on its route and leaves from where it arrived.'}
+        vehicle_count: {type: integer, description: 'Vehicles that the trips need when each stays on its route. After a trip and the layover a vehicle takes the next trip from where it is, or drives empty to another end of the line.'}
         trips_at_peak: {type: integer, description: 'Most trips under way at one time.'}
         vehicle_km: {type: number}
+        empty_km: {type: number, description: 'Estimated kilometres between two trips of a vehicle, without the ways from and to the depot.'}
         vehicle_hours: {type: number}
     TransitFleetReport:
       type: object
