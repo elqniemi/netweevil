@@ -260,7 +260,7 @@ fn print_figures(result: &PlanResult) {
         };
         println!(
             "{}{unit}: baseline {}, {}",
-            indicator.name,
+            indicator.title(),
             indicator
                 .baseline
                 .map_or("-".into(), |value| format!("{value:.2}")),

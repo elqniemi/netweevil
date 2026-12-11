@@ -33,9 +33,9 @@ dl{display:grid;grid-template-columns:max-content 1fr;gap:6px 20px;margin:0;}dt{
 ul{margin:0 0 12px;padding-left:20px;}
 code,pre{font-family:ui-monospace,"SFMono-Regular",Menlo,Consolas,monospace;font-size:13px;background:var(--code);border-radius:3px;}
 code{padding:.1em .3em;}pre{padding:12px;overflow:auto;max-height:360px;}
-.scroll{overflow-x:auto;}table{border-collapse:collapse;font-size:14px;}
+.scroll{overflow-x:auto;margin-bottom:8px;}table{border-collapse:collapse;font-size:14px;}
 th,td{text-align:left;padding:6px 16px 6px 0;border-bottom:1px solid var(--rule);vertical-align:top;}
-th{color:var(--muted);font-weight:500;}.n{text-align:right;font-variant-numeric:tabular-nums;white-space:nowrap;}
+th.n{white-space:normal;max-width:190px;}th{color:var(--muted);font-weight:500;}.n{text-align:right;font-variant-numeric:tabular-nums;white-space:nowrap;}
 figure{margin:0;}.maps{display:flex;flex-wrap:wrap;gap:24px;}svg{max-width:100%;height:auto;display:block;}
 svg text{fill:var(--muted);font-size:12px;}.key{display:flex;flex-wrap:wrap;gap:4px 16px;margin:0 0 8px;font-size:13px;color:var(--muted);}
 .key i{display:inline-block;width:10px;height:10px;border-radius:2px;margin-right:6px;}
@@ -167,6 +167,21 @@ fn words(name: &str) -> String {
     escape_html(&name.replace('_', " "))
 }
 
+/// The title of an indicator in words, without the unit that its name ends
+/// with: the unit has a place of its own.
+fn indicator_words(title: &str, unit: &str) -> String {
+    let (name, rest) = title.split_once(", ").unwrap_or((title, ""));
+    let name = match name
+        .strip_suffix(unit)
+        .and_then(|name| name.strip_suffix('_'))
+    {
+        Some(short) if !unit.is_empty() => short,
+        _ => name,
+    };
+    let separator = if rest.is_empty() { "" } else { ", " };
+    format!("{name}{separator}{rest}").replace('_', " ")
+}
+
 fn scenario_title<'a>(result: &'a PlanResult, id: &'a str) -> &'a str {
     let found = result.scenarios.iter().find(|scenario| scenario.id == id);
     found.map_or(id, ScenarioResult::title)
@@ -195,7 +210,7 @@ fn indicator_table(html: &mut String, result: &PlanResult) {
         let _ = write!(
             html,
             "<tr><td>{}{unit}</td><td class=\"n\">{}</td>",
-            words(&indicator.title()),
+            escape_html(&indicator_words(&indicator.title(), &indicator.unit)),
             cell(indicator.baseline)
         );
         for value in &indicator.values {
@@ -244,11 +259,17 @@ fn bars(html: &mut String, chart: &Chart, result: &PlanResult) {
         .flat_map(|&row| values(row))
         .fold(0.0_f64, |a, b| a.max(b.abs()));
     const LABELS: f64 = 290.0;
-    const HALF: f64 = 270.0;
     const BAR: f64 = 12.0;
+    // Half the width for each sign, or all of it when there is one sign.
+    let signs = rows.iter().flat_map(|&row| values(row));
+    let (negative, positive) = signs.fold((false, false), |(below, above), value| {
+        (below || value < 0.0, above || value > 0.0)
+    });
+    let one_sign = if negative && positive { 270.0 } else { 540.0 };
+    let width = LABELS + 540.0;
     let group = series.len() as f64 * (BAR + 2.0) + 12.0;
     let height = rows.len() as f64 * group + 8.0;
-    let zero = LABELS + HALF;
+    let zero = if negative { LABELS + one_sign } else { LABELS };
     let _ = write!(html, "<h3>{}</h3>", escape_html(&chart.title));
     legend(
         html,
@@ -259,13 +280,18 @@ fn bars(html: &mut String, chart: &Chart, result: &PlanResult) {
     let _ = write!(
         html,
         "<figure><svg viewBox=\"0 0 {:.0} {height:.0}\" width=\"{:.0}\" role=\"img\" aria-label=\"{}\">",
-        zero + HALF,
-        zero + HALF,
+        width,
+        width,
         escape_attribute(&chart.title)
     );
     for (index, &row) in rows.iter().enumerate() {
         let top = index as f64 * group + 8.0;
-        let mut label = chart.axis[row].replace('_', " ");
+        let found = result
+            .indicators
+            .iter()
+            .find(|one| one.title() == chart.axis[row]);
+        let unit = found.map_or("", |one| one.unit.as_str());
+        let mut label = indicator_words(&chart.axis[row], unit);
         if label.chars().count() > 44 {
             label = label.chars().take(43).collect::<String>() + "\u{2026}";
         }
@@ -280,7 +306,7 @@ fn bars(html: &mut String, chart: &Chart, result: &PlanResult) {
                 continue;
             };
             // The number beside the bar needs room inside the picture.
-            let length = value.abs() / largest * (HALF - 64.0);
+            let length = value.abs() / largest * (one_sign - 64.0);
             let y = top + slot as f64 * (BAR + 2.0);
             let side = if value < 0.0 { -1.0 } else { 1.0 };
             let end = zero + side * length;
@@ -420,14 +446,20 @@ fn maps(html: &mut String, result: &PlanResult) {
     };
     // Equal metres on both axes.
     let shrink = ((bounds.min_y + bounds.max_y) / 2.0).to_radians().cos();
-    let width = ((bounds.max_x - bounds.min_x) * shrink).max(1e-5);
-    let height = (bounds.max_y - bounds.min_y).max(1e-5);
+    // At least some hundred metres, also for one point.
+    let width = ((bounds.max_x - bounds.min_x) * shrink).max(4e-3);
+    let height = (bounds.max_y - bounds.min_y).max(4e-3);
     let scale = ((MAP_WIDTH - 24.0) / width).min((MAP_HEIGHT - 48.0) / height);
     let left = (MAP_WIDTH - width * scale) / 2.0;
     let top = (MAP_HEIGHT - 24.0 - height * scale) / 2.0;
     let project = |[lon, lat]: [f64; 2]| {
-        let x = left + (lon - bounds.min_x) * shrink * scale;
-        (x, top + (bounds.max_y - lat) * scale)
+        // Measured from the centre, so that a small extent is in the middle.
+        let x = (lon - (bounds.min_x + bounds.max_x) / 2.0) * shrink;
+        let y = (bounds.min_y + bounds.max_y) / 2.0 - lat;
+        (
+            left + (width / 2.0 + x) * scale,
+            top + (height / 2.0 + y) * scale,
+        )
     };
     let metres = 111_320.0 / scale;
     html.push_str(
@@ -562,10 +594,12 @@ fn shape(
             let _ = write!(path, "{}{x:.1} {y:.1}", if index == 0 { 'M' } else { 'L' });
         }
     });
-    let fill = if kind.ends_with("Polygon") {
-        format!("fill=\"{colour}\" fill-opacity=\".15\" fill-rule=\"evenodd\"")
+    // A wide outline would hide a small or ragged area.
+    let (fill, width) = if kind.ends_with("Polygon") {
+        let fill = format!("fill=\"{colour}\" fill-opacity=\".3\" fill-rule=\"evenodd\"");
+        (fill, 1.0)
     } else {
-        "fill=\"none\"".into()
+        ("fill=\"none\"".into(), width)
     };
     let _ = write!(
         html,

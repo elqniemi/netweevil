@@ -236,7 +236,10 @@ impl BoundOverlay {
         speed.unwrap_or(1.0) * factor
     }
 
-    /// [`Self::ratio`] at one instant, and when it can next change.
+    /// [`Self::ratio`] at one instant, and when it can next change. Apart
+    /// from the search loop, which is small and hot without a scenario.
+    #[cold]
+    #[inline(never)]
     pub(super) fn ratio_at(
         &self,
         edge: usize,

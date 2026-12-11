@@ -80,12 +80,17 @@ impl Places {
     fn shape(&mut self, result: &Value) {
         match self.analysis {
             Analysis::ServiceArea => {
+                // Merged areas name no origin. With one origin, the area is
+                // the one of that origin.
+                let only = &result["summaries"][0]["origin_id"];
+                let only = only.as_str().filter(|_| result["origin_count"] == 1);
                 for area in result["features"].as_array().into_iter().flatten() {
                     let shape = &area["geometry"];
                     let polygon = shape["type"].as_str();
                     if polygon.is_some_and(|kind| kind.ends_with("Polygon")) {
-                        let name = |member: &str| area[member].as_str().unwrap_or("").to_string();
-                        let key = [name("origin_id"), name("threshold_id")].join("\n");
+                        let name = |member: &str| area[member].as_str();
+                        let origin = name("origin_id").or(only).unwrap_or("");
+                        let key = [origin, name("threshold_id").unwrap_or("")].join("\n");
                         self.shapes.insert(key, shape.clone());
                     }
                 }

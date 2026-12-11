@@ -157,8 +157,8 @@ pub(crate) struct DatasetUpdateArgs {
     /// which `--reorder auto` reorders.
     #[arg(long, default_value_t = DEFAULT_MAX_FILL_GROWTH)]
     max_fill_growth: f64,
-    /// Store new versions of the scenarios, parts and plans whose edge ids
-    /// moved. Without it the command only names them.
+    /// Store new versions of the scenarios, parts and plans that name edges
+    /// by id. Without it the command only reports changes that differ.
     #[arg(long)]
     migrate_scenarios: bool,
 }

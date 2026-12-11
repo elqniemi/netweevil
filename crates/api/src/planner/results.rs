@@ -176,7 +176,11 @@ fn exported(
 ) -> Result<Vec<u8>, ApiError> {
     static NEXT: AtomicUsize = AtomicUsize::new(0);
     let number = NEXT.fetch_add(1, Ordering::Relaxed);
-    let path = directory.join(format!(".export-{}-{number}", std::process::id()));
+    // The browser app has no process id, so the clock keeps two servers on
+    // one workspace apart.
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
+    let now = now.map_or(0, |now| now.as_nanos());
+    let path = directory.join(format!(".export-{now}-{number}"));
     let bytes = write_plan(result, format, table, &path).map_err(failed);
     let bytes = bytes.and_then(|()| std::fs::read(&path).map_err(failed));
     std::fs::remove_file(&path).ok();

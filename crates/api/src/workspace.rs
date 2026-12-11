@@ -1484,8 +1484,8 @@ pub(crate) struct DatasetUpdateRequest {
     /// snapshot with this compaction.
     #[serde(default)]
     pub(crate) compaction: Option<CompactionRequest>,
-    /// Store new versions of the scenarios, parts and plans whose edge ids
-    /// moved. Without it the job only reports them.
+    /// Store new versions of the scenarios, parts and plans that name edges
+    /// by id. Without it the job only reports changes that differ.
     #[serde(default)]
     pub(crate) migrate_scenarios: bool,
 }

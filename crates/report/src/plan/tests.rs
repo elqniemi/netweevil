@@ -113,7 +113,7 @@ fn the_report_holds_every_part_and_escapes_text() {
     for part in [
         "Road &lt;works&gt;",
         "<strong>broken</strong> has no result: conflicting changes",
-        "mean travel time s",
+        "mean travel time",
         "Difference maps",
         "+30.5 travel time s",
         "Largest differences: Bridge closed",

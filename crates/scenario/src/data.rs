@@ -500,10 +500,15 @@ fn targets(analysis: Analysis, request: &Value, edit: &Edit<'_>) -> Result<Vec<T
     let roles = roles(analysis, request);
     let chosen = roles
         .into_iter()
-        .filter(|role| match edit.layer {
-            Some(name) => role.name == name,
-            None if edit.places => role.places,
-            None => role.demand,
+        .filter(|role| {
+            // The origins of a matrix are demand, those of a service area are
+            // places: a name alone would add facilities with new homes.
+            let fits = if edit.places {
+                role.places
+            } else {
+                role.demand
+            };
+            fits && edit.layer.is_none_or(|name| role.name == name)
         })
         .collect::<Vec<_>>();
     if chosen.is_empty() {
