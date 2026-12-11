@@ -5,7 +5,8 @@ use std::collections::BTreeMap;
 
 use netweevil_facility::{ModeCombination, Problem, SiteRole, SolveOptions};
 use netweevil_query::CostModel;
-use netweevil_transit::{TransitFareOptions, TransitModeOptions};
+use netweevil_transit::{TransitFareOptions, TransitModeOptions, TransitRealtimeMode};
+use netweevil_transit_network::{DuplicateRuns, EditUse};
 use serde::{Deserialize, Serialize};
 
 use crate::interchange::PointColumns;
@@ -262,7 +263,23 @@ pub enum TravelMode {
     /// Scheduled transit with street access to and from stops.
     Transit {
         name: String,
-        feed_id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        feed_id: Option<String>,
+        /// Several feeds as one network, instead of `feed_id`.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        feed_ids: Vec<String>,
+        /// A saved set of feeds, instead of `feed_id`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        feed_set: Option<String>,
+        /// Use of live data; the schedule when absent.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        realtime: Option<TransitRealtimeMode>,
+        /// What to do with runs that several feeds have.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        duplicates: Option<DuplicateRuns>,
+        /// Timetable edits on top of the feeds, the first one lowest.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        edits: Vec<EditUse>,
         /// Local date and time: the arrival deadline at the facility when
         /// demand travels to it, the departure from the facility
         /// otherwise.

@@ -20,22 +20,9 @@ use netweevil_transit::{
 fn street_leg(leg_type: TransitLegType, departure_s: u32, time_s: u32) -> TransitLeg {
     TransitLeg {
         leg_type,
-        from_id: String::new(),
-        to_id: String::new(),
-        from_name: String::new(),
-        to_name: String::new(),
         departure_s,
         arrival_s: departure_s.saturating_add(time_s),
-        mode: None,
-        street_mode: None,
-        route_id: None,
-        route_short_name: None,
-        trip_id: None,
-        run_index: None,
-        headsign: None,
-        geometry: Vec::new(),
-        geometry_elevation_source: None,
-        network_path: None,
+        ..TransitLeg::default()
     }
 }
 
@@ -74,6 +61,8 @@ impl PatternTransitRouter {
             stop_segments,
             diagnostics: self.frame.import_diagnostics.clone(),
             alternatives: Vec::new(),
+            feeds: Vec::new(),
+            realtime: None,
         })
     }
 
@@ -225,15 +214,13 @@ impl PatternTransitRouter {
                 departure_s,
                 arrival_s,
                 mode: Some(route.mode),
-                street_mode: None,
                 route_id: Some(route.route_id.clone()),
                 route_short_name: Some(route.short_name.clone()),
                 trip_id: Some(timetable.trip_ids.get(gtfs_trip).to_string()),
                 run_index: Some(run_index),
                 headsign: Some(timetable.headsigns.get(headsign).to_string()),
                 geometry,
-                geometry_elevation_source: None,
-                network_path: None,
+                ..TransitLeg::default()
             });
         }
         arrival_s

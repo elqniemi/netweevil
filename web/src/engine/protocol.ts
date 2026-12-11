@@ -35,7 +35,8 @@ export interface OpMessage {
   type: "op";
   id: number;
   name: string;
-  body: string;
+  /** JSON text, or raw bytes for the operations that take them. */
+  body: string | ArrayBuffer;
 }
 
 /** Makes a file the user chose readable by the engine as an upload. */

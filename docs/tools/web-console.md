@@ -113,10 +113,10 @@ source files.
 4. Start the import. The import runs as a background job and shows its
    progress. The list of imported networks shows the nodes and edges that
    compaction removed.
-5. In **Routing profiles**, make car, bicycle and pedestrian profiles from the
-   built-in templates.
-6. Optional: edit the YAML of a profile.
-7. Save the profiles. Setup writes them to `.netweevil/profiles/`.
+5. In **Routing profiles**, open the [profile creator](#profile-creator) and
+   start from the car, bicycle or pedestrian template.
+6. Optional: change the profile.
+7. Save the profiles. They are written to `.netweevil/profiles/`.
 8. Optional: in **Transit**, import GTFS zip files.
 9. In **Load**, select the dataset, the profiles and the feeds.
 10. Load the selection. The API compiles each profile at its first load.
@@ -126,6 +126,85 @@ Setup saves the selection to `.netweevil/workspace.json`. The next
 again.
 
 The [state layout](../concepts/state-layout.md) page describes each folder.
+
+## Profile creator
+
+**Profiles** at the foot of the tool list opens the profile creator. It
+makes and changes [routing profiles](../concepts/profiles.md) without writing
+YAML by hand. The [browser app](../guides/browser-app.md#profile-creator) has
+the same panel.
+
+The panel starts from a template, from any profile file ("Copy and
+change"), from an empty profile or from a YAML file you load. It then shows
+the profile as a form, as YAML, or both. You can change either side and the
+other follows. A change in the form keeps the comments of the YAML. While
+the YAML has a syntax error, the form waits and the panel names the line.
+
+1. Set the name and the id. Requests use the id, and the file gets its name.
+2. In **Roads** and **Surfaces, smoothness and tolls**, set the speed or a
+   speed factor per class. Clear the first box of a row to keep the profile
+   off that class.
+3. In **Special rules**, add rules with several conditions, such as gravel
+   on tracks, or rules on other attributes.
+4. Under **Add to this profile**, add the optional parts, such as turn
+   penalties, ferries, vehicle size, the steepest grade or facilities. Each
+   has a line that says what it does. **Remove** takes a part out again.
+5. Read the problems above the form. The engine checks each change. A problem
+   is also shown at its field, and a click on it opens the section. An
+   attribute that the loaded dataset does not have gives a warning.
+6. In **Try a route**, place a start and an end. The panel runs the edited
+   profile and the profile it started from, and shows both routes on the map
+   with time and distance. Nothing is saved for this. Another profile or
+   template can take the place of the second one.
+7. Choose **Save**, or **Save and use** to also load the profile with the
+   dataset and select it in the analyses. A profile that is already loaded
+   keeps its earlier version in the analyses until you choose **Save and
+   use**.
+
+A profile with a changed id is saved as a second profile. **Duplicate**,
+**Download** and **Delete** are below the form. The list of profiles has
+**Export all**, which writes one YAML file with all your profiles. **Load
+YAML file** reads that file again, here or in the browser app; it does not
+replace profiles that exist.
+
+Profiles are files in `.netweevil/profiles/`, which the command line reads
+too. The files in `examples/profiles/` are read-only here; copy one to change
+it.
+
+## Transit feeds
+
+**Feeds** at the foot of the tool list, or **Feed catalogue** in the transit
+step of Setup, opens the transit feeds panel. The
+[browser app](../guides/browser-app.md#feed-catalogue) has the same panel.
+
+- **Catalogue** searches the [feed catalogue](../guides/transit-catalogue.md)
+  by text, country, kind, the map extent, live data, and feeds that can be
+  imported. A feed shows its licence (`unknown` when the catalogue does not
+  have it), attribution, size when known, operators, live sources, key need
+  and notes. The import form has the service window, the clip to the loaded
+  dataset with its margin, and the mirror. You confirm the licence, then the
+  server runs `POST /v1/transit-catalog/import` as a job. The panel shows its
+  progress and errors and loads the feeds when it ends. The server reads
+  keys from its environment or its key file; the panel names both.
+- **Feeds and sets** lists the loaded feeds with their origin and credit, and
+  saves, changes and removes named feed sets.
+- **Links** shows the links between feeds on the map, coloured by the
+  reason. A link can be forbidden or get another walking time, and a link
+  can be added. **Save** writes the corrections.
+- **Live data** shows each live source: the last success, the age of its
+  data, the match rate and the last error. The server reads live data only
+  when it runs with `--transit-realtime`.
+- **Credits** credits the three catalogues as the notice file does, and
+  lists the credit of each loaded feed.
+
+The transit tools (route, directions, service area) have a **Feeds** choice:
+the timetable of the tool, several feeds, or a feed set, and whether runs
+that several feeds have are kept. **Live data** is `off`, `auto` or
+`required`. A request has the new fields only when you change these choices.
+Location-allocation has the same fields in its transit mode. The results
+show the feeds used, the walks between feeds, the live state of each ride
+with its planned and expected times, cancelled runs, alerts, and the
+credits of the feeds.
 
 ## Run an analysis
 
@@ -452,6 +531,61 @@ To compare with the original feed, select the original feed in the feed
 selector. **Revert** removes the built feed. **Export GTFS** downloads the
 scenario as a zip file. The editor does not change the original feed or its
 zip file. Scenario documents are in `.netweevil/gtfs_scenarios/`.
+
+### Timetable editor
+
+**Timetables** in the rail opens the timetable editor. It makes and changes
+[timetable edits](../guides/transit-edits.md): documents that change the
+timetable of loaded feeds without a new import. The browser app has the same
+editor.
+
+1. Type a name, choose the feeds under **On** and click **New edit**.
+2. Add changes:
+    - **Frequency** adds "buses every 10 minutes from 07:00 to 19:00" for
+      the trips with a stop in the part of the map on screen. Change the
+      modes, lines, area, days and times under **Trips**.
+    - **New line** starts a bus line and waits for clicks on the map. A
+      click near a stop of the feed uses that stop; elsewhere it makes a new
+      stop. Drag a stop to move it. The running times come from the speed
+      profile of the mode, from an average speed or a speed profile you give,
+      or from seconds typed for each stop. **Follow the streets** and
+      **Follow the rails** find the way when the edit is applied; **Write
+      the ways into the edit** stores it in the stops. **Read GeoJSON** takes
+      a line with points for the stops.
+    - **Copy a line** finds a route and one of its stop patterns. Untick
+      stops for an express copy, or start a new line from the pattern.
+    - **Other change** has all 22 operations, from cancelling trips to
+      joining lines.
+3. The arrows set the order in which the changes apply. The engine checks
+   the edit while you type. Each change shows the runs it adds, removes and
+   changes, and the errors and warnings that it causes.
+4. **Variant** makes an alternative. Changes above the variants apply to
+   all of them; **Only here** moves a change into the variant, and **Leave
+   out** keeps a change out of one variant. **Copy of this one** copies a
+   variant. Each variant has its own colour on the map.
+5. **On top of** applies other stored edits first, in the order shown.
+6. **Effect** shows the runs of each variant, **Count vehicles** (vehicles,
+   trips, vehicle kilometres and hours, before and after), and **Route
+   both**: the journey placed in the transit route tool, with and without
+   the edit, side by side.
+7. **Save** stores a new version. When someone else saved the edit in the
+   meantime, the editor offers to open the stored one, to save over it, or
+   to save a copy. **Versions** opens an older version.
+8. **Export and more** downloads the edit as JSON, the edited feed as GTFS
+   (the whole feed, or only the changed parts), builds and loads it as a
+   separate feed, duplicates or deletes the edit.
+
+The list of stored edits imports an edit, a scenario of the GTFS editor, or
+the difference of two loaded feeds as an edit. **Use** and **Use in transit
+tools** put an edit into the **Timetable edits** field of Transit route,
+Transit directions and Transit reach; the transit modes of
+Location-allocation have the same field. The field offers the edits made
+for the feed, the feeds or the feed set that the tool uses; one request can
+carry a feed set, edits and live data together. A request has `edits` only
+when the field names an edit. Edits are stored in `.netweevil/transit_edits/`.
+
+**Feeds**, **Timetables** and **Profiles** open in place of the tool panel.
+One of them is open at a time: opening one closes the others.
 
 ## Indoor tools
 

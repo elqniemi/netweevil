@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 import { transitTimeContext } from "../api/time";
+import { TransitAnswerNotes } from "../editors/transit/TransitAnswerNotes";
 import { formatBytes } from "../engine/budget";
 import { copyText, downloadJson, downloadText, timestampSlug, toCsv, type TableData } from "../geo/export";
 import { routeColor } from "../geo/features";
@@ -247,6 +248,7 @@ function SummaryTab({ result, run }: { result: ResultRecord; run: RunRecord }) {
           ))}
         </dl>
       )}
+      {isObject(run.response) && <TransitAnswerNotes service={run.response.service} result={run.response.result} />}
       {!entries.length && !inline && !run.error && !result.file && <p className="placeholder">The reply has no summary figures. See the table or the JSON.</p>}
     </div>
   );

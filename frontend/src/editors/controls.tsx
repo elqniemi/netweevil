@@ -5,6 +5,9 @@ import { clickTarget, releaseClickTarget, setClickTarget, setEditLayer, useMapEd
 import { Icon } from "../ui/icons";
 import { isObj, round6, splitLine, type Obj } from "./schema";
 import type { CustomControlProps, CustomControls } from "./SchemaForm";
+import { EditsPicker, useRowFits } from "./timetable/EditsPicker";
+import { listEdits } from "./timetable/host";
+import { parseEditUses } from "./timetable/model";
 
 type Position = [number, number];
 
@@ -240,7 +243,28 @@ function AvoidArea({ parent, onParent, path, scope, issue }: CustomControlProps)
   return <PolygonControl rings={parent.rings} onRings={(rings) => onParent({ ...parent, rings: rings ?? [] })} layerId={`${scope}:${path}:avoid`} noun="area" issue={issue} />;
 }
 
+/** The timetable edits of a transit mode: stored edits with their variants, in order. */
+function EditUses({ parent, onParent }: CustomControlProps) {
+  const uses = Array.isArray(parent.edits) ? parent.edits.filter((use): use is string => typeof use === "string") : [];
+  const fits = useRowFits(parent);
+  return (
+    <EditsPicker
+      value={uses.join(", ")}
+      list={listEdits}
+      fits={fits}
+      onChange={(text) => {
+        const next = { ...parent };
+        const chosen = parseEditUses(text);
+        if (chosen.length) next.edits = chosen;
+        else delete next.edits;
+        onParent(next);
+      }}
+    />
+  );
+}
+
 export const CONTROLS: CustomControls = {
   zone_area: (props) => <ZoneArea {...props} />,
   avoid_area: (props) => <AvoidArea {...props} />,
+  edit_uses: (props) => <EditUses {...props} />,
 };

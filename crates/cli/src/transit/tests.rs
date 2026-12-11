@@ -184,3 +184,65 @@ fn parses_region_and_filter_flags_of_import_and_clip() {
         .is_err()
     );
 }
+
+#[test]
+fn fetch_options_need_what_they_belong_to() {
+    let TransitCommand::Fetch(args) = parse_transit(&[
+        "fetch",
+        "fi/hsl",
+        "--import",
+        "--name",
+        "hsl",
+        "--service-start",
+        "2026-12-14",
+    ]) else {
+        panic!("expected transit fetch");
+    };
+    assert_eq!(format!("{args:?}").matches("Some(\"hsl\")").count(), 1);
+    for wrong in [
+        &["fetch"][..],
+        &["fetch", "fi/hsl", "--name", "hsl"],
+        &["fetch", "fi/hsl", "--country", "FI"],
+        &["fetch", "--update", "--dry-run"],
+        &["catalog", "list", "--kind", "unknown"],
+    ] {
+        let args = ["netweevil", "transit"].iter().chain(wrong);
+        assert!(crate::Cli::try_parse_from(args).is_err(), "{wrong:?}");
+    }
+}
+
+#[test]
+fn an_offline_reference_names_the_command_that_gets_the_feed() {
+    let root = std::env::temp_dir().join(format!("netweevil-cli-feeds-{}", std::process::id()));
+    std::fs::create_dir_all(&root).unwrap();
+    let paths = WorkspacePaths::discover(&root).unwrap();
+    let offline = OfflineArgs { offline: true };
+    let plain = offline.resolve_one(&paths, "hsl", &["not a date"]).unwrap();
+    assert_eq!(plain, "hsl");
+    let error = offline
+        .resolve_one(&paths, "catalog:fi/hsl", &["2026-12-14T08:00:00+02:00"])
+        .unwrap_err();
+    assert!(
+        format!("{error:#}").contains("netweevil transit fetch fi/hsl --import"),
+        "{error:#}"
+    );
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn a_listed_feed_shows_header_names_without_values() {
+    let feed: netweevil_feeds::CatalogFeed = serde_json::from_value(serde_json::json!({
+        "id": "xx/a", "region": "xx", "name": "a", "url": "https://example.org/a.zip",
+        "headers": [{"name": "X-Client", "value": "header value"}],
+        "provenance": {"source": "transitous"},
+        "realtime": [{
+            "url": "https://example.org/rt",
+            "headers": [{"name": "X-Client", "value": "header value"}],
+            "provenance": {"source": "transitous"},
+        }],
+    }))
+    .unwrap();
+    let shown = catalog::public_feed(&feed).unwrap();
+    assert!(!shown.to_string().contains("header value"), "{shown}");
+    assert_eq!(shown["headers"][0], "X-Client");
+}

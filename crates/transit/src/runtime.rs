@@ -1,5 +1,5 @@
 use std::cmp::Ordering;
-use std::collections::{BinaryHeap, HashMap};
+use std::collections::{BinaryHeap, HashMap, HashSet};
 use std::hash::{BuildHasher, BuildHasherDefault, Hasher};
 
 use anyhow::Result;
@@ -11,14 +11,15 @@ use crate::model::{
     AccessMode, TransitBundle, TransitConnection, TransitModeOptions, TransitStop,
     TransitStreetPath,
 };
+use crate::network::SearchNetwork;
 use crate::transfer_pack::PackedTransitTransferTable;
 
-pub(crate) struct DepartureIndex {
+pub struct DepartureIndex {
     /// Per stop, connections leaving there, ordered by departure time.
-    pub(crate) by_stop: Csr<u32>,
+    pub by_stop: Csr<u32>,
     /// Next connection on the same vehicle, or u32::MAX at its last stop.
-    pub(crate) next_connection: Vec<u32>,
-    pub(crate) transfer_rules: crate::transfer_rules::TransferRuleIndex,
+    pub next_connection: Vec<u32>,
+    pub transfer_rules: crate::transfer_rules::TransferRuleIndex,
 }
 
 /// Links each connection to the next one of its run, in timetable order.
@@ -91,7 +92,7 @@ pub(crate) fn build_departures_by_stop(bundle: &TransitBundle) -> DepartureIndex
 }
 
 #[derive(Debug)]
-pub(crate) struct StopSpatialIndex {
+pub struct StopSpatialIndex {
     cell_degrees: f64,
     /// Occupied cells as `(column, row)`, sorted.
     cells: Vec<(i32, i32)>,
@@ -100,7 +101,7 @@ pub(crate) struct StopSpatialIndex {
 }
 
 impl StopSpatialIndex {
-    pub(crate) fn new(stops: &[TransitStop]) -> Self {
+    pub fn new(stops: &[TransitStop]) -> Self {
         let cell_degrees = 0.01_f64;
         let keys = stops
             .iter()
@@ -124,7 +125,7 @@ impl StopSpatialIndex {
         }
     }
 
-    pub(crate) fn nearby_stops(
+    pub fn nearby_stops(
         &self,
         bundle: &TransitBundle,
         lon: f64,
@@ -156,12 +157,20 @@ impl StopSpatialIndex {
         let max_col = ((lon + lon_radius) / self.cell_degrees).floor() as i32;
         let min_row = (((lat - lat_radius).max(-90.0)) / self.cell_degrees).floor() as i32;
         let max_row = (((lat + lat_radius).min(90.0)) / self.cell_degrees).floor() as i32;
+        let (lat_reach, lon_reach) = (lat_radius * 1.000_001, lon_radius * 1.000_001);
         let mut candidates = Vec::new();
         let cell_count = (i64::from(max_col) - i64::from(min_col) + 1)
             .saturating_mul(i64::from(max_row) - i64::from(min_row) + 1);
         let mut visit = |stop_indexes: &[u32]| {
             for &stop_index in stop_indexes {
                 let stop = &bundle.stops[stop_index as usize];
+                // Most stops of the cells are out of reach. The box, a little
+                // wider than the circle, tells so without the trigonometry.
+                if (stop.lat - lat).abs() > lat_reach
+                    || (!wraps_longitude && (stop.lon - lon).abs() > lon_reach)
+                {
+                    continue;
+                }
                 let distance_m = haversine_m(lon, lat, stop.lon, stop.lat);
                 if distance_m <= max_distance_m {
                     candidates.push(StopCandidate::straight_line(stop_index, distance_m));
@@ -349,30 +358,28 @@ pub trait StreetTimeEstimator: Send + Sync {
     }
 }
 
-pub(crate) struct TransitRuntime<'a> {
-    pub(crate) bundle: &'a TransitBundle,
-    pub(crate) departures_by_stop: &'a DepartureIndex,
-    stop_index: &'a StopSpatialIndex,
+pub struct TransitRuntime<'a> {
+    pub bundle: &'a TransitBundle,
+    pub departures_by_stop: &'a DepartureIndex,
+    pub stop_index: &'a StopSpatialIndex,
     transfer_candidates: &'a Csr<StopCandidate>,
     /// Packed paths behind `StopCandidate::network_transfer` references.
     transfer_paths: Option<&'a PackedTransitTransferTable>,
-    pub(crate) allowed_routes: Vec<bool>,
-    pub(crate) street_estimator: Option<&'a dyn StreetTimeEstimator>,
-    /// Reverse timetable and transfer indexes for arrive-by searches. Hosts
-    /// that serve many requests from one prepared router share a cached index;
-    /// otherwise the arrive-by scan builds its own.
-    pub(crate) backward_index: Option<&'a BackwardIndex>,
+    pub allowed_routes: Vec<bool>,
+    pub street_estimator: Option<&'a dyn StreetTimeEstimator>,
+    /// Reverse timetable and transfer indexes for arrive-by searches.
+    pub backward_index: Option<&'a BackwardIndex>,
     /// Bound data for route searches; absent on one-off runtimes, which
     /// then search unbounded.
-    pub(crate) search_bounds: Option<SearchBounds<'a>>,
+    pub search_bounds: Option<SearchBounds<'a>>,
     /// Fare pricing for requests with `fares`.
-    pub(crate) fares: Option<crate::fare_search::FareContext<'a>>,
+    pub fares: Option<crate::fare_search::FareContext<'a>>,
 }
 
 /// What a route search needs to bound itself (see `bounds`).
-pub(crate) struct SearchBounds<'a> {
-    pub(crate) shape: &'a crate::bounds::TimetableShape,
-    pub(crate) walks: crate::bounds::ReverseWalks<'a>,
+pub struct SearchBounds<'a> {
+    pub shape: &'a crate::bounds::TimetableShape,
+    pub walks: crate::bounds::ReverseWalks<'a>,
 }
 
 impl<'a> TransitRuntime<'a> {
@@ -418,6 +425,23 @@ impl<'a> TransitRuntime<'a> {
         self
     }
 
+    /// The reverse index, which every arrive-by entry point attaches.
+    #[inline]
+    pub(crate) fn backward(&self) -> &'a BackwardIndex {
+        self.backward_index
+            .expect("arrive-by searches have a reverse index")
+    }
+
+    /// Connections that end at a stop no later than `limit_s`, in time order.
+    #[inline]
+    pub fn arrival_row(&self, stop_index: u32, limit_s: u32) -> &'a [u32] {
+        let connections = &self.bundle.connections;
+        let arrivals = self.backward().arrivals(stop_index);
+        let end =
+            arrivals.partition_point(|index| connections[*index as usize].arrival_s <= limit_s);
+        &arrivals[..end]
+    }
+
     pub(crate) fn with_transfer_paths(mut self, paths: &'a PackedTransitTransferTable) -> Self {
         self.transfer_paths = Some(paths);
         self
@@ -438,11 +462,7 @@ impl<'a> TransitRuntime<'a> {
         paths.path(transfer).map(Some)
     }
 
-    /// Resolves explicit instants or unambiguous agency-local wall times.
-    pub(crate) fn request_time_seconds(&self, raw: &str) -> Result<u32> {
-        crate::timetable_time::request_time_seconds(self.bundle, raw)
-    }
-
+    #[inline]
     pub(crate) fn transfer_walk_context(&self, connection_index: u32) -> u32 {
         let connection = &self.bundle.connections[connection_index as usize];
         if self
@@ -456,24 +476,7 @@ impl<'a> TransitRuntime<'a> {
         }
     }
 
-    pub(crate) fn forward_transfer_allowed(
-        &self,
-        state: StateKey,
-        to: &TransitConnection,
-    ) -> Result<bool> {
-        let from_index = if state.connection_index == u32::MAX {
-            state.transfer_from_connection
-        } else {
-            state.connection_index
-        };
-        let Some(from) = self.bundle.connections.get(from_index as usize) else {
-            return Ok(true);
-        };
-        self.departures_by_stop
-            .transfer_rules
-            .allows(self.bundle, from, to)
-    }
-
+    #[inline]
     pub(crate) fn backward_transfer_context(&self, connection_index: u32) -> u32 {
         let connection = &self.bundle.connections[connection_index as usize];
         if self
@@ -485,19 +488,6 @@ impl<'a> TransitRuntime<'a> {
         } else {
             u32::MAX
         }
-    }
-
-    pub(crate) fn backward_transfer_allowed(
-        &self,
-        from: &TransitConnection,
-        to_index: u32,
-    ) -> Result<bool> {
-        let Some(to) = self.bundle.connections.get(to_index as usize) else {
-            return Ok(true);
-        };
-        self.departures_by_stop
-            .transfer_rules
-            .allows(self.bundle, from, to)
     }
 
     pub(crate) fn nearby_access_stops(
@@ -522,7 +512,7 @@ impl<'a> TransitRuntime<'a> {
 
     /// Whole transfer table, used to build and read the reverse adjacency an
     /// arrive-by scan walks.
-    pub(crate) fn all_transfer_candidates(&self) -> &'a Csr<StopCandidate> {
+    pub fn all_transfer_candidates(&self) -> &'a Csr<StopCandidate> {
         self.transfer_candidates
     }
 }
@@ -551,7 +541,7 @@ impl StopCandidate {
         }
     }
 
-    pub(crate) fn network(stop_index: u32, distance_m: f64, transfer: u32, time_s: u32) -> Self {
+    pub fn network(stop_index: u32, distance_m: f64, transfer: u32, time_s: u32) -> Self {
         debug_assert_ne!(transfer, u32::MAX);
         Self {
             stop_index,
@@ -587,17 +577,17 @@ pub struct StreetCandidate {
     pub network_path: Option<TransitStreetPath>,
 }
 
-pub(crate) fn best_street_candidates(
-    runtime: &TransitRuntime<'_>,
+pub(crate) fn best_street_candidates<N: SearchNetwork>(
+    network: &N,
     point: &crate::TransitPoint,
     street_modes: &[AccessMode],
     options: &TransitModeOptions,
     egress: bool,
 ) -> Vec<StreetCandidate> {
     best_street_candidates_of(
-        |max_distance_m| runtime.nearby_access_stops(point.lon, point.lat, max_distance_m),
-        |stop| std::borrow::Cow::Borrowed(&runtime.bundle.stops[stop as usize]),
-        runtime.street_estimator,
+        |max_distance_m| network.nearby_access_stops(point.lon, point.lat, max_distance_m),
+        |stop| std::borrow::Cow::Borrowed(network.stop(stop)),
+        network.street_estimator(),
         point,
         street_modes,
         options,
@@ -621,7 +611,7 @@ pub fn best_street_candidates_of<'a>(
         crate::model::TransitStreetAccessModel::Network
     );
     let network_estimator = use_network.then_some(street_estimator).flatten();
-    let mut best = HashMap::<u32, StreetCandidate>::new();
+    let mut best = StateMap::<u32, StreetCandidate>::default();
     for &mode in street_modes {
         let max_distance_m = if egress {
             mode.max_egress_distance_m(options)
@@ -720,7 +710,7 @@ pub fn best_street_candidates_of<'a>(
 /// integer tuples the searches generate themselves, so the default hasher's
 /// flood resistance buys nothing there and costs most of a lookup.
 #[derive(Default, Clone, Copy)]
-pub(crate) struct StateHasher(u64);
+pub struct StateHasher(u64);
 
 impl StateHasher {
     #[inline]
@@ -766,10 +756,11 @@ impl Hasher for StateHasher {
 }
 
 /// Hash map keyed by search states.
-pub(crate) type StateMap<K, V> = HashMap<K, V, BuildHasherDefault<StateHasher>>;
+pub type StateMap<K, V> = HashMap<K, V, BuildHasherDefault<StateHasher>>;
+pub(crate) type StateSet<K> = HashSet<K, BuildHasherDefault<StateHasher>>;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub(crate) struct StateKey {
+pub struct StateKey {
     pub(crate) stop_index: u32,
     pub(crate) boardings: u8,
     pub(crate) connection_index: u32,
@@ -794,8 +785,15 @@ pub(crate) fn boarding_slack_s(
     }
 }
 
-pub(crate) fn can_start_transfer_walk(state: StateKey) -> bool {
-    state.boardings > 0 && state.can_alight
+/// The connection a rider arrived on, kept over a transfer walk while a rule
+/// can apply to it.
+#[inline]
+pub(crate) fn arriving_connection(state: StateKey) -> u32 {
+    if state.connection_index == u32::MAX {
+        state.transfer_from_connection
+    } else {
+        state.connection_index
+    }
 }
 
 pub(crate) fn can_finish_with_egress(state: StateKey) -> bool {

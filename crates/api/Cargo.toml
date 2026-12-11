@@ -22,6 +22,8 @@ netweevil-columnar = { path = "../columnar" }
 netweevil-ingest = { path = "../ingest" }
 netweevil-core = { path = "../core" }
 netweevil-demand = { path = "../demand" }
+netweevil-feeds = { path = "../feeds" }
+netweevil-feedstore = { path = "../feedstore" }
 netweevil-h3 = { path = "../h3" }
 netweevil-mcp = { path = "../mcp" }
 netweevil-persist = { path = "../persist" }
@@ -34,6 +36,8 @@ netweevil-fleetplan = { path = "../fleetplan" }
 netweevil-scenario = { path = "../scenario" }
 netweevil-siting = { path = "../siting" }
 netweevil-transit = { path = "../transit" }
+netweevil-transit-edits = { path = "../transit-edits" }
+netweevil-transit-network = { path = "../transit-network" }
 netweevil-transit-patterns = { path = "../transit-patterns" }
 rayon.workspace = true
 serde.workspace = true
@@ -49,6 +53,7 @@ tracing.workspace = true
 # the native server; the browser build calls the router in-process.
 [target.'cfg(not(target_family = "wasm"))'.dependencies]
 axum = { workspace = true, features = ["http1", "tokio"] }
+netweevil-transit-network = { path = "../transit-network" }
 tokio = { workspace = true, features = ["fs", "net", "rt-multi-thread", "signal", "time"] }
 tower-http = { workspace = true, features = ["fs"] }
 

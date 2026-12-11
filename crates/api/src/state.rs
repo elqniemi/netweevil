@@ -41,6 +41,9 @@ pub struct ApiServeOptions {
     pub transit_feeds: Vec<String>,
     /// Historical traffic set to load with the dataset.
     pub traffic: Option<String>,
+    /// Poll the GTFS Realtime sources of the loaded feeds, with this many
+    /// seconds between two requests to a source.
+    pub transit_realtime: Option<u64>,
     /// Directory of the built web console to serve at `/`.
     pub console_dir: Option<PathBuf>,
 }
@@ -170,16 +173,26 @@ pub(crate) struct Workspace {
     /// Indoor sites, loaded on first use. They belong to the workspace, not to
     /// the loaded street dataset, so they work in setup mode too.
     pub(crate) indoor: netweevil_site::SiteCatalog,
+    /// Joined transit feeds and their live data. They follow the loaded feeds.
+    pub(crate) transit: crate::transit_feeds::TransitHost,
 }
 
 impl Workspace {
     pub(crate) fn new(paths: WorkspacePaths, runtime: Option<ServiceRuntime>) -> Self {
-        Self {
+        let workspace = Self {
+            transit: crate::transit_feeds::TransitHost::new(&paths),
             indoor: netweevil_site::SiteCatalog::new(paths.clone()),
             paths,
             runtime: RwLock::new(runtime.map(Arc::new)),
             jobs: JobRegistry::default(),
-        }
+        };
+        workspace.transit_feeds_changed();
+        workspace
+    }
+
+    /// Call after transit feeds were loaded, replaced or removed.
+    pub(crate) fn transit_feeds_changed(&self) {
+        self.transit.follow(self.runtime().as_deref());
     }
 
     pub(crate) fn runtime(&self) -> Option<Arc<ServiceRuntime>> {
@@ -191,6 +204,7 @@ impl Workspace {
 
     pub(crate) fn set_runtime(&self, runtime: Option<Arc<ServiceRuntime>>) {
         *self.runtime.write().unwrap_or_else(|e| e.into_inner()) = runtime;
+        self.transit_feeds_changed();
     }
 }
 
@@ -272,11 +286,23 @@ impl ServiceRuntime {
             .clone()
     }
 
+    /// A loaded feed by its id, or by `catalog:<region>/<name>`.
     pub(crate) fn transit_feed(&self, feed_id: &str) -> Option<Arc<LoadedTransitFeed>> {
-        self.transit_feeds
-            .read()
-            .unwrap_or_else(|e| e.into_inner())
-            .get(feed_id)
+        let feeds = self.transit_feeds.read().unwrap_or_else(|e| e.into_inner());
+        if let Some(feed) = feeds.get(feed_id) {
+            return Some(Arc::clone(feed));
+        }
+        let catalog_id = feed_id.strip_prefix("catalog:")?;
+        let of_catalog = feeds.values().filter(|feed| {
+            let origin = feed.manifest.origin.as_ref();
+            origin.is_some_and(|origin| origin.catalog_id == catalog_id)
+        });
+        // A whole feed wins over a clipped one.
+        of_catalog
+            .min_by_key(|feed| {
+                let origin = feed.manifest.origin.as_ref();
+                origin.is_some_and(|origin| origin.clip.is_some())
+            })
             .cloned()
     }
 

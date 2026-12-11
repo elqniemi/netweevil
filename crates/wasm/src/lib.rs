@@ -19,6 +19,7 @@
 //! of that instance: it discards the instance and starts another.
 
 pub mod clip;
+mod feeds;
 mod ops;
 mod terrain;
 
@@ -242,6 +243,12 @@ pub unsafe extern "C" fn nw_call(
 ///   heights answers 404.
 /// - `storage`, `storage_clean`: what the workspace stores, and removal of
 ///   files that nothing refers to.
+/// - `catalog_store`, `catalog_stored`, `feed_wanted`, `http_answer`,
+///   `http_clear`, `feed_keys`, `feed_key_parts`, `feed_key_set`, `feed_key_remove`,
+///   `live_start`, `live_due`, `live_deliver`, `live_release`: catalogue
+///   feeds and live data with requests that the page makes (see
+///   `feeds.rs`). `catalog_store`, `http_answer` and `live_deliver` take raw
+///   bytes after a line of JSON.
 ///
 /// # Safety
 /// As for [`nw_call`].
@@ -269,6 +276,12 @@ pub unsafe extern "C" fn nw_op(
         "terrain_info" => terrain_info_op(),
         "memory" => Ok(json!({"linear_memory_bytes": linear_memory_bytes()})),
         "demand_presets" => Ok(ops::demand_presets()),
+        "live_start" => with_api(|api| feeds::live_start(api, &body)),
+        "live_due" => with_api(|api| Ok(feeds::live_due(api))),
+        "live_release" => with_api(|api| feeds::live_release(api, &body)),
+        "live_deliver" => workspace_paths()
+            .and_then(|paths| with_api(|api| feeds::live_deliver(api, &paths, &body))),
+        "http_clear" => Ok(feeds::http_clear()),
         other => workspace_op(other, &body),
     };
     match outcome {
@@ -277,10 +290,35 @@ pub unsafe extern "C" fn nw_op(
     }
 }
 
-fn workspace_op(name: &str, body: &[u8]) -> Result<Value, OpError> {
-    let paths = PATHS
+fn workspace_paths() -> Result<netweevil_persist::WorkspacePaths, OpError> {
+    PATHS
         .with(|slot| slot.borrow().clone())
-        .ok_or_else(|| OpError::bad_request("the workspace is not open"))?;
+        .ok_or_else(|| OpError::bad_request("the workspace is not open"))
+}
+
+fn with_api(work: impl FnOnce(&InProcessApi) -> Result<Value, OpError>) -> Result<Value, OpError> {
+    API.with(|slot| {
+        let slot = slot.borrow();
+        let api = slot
+            .as_ref()
+            .ok_or_else(|| OpError::bad_request("the workspace is not open"))?;
+        work(api)
+    })
+}
+
+fn workspace_op(name: &str, body: &[u8]) -> Result<Value, OpError> {
+    let paths = workspace_paths()?;
+    match name {
+        "catalog_store" => return feeds::catalog_store(&paths, body).map_err(OpError::from),
+        "catalog_stored" => return Ok(feeds::catalog_stored(&paths)),
+        "feed_wanted" => return feeds::feed_wanted(&paths, body),
+        "http_answer" => return feeds::http_answer(&paths, body),
+        "feed_keys" => return feeds::feed_keys(&paths).map_err(OpError::from),
+        "feed_key_parts" => return feeds::feed_key_parts(&paths, body),
+        "feed_key_set" => return feeds::feed_key_set(&paths, body),
+        "feed_key_remove" => return feeds::feed_key_remove(&paths, body),
+        _ => {}
+    }
     let outcome = match name {
         "traffic_import" => ops::traffic_import(&paths, body),
         "traffic_synthesize" => ops::traffic_synthesize(&paths, body),

@@ -8,8 +8,8 @@ use netweevil_query::{
     SnapOptions, StreetLegMode, TransitStep,
 };
 use netweevil_transit::{
-    AccessMode, GtfsStopContext, TransitLeg, TransitLegType, TransitOutcome, TransitRouteResult,
-    TransitTimeContext, read_gtfs_stop_context,
+    AccessMode, GtfsStopContext, TransitLeg, TransitLegRealtime, TransitLegType, TransitOutcome,
+    TransitRouteResult, TransitTimeContext, read_gtfs_stop_context,
 };
 use serde::Serialize;
 use serde_json::{Value, json};
@@ -34,6 +34,13 @@ pub(crate) struct TransitDirection {
     to_id: String,
     from_name: String,
     to_name: String,
+    /// Feed of the ride, in results over several feeds.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    feed_id: Option<String>,
+    /// Scheduled times and delays of a ride with live data, on the `board`
+    /// and `alight` steps.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    realtime: Option<Box<TransitLegRealtime>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     route_id: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -77,10 +84,6 @@ pub(crate) async fn transit_directions_handler(
     payload.request.returns.include_stops = true;
     payload.request.returns.include_stop_segments = true;
     let runtime = state.runtime()?;
-    let feed = runtime.transit_feed(&payload.feed_id).ok_or_else(|| {
-        ApiError::not_found(format!("unknown transit feed '{}'", payload.feed_id))
-    })?;
-    let source_path = feed.manifest.source_path.clone();
     let Json(response) = transit_route_handler(State(state), Json(payload)).await?;
     let worker_runtime = runtime.clone();
     let response = execute_on_routing_worker(runtime.as_ref(), move || {
@@ -88,12 +91,19 @@ pub(crate) async fn transit_directions_handler(
         let (phrasebook, warning) =
             Phrasebook::for_language(directions_options.language.as_deref());
         diagnostics.extend(warning);
-        let contexts = read_gtfs_stop_context(&source_path).unwrap_or_else(|error| {
-            diagnostics.push(format!(
-                "Station/platform display metadata unavailable; using stored stop names: {error}"
-            ));
-            BTreeMap::new()
-        });
+        let mut contexts = StopContexts::default();
+        for feed_id in response.service.feed_ids() {
+            let Some(feed) = worker_runtime.transit_feed(feed_id) else {
+                continue;
+            };
+            let own = read_gtfs_stop_context(&feed.manifest.source_path).unwrap_or_else(|error| {
+                diagnostics.push(format!(
+                    "Station/platform display metadata unavailable; using stored stop names: {error}"
+                ));
+                BTreeMap::new()
+            });
+            contexts.0.push((feed_id.to_owned(), own));
+        }
         let edge_names = load_edge_names(&worker_runtime).ok();
         let no_names = EdgeNameBundle::default();
         let names = edge_names.as_deref().unwrap_or(&no_names);
@@ -157,8 +167,28 @@ pub(crate) async fn transit_directions_handler(
     Ok(Json(response))
 }
 
-fn stop_name(id: &str, fallback: &str, contexts: &BTreeMap<String, GtfsStopContext>) -> String {
-    let Some(context) = contexts.get(id) else {
+/// What the stops files of the feeds of a journey say about their stops.
+#[derive(Default)]
+struct StopContexts(Vec<(String, BTreeMap<String, GtfsStopContext>)>);
+
+impl StopContexts {
+    /// Results over one feed do not name it.
+    fn get(&self, feed_id: Option<&str>, stop_id: &str) -> Option<&GtfsStopContext> {
+        self.0
+            .iter()
+            .find(|(id, _)| feed_id.is_none_or(|feed_id| feed_id == id))?
+            .1
+            .get(stop_id)
+    }
+}
+
+fn stop_name(
+    feed_id: &Option<String>,
+    id: &str,
+    fallback: &str,
+    contexts: &StopContexts,
+) -> String {
+    let Some(context) = contexts.get(feed_id.as_deref(), id) else {
         return fallback.to_string();
     };
     match context
@@ -179,7 +209,7 @@ fn direction(
     start: u32,
     end: u32,
     context: &TransitTimeContext,
-    stops: &BTreeMap<String, GtfsStopContext>,
+    stops: &StopContexts,
 ) -> anyhow::Result<TransitDirection> {
     let at_end = kind == "alight";
     let point = if at_end {
@@ -187,10 +217,10 @@ fn direction(
     } else {
         leg.geometry.first()
     };
-    let stop_id = if at_end || kind == "access" {
-        &leg.to_id
+    let (stop_feed_id, stop_id) = if at_end || kind == "access" {
+        (&leg.to_feed_id, &leg.to_id)
     } else {
-        &leg.from_id
+        (&leg.from_feed_id, &leg.from_id)
     };
     Ok(TransitDirection {
         sequence: 0,
@@ -204,15 +234,20 @@ fn direction(
         arrival_datetime: context.datetime(end)?,
         from_id: leg.from_id.clone(),
         to_id: leg.to_id.clone(),
-        from_name: stop_name(&leg.from_id, &leg.from_name, stops),
-        to_name: stop_name(&leg.to_id, &leg.to_name, stops),
+        from_name: stop_name(&leg.from_feed_id, &leg.from_id, &leg.from_name, stops),
+        to_name: stop_name(&leg.to_feed_id, &leg.to_id, &leg.to_name, stops),
+        feed_id: leg.feed_id.clone(),
+        realtime: leg
+            .realtime
+            .clone()
+            .filter(|_| matches!(kind, "board" | "alight")),
         route_id: leg.route_id.clone(),
         route_short_name: leg.route_short_name.clone(),
         headsign: leg.headsign.clone(),
         transit_mode: leg.mode,
         street_mode: leg.street_mode,
         platform: stops
-            .get(stop_id)
+            .get(stop_feed_id.as_deref(), stop_id)
             .and_then(|stop| stop.platform_code.clone()),
         location: point
             .copied()
@@ -223,7 +258,7 @@ fn direction(
 
 fn build_directions(
     result: &TransitRouteResult,
-    stops: &BTreeMap<String, GtfsStopContext>,
+    stops: &StopContexts,
     walking: &[Vec<Value>],
     phrasebook: Phrasebook,
 ) -> anyhow::Result<Vec<TransitDirection>> {
@@ -233,8 +268,8 @@ fn build_directions(
     let mut steps = Vec::new();
     let mut previous_arrival = result.summary.departure_s;
     for (index, leg) in result.legs.iter().enumerate() {
-        let from = stop_name(&leg.from_id, &leg.from_name, stops);
-        let to = stop_name(&leg.to_id, &leg.to_name, stops);
+        let from = stop_name(&leg.from_feed_id, &leg.from_id, &leg.from_name, stops);
+        let to = stop_name(&leg.to_feed_id, &leg.to_id, &leg.to_name, stops);
         if leg.leg_type == TransitLegType::Transit {
             let mode = serde_json::to_value(leg.mode)?
                 .as_str()

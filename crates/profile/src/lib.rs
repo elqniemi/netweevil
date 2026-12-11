@@ -3,6 +3,7 @@
 //! weights; compilation turns them into per-edge metrics and customized CCH
 //! weights for a specific dataset.
 
+mod check;
 mod compile;
 mod components;
 mod edge_cost;
@@ -13,6 +14,7 @@ mod schema;
 mod test_support;
 mod turns;
 
+pub use check::{IssueSeverity, ProfileIssue, check_profile, dataset_attribute_names};
 pub use compile::{
     CompiledProfileEdges, CostBaseArcs, CostCustomizer, ServiceAreaMetric, compile_profile_bundle,
     compile_profile_bundle_with_acceleration,

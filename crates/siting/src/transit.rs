@@ -16,8 +16,9 @@ use anyhow::{Context, Result, bail, ensure};
 use netweevil_facility::CostMatrix;
 use netweevil_transit::{
     AccessMode, PreparedTransitRouter, TransitFareOptions, TransitModeOptions, TransitQueryTime,
-    TransitStopCostRequest, TransitStreetAccessModel,
+    TransitStop, TransitStopCostRequest, TransitStopCosts, TransitStreetAccessModel,
 };
+use netweevil_transit_network::{NetworkReport, NetworkView};
 use rayon::prelude::*;
 use rustc_hash::FxHashMap;
 use time::format_description::well_known::Rfc3339;
@@ -30,6 +31,53 @@ use crate::result::ModeReport;
 
 /// Most samples of a time window.
 const MAX_WINDOW_SAMPLES: usize = 24;
+
+/// The timetable of a transit mode: one feed, or a joined network.
+pub trait StopNetwork: Send + Sync {
+    fn stop_count(&self) -> usize;
+
+    /// A stop by its number in [`TransitStopCosts`].
+    fn stop(&self, stop: u32) -> &TransitStop;
+
+    fn stop_costs(&self, request: &TransitStopCostRequest<'_>) -> Result<TransitStopCosts>;
+
+    /// Which feeds have service at a time and which live data is used.
+    fn report(&self, _time: &TransitQueryTime) -> Result<NetworkReport> {
+        Ok(NetworkReport::default())
+    }
+}
+
+impl StopNetwork for PreparedTransitRouter {
+    fn stop_count(&self) -> usize {
+        self.bundle().stops.len()
+    }
+
+    fn stop(&self, stop: u32) -> &TransitStop {
+        &self.bundle().stops[stop as usize]
+    }
+
+    fn stop_costs(&self, request: &TransitStopCostRequest<'_>) -> Result<TransitStopCosts> {
+        self.stop_costs(request)
+    }
+}
+
+impl StopNetwork for NetworkView {
+    fn stop_count(&self) -> usize {
+        self.network().stop_count()
+    }
+
+    fn stop(&self, stop: u32) -> &TransitStop {
+        self.network().stop(stop)
+    }
+
+    fn stop_costs(&self, request: &TransitStopCostRequest<'_>) -> Result<TransitStopCosts> {
+        self.stop_costs(request)
+    }
+
+    fn report(&self, time: &TransitQueryTime) -> Result<NetworkReport> {
+        self.report(time)
+    }
+}
 
 pub(crate) struct TransitMode<'a> {
     pub(crate) datetime: &'a str,
@@ -94,11 +142,13 @@ struct StopAccess {
 }
 
 fn stop_access(
-    router: &PreparedTransitRouter,
+    network: &dyn StopNetwork,
     demand: &[ResolvedPoint],
     legs: &[(f64, f64)],
 ) -> StopAccess {
-    let stops = &router.bundle().stops;
+    let stops = (0..network.stop_count() as u32)
+        .map(|stop| network.stop(stop))
+        .collect::<Vec<_>>();
     let reach_m = legs.iter().map(|leg| leg.1).fold(0.0_f64, f64::max);
     // Grid of stops in cells at least as wide as the reach everywhere:
     // the longitude step is sized at the highest latitude in use.
@@ -130,7 +180,7 @@ fn stop_access(
             for row in row - 1..=row + 1 {
                 for column in column - 1..=column + 1 {
                     for &stop in grid.get(&(column, row)).into_iter().flatten() {
-                        let at = &stops[stop as usize];
+                        let at = stops[stop as usize];
                         let distance = haversine_m(point.lon, point.lat, at.lon, at.lat);
                         let seconds = legs
                             .iter()
@@ -176,7 +226,7 @@ type StopTime = (u32, u32, u8, f32);
 /// The stops of each candidate for one deadline or departure, and the
 /// number of them with a ride no fare rule priced.
 fn stop_times(
-    router: &PreparedTransitRouter,
+    network: &dyn StopNetwork,
     candidates: &[ResolvedPoint],
     direction: Direction,
     mode: &TransitMode<'_>,
@@ -187,15 +237,20 @@ fn stop_times(
         .iter()
         .map(|point| [point.lon, point.lat])
         .collect::<Vec<_>>();
-    let costs = router.stop_costs(&TransitStopCostRequest {
+    let time = TransitQueryTime {
+        datetime,
+        arrive_by: direction == Direction::ToFacility,
+        search_window_s: mode
+            .search_window_s
+            .unwrap_or_else(|| (mode.cutoff_s.ceil() as u32).max(3600)),
+    };
+    // Of a time window, the first sample.
+    if report.stop_network.is_none() {
+        report.stop_network = Some(network.report(&time)?);
+    }
+    let costs = network.stop_costs(&TransitStopCostRequest {
         points: &positions,
-        time: TransitQueryTime {
-            datetime,
-            arrive_by: direction == Direction::ToFacility,
-            search_window_s: mode
-                .search_window_s
-                .unwrap_or_else(|| (mode.cutoff_s.ceil() as u32).max(3600)),
-        },
+        time,
         modes: mode.modes,
         max_travel_time_s: mode.cutoff_s.floor() as u32,
         fares: mode.fares,
@@ -231,7 +286,7 @@ fn stop_times(
 
 /// Demand-to-candidate costs of one transit mode.
 pub(crate) fn transit_layer(
-    router: &PreparedTransitRouter,
+    network: &dyn StopNetwork,
     demand: &[ResolvedPoint],
     candidates: &[ResolvedPoint],
     direction: Direction,
@@ -313,10 +368,10 @@ pub(crate) fn transit_layer(
             })
             .collect()
     };
-    let access = stop_access(router, demand, &legs);
+    let access = stop_access(network, demand, &legs);
     let sample_lists = samples
         .into_iter()
-        .map(|datetime| stop_times(router, candidates, direction, mode, datetime, report))
+        .map(|datetime| stop_times(network, candidates, direction, mode, datetime, report))
         .collect::<Result<Vec<_>>>()?;
     report.stop_rows = Some(
         sample_lists

@@ -97,6 +97,54 @@ impl InProcessApi {
         }))
     }
 
+    /// Turns on live data of the loaded feeds, for a host that makes the
+    /// requests itself (the browser app). `interval` is the time between two
+    /// requests to one source; at least 30 seconds. False when it was on.
+    pub fn start_live_data(&self, interval: std::time::Duration) -> bool {
+        crate::transit_feeds::enable_live_data(&self.workspace, interval).is_some()
+    }
+
+    /// Whether live data is on.
+    pub fn live_data_on(&self) -> bool {
+        self.workspace.transit.live_interval().is_some()
+    }
+
+    /// The sources to get now, as feed id and number. Each is given once,
+    /// until [`Self::poll_live_source`] or [`Self::release_live_source`].
+    /// Empty while live data is off.
+    pub fn due_live_sources(&self) -> Vec<(String, usize)> {
+        let transit = &self.workspace.transit;
+        if transit.live_interval().is_none() {
+            return Vec::new();
+        }
+        let now = time::OffsetDateTime::now_utc().unix_timestamp();
+        transit.live_data().due(now)
+    }
+
+    /// Asks a source for data with the transport of the source; a host
+    /// relays the answer first. Failures are in `GET /v1/transit-realtime`.
+    pub fn poll_live_source(&self, feed_id: &str, index: usize) {
+        if let Some(interval) = self.workspace.transit.live_interval() {
+            crate::transit_feeds::poll(&self.workspace, feed_id, index, interval);
+        }
+    }
+
+    pub fn release_live_source(&self, feed_id: &str, index: usize) {
+        self.workspace.transit.live_data().release(feed_id, index);
+    }
+
+    /// A source of a loaded feed and the validators of its last answer.
+    pub fn live_source(
+        &self,
+        feed_id: &str,
+        index: usize,
+    ) -> Option<(
+        std::sync::Arc<dyn netweevil_transit_network::realtime::RealtimeSource>,
+        netweevil_transit_network::realtime::Conditional,
+    )> {
+        self.workspace.transit.live_data().source(feed_id, index)
+    }
+
     /// Runs one request to completion. `path_and_query` is what follows the
     /// host in a URL, such as `/v1/route?format=geojson`.
     ///

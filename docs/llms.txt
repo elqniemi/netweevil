@@ -30,6 +30,8 @@ All pages in one file: [llms-full.txt](https://elqniemi.github.io/netweevil/llms
 - [Routing engine](https://elqniemi.github.io/netweevil/concepts/routing-engine/): NetWeevil uses an edge-based Customizable Contraction Hierarchy (CCH) to calculate routes quickly. The work has three phases:
 - [Indoor and surface routing](https://elqniemi.github.io/netweevil/concepts/indoor-routing/): The `netweevil-indoor` crate routes on walkable surfaces and on node/edge networks, indoors and outdoors, across levels. The CLI and the API use it for indoor sites: see the indoor routing guide.
 - [Scenarios and plans](https://elqniemi.github.io/netweevil/concepts/scenarios/): This page is the design of the scenario planner. It defines the documents, the kinds of change, how each engine evaluates a scenario, and what a plan returns. For the steps, see Scenario planner.
+- [Transit feeds](https://elqniemi.github.io/netweevil/concepts/transit-feeds/): This page describes how the transit engine uses live data (GTFS Realtime) and several feeds in one search, and how a timetable edit is applied. It is written for people who change the engine.
+- [Timetable edits](https://elqniemi.github.io/netweevil/concepts/transit-edits/): A timetable edit is a small document that changes the timetable of a transit feed. The feed stays as it is: a request names the edit, and the search uses the feed with the changes.
 
 ## Guides
 
@@ -46,6 +48,8 @@ All pages in one file: [llms-full.txt](https://elqniemi.github.io/netweevil/llms
 - [Vehicle routing](https://elqniemi.github.io/netweevil/guides/vehicle-routing/): Vehicle routing assigns jobs to the vehicles of a fleet and puts the stops of each route in order. A job is a delivery or a pickup at a position.
 - [Indoor routing](https://elqniemi.github.io/netweevil/guides/indoor-routing/): This guide shows how to import an indoor site, route inside it, and show it on a map. An indoor site is a building, a station or a campus that the indoor engine routes on. A workspace can hold many sites.
 - [Transit](https://elqniemi.github.io/netweevil/guides/transit/): This guide shows how to import a GTFS feed and plan door-to-door public transport journeys. A journey has three parts:
+- [Transit feed catalogue](https://elqniemi.github.io/netweevil/guides/transit-catalogue/): NetWeevil has a catalogue of public transit feeds: about 2,980 feeds in 168 countries and states, of which about 2,320 are timetables that you can import.
+- [Timetable edits](https://elqniemi.github.io/netweevil/guides/transit-edits/): This guide changes a timetable without a new import: more buses, a closed stop, a new line. An edit is a small JSON document on top of an imported feed.
 - [Multilayer and temporal routing](https://elqniemi.github.io/netweevil/guides/multilayer-temporal-routing/): This guide shows how to import a lossless 3D pedestrian network from GeoPackages and route on it with time-dependent rules. It covers:
 - [Traffic](https://elqniemi.github.io/netweevil/guides/traffic/): This guide shows how to route motor vehicles with time-of-week historical speeds and with live speed or closure updates. Requests with a `departure_time` use the traffic data.
 - [Simulation](https://elqniemi.github.io/netweevil/guides/simulation/): The simulation moves fleets of agents over the directed edge graph of a dataset. Each fleet uses one compiled profile. The engine is a mesoscopic queue model:

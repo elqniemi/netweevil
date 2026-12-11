@@ -7,6 +7,10 @@ costs and the cost objective. The same dataset can have many profiles.
 A profile is a YAML file (`.yml`, `.yaml`) or a TOML file (`.toml`). The
 crate `netweevil-profile` defines the schema in `ProfileDocument`.
 
+The profile creator of the [web console](../tools/web-console.md#profile-creator)
+and the [browser app](../guides/browser-app.md#profile-creator) edits a
+profile as a form and as YAML, and compares a route before you save.
+
 ## Profile structure
 
 This is a shortened version of `examples/profiles/car_research_v1.yml`:

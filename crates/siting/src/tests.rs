@@ -12,6 +12,7 @@ use netweevil_transit::{
     PreparedTransitRouter, TransitFareOptions, TransitImportOptions, TransitModeOptions,
     TransitPoint, TransitQueryTime, TransitRouteRequest, import_gtfs,
 };
+use netweevil_transit_network::{FeedSelection, NetworkFeed, NetworkOptions, TransitNetworks};
 use serde_json::json;
 
 use crate::resolve::ResolvedPoint;
@@ -112,11 +113,27 @@ impl SitingHost for Host {
         })
     }
 
-    fn transit_router(&self, feed_id: &str) -> anyhow::Result<Arc<PreparedTransitRouter>> {
-        self.transit
-            .get(feed_id)
-            .cloned()
-            .ok_or_else(|| anyhow::anyhow!("no feed '{feed_id}'"))
+    fn stop_network(
+        &self,
+        feeds: &FeedSelection,
+        _: &TransitModeOptions,
+    ) -> anyhow::Result<Arc<dyn StopNetwork>> {
+        let ids = feeds.names(|_| Ok(None))?;
+        let routers = ids
+            .iter()
+            .map(|id| {
+                self.transit
+                    .get(id)
+                    .cloned()
+                    .ok_or_else(|| anyhow::anyhow!("no feed '{id}'"))
+            })
+            .collect::<anyhow::Result<Vec<_>>>()?;
+        if feeds.is_plain(&ids) {
+            return Ok(routers[0].clone());
+        }
+        let feeds = routers.into_iter().map(NetworkFeed::scheduled).collect();
+        let view = TransitNetworks::new().view(feeds, &NetworkOptions::new(0))?;
+        Ok(Arc::new(view))
     }
 
     fn cell_layer(&self, layer_id: &str) -> anyhow::Result<CellLayer> {
@@ -831,6 +848,7 @@ fn transit_router_with(fares: bool) -> PreparedTransitRouter {
             source_label: "fixture".into(),
             service_start_date: "2026-05-11".into(),
             service_days: 2,
+            realtime_details: false,
         },
     )
     .unwrap();
@@ -1141,7 +1159,7 @@ fn transit_fares_windows_and_fusion() {
     let candidates = vec![along("site-d", 6.03)];
     let layer = |window: Option<TimeWindow>, impedance: Impedance| {
         let layer = transit::transit_layer(
-            &router,
+            &*router,
             &demand,
             &candidates,
             Direction::ToFacility,
@@ -1186,10 +1204,12 @@ fn transit_fares_windows_and_fusion() {
     }
 
     let mut host = street_host();
+    let mut copy = router.bundle().clone();
+    copy.feed_id = "copy".into();
+    let copy = PreparedTransitRouter::new(Arc::new(copy));
+    host.transit.insert("copy".into(), Arc::new(copy));
     host.transit.insert("line".into(), router);
-    let outcome = run(
-        &host,
-        &request(json!({
+    let mut document = json!({
             "demand": {"type": "points", "points": [
                 {"id": "near-a", "lon": 6.002, "lat": 53.0, "weight": 5.0},
                 {"id": "grid", "lon": 6.003, "lat": 53.003, "weight": 2.0}
@@ -1205,10 +1225,23 @@ fn transit_fares_windows_and_fusion() {
                  "modes": {"max_access_distance_m": 400.0, "max_egress_distance_m": 400.0}}
             ],
             "problem": {"objective": {"type": "minimize_impedance"}, "facilities": 2}
-        })),
-    )
-    .unwrap();
-    let result = outcome.result;
+    });
+    let result = run(&host, &request(document.clone())).unwrap().result;
+    // The feed with a copy of itself is the same network.
+    let mode = document["modes"][1].as_object_mut().unwrap();
+    mode.remove("feed_id");
+    mode.insert("feed_ids".into(), json!(["line", "copy"]));
+    let joined = run(&host, &request(document)).unwrap().result;
+    assert_eq!(
+        json!(joined.solution.allocation),
+        json!(result.solution.allocation)
+    );
+    let merged = joined.modes[1]
+        .feeds
+        .iter()
+        .map(|feed| feed.merged_run_count);
+    assert_eq!(merged.collect::<Vec<_>>(), [0, 30]);
+
     assert_eq!(result.mode_names, ["walk", "bus"]);
     assert_eq!(result.modes[1].feed_id.as_deref(), Some("line"));
     assert_eq!(result.modes[1].network, "transit");

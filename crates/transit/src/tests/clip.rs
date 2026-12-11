@@ -183,6 +183,7 @@ fn import_options() -> TransitImportOptions {
         source_label: "fixture".to_string(),
         service_start_date: SERVICE_START.to_string(),
         service_days: 1,
+        realtime_details: false,
     }
 }
 
@@ -254,15 +255,15 @@ fn touching_keeps_the_calls_in_the_region_and_one_call_on_each_side() {
             departure.to_string(),
         )
     };
-    // B to F, with new sequence numbers and the times of the source.
+    // B to F, with the sequence numbers and the times of the source.
     assert_eq!(
         stop_times_of(&clipped, "T1"),
         vec![
-            row("1", "B", "08:10:00", "08:11:00"),
-            row("2", "C", "08:20:00", "08:21:00"),
-            row("3", "D", "08:30:00", "08:31:00"),
-            row("4", "E", "08:40:00", "08:41:00"),
-            row("5", "F", "08:50:00", "08:51:00"),
+            row("20", "B", "08:10:00", "08:11:00"),
+            row("30", "C", "08:20:00", "08:21:00"),
+            row("40", "D", "08:30:00", "08:31:00"),
+            row("50", "E", "08:40:00", "08:41:00"),
+            row("60", "F", "08:50:00", "08:51:00"),
         ]
     );
     assert_eq!(clipped.report.trips_shortened, 1);
@@ -995,6 +996,75 @@ fn agency_route_type_and_route_filters_work_without_a_region() {
 }
 
 #[test]
+fn agency_names_are_kept_or_dropped_and_unknown_names_are_noted() {
+    let named = |keep: &[&str], drop: &[&str]| {
+        let options = GtfsClipOptions {
+            keep_agency_names: strings(keep),
+            drop_agency_names: strings(drop),
+            ..GtfsClipOptions::default()
+        };
+        clip(&corridor(), &options)
+    };
+    let of_x = named(&["Other"], &[]);
+    assert_eq!(of_x.column("trips.txt", "trip_id"), strings(&["T2"]));
+    let without_x = named(&[], &["Other", "Closed Ltd"]);
+    assert_eq!(
+        without_x.column("agency.txt", "agency_name"),
+        strings(&["Fixture"])
+    );
+    assert_eq!(without_x.column("trips.txt", "trip_id"), strings(&["T1"]));
+    assert!(without_x.report.notes[0].contains("Closed Ltd"));
+}
+
+#[test]
+fn shapes_can_be_left_out() {
+    let mut options = GtfsClipOptions::default();
+    let feed = shaped(true);
+    assert!(clip(&feed, &options).has("shapes.txt"));
+    options.drop_shapes = true;
+    let clipped = clip(&feed, &options);
+    assert!(!clipped.has("shapes.txt"));
+    assert!(
+        clipped
+            .column("trips.txt", "shape_id")
+            .iter()
+            .all(String::is_empty)
+    );
+}
+
+#[test]
+fn a_calendar_is_extended_only_on_request() {
+    // After the last date of the calendar, 30 June.
+    let mut options = GtfsClipOptions {
+        service_start_date: Some("2026-07-06".to_string()),
+        service_days: Some(7),
+        ..GtfsClipOptions::default()
+    };
+    assert!(try_clip(&calendars(), &options).is_err());
+    options.extend_calendar = true;
+    let clipped = clip(&calendars(), &options);
+    // WEEK and OFF end earlier than the feed does.
+    assert_eq!(clipped.column("trips.txt", "trip_id"), strings(&["T3"]));
+    assert_eq!(
+        clipped.column("calendar.txt", "end_date"),
+        strings(&["20260712"])
+    );
+    assert!(clipped.report.notes[0].contains("not from the publisher"));
+    let dir = calendars().write_dir();
+    let (bundle, _) = import_gtfs_clipped(
+        &dir,
+        TransitImportOptions {
+            service_start_date: "2026-07-06".to_string(),
+            ..import_options()
+        },
+        &options,
+    )
+    .unwrap();
+    std::fs::remove_dir_all(dir).unwrap();
+    assert_eq!(bundle.trips.len(), 1);
+}
+
+#[test]
 fn a_region_and_an_agency_filter_work_together() {
     let mut both = options(GtfsTripPolicy::Whole, 0);
     both.agencies = strings(&["X"]);
@@ -1175,13 +1245,13 @@ fn translations_and_attributions_follow_their_records() {
         clipped.column("translations.txt", "translation"),
         strings(&["Stop C", "Line one", "Via D", "By value", "Fixture"])
     );
-    // D had stop_sequence 40 and is the second kept call.
+    // D keeps the stop_sequence of the source.
     let row = clipped
         .rows("translations.txt")
         .iter()
         .find(|row| row["table_name"] == "stop_times")
         .unwrap();
-    assert_eq!(row["record_sub_id"], "2");
+    assert_eq!(row["record_sub_id"], "40");
     assert_eq!(
         clipped.column("attributions.txt", "attribution_id"),
         strings(&["1", "4"])

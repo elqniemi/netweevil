@@ -21,12 +21,14 @@ arrow-array.workspace = true
 clap.workspace = true
 csv.workspace = true
 flate2.workspace = true
-md5.workspace = true
 netweevil-api = { path = "../api" }
 netweevil-client = { path = "../client" }
 netweevil-columnar = { path = "../columnar" }
 netweevil-core = { path = "../core" }
 netweevil-demand = { path = "../demand" }
+netweevil-feeds = { path = "../feeds" }
+netweevil-feedstore = { path = "../feedstore" }
+netweevil-fetch = { path = "../fetch" }
 netweevil-h3 = { path = "../h3" }
 netweevil-ingest = { path = "../ingest" }
 netweevil-persist = { path = "../persist" }
@@ -39,6 +41,8 @@ netweevil-site = { path = "../site" }
 netweevil-fleetplan = { path = "../fleetplan" }
 netweevil-siting = { path = "../siting" }
 netweevil-transit = { path = "../transit" }
+netweevil-transit-edits = { path = "../transit-edits" }
+netweevil-transit-network = { path = "../transit-network" }
 netweevil-transit-patterns = { path = "../transit-patterns" }
 serde.workspace = true
 serde_json.workspace = true

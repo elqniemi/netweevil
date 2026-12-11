@@ -107,7 +107,8 @@ request, the cost model on every analysis that takes one, closed and
 slowed roads of a scenario, avoid areas, timed values per road, limits on
 cost components, trade-off routes, snap filters, changes to a profile,
 live traffic updates and the GTFS scenario. A whole profile document given
-with a request ("Inline profile document") is JSON only.
+with a request ("Inline profile document") is JSON only; the
+[profile creator](#profile-creator) has forms for profiles that are saved.
 
 Tables of places take rows by typing, by pasting from a spreadsheet, from
 a file (CSV, GeoJSON, and points of a GeoPackage or GeoParquet file) and by
@@ -119,6 +120,49 @@ form. A VRPLIB or Solomon file is solved on the distances the file defines:
 the app shows its vehicle types and clients as a table that can be edited,
 and the result as a table without a map, because such a file has no places
 on the globe.
+
+### Profile creator
+
+"Create or edit profiles" in the Data panel, or "Create or edit travel
+profiles" in the search, opens the profile creator. It makes and changes
+[travel profiles](../concepts/profiles.md) without writing YAML by hand. The
+[web console](../tools/web-console.md#profile-creator) has the same panel.
+
+The panel starts from a template, from any profile file ("Copy and
+change"), from an empty profile or from a YAML file you load. It then shows
+the profile as a form, as YAML, or both. You can change either side and the
+other follows. A change in the form keeps the comments of the YAML. While
+the YAML has a syntax error, the form waits and the panel names the line.
+
+1. Set the name and the id. Requests use the id, and the file gets its name.
+2. In **Roads** and **Surfaces, smoothness and tolls**, set the speed or a
+   speed factor per class. Clear the first box of a row to keep the profile
+   off that class.
+3. In **Special rules**, add rules with several conditions, such as gravel
+   on tracks, or rules on other attributes.
+4. Under **Add to this profile**, add the optional parts, such as turn
+   penalties, ferries, vehicle size, the steepest grade or facilities. Each
+   has a line that says what it does. **Remove** takes a part out again.
+5. Read the problems above the form. The engine checks each change. A problem
+   is also shown at its field, and a click on it opens the section. An
+   attribute that the loaded dataset does not have gives a warning.
+6. In **Try a route**, place a start and an end. The panel runs the edited
+   profile and the profile it started from, and shows both routes on the map
+   with time and distance. Nothing is saved for this. Another profile or
+   template can take the place of the second one.
+7. Choose **Save**, or **Save and use** to also load the profile with the
+   dataset and select it in the analyses. A profile that is already loaded
+   keeps its earlier version in the analyses until you choose **Save and
+   use**.
+
+A profile with a changed id is saved as a second profile. **Duplicate**,
+**Download** and **Delete** are below the form. The list of profiles has
+**Export all**, which writes one YAML file with all your profiles. **Load
+YAML file** reads that file again, here or in the web console; it does not
+replace profiles that exist.
+
+Profiles are kept in the browser's private storage, with the datasets.
+Export them to keep a copy or to move them to another computer.
 
 ### Traffic
 
@@ -183,6 +227,28 @@ speed of the line.
 
 The console's express variants of existing routes are not in this app. A
 line shows the colour of its `color` value, which only the JSON view sets.
+
+### Timetable editor
+
+"Edit timetables" in the search (Ctrl+K), or "Open the timetable editor"
+in the GTFS editor, opens the timetable editor of the
+[web console](../tools/web-console.md#timetable-editor). It is the same
+editor: new lines drawn on the map, copies and express copies of routes, all
+22 operations on existing service with trips chosen by mode, line, agency,
+map area and time, variants shown together on the map, stacked edits, the
+report of each change, vehicles and vehicle kilometres, and a journey with
+and without the edit. "As an edit" converts a scenario of the GTFS editor.
+
+The **Timetable edits** field of the transit tools offers the edits made
+for the feed, the feeds or the feed set that the tool uses. The timetable
+editor, the transit feeds panel and the profile creator open in place of the
+tool panel, one at a time.
+
+Edits are kept in this browser's storage with the dataset. Export them as
+JSON to keep a copy; the list of edits imports them again. "Build and load
+as a separate feed" writes the edited feed and loads it next to the others.
+"Build the rail tracks" asks for the `.osm.pbf` file of the dataset, since
+the browser does not keep it after the import.
 
 ### Simulation
 
@@ -304,6 +370,33 @@ once with the dataset set aside, so it has the whole limit. If that is not
 enough, the job says which of the choices of the form make it smaller. When
 the timetable is stored but does not fit next to the street network, the app
 loads what was loaded before.
+
+### Feed catalogue
+
+"Feed catalogue" in the data panel searches the
+[feed catalogue](transit-catalogue.md) and downloads feeds straight from
+the publisher's server into the browser's storage. The page imports them
+and loads them with the dataset. The catalogue is a file of 342 kB that
+the page loads on first use: the first search or the start of live data.
+The start of the app does not load it, and the engine module does not hold
+it.
+
+- The feed shows its licence, attribution, size and notes. The licence is
+  shown before the download, and you confirm that you have read it.
+- Browsers send a request to another site only when that site allows it
+  (CORS). Many publishers do not. The panel then names the host and offers
+  two other ways: pick a file that you downloaded yourself, or run the local
+  proxy. See [In the browser app](transit-catalogue.md#in-the-browser-app).
+- Keys that you enter are kept in the browser's storage only. The page sends
+  a key only to the publisher's host. It does not follow a redirect to
+  another host with a key.
+- "Live data" in the transit tools reads GTFS Realtime from the page every
+  30 seconds or more, while the page is visible. Each worker of the page
+  gets the same data.
+- "Feeds, sets, links and live data" has the loaded feeds with their origin
+  and credit, named feed sets, the links between feeds on the map with
+  their corrections, the status of the live sources, and the credits of the
+  three catalogues.
 
 ### Exports
 
@@ -511,7 +604,9 @@ and clean-up. They do what the matching CLI commands do.
   (a speed limit, less capacity) have no control; they can be in the
   scenario from the start.
 - **Anything that fetches from the network**: tile servers other than the
-  base map, remote DEM downloads, feed downloads by URL.
+  base map, remote DEM downloads, feed downloads by URL. Feeds of the
+  catalogue are the exception: the page downloads them when the publisher's
+  server allows requests from other sites.
 - **Parts of the console's 3D view.** Platform surfaces and boarding points
   of stations need a station file next to the timetable and a table that
   binds stops to the network; only the command line reads those. Platforms
@@ -754,17 +849,25 @@ are not comparable with the table above, which is from an older version.
 
 | Part | Size | Compressed (gzip) |
 | --- | --- | --- |
-| Engine module, after `wasm-opt -O3` | 21.8 MB | 7.9 MB |
-| Engine module, as the compiler made it | 28.8 MB | not measured |
+| Engine module, after `wasm-opt -O3` | 35.2 MB | 12.5 MB |
+| Engine module, as the compiler made it | 46.6 MB | not measured |
 | 64-bit engine module, after `wasm-opt -O3` (optional) | 32.2 MB; the default module of the same source is 30.5 MB | not measured |
 | Map library | 1,054 kB | 285 kB |
-| App script | 435 kB | 135 kB |
-| Styles | 96 kB | 15 kB |
+| App script | 682 kB | 211 kB |
+| Styles | 118 kB | 19 kB |
 | Sample extract | 0.4 MB | already compressed |
+| Feed catalogue, loaded on first use | 342 kB | already compressed |
 
-The whole site is 23.8 MB on disk. `wasm-opt` made the module a quarter
+The engine, app and style sizes are of the build of 2026-12-11 with the
+transit feeds and the timetable editor; the 64-bit row is older. The whole
+site is 39.1 MB on disk. `wasm-opt` made the module a quarter
 smaller and did not change the timings beyond their spread: the import took
 43.8 s with it and 44.6 to 45.4 s without. The build script took 20 min 48 s
 on the loaded machine, most of it in `wasm-opt`; `NETWEEVIL_SKIP_WASM_OPT=1`
 skips that step during development.
+
+The feed catalogue, downloads and live data in the page added 0.6 % to the
+module: 35,016,115 to 35,215,666 bytes after `wasm-opt -O3`, 12.38 to 12.45
+MB with gzip, measured on 2026-12-11. The catalogue itself is not in the
+module.
 

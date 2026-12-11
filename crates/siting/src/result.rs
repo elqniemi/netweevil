@@ -6,7 +6,8 @@ use std::collections::BTreeMap;
 use anyhow::{Result, ensure};
 use netweevil_facility::{Solution, SolveStatus};
 use netweevil_h3::{CellIndex, CellLayer};
-use netweevil_transit::TransitFareSource;
+use netweevil_transit::{TransitFareSource, TransitFeedUse, TransitRealtimeReport};
+use netweevil_transit_network::NetworkReport;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -23,6 +24,15 @@ pub struct ModeReport {
     pub profile_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub feed_id: Option<String>,
+    /// The feeds of a transit mode over several feeds.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub feeds: Vec<TransitFeedUse>,
+    /// The live data of a transit mode with `realtime`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub realtime: Option<Box<TransitRealtimeReport>>,
+    /// What the transit network said about itself, until it is reported.
+    #[serde(skip)]
+    pub(crate) stop_network: Option<NetworkReport>,
     pub impedance: Impedance,
     /// Travel-time limit the layer was built with.
     pub cutoff_s: f64,

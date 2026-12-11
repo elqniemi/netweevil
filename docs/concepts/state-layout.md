@@ -25,6 +25,20 @@ The crate `netweevil-persist` defines the layout. The type
     │   └── <dataset_id>-<profile_id>.json   # Compiled profile manifest
     ├── transit_feeds/
     │   └── <feed_id>.json             # Transit feed manifest
+    ├── transit_catalog/
+    │   ├── catalog.json.gz            # Feed catalogue of transit catalog update
+    │   ├── sources.json               # Revisions of its sources
+    │   ├── credentials.toml           # Your keys, readable only by you
+    │   ├── downloads/<feed_id>.json   # Download record of a catalogue feed
+    │   └── files/<feed_id>.gtfs.zip   # Files for catalog: references and API jobs
+    ├── transit-networks/
+    │   ├── feed-sets.json             # Named feed sets
+    │   ├── realtime-sources.json      # GTFS Realtime sources, readable only by you
+    │   ├── link-corrections.json      # Corrections of the links between feeds
+    │   ├── link-tables.json           # Index of the routed link tables
+    │   └── links-<dataset>-<profile>-<feed>-<feed>.bin  # Routed walks between two feeds
+    ├── transit_edits/
+    │   └── <edit_id>/<version>.json   # Timetable edit, one file for each version
     ├── gtfs_scenarios/
     │   ├── <scenario_id>.json         # GTFS editor scenario
     │   └── <scenario_id>.gtfs.zip     # Exported scenario
@@ -57,6 +71,7 @@ The crate `netweevil-persist` defines the layout. The type
         ├── metrics/       metric-<dataset_id>-<profile_id>.bin
         ├── transit/       transit-<feed_id>.bin or transit-<feed_id>.patterns, transfers-<feed_id>-<dataset_id>-<profile_id>.bin
         ├── traffic/       traffic-<traffic_id>.bin
+        ├── tracks/        <dataset_id>.bin
         └── indoor/        <site_id>/input.json, <site_id>/graph.bin
 ```
 
@@ -107,6 +122,10 @@ flowchart LR
 | `compiled_profiles/` | `profile compile` | One manifest for each pair of dataset and profile. It contains the full profile document. |
 | `bundles/metrics/` | `profile compile` | The per-edge metrics, the CCH weights and the search arrays of a compiled profile. |
 | `transit_feeds/`, `bundles/transit/` | `transit import`, `transit transfers build` | Transit feed manifests, timetables and transfer tables. |
+| `transit_catalog/` | `transit catalog update`, `transit fetch`, `catalog:` references | The updated feed catalogue, download records and downloaded files. `transit fetch` keeps its zip files in `datasets/` of the workspace. See [Transit feed catalogue](../guides/transit-catalogue.md). |
+| `transit-networks/` | `transit feed-set`, `transit realtime add`, `transit links correct`, `transit links build`, the feed sets and links of the API | Feed sets, live data sources, link corrections and routed link tables for journeys over several feeds. Each file is absent until it is needed. See [Transit feeds](transit-feeds.md). |
+| `transit_edits/` | `transit edit save`, `PUT /v1/transit-edits/{edit_id}` | Timetable edits. A stored version does not change. See [Timetable edits](transit-edits.md#storage). |
+| `bundles/tracks/` | `transit edit tracks` | Rail tracks of a dataset, for new lines that follow rail. |
 | `traffic/`, `bundles/traffic/` | `traffic import` | Historical traffic speeds. |
 | `cell_layers/` | `h3 layer import`, `h3 layer paint`, the Cells tool | H3 cell layers: one JSON file for each layer with named columns and one value for each cell. |
 | `indoor_sites/`, `bundles/indoor/` | `indoor import` | Indoor site manifests (anchor, levels, entrances), engine inputs in local metres and compiled indoor graphs. |
@@ -132,6 +151,22 @@ direction bit, the offsets of the rows, and the points. A point is a longitude a
 degrees, the share of the edge length before it, and a height. Both
 directions of an edge share one row. These sections are empty in a dataset
 without polylines.
+
+## Transit feeds of the catalogue
+
+The manifest of a feed from the [feed catalogue](../guides/transit-catalogue.md)
+has an object `origin`:
+
+| Field | Contents |
+| --- | --- |
+| `catalog_id`, `catalog_revision` | The id in the catalogue and the revisions of the sources |
+| `url`, `source` | The address without keys. `source` is `publisher` or `transitous_mirror` |
+| `downloaded_at`, `etag`, `last_modified`, `sha256`, `size_bytes` | The download |
+| `license`, `attribution` | The licence, or `unknown`, and the text to show with results |
+| `applied_options`, `other_options` | Options of the feed list that the import applied, and those that it did not apply |
+| `clip`, `extend_calendar`, `whole_calendar` | Options of the import, for `transit fetch --update` |
+
+A manifest without `origin` describes a feed from a local file.
 
 ## Transit timetables
 

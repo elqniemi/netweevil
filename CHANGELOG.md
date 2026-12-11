@@ -89,6 +89,107 @@ All notable changes to NetWeevil are in this file.
 - Overlay files, `scenario-batch` requests and `experiment` studies convert
   to planner documents. The older endpoints and commands give the same
   results as before.
+- Transit feed catalogue: the program knows about 2,980 public feeds from the
+  Transitous feed list, the Transitland Atlas and the Mobility Database.
+  `transit catalog list`, `show` and `update` search it; `transit fetch`
+  downloads feeds with resume, conditional requests and a check of the
+  archive, imports them with `--import`, and refreshes them with `--update`.
+  The commands that take `--feed`, and `api serve --transit-feed`, accept
+  `catalog:<region>/<name>` and fetch the feed on first use; `--offline`
+  forbids that. Keys come from the environment or a credentials file.
+- API: `GET /v1/transit-catalog`, `GET
+  /v1/transit-catalog/feeds/{region}/{name}` and `POST
+  /v1/transit-catalog/import`. Transit results of a catalogue feed have a
+  `credit` with the licence and the attribution.
+- Transit: journeys over several feeds. `feed_ids` or `feed_set` in
+  `POST /v1/transit-route`, `/v1/transit-directions`,
+  `/v1/transit-service-area` and the transit modes of location-allocation,
+  and a repeated `--feed` in `analyze transit-route`, `transit-batch` and
+  `location-allocation`, search the feeds as one network. Legs and stops name
+  their feed. Transfers between feeds have a reason, can be routed on a
+  street dataset (`transit links build`) and corrected (`transit links
+  correct`, `PUT /v1/transit-links/corrections`). Runs that several feeds
+  have count one time. Each ride has the fares of its feed, and several
+  currencies are reported separately. A request with one `feed_id` gives the
+  same bytes as before.
+- Transit: live data from GTFS Realtime trip updates and alerts, with the
+  request field `realtime` (`off`, `auto`, `required`) and the CLI flag
+  `--realtime`. Results have expected and scheduled times, cancellations,
+  alerts and the age of the data. `transit realtime add` sets the sources,
+  `api serve --transit-realtime` reads them in the background, and
+  `GET /v1/transit-realtime` shows their state. Import a feed with
+  `--realtime` (`realtime_details` in the API) to use it; older imports keep
+  working with the schedule.
+- Transit: the feed catalogue, several feeds and live data work together.
+  `catalog:<region>/<name>` and `catalog:<region>` are accepted in
+  `feed_ids`, feed sets and a repeated `--feed`. A catalogue feed gets its
+  GTFS Realtime sources from the catalogue, with your own keys, for
+  `--realtime` and `api serve --transit-realtime`. `transit fetch --import`
+  and the import job keep the details for live data when the catalogue has
+  live data for the feed; `--no-realtime` (`realtime_details: false`) leaves
+  them out. Results over several feeds have `credits`, with the licence and
+  the attribution of each feed.
+- Transit: timetable edits. An edit is a small document that changes the
+  timetable on top of one or several feeds, without an import: headways by
+  time of day, service days and hours, running and dwell times, stops that
+  are added, removed, moved or closed, lines that are extended, cut, split,
+  joined or rerouted, single trips, names and modes, and new lines along
+  streets or rail. Changes select trips by route, agency, mode, area and
+  time. Edits have versions and variants, and several edits stack with a
+  report of their conflicts. Transit routes, directions, service areas and
+  location-allocation take `edits`, and the analyses take `--edit`.
+  `transit edit` and `/v1/transit-edits` store, check and report edits
+  (vehicles and vehicle kilometres), show them as GeoJSON, export the result
+  or only the changes as GTFS, make an edit from two feeds or from a GTFS
+  scenario, and build a feed of its own. A request without an edit gives the
+  same bytes as before. See the guide "Edit a timetable".
+- `netweevil bench transit`: latency and a result digest of transit routes
+  and service areas.
+- Web console and browser app: a transit feeds panel. It searches the feed
+  catalogue, shows the licence before a download, imports feeds as a job
+  with progress, lists loaded feeds with their origin and credit, keeps
+  named feed sets, shows the links between feeds on the map with their
+  corrections, shows the status of live sources, and credits the three
+  catalogues. The transit tools choose several feeds or a feed set, keep or
+  merge runs that several feeds have, and set live data to `off`, `auto` or
+  `required`; their results show the feeds used, planned and expected times,
+  cancelled runs, alerts and credits. Requests have the new fields only when
+  these choices are changed.
+- Browser app: the catalogue loads as a static file on first use. The page
+  downloads feeds from the publisher's server into the browser's storage and
+  imports them, and reads live data from the page. Keys stay in the
+  browser's storage and go only to the publisher's host. When a server
+  refuses requests from other sites, the panel offers a file that you
+  downloaded or `scripts/feed_proxy.py`, a proxy that you run on your own
+  computer.
+- Timetable editor in the web console and the browser app, for the edit
+  documents of `/v1/transit-edits`. New lines are drawn on the map, copied
+  from a route (also as an express copy) or read from GeoJSON; the 22
+  operations change existing service, with trips chosen by mode, line,
+  agency, map area, days and times. Variants show together on the map, and
+  stored edits stack in a given order. The engine checks the edit while it
+  is typed, and the issues show at the change that causes them. The editor
+  counts vehicles and vehicle kilometres, routes a journey with and without
+  the edit, stores versions (a conflict offers to reload, overwrite or save
+  a copy), exports the edit and GTFS, imports edits, GTFS editor scenarios
+  and the difference of two feeds, and builds a separate feed. Transit
+  route, directions, reach and the transit modes of location-allocation
+  have a field for the edits; it offers the edits made for the chosen feed,
+  feeds or feed set. One request can carry a feed set, edits and live data
+  together. Requests without an edit do not change.
+- API: `POST /v1/workspace/rail-tracks` takes an optional `source`, an
+  upload with the OSM file of the dataset, for the browser app, which does
+  not keep the file after the import.
+- Web console and browser app: a profile creator. It has a form for every
+  part of a profile, next to the YAML, and either side can be edited. It
+  starts from a template, an existing profile, an empty one or a YAML file,
+  shows each problem the engine finds at its field, and compares a route
+  with the profile it started from before anything is saved. Profiles are
+  saved, duplicated, downloaded, deleted and loaded from the same panel. It
+  takes the place of the YAML text box in Setup.
+- `POST /v1/workspace/profile-check` checks the YAML of a profile without
+  saving it. The response lists every problem with the path of its field,
+  the normalised document and the attributes of the loaded dataset.
 - Transit: a second timetable layout for very large feeds and long
   calendars. `transit import --timetable patterns`, or `timetable:
   patterns` in `POST /v1/workspace/transit/import` and the console, stores
@@ -597,6 +698,17 @@ All notable changes to NetWeevil are in this file.
   app the same feed imports whole, with a peak of 755 MB; it ran out of
   memory before. Bundles and results are unchanged; feeds do not have to be
   imported again.
+- Transit: a journey over several feeds, or with live data or an edited
+  timetable, costs about as much as one over a single feed. Median of a
+  journey over Groningen in three feeds: 0.46 ms (one feed: 0.32 ms); over
+  the Netherlands and two more feeds: 1.74 ms (one feed: 1.42 ms); over the
+  Netherlands with 24,122 late runs: 1.66 ms (rebuilt timetable: 1.44 ms).
+  The first journey over several feeds builds a list of walks, which took
+  97 ms and 31 MB in the second case. Searches on one feed take 3 to 25
+  percent less time. Results do not change. See "Scale" in the transit feeds
+  concept page.
+- Transit: the live data poller waits as long as a server asks for with
+  `Retry-After`, up to one day.
 - API: activating a dataset again keeps the transit feeds whose files did
   not change, instead of reading them again.
 - A dataset and its compiled profiles load without decoding. Topology

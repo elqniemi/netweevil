@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useState } from "react";
 import type { GtfsScenario, ScenarioInfo, ScenarioResponse } from "../api/types";
 import { EDITORS, validateDocument } from "../editors/defs";
+import { openTimetable } from "../editors/timetable/host";
 import { engine, loadDataset, refreshService, refreshWorkspace } from "../state/engine";
 import { messageOf } from "../state/extras";
 import { getState, useStore } from "../state/store";
@@ -108,6 +109,14 @@ export function GtfsEditorPanel() {
     const idOk = validId(newId);
     return (
       <>
+        <section className="section" aria-label="Timetable edits">
+          <p className="hint">The timetable editor changes existing service too: frequencies, stops, running times, variants of lines.</p>
+          <div className="row-actions">
+            <button type="button" className="btn btn-small" onClick={() => openTimetable({ kind: "list" })}>
+              Open the timetable editor
+            </button>
+          </div>
+        </section>
         <section className="section">
           <h2 className="section-title">Scenarios</h2>
           {list.length === 0 && <p className="hint">No scenario is stored yet.</p>}
@@ -122,6 +131,9 @@ export function GtfsEditorPanel() {
                     {fmtNumber(entry.stop_count)} new stops, {fmtNumber(entry.line_count)} lines{entry.base_feed_id ? `, on ${entry.base_feed_id}` : ""}
                     {entry.built ? ", built" : ""}
                   </span>
+                  <button type="button" className="btn btn-quiet btn-small" title="Convert the scenario to a timetable edit" onClick={() => openTimetable({ kind: "scenario", scenarioId: entry.scenario_id })}>
+                    As an edit
+                  </button>
                 </li>
               ))}
             </ul>

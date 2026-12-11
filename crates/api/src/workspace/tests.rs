@@ -437,6 +437,7 @@ fn publish_feed(paths: &WorkspacePaths, stops: usize, imported_at: &str) {
             source_label: "bus".into(),
             service_start_date: "2026-12-14".into(),
             service_days: 1,
+            realtime_details: false,
         },
     )
     .expect("feed imports");

@@ -99,6 +99,7 @@ impl PatternImportSummary {
             stop_binding_source_path: None,
             bound_stop_count: self.bound_stop_count as u64,
             transfer_tables: Vec::new(),
+            origin: None,
         }
     }
 }

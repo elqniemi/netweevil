@@ -256,8 +256,14 @@ fn a_circular_line_is_drawn_once_per_segment() {
     line.bidirectional = false;
     let bundle =
         build_scenario_bundle(&scenario, None, &build_options("ring", "2026-05-11", 7)).unwrap();
+    let departures = crate::runtime::build_departures_by_stop(&bundle);
+    let stops = crate::runtime::StopSpatialIndex::new(&bundle.stops);
+    let transfers = crate::runtime::build_transfer_candidates(&bundle, &stops, 1.0);
+    let modes = crate::TransitModeOptions::default();
+    let network =
+        crate::runtime::TransitRuntime::new(&bundle, &departures, &stops, &transfers, &modes, None);
     for connection in &bundle.connections {
-        let geometry = crate::legs::transit_connection_geometry(&bundle, *connection);
+        let geometry = crate::legs::transit_connection_geometry(&network, *connection);
         assert_eq!(geometry.len(), 3, "{geometry:?}");
     }
 }

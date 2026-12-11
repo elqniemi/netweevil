@@ -1,3 +1,4 @@
+import { searchForWorkspaceRoot } from "vite";
 import { defineConfig } from "vitest/config";
 import react from "@vitejs/plugin-react";
 
@@ -12,7 +13,8 @@ const headers: Record<string, string> = isolate
 export default defineConfig({
   base: "./",
   plugins: [react()],
-  server: { port: 5183, headers },
+  // The feed catalogue is a file of crates/feeds; the dev server may read it.
+  server: { port: 5183, headers, fs: { allow: [searchForWorkspaceRoot(process.cwd()), "../crates/feeds/data"] } },
   preview: { port: 5183, headers },
   worker: { format: "es" },
   build: {

@@ -1,8 +1,11 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { openTransitFeeds } from "../editors/transit/host";
+import type { FeedOrigin } from "../editors/transit/model";
+import { useEffect, useRef, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { ApiError, apiRequest, joinUrl } from "../api/client";
-import type { JobRecord, ProfileFileInfo, ProfileTemplate, UploadInfo, WorkspaceConfig, WorkspaceInfo } from "../api/types";
+import type { JobRecord, ProfileFileInfo, UploadInfo, WorkspaceConfig, WorkspaceInfo } from "../api/types";
 import { getState, pushTiming, setState, useStore } from "../state/store";
+import { openProfiles, type ProfileRequest } from "../editors/profile/host";
 import { fmtNumber } from "./format";
 import { Icon } from "./icons";
 
@@ -466,57 +469,9 @@ function NetworkStep({ info }: { info: WorkspaceInfo | null }) {
 // --- Step 3: profiles ---
 
 function ProfilesStep({ info }: { info: WorkspaceInfo | null }) {
-  const queryClient = useQueryClient();
-  const apiBase = useStore((s) => s.apiBase);
-  const templates = useQuery({ queryKey: ["profile-templates", apiBase], queryFn: () => call<ProfileTemplate[]>("/v1/workspace/profile-templates"), staleTime: Infinity });
-  const [templateId, setTemplateId] = useState<string>("car");
-  const [yaml, setYaml] = useState<string>("");
-  const [fileName, setFileName] = useState<string>("");
-  const [editing, setEditing] = useState(false);
-  const [message, setMessage] = useState<string | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  const template = templates.data?.find((t) => t.template_id === templateId) ?? templates.data?.[0];
-  useEffect(() => {
-    if (template && !editing) {
-      setYaml(template.yaml);
-      setFileName("");
-    }
-  }, [template, editing]);
-  const idFromYaml = useMemo(() => /^\s*id:\s*([A-Za-z0-9_.-]+)/m.exec(yaml)?.[1] ?? "", [yaml]);
-  const save = async (overwrite = false) => {
-    setError(null);
-    setMessage(null);
-    try {
-      const saved = await call<ProfileFileInfo>("/v1/workspace/profiles", { body: { yaml, file_name: fileName || null, overwrite } });
-      setMessage(`Saved ${saved.path}`);
-      setEditing(false);
-      void queryClient.invalidateQueries({ queryKey: ["workspace"] });
-    } catch (e) {
-      const err = e as ApiError;
-      if (err.status === 409 && window.confirm(`${err.message}\n\nReplace it?`)) return save(true);
-      setError(err.message);
-    }
-  };
-  const remove = async (p: ProfileFileInfo) => {
-    if (!window.confirm(`Delete ${p.file_name}?`)) return;
-    try {
-      await call(`/v1/workspace/profiles/${encodeURIComponent(p.file_name)}`, { method: "DELETE" });
-      void queryClient.invalidateQueries({ queryKey: ["workspace"] });
-    } catch (e) {
-      setError((e as Error).message);
-    }
-  };
-  const load = async (p: ProfileFileInfo) => {
-    try {
-      const name = p.source === "examples" ? `examples/${p.file_name}` : p.file_name;
-      const content = await call<{ yaml: string }>(`/v1/workspace/profiles/${encodeURIComponent(name)}`);
-      setYaml(content.yaml);
-      setFileName(p.source === "examples" ? p.file_name : p.file_name);
-      setEditing(true);
-      setMessage(p.source === "examples" ? "Loaded an example; saving writes a copy to .netweevil/profiles/." : `Editing ${p.path}`);
-    } catch (e) {
-      setError((e as Error).message);
-    }
+  const open = (request: ProfileRequest) => {
+    setState({ setupOpen: false });
+    openProfiles(request);
   };
   const workspaceProfiles = (info?.profiles ?? []).filter((p) => p.source === "workspace");
   const exampleProfiles = (info?.profiles ?? []).filter((p) => p.source === "examples");
@@ -524,77 +479,31 @@ function ProfilesStep({ info }: { info: WorkspaceInfo | null }) {
     <div className="setup-step-body">
       <h2>Routing profiles</h2>
       <p>
-        A profile is a small YAML file that says how a mode moves through the network: speeds per road class, what is excluded, turn penalties and
-        preferences. Start from a default, adjust it and save. Profiles are prepared for a dataset when you load them in step 5 (about a minute
-        for a region) and again whenever the file changes. Saved profiles are in <code>.netweevil/profiles/</code>.
+        A profile says how a mode moves through the network: speeds per road class, what is excluded, turn penalties and preferences. The profile
+        creator edits it as a form and as YAML, and compares a route before you save. Profiles are prepared for a dataset when you load them in
+        step 5 (about a minute for a region) and again whenever the file changes. Saved profiles are in <code>.netweevil/profiles/</code>.
       </p>
-      <div className="profile-editor">
-        <div className="form-grid">
-          <label className="field">
-            <span>Start from</span>
-            <select
-              value={templateId}
-              onChange={(e) => {
-                setTemplateId(e.target.value);
-                setEditing(false);
-              }}
-            >
-              {(templates.data ?? []).map((t) => (
-                <option key={t.template_id} value={t.template_id}>
-                  {t.label}
-                </option>
-              ))}
-            </select>
-            {template && <small className="muted">{template.description}</small>}
-          </label>
-          <label className="field">
-            <span>File name</span>
-            <input type="text" value={fileName} onChange={(e) => setFileName(e.target.value)} placeholder={idFromYaml ? `${idFromYaml}.yml` : "profile.yml"} />
-            <small className="muted">
-              Saved as <code>.netweevil/profiles/{fileName || (idFromYaml ? `${idFromYaml}.yml` : "…")}</code>
-            </small>
-          </label>
-        </div>
-        <textarea
-          className="profile-yaml"
-          value={yaml}
-          spellCheck={false}
-          rows={16}
-          onChange={(e) => {
-            setYaml(e.target.value);
-            setEditing(true);
-          }}
-          aria-label="Profile YAML"
-        />
-        <div className="run-row">
-          <button type="button" className="btn btn-primary" onClick={() => void save()} disabled={!yaml.trim()}>
-            Save profile
-          </button>
-          {editing && (
-            <button type="button" className="btn btn-ghost btn-small" onClick={() => setEditing(false)}>
-              Reset to template
-            </button>
-          )}
-          {message && <span className="muted">{message}</span>}
-          {error && <span className="error-text">{error}</span>}
-        </div>
+      <div className="run-row">
+        <button type="button" className="btn btn-primary" onClick={() => open({ kind: "list" })}>
+          Open the profile creator
+        </button>
       </div>
       <h3>Your profiles</h3>
-      <ProfileTable profiles={workspaceProfiles} onLoad={load} onRemove={remove} empty="None yet. The car, bicycle and pedestrian defaults cover most uses." />
+      <ProfileTable profiles={workspaceProfiles} action="Edit" onOpen={(p) => open({ kind: "file", path: p.path })} empty="None yet. Start from the car, bicycle or pedestrian template in the profile creator." />
       {exampleProfiles.length > 0 && (
         <>
           <h3>Repository examples</h3>
           <p className="muted">
-            Read-only files from <code>{info?.example_profiles_dir}</code>. They can be loaded directly in step 5, or opened here and saved as your own copy.
+            Read-only files from <code>{info?.example_profiles_dir}</code>. They can be loaded directly in step 5, or copied and changed.
           </p>
-          <ProfileTable profiles={exampleProfiles} onLoad={load} empty="" />
+          <ProfileTable profiles={exampleProfiles} action="Copy and change" onOpen={(p) => open({ kind: "copy", path: p.path })} empty="" />
         </>
       )}
     </div>
   );
 }
 
-function ProfileTable({ profiles, onLoad, onRemove, empty }: { profiles: ProfileFileInfo[]; onLoad: (p: ProfileFileInfo) => void; onRemove?: (p: ProfileFileInfo) => void; empty: string }) {
+function ProfileTable({ profiles, action, onOpen, empty }: { profiles: ProfileFileInfo[]; action: string; onOpen: (p: ProfileFileInfo) => void; empty: string }) {
   if (!profiles.length) return empty ? <p className="muted">{empty}</p> : null;
   return (
     <table className="setup-table">
@@ -620,14 +529,9 @@ function ProfileTable({ profiles, onLoad, onRemove, empty }: { profiles: Profile
               <code className="path">{p.path}</code>
             </td>
             <td>
-              <button type="button" className="btn btn-ghost btn-small" onClick={() => onLoad(p)}>
-                Open
+              <button type="button" className="btn btn-ghost btn-small" onClick={() => onOpen(p)}>
+                {action}
               </button>
-              {onRemove && (
-                <button type="button" className="btn btn-ghost btn-small" onClick={() => onRemove(p)} disabled={p.active}>
-                  Delete
-                </button>
-              )}
             </td>
           </tr>
         ))}
@@ -683,6 +587,12 @@ function TransitStep({ info }: { info: WorkspaceInfo | null }) {
       <p>
         Import a GTFS zip to route with public transport and to edit lines in the GTFS editor. The import expands the timetable for a window of days
         starting on the date you give (pick a date the feed covers). The zip itself is not changed.
+      </p>
+      <p>
+        Or take a feed from the catalogue of public transit feeds: the server downloads it from the publisher and imports it.{" "}
+        <button type="button" className="btn btn-small" onClick={() => openTransitFeeds("catalog")}>
+          Feed catalogue
+        </button>
       </p>
       <SourceChooser info={info} accept=".zip" kinds={["gtfs"]} value={source} onChange={setSource} />
       <div className="form-grid">
@@ -769,6 +679,12 @@ function TransitStep({ info }: { info: WorkspaceInfo | null }) {
                   {f.loaded && <span className="muted"> · loaded</span>}
                   {f.timetable === "patterns" && <div className="muted">Stored as trip patterns</div>}
                   {f.scenario_id && <div className="muted">GTFS editor scenario {f.scenario_id}</div>}
+                  {(f as { origin?: FeedOrigin }).origin && (
+                    <div className="muted">
+                      catalog:{(f as { origin?: FeedOrigin }).origin!.catalog_id} · licence {(f as { origin?: FeedOrigin }).origin!.license}
+                      {(f as { origin?: FeedOrigin }).origin!.attribution ? ` · ${(f as { origin?: FeedOrigin }).origin!.attribution}` : ""}
+                    </div>
+                  )}
                 </td>
                 <td>
                   {f.service_start_date} + {f.service_days} d<div className="muted">{f.agency_timezone}</div>

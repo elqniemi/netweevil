@@ -1,0 +1,792 @@
+/*
+ * The timetable editor. The web console and the browser app share this
+ * file; their tokens have different names, so the ones used here are named
+ * once below.
+ */
+
+.tt,
+.tt-picker {
+  --tt-text: var(--ink, var(--text));
+  --tt-text-2: var(--ink-2, var(--text-2));
+  --tt-line: var(--line, var(--border));
+  --tt-line-strong: var(--line-strong, var(--border-strong));
+  --tt-error: var(--danger, var(--err));
+  --tt-error-soft: var(--danger-weak, var(--err-soft));
+  --tt-warn: var(--warn, #b7791f);
+  --tt-warn-soft: var(--warn-weak, var(--warn-soft));
+  --tt-accent: var(--accent);
+  --tt-accent-soft: var(--accent-weak, var(--accent-soft));
+  --tt-radius: var(--radius-1, var(--radius));
+}
+
+.tt {
+  display: flex;
+  flex-direction: column;
+  flex: none;
+  width: min(560px, 60vw);
+  min-height: 0;
+  overflow: hidden;
+  background: var(--surface);
+  border-right: 1px solid var(--tt-line-strong);
+  color: var(--tt-text);
+  font-size: var(--text-md);
+}
+
+.tt h2,
+.tt h3,
+.tt h4 {
+  margin: 0;
+  font-size: var(--text-md);
+  font-weight: var(--weight-strong);
+}
+
+.tt h2 {
+  flex: 1;
+  font-size: var(--text-lg);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.tt p,
+.tt ul,
+.tt ol {
+  margin: 0;
+}
+
+.tt .hint,
+.tt-picker .hint {
+  color: var(--tt-text-2);
+  font-size: var(--text-sm);
+}
+
+.tt .tt-error,
+.tt-picker .tt-error {
+  color: var(--tt-error);
+}
+
+.tt-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 12px;
+  border-bottom: 1px solid var(--tt-line);
+}
+
+.tt-message {
+  padding: 6px 12px;
+  border-bottom: 1px solid var(--tt-line);
+  background: var(--surface-2);
+  font-size: var(--text-sm);
+  overflow-wrap: anywhere;
+}
+
+.tt-body {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  padding-bottom: 24px;
+}
+
+.tt-section {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 12px;
+  border-bottom: 1px solid var(--tt-line);
+}
+
+.tt-pad {
+  padding: 6px 12px;
+}
+
+.tt-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.tt-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+}
+
+.tt-key {
+  flex: none;
+  width: 72px;
+  padding-top: 4px;
+  color: var(--tt-text-2);
+  font-size: var(--text-sm);
+}
+
+.tt-grow {
+  flex: 1;
+  min-width: 0;
+}
+
+.tt .tt-input,
+.tt-picker .tt-input {
+  height: var(--control-height-small, var(--control-h-sm, 28px));
+  min-width: 0;
+  padding: 0 6px;
+  border: 1px solid var(--tt-line-strong);
+  border-radius: var(--tt-radius);
+  background: var(--surface);
+  color: var(--tt-text);
+  font: inherit;
+  font-size: var(--text-sm);
+}
+
+.tt .tt-small,
+.tt-picker .tt-small {
+  max-width: 180px;
+}
+
+.tt .tt-id {
+  width: 150px;
+  font-family: var(--font-mono, var(--mono));
+}
+
+.tt .tt-num {
+  flex: none;
+  width: 64px;
+  text-align: right;
+}
+
+.tt .tt-time {
+  flex: none;
+  width: 64px;
+}
+
+.tt .tt-date {
+  width: 104px;
+}
+
+.tt .tt-datetime {
+  width: 210px;
+}
+
+.tt-chips {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+}
+
+.tt-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-height: 24px;
+  padding: 1px 8px;
+  border: 1px solid var(--tt-line-strong);
+  border-radius: 999px;
+  background: var(--surface);
+  color: var(--tt-text);
+  font: inherit;
+  font-size: var(--text-sm);
+  cursor: pointer;
+}
+
+.tt-chip:hover:not(:disabled) {
+  border-color: var(--tt-accent);
+}
+
+.tt-chip.on {
+  border-color: var(--tt-accent);
+  background: var(--tt-accent-soft);
+}
+
+.tt-chip:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+.tt-chip-small {
+  min-width: 28px;
+  justify-content: center;
+  padding: 1px 4px;
+}
+
+.tt-chip-gap {
+  width: 6px;
+}
+
+.tt-missing {
+  text-decoration: line-through;
+}
+
+.tt-swatch {
+  display: inline-block;
+  width: 10px;
+  height: 10px;
+  border-radius: 2px;
+}
+
+.tt-link {
+  align-self: flex-start;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--tt-accent);
+  font: inherit;
+  font-size: var(--text-sm);
+  cursor: pointer;
+}
+
+.tt-link:hover {
+  text-decoration: underline;
+}
+
+.tt-check {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: var(--text-sm);
+}
+
+.tt-field {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: var(--text-sm);
+}
+
+.tt-wide {
+  display: flex;
+}
+
+.tt-fields {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 12px;
+}
+
+.tt-tag {
+  padding: 0 6px;
+  border-radius: 999px;
+  background: var(--surface-2);
+  color: var(--tt-text-2);
+  font-size: var(--text-xs, 11px);
+  white-space: nowrap;
+}
+
+.tt-tag-error {
+  background: var(--tt-error-soft);
+  color: var(--tt-error);
+}
+
+.tt-tag-warn {
+  background: var(--tt-warn-soft);
+  color: var(--tt-text);
+}
+
+/* The stored edits */
+
+.tt-list {
+  display: flex;
+  flex-direction: column;
+  padding: 0;
+  list-style: none;
+}
+
+.tt-list li {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 0;
+  border-bottom: 1px solid var(--tt-line);
+}
+
+.tt-list-main {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+  padding: 2px 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.tt-list-main:hover strong {
+  text-decoration: underline;
+}
+
+.tt-row-tools {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 2px;
+}
+
+/* Tabs and menus */
+
+.tt-tabs {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  padding: 6px 12px 0;
+  border-bottom: 1px solid var(--tt-line);
+}
+
+.tt-tab {
+  padding: 4px 10px;
+  border: 0;
+  border-bottom: 2px solid transparent;
+  background: none;
+  color: var(--tt-text-2);
+  font: inherit;
+  cursor: pointer;
+}
+
+.tt-tab.on {
+  border-bottom-color: var(--tt-accent);
+  color: var(--tt-text);
+}
+
+.tt-check-state {
+  flex: 1;
+  color: var(--tt-text-2);
+  font-size: var(--text-sm);
+  text-align: right;
+}
+
+.tt-menu {
+  position: relative;
+}
+
+.tt-menu-list {
+  position: absolute;
+  z-index: 20;
+  top: calc(100% + 4px);
+  left: 0;
+  display: flex;
+  flex-direction: column;
+  min-width: 220px;
+  padding: 4px;
+  border: 1px solid var(--tt-line-strong);
+  border-radius: var(--tt-radius);
+  background: var(--surface);
+  box-shadow: var(--shadow-2);
+}
+
+.tt-menu-list button {
+  padding: 5px 8px;
+  border: 0;
+  border-radius: var(--tt-radius);
+  background: none;
+  color: var(--tt-text);
+  font: inherit;
+  font-size: var(--text-sm);
+  text-align: left;
+  cursor: pointer;
+}
+
+.tt-menu-list button:hover {
+  background: var(--surface-2);
+}
+
+.tt-op-menu {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(160px, 1fr));
+  gap: 4px 8px;
+  min-width: 380px;
+}
+
+.tt-menu-group {
+  display: flex;
+  flex-direction: column;
+}
+
+.tt-menu-group strong {
+  padding: 4px 8px 2px;
+  color: var(--tt-text-2);
+  font-size: var(--text-xs, 11px);
+  font-weight: var(--weight-strong);
+  text-transform: uppercase;
+}
+
+.tt-popover {
+  display: flex;
+  flex-basis: 100%;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px;
+  border: 1px solid var(--tt-line-strong);
+  border-radius: var(--tt-radius);
+  background: var(--surface-2);
+}
+
+.tt-popover > .tt-bar:first-child {
+  justify-content: space-between;
+}
+
+.tt-pattern {
+  max-height: 220px;
+  overflow: auto;
+  padding-left: 22px;
+}
+
+/* Changes */
+
+.tt-changes {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 0;
+  list-style: none;
+}
+
+.tt-change {
+  border: 1px solid var(--tt-line);
+  border-radius: var(--tt-radius);
+}
+
+.tt-change.open {
+  border-color: var(--tt-line-strong);
+}
+
+.tt-change.left-out .tt-change-title {
+  opacity: 0.55;
+}
+
+.tt-change-head {
+  display: flex;
+  align-items: flex-start;
+  gap: 4px;
+  padding: 4px 6px;
+}
+
+.tt-change-title {
+  display: flex;
+  flex: 1;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 2px 8px;
+  min-width: 0;
+  padding: 2px 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.tt-op {
+  font-weight: var(--weight-strong);
+}
+
+.tt-summary {
+  color: var(--tt-text-2);
+  font-size: var(--text-sm);
+  overflow-wrap: anywhere;
+}
+
+.tt-badges {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.tt-form {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 8px;
+  border-top: 1px solid var(--tt-line);
+}
+
+.tt-issues {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 0 8px 6px 8px;
+  list-style: none;
+  font-size: var(--text-sm);
+}
+
+.tt-issue {
+  padding-left: 8px;
+  border-left: 3px solid var(--tt-line-strong);
+}
+
+.tt-issue.tt-error {
+  border-left-color: var(--tt-error);
+  color: var(--tt-text);
+}
+
+.tt-issue.tt-warning {
+  border-left-color: var(--tt-warn);
+}
+
+.tt-issue em {
+  color: var(--tt-text-2);
+  font-style: normal;
+}
+
+.tt-select,
+.tt-running {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin: 0;
+  padding: 6px 8px 8px;
+  border: 1px solid var(--tt-line);
+  border-radius: var(--tt-radius);
+}
+
+.tt-select legend,
+.tt-running legend {
+  padding: 0 4px;
+  color: var(--tt-text-2);
+  font-size: var(--text-sm);
+}
+
+.tt-search {
+  position: relative;
+}
+
+.tt-search .tt-input {
+  width: 100%;
+}
+
+.tt-found {
+  position: absolute;
+  z-index: 20;
+  top: calc(100% + 2px);
+  right: 0;
+  left: 0;
+  max-height: 260px;
+  overflow: auto;
+  padding: 4px;
+  border: 1px solid var(--tt-line-strong);
+  border-radius: var(--tt-radius);
+  background: var(--surface);
+  box-shadow: var(--shadow-2);
+  list-style: none;
+}
+
+.tt-found button {
+  display: block;
+  width: 100%;
+  padding: 4px 6px;
+  border: 0;
+  background: none;
+  color: var(--tt-text);
+  font: inherit;
+  font-size: var(--text-sm);
+  text-align: left;
+  cursor: pointer;
+}
+
+.tt-found button:hover {
+  background: var(--surface-2);
+}
+
+.tt-found em {
+  color: var(--tt-text-2);
+}
+
+/* Stops of a line */
+
+.tt-stops {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.tt-stop-list {
+  display: flex;
+  flex-direction: column;
+  max-height: 320px;
+  overflow: auto;
+  padding: 0;
+  list-style: none;
+}
+
+.tt-stop-list li {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 0;
+  border-bottom: 1px solid var(--tt-line);
+}
+
+.tt-stop-n {
+  flex: none;
+  width: 22px;
+  color: var(--tt-text-2);
+  font-size: var(--text-sm);
+  text-align: right;
+}
+
+.tt-stop-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.tt-stop-name em {
+  color: var(--tt-text-2);
+  font-size: var(--text-xs, 11px);
+  font-style: normal;
+}
+
+.tt-stop-tools {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+}
+
+/* Effect */
+
+.tt-effect {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 12px;
+  border-bottom: 1px solid var(--tt-line);
+}
+
+.tt-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: var(--text-sm);
+}
+
+.tt-table th,
+.tt-table td {
+  padding: 3px 6px;
+  border-bottom: 1px solid var(--tt-line);
+  text-align: right;
+  white-space: nowrap;
+}
+
+.tt-table th:first-child {
+  text-align: left;
+  font-weight: var(--weight-medium, 500);
+}
+
+.tt-table thead th {
+  color: var(--tt-text-2);
+  font-weight: var(--weight-medium, 500);
+}
+
+.tt-compare {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 10px;
+}
+
+.tt-compare-side {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 8px;
+  border: 1px solid var(--tt-line);
+  border-radius: var(--tt-radius);
+}
+
+.tt-compare-side.tt-after {
+  border-color: var(--tt-accent);
+}
+
+.tt-big {
+  font-size: var(--text-lg);
+  font-weight: var(--weight-strong);
+}
+
+.tt-legs {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 0;
+  list-style: none;
+  font-size: var(--text-sm);
+}
+
+.tt-legs li {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0 6px;
+}
+
+.tt-legs li.tt-ride {
+  font-weight: var(--weight-medium, 500);
+}
+
+.tt-legs em {
+  flex-basis: 100%;
+  padding-left: 42px;
+  color: var(--tt-text-2);
+  font-style: normal;
+  font-weight: normal;
+}
+
+.tt-conflict {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px;
+  border: 1px solid var(--tt-error);
+  border-radius: var(--tt-radius);
+  background: var(--tt-error-soft);
+  font-size: var(--text-sm);
+}
+
+.tt-json {
+  width: 100%;
+  min-height: 420px;
+  padding: 8px;
+  border: 1px solid var(--tt-line-strong);
+  border-radius: var(--tt-radius);
+  background: var(--surface);
+  color: var(--tt-text);
+  font-family: var(--font-mono, var(--mono));
+  font-size: var(--text-sm);
+}
+
+/* The picker in the transit tools */
+
+.tt-picker {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  width: 100%;
+}
+
+.tt-picker .tt-bar {
+  display: flex;
+  gap: 4px;
+}
+
+.tt-picker .tt-grow {
+  flex: 1;
+  min-width: 0;
+}
+
+.tt-picker-list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin: 0;
+  padding-left: 18px;
+  font-size: var(--text-sm);
+}
+
+.tt-picker-list li > * {
+  vertical-align: middle;
+}
+
+.tt-picker-name {
+  margin-right: 6px;
+}

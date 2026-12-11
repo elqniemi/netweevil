@@ -93,6 +93,8 @@ nav:
       - Routing engine: concepts/routing-engine.md
       - Indoor and surface routing: concepts/indoor-routing.md
       - Scenarios and plans: concepts/scenarios.md
+      - Transit feeds: concepts/transit-feeds.md
+      - Timetable edits: concepts/transit-edits.md
   - Guides:
       - Street routing:
           - Routing: guides/routing.md
@@ -110,6 +112,8 @@ nav:
           - Indoor routing: guides/indoor-routing.md
       - Transit and time:
           - Transit: guides/transit.md
+          - Transit feed catalogue: guides/transit-catalogue.md
+          - Timetable edits: guides/transit-edits.md
           - Multilayer and temporal routing: guides/multilayer-temporal-routing.md
           - Traffic: guides/traffic.md
           - Simulation: guides/simulation.md

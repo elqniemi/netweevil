@@ -21,11 +21,16 @@ mod gtfs;
 #[doc(hidden)]
 pub mod internals;
 mod legs;
+mod live_model;
 mod model;
+mod network;
+mod origin;
 mod region;
 mod router;
+mod run_details;
 mod runtime;
 mod service_area;
+mod settled;
 mod shape_points;
 mod stop_context;
 mod stop_costs;
@@ -46,11 +51,12 @@ pub use editor::{
     route_patterns, write_gtfs_zip,
 };
 pub use fare_model::{
-    FARE_NONE, TransitFareAttribute, TransitFareComponent, TransitFareComponentKind,
-    TransitFareLegRule, TransitFareModel, TransitFareObjective, TransitFareOptimization,
-    TransitFareOptions, TransitFareProduct, TransitFareRule, TransitFareSource,
-    TransitFareTimeframe, TransitFareTransferPolicy, TransitFareTransferRule, TransitFares,
-    TransitFaresV1, TransitFaresV2, TransitJourneyFare, TransitStreetCost, TransitZoneFare,
+    FARE_NONE, TransitCurrencyFare, TransitFareAttribute, TransitFareComponent,
+    TransitFareComponentKind, TransitFareLegRule, TransitFareModel, TransitFareObjective,
+    TransitFareOptimization, TransitFareOptions, TransitFareProduct, TransitFareRule,
+    TransitFareSource, TransitFareTimeframe, TransitFareTransferPolicy, TransitFareTransferRule,
+    TransitFares, TransitFaresV1, TransitFaresV2, TransitFeedFareOptions, TransitJourneyFare,
+    TransitStreetCost, TransitZoneFare,
 };
 pub use fusion::{
     apply_transit_stop_bindings, build_packed_transit_transfer_table, build_transit_transfer_table,
@@ -60,6 +66,10 @@ pub use fusion::{
 pub use gtfs::{
     import_gtfs, read_transit_bundle, read_transit_bundle_stops, transit_import_summary,
     write_transit_bundle,
+};
+pub use live_model::{
+    TransitAlert, TransitCancellation, TransitFeedRealtime, TransitFeedUse, TransitLegRealtime,
+    TransitLinkReason, TransitRealtimeMode, TransitRealtimeReport, TransitRunStatus,
 };
 pub use model::{
     AccessMode, TRANSIT_BUNDLE_SCHEMA_VERSION, TRANSIT_STOP_BINDING_SCHEMA_VERSION,
@@ -78,8 +88,15 @@ pub use model::{
     load_transit_request,
 };
 pub use model::{TransitCatchmentMode, TransitIsochroneFeature};
+pub use origin::{
+    TransitFeedCredit, TransitFeedDownloadSource, TransitFeedOrigin, TransitNamedCredit,
+};
 pub use region::GtfsRegion;
 pub use router::{PreparedTransitRouter, execute_transit_route};
+pub use run_details::{
+    DETAIL_NONE, TransitFrequencyStarts, TransitRunDetails, TransitStation, TransitStopDetail,
+    TransitTripDetail,
+};
 pub use runtime::StreetTimeEstimator;
 pub use service_area::execute_transit_service_area;
 pub use shape_points::TransitShapePoints;

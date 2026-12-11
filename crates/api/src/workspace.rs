@@ -31,6 +31,7 @@ use netweevil_transit::{
     TransitTimetableLayout, import_gtfs, import_gtfs_clipped, transit_import_summary,
     write_transit_bundle,
 };
+use netweevil_transit_network::NetworkStore;
 use netweevil_transit_patterns::{PatternImportOptions, import_gtfs_patterns};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -114,6 +115,9 @@ pub(crate) struct TransitFeedSummary {
     pub(crate) loaded: bool,
     /// Set when the feed was built by the GTFS editor from a scenario.
     pub(crate) scenario_id: Option<String>,
+    /// Download, licence and import options of a feed of the feed catalogue.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) origin: Option<netweevil_transit::TransitFeedOrigin>,
 }
 
 #[derive(Debug, Serialize)]
@@ -217,6 +221,7 @@ fn build_workspace_info(workspace: &Workspace) -> Result<WorkspaceInfo> {
             trip_count: manifest.trip_count,
             timetable: manifest.timetable,
             bundle_path: manifest.bundle_path,
+            origin: manifest.origin,
         })
         .collect();
 
@@ -511,7 +516,7 @@ fn sanitize_file_name(raw: &str) -> Result<String, ApiError> {
 /// Resolves an import source given as the name of a file in
 /// `.netweevil/uploads/`. Paths are rejected: the API never reads files
 /// outside the state directory on a caller's behalf.
-fn resolve_upload(paths: &WorkspacePaths, raw: &str) -> Result<PathBuf> {
+pub(crate) fn resolve_upload(paths: &WorkspacePaths, raw: &str) -> Result<PathBuf> {
     let raw = raw.trim();
     if raw.is_empty() {
         bail!("source is empty; upload a file and pass its name");
@@ -1011,6 +1016,10 @@ pub(crate) struct TransitImportRequest {
     pub(crate) service_days: Option<u32>,
     #[serde(default)]
     pub(crate) timetable: TransitTimetableLayout,
+    /// Keep the trip and stop details that live data and links between feeds
+    /// need.
+    #[serde(default)]
+    pub(crate) realtime_details: bool,
     /// Region and filters: keep a part of the feed.
     #[serde(default)]
     pub(crate) clip: Option<crate::transit_clip::TransitClipRequest>,
@@ -1037,6 +1046,11 @@ pub(crate) async fn import_transit_handler(
     if payload.timetable == TransitTimetableLayout::Connections && payload.service_start.is_none() {
         return Err(ApiError::bad_request(
             "service_start is required; only `timetable: patterns` imports the whole calendar without it",
+        ));
+    }
+    if payload.timetable == TransitTimetableLayout::Patterns && payload.realtime_details {
+        return Err(ApiError::bad_request(
+            "`realtime_details` is for the default timetable layout; `timetable: patterns` has no live data",
         ));
     }
     let source = resolve_upload(&paths, &payload.source)
@@ -1104,6 +1118,7 @@ pub(crate) async fn import_transit_handler(
                 source_label: source.display().to_string(),
                 service_start_date: payload.service_start.clone().unwrap_or_default(),
                 service_days: payload.service_days.unwrap_or(DEFAULT_SERVICE_DAYS),
+                realtime_details: payload.realtime_details,
             };
             let (bundle, report) = match &clip {
                 Some(clip) => {
@@ -1212,6 +1227,7 @@ pub(crate) fn write_transit_feed(
             .filter(|stop| stop.binding.is_some())
             .count() as u64,
         transfer_tables: Vec::new(),
+        origin: None,
     };
     write_json(
         paths
@@ -1246,7 +1262,9 @@ pub(crate) fn remove_transit_feed(workspace: &Workspace, feed_id: &str) -> Resul
         .with_context(|| format!("transit feed '{feed_id}' was not found"))?;
     if let Some(runtime) = workspace.runtime() {
         runtime.remove_transit_feed(feed_id);
+        workspace.transit_feeds_changed();
     }
+    NetworkStore::new(paths.transit_networks_dir()).remove_feed(feed_id)?;
     if let Some(mut saved) = read_workspace_config(paths)? {
         let before = saved.transit_feeds.len();
         saved.transit_feeds.retain(|id| id != feed_id);
@@ -1279,6 +1297,7 @@ pub(crate) fn register_transit_feed(workspace: &Workspace, feed_id: &str) -> Res
             runtime.transit_feed(feed_id).as_deref(),
         )?;
         runtime.insert_transit_feed(feed);
+        workspace.transit_feeds_changed();
         loaded = true;
     }
     if let Some(mut saved) = read_workspace_config(paths)?

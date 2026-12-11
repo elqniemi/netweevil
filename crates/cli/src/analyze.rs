@@ -35,9 +35,8 @@ use netweevil_transit::{
 use serde::{Deserialize, Serialize};
 
 use crate::planner::{Call, PlannerArgs};
-use crate::transit::{
-    prepare_cli_transit_street_estimator, prepare_registered_transit_router, read_transit_manifest,
-};
+use crate::transit::catalog::{print_credit, request_dates};
+use crate::transit::prepare_cli_transit_street_estimator;
 use crate::{algorithm_info, software_info};
 
 #[derive(Debug)]
@@ -573,9 +572,8 @@ pub(crate) struct ScenarioBatchArgs {
 
 #[derive(Args, Debug)]
 pub(crate) struct TransitRouteArgs {
-    /// Id of an imported transit feed.
-    #[arg(long)]
-    feed: String,
+    #[command(flatten)]
+    feeds: crate::transit_network::TransitFeedArgs,
     /// Transit route request (JSON).
     #[arg(long)]
     request: PathBuf,
@@ -598,9 +596,8 @@ pub(crate) struct TransitRouteArgs {
 
 #[derive(Args, Debug)]
 pub(crate) struct TransitBatchArgs {
-    /// Id of an imported transit feed.
-    #[arg(long)]
-    feed: String,
+    #[command(flatten)]
+    feeds: crate::transit_network::TransitFeedArgs,
     /// Transit batch file (JSON) with a `requests` list.
     #[arg(long)]
     requests: PathBuf,
@@ -1211,9 +1208,10 @@ pub(crate) fn analyze_scenario_batch(
 }
 
 pub(crate) fn analyze_transit_route(paths: &WorkspacePaths, args: TransitRouteArgs) -> Result<()> {
-    let manifest = read_transit_manifest(paths, &args.feed)?;
-    let router = prepare_registered_transit_router(&manifest)?;
     let mut request = load_transit_request(&args.request)?;
+    let router = args
+        .feeds
+        .open(paths, &[&request.time.datetime], Some(&request.modes))?;
     args.fares.apply(&mut request)?;
     let street_estimator = if validate_network_street_access_modes(&request)? {
         let (Some(dataset_id), Some(profile_path)) = (
@@ -1229,7 +1227,7 @@ pub(crate) fn analyze_transit_route(paths: &WorkspacePaths, args: TransitRouteAr
             paths,
             dataset_id,
             profile_path,
-            &router.stops(),
+            &*router.stops(),
         )?)
     } else {
         None
@@ -1250,22 +1248,29 @@ pub(crate) fn analyze_transit_route(paths: &WorkspacePaths, args: TransitRouteAr
             .map(|estimator| estimator as &dyn netweevil_transit::StreetTimeEstimator),
     };
     let result = router
-        .execute_route_with_street_estimator(&request, street)
+        .execute_route(&request, street)
         .with_context(|| format!("executing transit route '{}'", request.route_id))?;
     let result_path = args.out.unwrap_or_else(|| {
         paths
             .runs_dir
             .join(format!("transit-route-{}.json", request.route_id))
     });
-    write_json(&result_path, &result)?;
+    write_transit_result(&result_path, &result, &router)?;
     println!("transit route result written to {}", result_path.display());
+    router.manifests.iter().for_each(print_credit);
     Ok(())
 }
 
 pub(crate) fn analyze_transit_batch(paths: &WorkspacePaths, args: TransitBatchArgs) -> Result<()> {
-    let manifest = read_transit_manifest(paths, &args.feed)?;
-    let router = prepare_registered_transit_router(&manifest)?;
     let mut document = load_transit_batch(&args.requests)?;
+    let routed = document
+        .requests
+        .iter()
+        .map(|request| &request.modes)
+        .find(|modes| modes.transfer_profile_id.is_some());
+    let router = args
+        .feeds
+        .open(paths, &request_dates(&document.requests), routed)?;
     for request in &mut document.requests {
         args.fares.apply(request)?;
     }
@@ -1297,7 +1302,7 @@ pub(crate) fn analyze_transit_batch(paths: &WorkspacePaths, args: TransitBatchAr
             paths,
             dataset_id,
             profile_path,
-            &router.stops(),
+            &*router.stops(),
         )?)
     } else {
         None
@@ -1308,7 +1313,7 @@ pub(crate) fn analyze_transit_batch(paths: &WorkspacePaths, args: TransitBatchAr
     let mut unreachable_count = 0_usize;
 
     for (index, request) in document.requests.iter().enumerate() {
-        match router.execute_route_with_street_estimator(
+        match router.execute_route(
             request,
             street_estimator
                 .as_ref()
@@ -1344,15 +1349,58 @@ pub(crate) fn analyze_transit_batch(paths: &WorkspacePaths, args: TransitBatchAr
     let result_path = args.out.unwrap_or_else(|| {
         paths
             .runs_dir
-            .join(format!("transit-batch-{}.json", args.feed))
+            .join(format!("transit-batch-{}.json", router.label))
     });
-    write_json(&result_path, &result)?;
+    write_transit_result(&result_path, &result, &router)?;
     println!("transit batch result written to {}", result_path.display());
     println!(
         "transit batch completed with {} scheduled, {} unreachable, and {} failed routes",
         result.scheduled_count, result.unreachable_count, result.failed_count
     );
+    router.manifests.iter().for_each(print_credit);
     Ok(())
+}
+
+/// Writes a result, with the credit of the catalogue feeds as one more field:
+/// `credit` for one feed, `credits` for several. With edits, `edits` says
+/// which and what did not fit.
+fn write_transit_result<T: Serialize>(
+    path: &Path,
+    result: &T,
+    feeds: &crate::transit_network::OpenFeeds,
+) -> Result<()> {
+    #[derive(Serialize)]
+    struct Credited<'a, T> {
+        #[serde(flatten)]
+        result: &'a T,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        credit: Option<netweevil_transit::TransitFeedCredit>,
+        #[serde(skip_serializing_if = "Vec::is_empty")]
+        credits: Vec<netweevil_transit::TransitNamedCredit>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        edits: Option<&'a netweevil_transit_edits::EditBrief>,
+    }
+    let mut credits = feeds
+        .manifests
+        .iter()
+        .filter_map(|manifest| manifest.named_credit())
+        .collect::<Vec<_>>();
+    if credits.is_empty() && feeds.edits.is_none() {
+        return write_json(path, result);
+    }
+    let credit = (feeds.manifests.len() == 1)
+        .then(|| credits.pop())
+        .flatten()
+        .map(|named| named.credit);
+    write_json(
+        path,
+        &Credited {
+            result,
+            credit,
+            credits,
+            edits: feeds.edits.as_ref(),
+        },
+    )
 }
 
 fn load_transit_batch(path: &Path) -> Result<TransitBatchDocument> {

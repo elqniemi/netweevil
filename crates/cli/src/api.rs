@@ -32,13 +32,22 @@ pub(crate) struct ApiServeArgs {
     /// Additional routing profile file to load; repeatable.
     #[arg(long = "profile")]
     profiles: Vec<PathBuf>,
-    /// Id of an imported transit feed to load; repeatable.
+    /// Id of an imported transit feed to load, `catalog:<region>/<name>` for
+    /// a feed of the catalogue, or `catalog:<region>` for all feeds of a
+    /// region; repeatable.
     #[arg(long = "transit-feed")]
     transit_feeds: Vec<String>,
     /// Historical traffic set (`netweevil traffic import`) for departure
     /// times; live updates work without one.
     #[arg(long, requires = "dataset")]
     traffic: Option<String>,
+    #[command(flatten)]
+    offline: crate::transit::catalog::OfflineArgs,
+    /// Poll the GTFS Realtime sources of the loaded feeds (`netweevil transit
+    /// realtime add`), for requests with `realtime`. The value is the number
+    /// of seconds between two requests to a source, at least 30.
+    #[arg(long, value_name = "SECONDS", num_args = 0..=1, default_missing_value = "60", value_parser = clap::value_parser!(u64).range(30..=86_400))]
+    transit_realtime: Option<u64>,
     /// Built web console (`frontend/dist`) to serve at `/`; auto-detected.
     #[arg(long)]
     console_dir: Option<PathBuf>,
@@ -131,6 +140,7 @@ pub(crate) fn mcp_serve(paths: WorkspacePaths, args: McpServeArgs) -> Result<()>
         profiles: args.profiles,
         transit_feeds: args.transit_feeds,
         traffic: args.traffic,
+        transit_realtime: None,
         console_dir: None,
     };
     let config = McpConfig {
@@ -161,6 +171,9 @@ pub(crate) struct BootstrapArgs {
 }
 
 pub(crate) fn api_serve(paths: WorkspacePaths, args: ApiServeArgs) -> Result<()> {
+    // Catalogue feeds are fetched before the service starts, for a window
+    // around today; the saved selection then names the imported feeds.
+    let transit_feeds = args.offline.resolve_all(&paths, &args.transit_feeds, &[])?;
     let mcp = McpServeOptions {
         enabled: !args.no_mcp,
         config: McpConfig {
@@ -181,8 +194,9 @@ pub(crate) fn api_serve(paths: WorkspacePaths, args: ApiServeArgs) -> Result<()>
             dataset_id: args.dataset,
             default_profile: args.default_profile,
             profiles: args.profiles,
-            transit_feeds: args.transit_feeds,
+            transit_feeds,
             traffic: args.traffic,
+            transit_realtime: args.transit_realtime,
             console_dir: args.console_dir,
         },
         false,
@@ -203,6 +217,7 @@ pub(crate) fn bootstrap(paths: WorkspacePaths, args: BootstrapArgs) -> Result<()
             profiles: Vec::new(),
             transit_feeds: Vec::new(),
             traffic: None,
+            transit_realtime: None,
             console_dir: args.console_dir,
         },
         true,

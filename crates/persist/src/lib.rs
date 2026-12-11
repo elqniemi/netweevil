@@ -66,11 +66,29 @@ pub struct WorkspacePaths {
     pub indoor_bundles_dir: PathBuf,
     /// H3 cell layers: named values per cell, one JSON document per layer.
     pub cell_layers_dir: PathBuf,
+    /// The updated feed catalogue, the records and files of its downloads,
+    /// and the user's keys.
+    pub transit_catalog_dir: PathBuf,
     /// Active dataset/profile/feed selection used when `api serve` runs without arguments.
     pub workspace_config_path: PathBuf,
 }
 
 impl WorkspacePaths {
+    /// Feed sets, realtime sources, and links between transit feeds.
+    pub fn transit_networks_dir(&self) -> PathBuf {
+        self.state_dir.join("transit-networks")
+    }
+
+    /// Timetable edits: a directory for each, with a file for each version.
+    pub fn transit_edits_dir(&self) -> PathBuf {
+        self.state_dir.join("transit_edits")
+    }
+
+    /// Track networks of the datasets, which lines of edits can follow.
+    pub fn track_bundles_dir(&self) -> PathBuf {
+        self.bundles_dir.join("tracks")
+    }
+
     pub fn discover(root: impl AsRef<Path>) -> Result<Self> {
         let root = root.as_ref().to_path_buf();
         let state_dir = root.join(".netweevil");
@@ -95,6 +113,7 @@ impl WorkspacePaths {
             indoor_sites_dir: state_dir.join("indoor_sites"),
             indoor_bundles_dir: state_dir.join("bundles").join("indoor"),
             cell_layers_dir: state_dir.join("cell_layers"),
+            transit_catalog_dir: state_dir.join("transit_catalog"),
             workspace_config_path: state_dir.join("workspace.json"),
             state_dir,
         };
@@ -124,6 +143,7 @@ impl WorkspacePaths {
             &self.indoor_sites_dir,
             &self.indoor_bundles_dir,
             &self.cell_layers_dir,
+            &self.transit_catalog_dir,
         ] {
             fs::create_dir_all(dir)
                 .with_context(|| format!("creating workspace directory {}", dir.display()))?;
@@ -204,6 +224,11 @@ impl WorkspacePaths {
                 "cell_layers",
                 &self.cell_layers_dir,
                 "H3 cell layers: named values per cell, imported from tables or painted.",
+            ),
+            entry(
+                "transit_catalog",
+                &self.transit_catalog_dir,
+                "The updated transit feed catalogue, the timetables downloaded for catalogue references, and your feed keys.",
             ),
             entry(
                 "bundles",

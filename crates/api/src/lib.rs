@@ -47,6 +47,7 @@ mod location_allocation;
 mod mcp;
 mod network;
 mod planner;
+mod profile_check;
 mod rt;
 mod simulation;
 mod simulation_session;
@@ -57,12 +58,17 @@ mod tiles;
 mod trace_matching;
 mod traffic;
 mod transit;
-pub mod transit_clip;
+mod transit_catalog;
 mod transit_directions;
+mod transit_edits;
+mod transit_feeds;
 mod trip;
 mod vrp;
 mod waypoints;
 mod workspace;
+
+/// The `clip` object of a transit import.
+pub use netweevil_feedstore::clip as transit_clip;
 
 use state::{ApiState, Workspace, load_service_runtime};
 
@@ -124,6 +130,9 @@ pub async fn serve_with_mcp(
     });
 
     let state = ApiState::new(Arc::new(Workspace::new(paths.clone(), runtime)));
+    if let Some(interval_s) = options.transit_realtime {
+        transit_feeds::start_polling(&state.workspace, std::time::Duration::from_secs(interval_s));
+    }
     let app = router(state, console_dir.as_deref());
     let app = mcp::mount(app, &paths, options.bind, mcp);
 
@@ -218,6 +227,45 @@ fn router(state: ApiState, console_dir: Option<&Path>) -> Router {
         .route(
             "/v1/transit-service-area",
             not_planned(Engine::Transit, post(transit::transit_service_area_handler)),
+        )
+        .route("/v1/transit-realtime", get(transit_feeds::realtime_status))
+        .route("/v1/transit-feed-sets", get(transit_feeds::list_feed_sets))
+        .route(
+            "/v1/transit-feed-sets/{set_id}",
+            axum::routing::put(transit_feeds::put_feed_set).delete(transit_feeds::delete_feed_set),
+        )
+        .route("/v1/transit-edits", get(transit_edits::list_edits))
+        .route(
+            "/v1/transit-edits/{edit_id}",
+            get(transit_edits::get_edit)
+                .put(transit_edits::put_edit)
+                .delete(transit_edits::delete_edit),
+        )
+        .route("/v1/transit-edits/apply/check", post(transit_edits::check))
+        .route("/v1/transit-edits/apply/map", post(transit_edits::map))
+        .route("/v1/transit-edits/apply/fleet", post(transit_edits::fleet))
+        .route(
+            "/v1/transit-edits/apply/export",
+            post(transit_edits::export),
+        )
+        .route("/v1/transit-edits/apply/build", post(transit_edits::build))
+        .route("/v1/transit-edits/convert/fill", post(transit_edits::fill))
+        .route(
+            "/v1/transit-edits/convert/compare",
+            post(transit_edits::compare),
+        )
+        .route(
+            "/v1/transit-edits/convert/scenario",
+            post(transit_edits::from_scenario),
+        )
+        .route(
+            "/v1/workspace/rail-tracks",
+            post(transit_edits::build_tracks),
+        )
+        .route("/v1/transit-links", post(transit_feeds::stop_links))
+        .route(
+            "/v1/transit-links/corrections",
+            get(transit_feeds::get_link_corrections).put(transit_feeds::put_link_corrections),
         )
         .route("/v1/od", planned(&state, Analysis::Od))
         .route("/v1/matrix", planned(&state, Analysis::Matrix))
@@ -348,6 +396,10 @@ fn router(state: ApiState, console_dir: Option<&Path>) -> Router {
             "/v1/workspace/profile-templates",
             get(workspace::profile_templates),
         )
+        .route(
+            "/v1/workspace/profile-check",
+            post(profile_check::profile_check_handler),
+        )
         .route("/v1/workspace/profiles", post(workspace::create_profile))
         .route(
             "/v1/workspace/profiles/{name}",
@@ -360,6 +412,15 @@ fn router(state: ApiState, console_dir: Option<&Path>) -> Router {
         .route(
             "/v1/workspace/transit-feeds/{feed_id}",
             axum::routing::delete(workspace::delete_transit_feed),
+        )
+        .route("/v1/transit-catalog", get(transit_catalog::search_catalog))
+        .route(
+            "/v1/transit-catalog/feeds/{region}/{name}",
+            get(transit_catalog::catalog_feed),
+        )
+        .route(
+            "/v1/transit-catalog/import",
+            post(transit_catalog::import_catalog_feeds),
         )
         .route("/v1/workspace/activate", post(workspace::activate))
         .route("/v1/workspace/reload", post(workspace::reload))

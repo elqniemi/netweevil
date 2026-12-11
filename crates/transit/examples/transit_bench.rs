@@ -31,10 +31,11 @@ fn main() -> Result<()> {
         Some("import") if args.len() == 5 || args.len() == 6 => {
             let started = Instant::now();
             let options = TransitImportOptions {
-                name: "bench".into(),
+                name: std::env::var("BENCH_NAME").unwrap_or_else(|_| "bench".into()),
                 source_label: args[1].clone(),
                 service_start_date: args[3].clone(),
                 service_days: args[4].parse()?,
+                realtime_details: std::env::var_os("BENCH_DETAILS").is_some(),
             };
             let bundle = match args.get(5) {
                 None => import_gtfs(&args[1], options)?,

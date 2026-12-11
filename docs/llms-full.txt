@@ -723,6 +723,11 @@ the API give the same result for the same request.
 | `crates/h3` | `netweevil-h3` | H3 cell layers: cell sets with mixed resolutions, point aggregation, coverage and network summaries. |
 | `crates/transit` | `netweevil-transit` | GTFS import, street access (walk, bicycle, car) and transit routing. |
 | `crates/transit-patterns` | `netweevil-transit-patterns` | The pattern timetable: a second timetable layout and router for very large feeds. |
+| `crates/feeds` | `netweevil-feeds` | The transit feed catalogue: its sources, the joined catalogue, search and the user's keys. No network code. |
+| `crates/fetch` | `netweevil-fetch` | Downloads: the HTTP transport trait, redirects, retries, resume and redaction. |
+| `crates/feedstore` | `netweevil-feedstore` | Catalogue feeds in a workspace: catalogue updates, downloads, checks, imports and `catalog:` references. |
+| `crates/transit-network` | `netweevil-transit-network` | Several feeds as one network, links between feeds, live data and timetable overlays. See [Transit feeds](transit-feeds.md). |
+| `crates/transit-edits` | `netweevil-transit-edits` | Timetable edits: the document, its changes as overlays, storage, GTFS export and comparison, and vehicle figures. See [Timetable edits](transit-edits.md). |
 | `crates/simulate` | `netweevil-simulate` | Agent-based traffic simulation. |
 | `crates/facility` | `netweevil-facility` | The location-allocation solver: p-median, coverage, p-center, fixed-cost, attendance and market share problems on sparse cost matrices. It has no routing. |
 | `crates/siting` | `netweevil-siting` | Location-allocation on the engines: demand and candidate inputs, street and transit cost layers, mode combination, and tables for GeoJSON, CSV and GeoPackage. |
@@ -755,6 +760,11 @@ graph TD
     profile[netweevil-profile]
     transit[netweevil-transit]
     patterns[netweevil-transit-patterns]
+    feeds[netweevil-feeds]
+    fetch[netweevil-fetch]
+    feedstore[netweevil-feedstore]
+    network[netweevil-transit-network]
+    edits[netweevil-transit-edits]
     site[netweevil-site]
     indoor[netweevil-indoor]
     h3[netweevil-h3]
@@ -774,6 +784,11 @@ graph TD
     cli --> profile
     cli --> transit
     cli --> patterns
+    cli --> feeds
+    cli --> fetch
+    cli --> feedstore
+    cli --> network
+    cli --> edits
     cli --> site
     cli --> core
 
@@ -785,11 +800,33 @@ graph TD
     api --> profile
     api --> transit
     api --> patterns
-    patterns --> transit
+    api --> feeds
+    api --> feedstore
+    api --> network
+    api --> edits
     api --> site
     api --> h3
     api --> columnar
     api --> core
+
+    patterns --> transit
+
+    feedstore --> feeds
+    feedstore --> fetch
+    feedstore --> persist
+    feedstore --> transit
+    feedstore --> patterns
+    feedstore --> network
+    feedstore --> core
+
+    network --> transit
+    network --> fetch
+
+    edits --> network
+    edits --> transit
+    edits --> query
+    edits --> profile
+    edits --> ingest
 
     mcp --> persist
     client --> columnar
@@ -834,7 +871,11 @@ graph TD
 Some properties of the graph:
 
 - `netweevil-core` has no workspace dependencies. All crates except
-  `netweevil-transit` and `netweevil-indoor` use it.
+  `netweevil-transit`, `netweevil-indoor`, `netweevil-feeds` and
+  `netweevil-fetch` use it.
+- `netweevil-feeds` and `netweevil-fetch` have no workspace dependencies.
+  Only `netweevil-fetch` uses the network, and its native transport is not in
+  the browser build.
 - `netweevil-indoor` has no workspace dependencies and works in site metres.
   `netweevil-site` places sites on the globe and joins them to street
   routing; `netweevil-ingest` reads indoor sources into engine input.
@@ -963,6 +1004,20 @@ The crate `netweevil-persist` defines the layout. The type
     │   └── <dataset_id>-<profile_id>.json   # Compiled profile manifest
     ├── transit_feeds/
     │   └── <feed_id>.json             # Transit feed manifest
+    ├── transit_catalog/
+    │   ├── catalog.json.gz            # Feed catalogue of transit catalog update
+    │   ├── sources.json               # Revisions of its sources
+    │   ├── credentials.toml           # Your keys, readable only by you
+    │   ├── downloads/<feed_id>.json   # Download record of a catalogue feed
+    │   └── files/<feed_id>.gtfs.zip   # Files for catalog: references and API jobs
+    ├── transit-networks/
+    │   ├── feed-sets.json             # Named feed sets
+    │   ├── realtime-sources.json      # GTFS Realtime sources, readable only by you
+    │   ├── link-corrections.json      # Corrections of the links between feeds
+    │   ├── link-tables.json           # Index of the routed link tables
+    │   └── links-<dataset>-<profile>-<feed>-<feed>.bin  # Routed walks between two feeds
+    ├── transit_edits/
+    │   └── <edit_id>/<version>.json   # Timetable edit, one file for each version
     ├── gtfs_scenarios/
     │   ├── <scenario_id>.json         # GTFS editor scenario
     │   └── <scenario_id>.gtfs.zip     # Exported scenario
@@ -995,6 +1050,7 @@ The crate `netweevil-persist` defines the layout. The type
         ├── metrics/       metric-<dataset_id>-<profile_id>.bin
         ├── transit/       transit-<feed_id>.bin or transit-<feed_id>.patterns, transfers-<feed_id>-<dataset_id>-<profile_id>.bin
         ├── traffic/       traffic-<traffic_id>.bin
+        ├── tracks/        <dataset_id>.bin
         └── indoor/        <site_id>/input.json, <site_id>/graph.bin
 ```
 
@@ -1045,6 +1101,10 @@ flowchart LR
 | `compiled_profiles/` | `profile compile` | One manifest for each pair of dataset and profile. It contains the full profile document. |
 | `bundles/metrics/` | `profile compile` | The per-edge metrics, the CCH weights and the search arrays of a compiled profile. |
 | `transit_feeds/`, `bundles/transit/` | `transit import`, `transit transfers build` | Transit feed manifests, timetables and transfer tables. |
+| `transit_catalog/` | `transit catalog update`, `transit fetch`, `catalog:` references | The updated feed catalogue, download records and downloaded files. `transit fetch` keeps its zip files in `datasets/` of the workspace. See [Transit feed catalogue](../guides/transit-catalogue.md). |
+| `transit-networks/` | `transit feed-set`, `transit realtime add`, `transit links correct`, `transit links build`, the feed sets and links of the API | Feed sets, live data sources, link corrections and routed link tables for journeys over several feeds. Each file is absent until it is needed. See [Transit feeds](transit-feeds.md). |
+| `transit_edits/` | `transit edit save`, `PUT /v1/transit-edits/{edit_id}` | Timetable edits. A stored version does not change. See [Timetable edits](transit-edits.md#storage). |
+| `bundles/tracks/` | `transit edit tracks` | Rail tracks of a dataset, for new lines that follow rail. |
 | `traffic/`, `bundles/traffic/` | `traffic import` | Historical traffic speeds. |
 | `cell_layers/` | `h3 layer import`, `h3 layer paint`, the Cells tool | H3 cell layers: one JSON file for each layer with named columns and one value for each cell. |
 | `indoor_sites/`, `bundles/indoor/` | `indoor import` | Indoor site manifests (anchor, levels, entrances), engine inputs in local metres and compiled indoor graphs. |
@@ -1070,6 +1130,22 @@ direction bit, the offsets of the rows, and the points. A point is a longitude a
 degrees, the share of the edge length before it, and a height. Both
 directions of an edge share one row. These sections are empty in a dataset
 without polylines.
+
+## Transit feeds of the catalogue
+
+The manifest of a feed from the [feed catalogue](../guides/transit-catalogue.md)
+has an object `origin`:
+
+| Field | Contents |
+| --- | --- |
+| `catalog_id`, `catalog_revision` | The id in the catalogue and the revisions of the sources |
+| `url`, `source` | The address without keys. `source` is `publisher` or `transitous_mirror` |
+| `downloaded_at`, `etag`, `last_modified`, `sha256`, `size_bytes` | The download |
+| `license`, `attribution` | The licence, or `unknown`, and the text to show with results |
+| `applied_options`, `other_options` | Options of the feed list that the import applied, and those that it did not apply |
+| `clip`, `extend_calendar`, `whole_calendar` | Options of the import, for `transit fetch --update` |
+
+A manifest without `origin` describes a feed from a local file.
 
 ## Transit timetables
 
@@ -1252,6 +1328,10 @@ costs and the cost objective. The same dataset can have many profiles.
 
 A profile is a YAML file (`.yml`, `.yaml`) or a TOML file (`.toml`). The
 crate `netweevil-profile` defines the schema in `ProfileDocument`.
+
+The profile creator of the [web console](../tools/web-console.md#profile-creator)
+and the [browser app](../guides/browser-app.md#profile-creator) edits a
+profile as a form and as YAML, and compares a route before you save.
 
 ## Profile structure
 
@@ -3003,6 +3083,743 @@ To add an engine:
 - [Routing engine](routing-engine.md).
 - [State directory](state-layout.md).
 - [Time-dependent routing](../guides/multilayer-temporal-routing.md).
+
+<!-- netweevil-docs-page: concepts/transit-feeds.md | Transit feeds -->
+
+# Transit feeds: live data, several feeds and edits
+
+This page describes how the transit engine uses live data (GTFS Realtime) and several feeds in one
+search, and how a timetable edit is applied. It is written for people who change the engine. For use,
+see the [transit guide](../guides/transit.md).
+
+## The problem
+
+A prepared feed is an immutable timetable: one array of connections ordered by departure, lists of
+connection numbers for each stop, and links between the connections of one vehicle run. Three features
+change what a search sees:
+
+- live data changes, cancels and adds runs, every 30 seconds or so;
+- several feeds must act as one network;
+- an edit adds, removes and changes runs and stops.
+
+All three use the same two parts: an **overlay** on one feed, and a **network** that joins feeds and
+their overlays. Nothing is copied from the base timetable.
+
+| Part | Crate and module |
+|---|---|
+| Search (routes, service areas, stop costs, fares) | `crates/transit`, generic over `SearchNetwork` |
+| Overlay of one feed | `crates/transit-network`, `overlay` |
+| Joined feeds | `crates/transit-network`, `network` |
+| Links between feeds, duplicates | `crates/transit-network`, `links` and `duplicates` |
+| Live data: decoding, matching, snapshot | `crates/transit-network`, `realtime` |
+| Fares over several feeds | `crates/transit-network`, `fares` |
+| Poll state, back-off, status of the sources | `crates/transit-network`, `realtime` (`LiveData`) |
+| Fetching | `realtime::HttpSource` behind the trait `RealtimeSource`, over the `HttpTransport` of `crates/fetch` |
+| Sources and keys of catalogue feeds | `crates/feedstore`, `FeedStore::realtime_sources` |
+| Poll worker and endpoints; one-time fetch | `crates/api`, `transit_feeds`; `crates/cli`, `transit_network` |
+| Timetable edits: documents, changes, storage, export | `crates/transit-edits` |
+| Feed sets, sources, corrections, link tables | `crates/transit-network`, `NetworkStore`, in `.netweevil/transit-networks/` |
+
+## One search, two networks
+
+The searches are written once, over the trait `SearchNetwork`: stops, departures of a stop from a time,
+the next connection of a run, transfers, transfer rules, and the bounding passes. There are two
+implementations, chosen at compile time:
+
+- `TransitRuntime`, one prepared feed. A request with one feed and no live data uses only this one. Its
+  inner loop has no check for overlays, live data or feeds.
+- `TransitNetwork`, joined feeds with overlays. It lives in a crate of its own, so that its code does not
+  change how the compiler lays out the code of the first.
+
+## Overlay
+
+An overlay (`FeedOverlay`) is an immutable set of changes to one feed. It holds:
+
+- a bit for each base run that is removed;
+- added stops, routes, trips and shapes;
+- changed routes (mode, names);
+- added and replaced runs, as a small timetable of their own: connections in departure order, links
+  along the run, and departures and arrivals only for the stops they touch;
+- for each changed run, its scheduled times, so that results can show both.
+
+Numbers below the size of the base mean base items. Larger numbers mean added items. A run is always
+replaced as a whole: the base run is hidden, and the new run keeps its run and trip number. This keeps
+the rule that all connections of one run are in one array, which the bounding passes need.
+
+At a stop, a search reads the base departures without the hidden runs, merged with the departures of
+the overlay. Stops that the overlay does not touch have only the test of the hidden bit. The passes over
+the whole timetable that bound a search use a second set of bits, one for each base connection: they skip
+hidden connections in groups and do not look up the run of each.
+
+### Interface
+
+```rust
+let lookup = RunLookup::new(router.clone())?;             // needs a feed with run details
+let mut builder = OverlayBuilder::new(&router);           // or OverlayBuilder::on(&router, &lower)?
+builder.remove_run(run);
+builder.replace_run(run, NewRun { trip, calls, status })?; // changed times, stops, dwell
+let stop  = builder.add_stop(stop);
+let shape = builder.add_shape(shape);
+let route = builder.add_route(route);
+let trip  = builder.add_trip(trip)?;
+let run   = builder.add_run(NewRun { trip, calls, status })?; // one vehicle on one date
+builder.replace_route(route, changed)?;
+let overlay: Arc<FeedOverlay> = builder.finish();
+
+let feed = NetworkFeed { edits: Some(overlay), ..NetworkFeed::scheduled(router) };
+let view = networks.view(vec![feed], &NetworkOptions::new(now))?;
+let result = view.execute_route(&request, None)?;
+```
+
+A `RunCall` has the stop, the arrival and the departure in seconds from the time origin of the feed, and
+whether riders can board and alight. Edits set `status: None`: the edited timetable is the schedule then.
+Live data sets `status` and the scheduled time of each call, which results show beside the expected one.
+`TransitNetworks` keeps what joined feeds share between requests, so a host keeps one of it.
+
+`OverlayBuilder::on` starts from a lower overlay: its contents are copied and the calls above change
+them. Live data is applied on top of the edits in this way, so a live update of an edited run works, and a
+run that only the edit has gets no live data. `LiveData::live_feed(router, edits, now)` gives the live
+data of a feed on top of an edit, and keeps the result for the last four edits.
+
+### How the edits map to it
+
+`crates/transit-edits` turns an edit document into these calls. [Timetable edits](transit-edits.md)
+describes the document, the rules and the interface for other programs.
+
+| Edit | Calls |
+|---|---|
+| Frequency, service days | `remove_run` for runs that go, `add_run` for runs that come |
+| Run and dwell times | `replace_run` for each run |
+| Stop added to, removed from or moved along a line | `add_stop`, `replace_run` |
+| Line cut, split, joined, extended | `remove_run`, `add_trip`, `add_run` |
+| Trip added, cancelled | `add_trip` and `add_run`, `remove_run` |
+| Route or agency removed | `remove_run` for each run |
+| Stop closed | `replace_run` without the call |
+| Mode and names | `replace_route` |
+| Line of the user that joins two operators | a feed of its own in the network, linked to both |
+
+The cost follows the edit: building reads only the runs that change, and memory holds only them.
+`RunLookup` gives the runs of a trip and a date. Ids of base stops, routes, trips and runs never change.
+Added items get their number in the order of the calls, so the same edit gives the same numbers.
+
+Transfers to added stops are found by distance when the network is built. For a routed transfer profile
+the host routes the walks of the added stops (`AddedStopWalks`) and gives them to
+`TransitNetworks::view_with_walks`. An added route has the agency and the fare network of the base route
+in `OverlayFares::routes_like`, an added stop the zone of the stop in `stops_like`, and `route_prices`
+sets a price of its own. `FeedOverlay::merged_bundle` gives the feed with its changes as a feed that
+stands alone.
+
+## Run details in the bundle
+
+Live data names a run by trip id, service date, start time and `stop_sequence`. The packed timetable
+does not have the last three. A bundle can carry them in an optional section, written when a feed is
+imported with `--realtime`:
+
+- for each trip: its first run, its service dates, its first stop and first departure, its frequency
+  starts, and its list of `stop_sequence` values;
+- for each stop: its parent station and its shared identifiers (`stop_ifopt`, `stop_code`).
+
+Service dates, sequence lists and starts are stored once and shared between trips.
+
+| Feed | Window | Trips | Runs | Sequence lists | Bundle | Section |
+|---|---|---:|---:|---:|---:|---:|
+| Groningen | 7 days | 23,612 | 43,694 | 527 | 15.7 MB | 0.67 MB |
+| Netherlands | 2 days | 135,769 | 243,548 | 2,297 | 178.2 MB | 4.4 MB |
+
+A bundle without the section stays byte for byte as it was. It loads, and a request for live data
+reports "import the feed again with --realtime". Nothing is guessed.
+
+## Live data
+
+### Snapshot
+
+A `RealtimeSnapshot` is immutable: the overlay of one feed, the alerts, the cancelled runs, counts of
+matched and unmatched entities, and the time of the data. The poller builds the next one aside and
+swaps it in. A request takes one set of snapshots at its start and keeps it.
+
+Two designs were compared: a patch overlay, and a router rebuilt from a changed timetable.
+
+| | Overlay | Rebuilt router |
+|---|---:|---:|
+| Groningen, 1,414 changed runs: make it | 18 ms | 106 ms, and the time to change the timetable |
+| Groningen: memory | 2.8 MB | 28 MB for the connections alone |
+| Groningen: depart-at query, mean (median) | 0.50 ms (0.38) | 0.42 ms (0.34) |
+| Netherlands, 24,122 changed runs: make it | 245 ms | 406 ms, and the time to change the timetable |
+| Netherlands: memory | 39 MB | 139 MB for the connections alone |
+| Netherlands: depart-at query, mean (median) | 2.14 ms (1.66) | 1.88 ms (1.44) |
+
+Both gave the same journeys for all queries (200 and 100). Decoding the message took 7 ms (0.4 MB) and
+102 ms (6.3 MB). The overlay is the choice: it takes less time and memory for each update, and the same
+code serves edits, whose cost must follow their size. The price is paid only by requests with `realtime`.
+All numbers on this page are from `examples/network_bench.rs` in release mode on a 16-thread AMD EPYC
+Milan machine. The trip updates were made from the timetable: every run within 90 minutes of the request
+was late. A real message usually changes fewer runs.
+
+### Matching
+
+1. With `trip_id` and `start_date`: the run of that trip on that service date. For a trip in
+   `frequencies.txt`, `start_time` selects the run. With `exact_times=0` the nearest start within half a
+   headway is taken.
+2. With `trip_id` and no `start_date`: the run whose scheduled time is nearest to the first absolute
+   time in the update. Without an absolute time: the run whose interval from first departure to last
+   arrival is nearest to the time of the data. On a tie, the earlier run. So at 00:30, a trip of the
+   previous service day that runs past midnight is matched to the previous day.
+   With a service date, times after 24:00 belong to that date. A `start_date` is never moved to another
+   day.
+3. Without `trip_id`: `route_id`, `start_time` and `start_date`, when exactly one run has them.
+4. Within a run: `stop_sequence`, else `stop_id` when the run calls at that stop only one time.
+
+What does not match is counted by reason and left out.
+
+### Rules
+
+- A time wins over a delay. A delay is added to the scheduled time.
+- A delay carries to the following stops until the next update. `NO_DATA` ends it: from there on the
+  schedule holds. A `SKIPPED` stop does not end it.
+- A delay of the whole trip holds until the first stop update.
+- Stops before the first update keep their schedule, limited so that times never decrease.
+- Times that would decrease along a run are raised to the previous time.
+- `SKIPPED` removes the call. The rider cannot board or alight there; the run goes on.
+- `CANCELED` and `DELETED` remove the run. `CANCELED` is reported in results, `DELETED` is not.
+- `ADDED`, `NEW`, `DUPLICATED`, `REPLACEMENT` and `UNSCHEDULED` trips run as the update describes them.
+- `FULL_DATASET` replaces the entities of that source. `DIFFERENTIAL` merges by entity id and honours
+  `is_deleted`.
+- A run that clipping shortened is matched by `stop_sequence`. Updates before its first kept stop still
+  give the delay it arrives with.
+- Data older than the limit (300 seconds) is not used. The age counts from the time in the message. With
+  several sources of one feed, an old one is left out and the others stay.
+- Vehicle positions, shapes and `TripModifications` are counted and not used.
+
+### Fetching
+
+The sources of a feed come from two places. `FeedStore::realtime_sources` joins them.
+
+- The feed catalogue links sources to a feed. The manifest of the feed has the catalogue id, and nothing
+  about the sources is stored. The source reads the user's key from the environment or the credentials file
+  for each request. Without the key it fails before a request, with the name of the feed and the page to get
+  a key. A source that contains only vehicle positions is not read. Most entries do not say what they
+  contain; then the path of the address tells.
+- `transit realtime add` adds a source with a URL and headers. They are in
+  `.netweevil/transit-networks/realtime-sources.json`, which only the user can read, because they can hold
+  keys.
+
+All requests go through `netweevil_fetch::send`, as the downloads do. It follows redirects, drops the headers
+when a redirect leaves the host, and stops a redirect that would take a key in the address to another host.
+The host gives the transport: sockets in the native build; a browser page can give its own. The API has no
+endpoint that sets a URL: a server that fetches any address it is sent could be used to reach private
+machines. Status and errors name a source without its key.
+
+Each source has its own state and its own thread while a request runs, so a slow source delays nothing
+else. A request has a timeout of 20 seconds and a limit of 128 MB after decompression. It sends
+`If-None-Match` and `If-Modified-Since`. The interval is at least 30 seconds. After a failure the time to the next request
+doubles, up to 30 minutes, with 20 % jitter. When the server sends `Retry-After`, the wait is at least that
+long, up to one day. The last good snapshot stays until it is too old.
+
+### Request field
+
+`realtime` is `off`, `auto` or `required`. Without the field the request takes the same path and gives
+the same bytes as before. `auto` uses the schedule of a feed whose data is missing or old and says so.
+`required` fails when a feed used in the journey has no live data in time; the API then sends status 503.
+For a service area these are the feeds of the reached stops. When nothing is found, all feeds in service
+must have live data. Cancelled runs and alerts are in the results of routes and directions, not of
+service areas.
+
+## Several feeds
+
+### Identity
+
+A network sorts its feeds by feed id, so the order in a request has no effect. Stops, routes, trips, runs
+and connections of all feeds are numbered one feed after another, then the items of the overlays. The
+numbers are internal. Results name the feed of each leg and each stop, with the ids of that feed.
+
+`FeedSelection::resolve` turns the names of a request into feed ids. A name that starts with `catalog:` goes to
+the host: the CLI fetches the feed or the region, the API takes what is loaded. A feed that two names give
+counts once. A result carries the credit of each feed that came from the catalogue.
+
+### Time
+
+Each feed counts seconds from its own origin. The network takes the earliest origin and adds one fixed
+shift to each feed. Daylight saving is already in the seconds of a feed. A local time without an offset
+is accepted when it names the same moment in all time zones of the network; else the request must give an
+offset. A feed whose service window does not hold the requested time stays in the network, so that other
+requests can use the same one. It has no departures to find. The result has `in_service: false` for it and
+a diagnostic with its dates.
+
+### Links between feeds
+
+A link is a transfer between stops of two feeds. Straight-line links use the radius, speed and slack of
+the request, like transfers inside a feed. Each link keeps the first reason that holds:
+
+1. `same_id`: both stops have the same `stop_ifopt`, or the same global stop id;
+2. `same_station`: their parent stations have the same id;
+3. `same_name`: equal names after folding, at most 250 m apart;
+4. `nearby`: within the radius.
+
+A shared identifier counts only when the stops are at most 1 km apart. With a street dataset, a table of
+routed links is built for each pair of feeds, with the same router, limits and minimum times as the
+tables inside a feed. When one feed changes, only its pairs are rebuilt. A table names the import time of
+both feeds and the profile. One that does not fit any more is left out and reported. A correction file
+adds links with a time, or forbids them. An added link still obeys the transfer radius of the request,
+with `distance_m` when given. A link with a stop that no feed has is reported.
+
+```json
+{"schema_version": 1,
+ "links": [
+   {"from": {"feed_id": "a", "stop_id": "1"}, "to": {"feed_id": "b", "stop_id": "9"}, "time_s": 90},
+   {"from": {"feed_id": "a", "stop_id": "2"}, "to": {"feed_id": "b", "stop_id": "8"}, "forbidden": true}]}
+```
+
+### Duplicates
+
+Two runs of different feeds are the same vehicle when the route name and mode are equal, the stops match
+through `same_id`, `same_station` or `same_name` links or lie within 100 m, and every time differs by at
+most 60 seconds. A run that is contained in the other one, as in a clipped feed, also counts; then the
+longer run stays, and it takes over the live times of the shorter one. Of two equal runs, the one with
+live data stays, then the one of a feed with live data, then of the feed with fewer stops (the local one),
+then of the first feed id. A run that one feed cancels is cancelled in all. The others are hidden with the
+same bit as a removed run. The result reports how many runs of which feed were
+merged. `duplicates: "keep"` turns this off.
+
+### Fares
+
+Each leg is priced by the rules of its feed. A ticket never crosses to another feed, unless the fare model
+of the request sets `transfer.across_feeds`. Amounts in different currencies are listed for each currency and
+never added. Objectives that compare money (`cheapest`, `generalized_cost`, `pareto`, a cap or a budget)
+need one currency: with mixed currencies the request must give `fares.currency` and
+`fares.exchange_rates`. `fares.feeds` sets other rules for one feed.
+
+The cost-aware search keeps the open ticket of each feed in its labels. A label rules out another one only
+when the tickets of at most one feed differ and that feed's rules say so. At most four tickets are held
+at the same time; a fifth drops the oldest, which can only make the reported price higher, never lower than
+what the rules allow.
+
+### Scale
+
+The network shares the prepared feeds. Joining them costs a table of two bytes for each stop, the links,
+and one bit for each run that is hidden. When runs are hidden, each feed they are in also has one bit for
+each connection. Links and duplicates are kept for each pair of feeds, so a change of one feed does not
+touch the pairs of the others.
+
+| Network | Join | Links | Beside the feeds | One feed replaced | Same feeds again |
+|---|---:|---:|---:|---:|---:|
+| Groningen split by line into 3 feeds, all with all 9,512 stops | 23 ms | 90 ms, 664,356 links | 16.1 MB | 95 ms | 0.04 ms |
+| Two of these parts and the Netherlands (56,667 stops, 4.3 million connections) | 269 ms | 105 ms, 708,892 links | 18.5 MB | 185 ms | 0.08 ms |
+
+The feeds overlap fully, so the links and the duplicates are the worst case. The first row has no
+duplicates. The time to join is paid by the first request.
+
+The first route request over several feeds also builds one list of walks for each stop, out of the transfers
+inside the feeds and the links. It leaves out walks to stops that no vehicle leaves and walks from stops
+where none arrives. It took 44 ms and 11.1 MB for the first row, 97 ms and 31.1 MB for the second. It is
+made again when a feed changes, and kept when only live data or edits change.
+
+A route search first bounds the times at all stops with passes over the timetable in order of time. Over
+several feeds, a pass reads the connections of each feed with the numbers of that feed, in slices as long as
+the slack of a change. Nothing that happens in a slice in one feed can matter to another feed in the same
+slice, so the feeds need no merge of single connections.
+
+Times before and after these two changes and the work below, for the same requests and the same results:
+
+| Query, mean (median) | Before | Now | One feed, own router, now |
+|---|---:|---:|---:|
+| Groningen in 3 parts, depart-at | 1.81 ms (1.40) | 0.61 ms (0.46) | 0.40 ms (0.32) |
+| Groningen in 3 parts, arrive-by | 1.50 ms (1.29) | 0.50 ms (0.40) | 0.37 ms (0.30) |
+| Groningen in 3 parts, 4 alternatives | 4.17 ms (2.34) | 1.51 ms (0.92) | |
+| Groningen in 3 parts, service area of 45 minutes | 12.7 ms | 7.6 ms | 5.1 ms |
+| Netherlands and 2 parts, depart-at | 6.90 ms (6.04) | 2.24 ms (1.74) | 1.85 ms (1.42) |
+| Netherlands and 2 parts, arrive-by | 6.76 ms (5.73) | 2.28 ms (1.79) | 1.73 ms (1.36) |
+| Netherlands and 2 parts, service area of 45 minutes | 9.0 ms | 6.9 ms | 5.8 ms |
+| Groningen with live data, depart-at | 1.24 ms (0.92) | 0.50 ms (0.38) | 0.42 ms (0.34) |
+| Netherlands with live data, depart-at | 10.1 ms (8.64) | 2.14 ms (1.66) | 1.88 ms (1.44) |
+
+In the two rows with live data, the last column is a router rebuilt from the changed timetable. Each number is
+the middle one of three runs, each of 200 (Groningen) or 100 pairs of stops. The runs of the old and the new
+program alternated, on a machine with other load. All 2,065 results of the two programs, with alternatives,
+fares, duplicates and live data, were byte for byte equal. Every journey had the same times and boardings as
+in the one feed or the rebuilt router.
+
+What is left of the difference comes from the stops. The three parts of Groningen all have all stops, so
+there are three times as many stops to bound and to walk between, and a service area lists each of them:
+26,363 stops, not 8,907. Fares are the exception. `fares.optimize` over the three parts took 139 ms in the
+mean (median 0.81 ms), before 152 ms (2.27 ms), and about 2 ms on the one feed. Tickets do not cross feeds,
+so the search has to keep many more combinations of price and open tickets.
+
+Requests with one feed do not use the network. A search from a stop no longer repeats walks and boardings for
+a later vehicle that can add nothing; this and cheaper distance calculations also serve one feed:
+
+| One feed, mean of two runs | Before | Now |
+|---|---:|---:|
+| Groningen, depart-at | 0.50 ms | 0.42 ms |
+| Groningen, arrive-by | 0.39 ms | 0.33 ms |
+| Groningen, 4 alternatives | 1.05 ms | 0.82 ms |
+| Groningen, service area of 60 minutes | 12.3 ms | 9.4 ms |
+| Netherlands, depart-at | 2.01 ms | 1.86 ms |
+| Netherlands, service area of 60 minutes | 21.5 ms | 16.5 ms |
+
+The 11 result files of this comparison were byte for byte equal too.
+
+Link tables with routed walks are built before use (`netweevil transit links build`). For the 3 parts in
+Groningen, each pair took about 2 s and gave 113,548 links in a file of 4.9 MB.
+
+<!-- netweevil-docs-page: concepts/transit-edits.md | Timetable edits -->
+
+# Timetable edits
+
+A timetable edit is a small document that changes the timetable of a transit feed. The feed stays as it
+is: a request names the edit, and the search uses the feed with the changes. This page describes the
+document, how it is applied, and the interface for programs that use it. For examples of use, see the
+[guide](../guides/transit-edits.md).
+
+## The document
+
+```json
+{
+  "schema_version": 1,
+  "edit_id": "more_buses",
+  "label": "More buses",
+  "base": {"feed_ids": ["groningen"]},
+  "stops": [
+    {"stop_id": "north", "name": "North", "lon": 6.551, "lat": 53.246}
+  ],
+  "changes": [
+    {
+      "id": "often",
+      "op": "set_headway",
+      "select": {"modes": ["bus"], "area": {"bbox": [6.48, 53.17, 6.65, 53.26]}},
+      "windows": [{"start": "06:00", "end": "20:00", "headway_min": 10}]
+    }
+  ],
+  "variants": [
+    {"variant_id": "all_day"},
+    {
+      "variant_id": "peak",
+      "without": ["often"],
+      "changes": [
+        {
+          "op": "set_headway",
+          "select": {"modes": ["bus"]},
+          "windows": [{"start": "07:00", "end": "09:00", "headway_min": 10}]
+        }
+      ]
+    }
+  ],
+  "default_variant": "all_day"
+}
+```
+
+| Field | Meaning |
+|---|---|
+| `schema_version` | `1`. |
+| `edit_id` | Name of the edit: letters, digits, `_` and `-`. An inline document can leave it out. |
+| `version` | Set by the store. It counts up when a changed document is stored. |
+| `label`, `description` | Text for people. |
+| `base` | `feed_ids` or `feed_set`: the feeds that the edit was made for. `feeds` is written by the store; see [A newer base](#a-newer-base). |
+| `stops` | New stops that the changes use by `stop_id`. |
+| `changes` | The changes, applied in order. |
+| `variants` | Versions of the project that share `stops` and `changes`. |
+| `default_variant` | The variant of a request that names none. |
+
+An unknown field is an error, so that a typing error does not disappear. Times are `HH:MM` or
+`HH:MM:SS`; hours over 24 are after midnight, as in GTFS. Dates are `YYYY-MM-DD`. `days` is `daily`,
+`weekdays`, `weekend`, or a list such as `["mon", "tue"]`.
+
+### Selections
+
+A change names its trips with `select`. Every field that is given must hold, and a list holds when one
+of its values does. An empty selection is every trip of the request.
+
+| Field | Trips |
+|---|---|
+| `feed_ids` | of these feeds |
+| `route_ids`, `route_names` | of routes with this id or short name. A `line_id` of this or a lower edit counts as a route id. |
+| `agency_ids`, `modes` | of these agencies or modes |
+| `trip_ids` | with this GTFS trip id |
+| `directions` | with this `direction_id` (0 or 1) |
+| `stop_ids` | that call at one of these stops or stations |
+| `area` | with stops in a `bbox` or in GeoJSON polygons (`geojson`), both with `buffer_m`. `stops` is `most` (at least half, the default), `any` or `all`. |
+| `days`, `dates`, `from_date`, `to_date` | on these days |
+| `from_time`, `to_time` | that leave their first stop in this time window |
+
+A change on some days or times splits a trip: the selected days change and the other days stay.
+
+### Changes
+
+`op` names the operation. Each change can have an `id` and a `label`. Reports use the `id`, and a
+variant leaves a shared change out by its `id`.
+
+| `op` | Effect | Fields beside `select` |
+|---|---|---|
+| `set_headway` | Replaces the departures inside the windows. A new trip has the stops and times of the trip nearest in time. | `windows`, `per` (`direction` or `pattern`) |
+| `set_service_hours` | Cuts the trips outside the hours and fills the day up to both ends. | `start`, `end`, `headway_min` |
+| `copy_service_day` | Runs the timetable of one day on other days. | `from_day`, `to_days`, `keep` |
+| `add_trips` | Adds trips like the selected ones. | `windows`, `departures` |
+| `remove_trips` | Cancels trips. | |
+| `remove_routes` | Removes routes, for example all routes of an agency. | |
+| `shift_trips` | Moves trips in time. | `by_s` |
+| `set_running_times` | Changes the time between stops, for the whole trip or between two stops. | one of `factor`, `add_s`, `average_speed_kph`, `speed_profile`; `from_stop_id`, `to_stop_id`, `keep` |
+| `set_dwell_times` | Changes the time at stops. | one of `dwell_s`, `add_s`, `factor`; `stop_ids` |
+| `insert_stops` | Adds stops between two calls. | `stops`, `after_stop_id`, `before_stop_id`, `running` |
+| `skip_stops` | The trips pass the stops. | `stop_ids`, `saves_s`, `keep_times` |
+| `close_stops` | No vehicle stops there. | `stop_ids` |
+| `move_stop` | Moves or renames a stop. | `stop_id`, `lon`, `lat`, `name`, `new_stop_id` |
+| `replace_stop` | The trips call at another stop at the same times. | `stop_id`, `with_stop_id` |
+| `extend_line` | Continues the line after one of its ends, in both directions. | `at_stop_id`, `stops`, `running` |
+| `cut_line` | Keeps the part between two stops. | `from_stop_id`, `to_stop_id` |
+| `split_line` | Ends each trip at a stop. The other part is a line of its own. | `at_stop_id`, `toward_stop_id`, `line_id`, `short_name`, `long_name` |
+| `join_lines` | A trip that ends where another one starts goes on as that trip. | `with`, `at_stop_id`, `max_wait_s` |
+| `reroute` | Another way and other stops between two stops. | `from_stop_id`, `to_stop_id`, `stops`, `last_travel_s`, `last_path`, `running` |
+| `set_route` | Changes the names or the mode of routes. | `mode`, `short_name`, `long_name` |
+| `copy_line` | A new line with the selected trips. | `line_id`, `short_name`, `long_name`, `mode`, `skip_stop_ids` |
+| `add_line` | A new line. | see [New lines](#new-lines) |
+
+Where a change names a stop, the other stops of the same place count too: the two sides of a street, or
+the platforms of a station. These are the stops with the same parent station, or with the same name
+close by. `exact_stops: true` turns this off.
+
+### New lines
+
+```json
+{
+  "op": "add_line",
+  "line_id": "N1",
+  "short_name": "N1",
+  "mode": "bus",
+  "stops": [
+    {"name": "North", "lon": 6.535, "lat": 53.246},
+    {"stop_id": "north"},
+    {"name": "Centre", "lon": 6.562, "lat": 53.2165, "dwell_s": 60}
+  ],
+  "running": {"follow": {"network": "streets", "profile_id": "bus_city_v1"}},
+  "services": [
+    {"days": "weekdays", "windows": [{"start": "06:00", "end": "22:00", "headway_min": 10}]}
+  ]
+}
+```
+
+- **Stops.** A stop is an existing one by `stop_id` (for a station its stop with the most departures), a new one by `lon` and `lat`, or one of `stops` of
+  the edit. With `use_stops_within_m` a position uses the nearest base stop within this distance that
+  vehicles of the same mode serve.
+- **GeoJSON.** `geojson` replaces `stops`: a `FeatureCollection` with one `LineString` and a `Point` for
+  each stop. The properties of a point are the fields of a stop. The stops are in the order in which the
+  line passes them, or in the order of `stop_sequence` when the points have it.
+- **Way.** A stop can have a `path` from the stop before. Other parts follow `running.follow`: `streets`
+  with a routing profile, or `rail`, which uses the tracks of the dataset. Without both the way is a
+  straight line.
+- **Times.** `travel_s` of a stop gives the running time. Without it the time comes from the length of
+  the way and `running.average_speed_kph`, or a `speed_profile` with top speed, acceleration, braking and
+  a margin. Without these the mode has a profile.
+- **Departures.** `services` gives `windows` and single `departures` on days and dates. `bidirectional`
+  is true by default: the line runs both ways with the same departures from both ends.
+- **Route of its own.** The line becomes a new route with `line_id` as its id. With `route_id` the trips
+  go on an existing route.
+- **Fares.** The line has the agency and the fare network of a base route like it: the route in
+  `fare.like_route_id`, else one of the same mode at its stops. `fare.price` with `fare.currency` sets a
+  price for each ride. A new stop has the fare zone of `fare_like_stop_id`, else of the nearest base stop
+  within 5 km.
+
+`insert_stops`, `extend_line` and `reroute` use the same stops and the same `running`.
+
+## Variants
+
+A variant has the shared `stops` and `changes` of the document without the changes in `without`, and then
+its own `stops` and `changes`. A request names one variant. Without a name it gets `default_variant`; an
+edit with variants and without a default one is then an error.
+
+## Several edits
+
+A request can have several edits. The first one is the lowest, and each edit sees the timetable as the
+edits below it left it. So the order has an effect: a headway on all buses also counts for a bus line of
+a lower edit, and not for one of a higher edit.
+
+A conflict is a change on something that a lower edit changed, for example two headways for one route.
+The higher edit holds, and the result reports the conflict with both edits, the route or stop and the
+number of departures.
+
+## A newer base
+
+When an edit is stored and its feeds are there, the store writes a fingerprint of each feed into
+`base.feeds`, with the names and places of the routes and stops that the edit uses. With another import
+of the feed:
+
+- the result says that the base has changed (`base_changed`);
+- an id that the new import does not have is looked up by its short name, mode and agency (routes) or by
+  its name and place (stops). The report names each match (`route_matched_by_name`,
+  `stop_matched_by_name`);
+- what is not found is an issue, and the rest of the edit applies.
+
+National feeds often give trips and stops other ids with each export. Selections by route name, mode,
+agency, area and time last longer than lists of trip ids.
+
+## Storage
+
+Edits are in `.netweevil/transit_edits/<edit_id>/<version>.json`. Each version is a whole document, and
+a stored version never changes. Storing a document that is the same as the latest version makes no new
+one. A reference is `<edit_id>`, `<edit_id>@<version>`, or either of them with `:<variant_id>`; without a
+version it means the latest. A program that has to get the same timetable again stores the version too.
+
+The rail tracks for `follow: rail` are in `.netweevil/bundles/tracks/<dataset_id>.bin`.
+`netweevil transit edit tracks` or `POST /v1/workspace/rail-tracks` writes them.
+
+## In a request
+
+`edits` is a list beside `feed_id`, `feed_ids` and `feed_set`, in `POST /v1/transit-route`,
+`/v1/transit-directions` and `/v1/transit-service-area`, and in a transit mode of
+`/v1/location-allocation`:
+
+```json
+{
+  "edits": ["more_buses@2:peak", {"edit": {"changes": []}}, {"edit_id": "lelylijn", "variant": "direct"}],
+  "request": {}
+}
+```
+
+An entry is a reference, or an object with `edit_id`, `version` and `variant`, or an object with a whole
+document in `edit` and a `variant`. A request without feeds uses the feeds of the first edit that has a
+`base`.
+
+`service.edits` of the result has `applied` (edit, version, variant, `base_changed`), `conflicts` and
+`issues`. The result also has them as text in `diagnostics`.
+
+With `realtime`, live data changes the trips that no edit touches. A new or changed trip has no live
+data: its status is `no_data`, and `required` fails for a journey that needs it.
+
+New stops get transfers by walking distance, as stops of two feeds do. With a routed transfer profile
+(`transfer_profile_id`) the walks to and from new stops are routed when the request is prepared. This
+needs the profile in the API, or `--edit-dataset` and `--edit-profile` on the command line. Without it
+the result says that new stops have no transfers. A new stop can also be at a place that the profile
+cannot reach, such as a street that is not connected to the others. The result then names the stop in
+`issues` with the code `no_transfer_walks`.
+
+## How it is applied
+
+`netweevil-transit-edits` reads the trips of a selection from the prepared feed, changes them in memory
+and gives an [overlay](transit-feeds.md#overlay) for each feed. The search reads the overlay beside the
+base timetable. Nothing is imported or built.
+
+- The base departures of changed trips are hidden, and the changed trips are added as new runs. A trip
+  that only has other times keeps its `trip_id`.
+- The cost follows the number of changed departures. An index of the feed (trips of a route, stops by
+  name) is made one time per loaded feed.
+- The overlay is kept for each stack of documents, variants and feeds, at most 16. A later request with
+  the same edits uses it. A new version of an edit or a new import makes a new one.
+- A request without edits does not enter this code.
+
+### Cost
+
+Milliseconds on a workstation with 16 threads, measured from outside the API with an inline document. The
+feeds are a regional one (Groningen, 7 days, 0.9 million connections) and the national one of the
+Netherlands (2 days, 4.3 million connections). "First" is a journey with an edit that was not used
+before, "again" the same request after it. The same journey without an edit takes 1.2 ms and 2.1 ms.
+
+| Edit | Regional: departures | First | Again | National: departures | First | Again |
+|---|---|---|---|---|---|---|
+| A new bus line | 1,358 | 5 | 1.8 | 388 | 5 | 3.6 |
+| One stop closed | 3,682 | 37 | 1.8 | 300 | 24 | 4.8 |
+| One route 10 % faster | 975 | 23 | 1.7 | 390 | 32 | 4.7 |
+| All buses in the city every 10 minutes | 28,494 | 268 | 2.0 | 12,502 | 141 | 3.4 |
+| All buses 5 % faster | 39,979 | 464 | 1.9 | 206,293 | 2,496 | 6.1 |
+
+"Departures" are those that change, are added or go, over all days. The first edit on a loaded feed also
+makes the index of the feed: about 80 ms for the national feed.
+
+These times are from before the [faster search over overlays](transit-feeds.md). A request with an edit
+now uses the same search structures. The times below are those of the search alone, on the regional feed,
+with an edit that was used before: the mean of 100 journeys, and the median in brackets. Both builds gave
+the same results.
+
+| Edit | Depart-at, before | Depart-at | Arrive-by, before | Arrive-by |
+|---|---|---|---|---|
+| None | 0.91 ms (0.68) | 0.77 ms (0.58) | 0.52 ms (0.51) | 0.44 ms (0.42) |
+| A new bus line | 1.76 ms (1.30) | 0.89 ms (0.69) | 0.97 ms (0.99) | 0.57 ms (0.55) |
+| One stop closed | 2.47 ms (1.48) | 1.07 ms (0.73) | 0.99 ms (1.01) | 0.52 ms (0.51) |
+| All buses in the city every 10 minutes | 2.40 ms (1.56) | 1.04 ms (0.71) | 1.29 ms (1.31) | 0.66 ms (0.62) |
+| These three together | 3.52 ms (1.90) | 1.32 ms (0.86) | 1.42 ms (1.43) | 0.73 ms (0.69) |
+
+## Reports
+
+**Check.** Each change reports the departures that it changed, added and removed, and its routes. A
+departure counts one time for each day of the timetable. Issues have a severity:
+
+| Severity | Meaning |
+|---|---|
+| `error` | The change, or a part of it, was left out. |
+| `warning` | The change was applied, and the result may not be what was meant. |
+| `info` | Good to know. |
+
+**Map.** The changed lines and stops as GeoJSON, with the departures before and after, the travel time
+and the length. A line editor can ask for it after each action of the user.
+
+**Vehicles.** For each changed route and day, before and after: trips, vehicle kilometres and vehicle
+hours, the most trips under way at one time, and the vehicles. A vehicle stays on its route. After its
+trip and a layover (300 s by default) it takes the next trip from the place where it is, or it drives
+empty to another end of the line at the average speed of its last trip. `empty_km` has these kilometres.
+The ways from and to the depot are not counted, and a plan that mixes routes can need fewer vehicles.
+
+## Exchange with GTFS
+
+- **Full export** writes the feed with the edits as a GTFS zip, for the dates of the imported timetable.
+  Agencies have their id as name, because an import keeps no more. GTFS Fares v2 tables and the prices of
+  new lines are not written; the command names what is left out.
+- **Export of the changes** writes only new and changed trips with their stops, routes and shapes. It
+  also has `removed_trips.txt` with the trips and dates that are gone, and the documents in
+  `netweevil_edit.json`.
+- **Comparison** makes an edit from two feeds, the base and a changed one. It compares the dates that both
+  have, trip by trip, with stops matched by id and place. Use it for a feed that another program changed.
+- **Scenarios** of the [GTFS editor](../guides/transit.md#gtfs-editor) keep working. One can be opened as
+  an edit, and gives the same trips.
+- **Build** stores the feed with its edits as a feed of its own. It keeps the fares and transfer rules of
+  the base. It has no details for live data; export the zip and import it with `--realtime` for that.
+
+## API
+
+| Endpoint | Use |
+|---|---|
+| `GET /v1/transit-edits` | List the stored edits with their versions and variants. |
+| `GET /v1/transit-edits/{edit_id}?version=` | The document. |
+| `PUT /v1/transit-edits/{edit_id}?expected_version=` | Store the next version. 409 when the stored version is another one. |
+| `DELETE /v1/transit-edits/{edit_id}` | Remove all versions. |
+| `POST /v1/transit-edits/apply/check` | Report of a stack of edits. |
+| `POST /v1/transit-edits/apply/map` | Report and GeoJSON of the changed lines and stops. |
+| `POST /v1/transit-edits/apply/fleet` | Vehicles and vehicle kilometres. |
+| `POST /v1/transit-edits/apply/export` | GTFS zip, `content` `full` or `changes`. |
+| `POST /v1/transit-edits/apply/build` | Job: a feed of its own. |
+| `POST /v1/transit-edits/convert/fill` | Write the ways that follow streets or rail into a document. |
+| `POST /v1/transit-edits/convert/compare` | Edit from two loaded feeds. |
+| `POST /v1/transit-edits/convert/scenario` | Edit from a GTFS scenario. |
+| `POST /v1/workspace/rail-tracks` | Job: rail tracks of the active dataset. |
+
+The `apply` endpoints take the fields `feed_id`, `feed_ids`, `feed_set` and `edits` of a transit request.
+The [API reference](../api/reference.md) has all fields.
+
+## Rust interface
+
+The crate `netweevil-transit-edits` has no network or server code.
+
+| Item | Use |
+|---|---|
+| `TransitEdit`, `EditChange`, `ChangeAction`, `TripSelection`, … | The document. `TransitEdit::parse`, `from_value`, `validate`, `chosen_variant`. |
+| `EditStore::new(paths.transit_edits_dir())` | `list`, `get(edit_id, version)`, `put(edit, expected_version)`, `delete`, `versions`. |
+| `EditUse` (in `netweevil-transit-network`) | A reference or an inline document. It parses from and to the text form, and it is the type of `FeedSelection::edits`. |
+| `EditStore::choose(&[EditUse]) -> Vec<ChosenEdit>` | The documents of a request. `UnknownEdit` is the error for a missing one. |
+| `EditHost` | Store, caches and path search of a program. `prepare` gives the overlays for a search, `apply` an `EditedFeeds`, `walks` the routed transfers of new stops. |
+| `EditedFeeds` | `report`, `overlays`, `fleet`, `geojson`, `write_gtfs`, `build`. |
+| `TransitEdit::record_base`, `fill_ways`, `from_scenario`; `edit_from_feeds` | Documents from something else. |
+| `StreetHost`, `PathFinder`, `TrackNetwork` | The street and rail network behind `follow`. |
+
+A scenario that combines edits with other changes stores references: the text
+`<edit_id>@<version>:<variant_id>`. It gives them to a request in `edits`, in the order of the stack.
+
+## Design choices
+
+- **Whole trips.** An edit changes trips, not stop times one by one. The overlay of the engine replaces a
+  run as a whole, and a person thinks of lines and departures.
+- **Selections, not lists.** A document says "all buses in this area", and not the 20,000 trips that this
+  is today. It stays small, and it still works on the next export of the feed.
+- **Versions are whole files.** A document is small, and a file that never changes is simple to refer to.
+- **One kind of line.** A new line is a part of one feed. Its stops can be near the stops of other feeds;
+  the transfers are found as between two feeds.
+- **No silent failure.** A change that finds nothing is an issue in every result, and not an error: the
+  other changes still give an answer.
 
 <!-- netweevil-docs-page: guides/routing.md | Routing -->
 
@@ -4934,7 +5751,8 @@ site reaches is reported as unserved.
 
     `--request <file>` reads a full request. The other flags replace parts
     of it. Repeat `--profile` for each street mode and `--feed` for each
-    transit feed. `--mode NAME[:CUTOFF_S]` names a profile id or a feed id.
+    transit feed. `--mode NAME[:CUTOFF_S]` names a profile id or a
+    feed id. `--mode bus+rail` is one mode over two feeds.
 
 === "HTTP"
 
@@ -5120,7 +5938,10 @@ A transit mode uses a loaded GTFS feed.
 | Field | Default | Meaning |
 | --- | --- | --- |
 | `type` | required | `transit` |
-| `name`, `feed_id`, `datetime` | required | `datetime` is local time, `YYYY-MM-DDTHH:MM:SS` |
+| `name`, `datetime` | required | `datetime` is local time, `YYYY-MM-DDTHH:MM:SS` |
+| `feed_id`, `feed_ids` or `feed_set` | required | One feed, or [several feeds](transit.md#journeys-over-several-feeds) as one network |
+| `realtime` | `off` | Use of [live data](transit.md#live-data): `off`, `auto` or `required` |
+| `duplicates` | `merge` | `keep` searches all copies of a run that several feeds have |
 | `search_window_s` | transit default | How long before the deadline or after the departure rides are searched |
 | `window` | none | `{step_s, count, aggregate}`. Solve `count` times, `step_s` apart, and keep the `best` or the `mean` time of each pair |
 | `modes` | defaults | Access modes, speeds, distances and transfers, as in a transit route request |
@@ -7184,8 +8005,8 @@ transport journeys. A journey has three parts:
 2. one or more transit rides, with transfers between them;
 3. an egress leg from the last stop to the destination.
 
-The guide also covers transit service areas, stop
-bindings, network transfer tables, service-day time rules and GTFS transfer
+The guide also covers journeys over several feeds, live data, transit service
+areas, stop bindings, network transfer tables, service-day time rules and GTFS transfer
 rules.
 
 ```mermaid
@@ -7203,6 +8024,12 @@ flowchart LR
   have a valid IANA `agency_timezone`.
 - For network access, egress or transfers: an imported street dataset and a
   compiled foot profile. See [Datasets](datasets.md).
+
+!!! tip
+    NetWeevil knows the addresses of about 2,300 public timetables.
+    `netweevil transit fetch fi/hsl --import` downloads and imports one, and
+    `--feed catalog:fi/hsl` uses one directly. See
+    [Transit feed catalogue](transit-catalogue.md).
 
 ## Import a GTFS feed
 
@@ -7227,6 +8054,7 @@ flowchart LR
 | `--service-start` | required | First service date (`YYYY-MM-DD`). Optional with `--timetable patterns` |
 | `--service-days` | 7 | Number of service days to import. With `--timetable patterns`: the rest of the calendar |
 | `--stop-bindings` | none | JSON or CSV stop binding table, applied before the bundle is written |
+| `--realtime` | off | Keep the details that [live data](#live-data) needs |
 
 The import accepts a UTF-8 BOM and stop times after 24:00. It interpolates
 blank intermediate stop times when the trip has timed endpoints.
@@ -7287,6 +8115,7 @@ more transfers, so the legs can differ.
 | Fares and cost-aware search | Yes | No |
 | `min_transit_leg_duration_s` and `min_transit_leg_distance_m` | Yes | No |
 | Location-allocation with a transit mode | Yes | No |
+| Several feeds in one request, live data | Yes | No |
 | Base feed of a GTFS editor scenario, stop patterns of a route | Yes | No |
 
 A request for a feature without support gives an error that names the
@@ -7471,6 +8300,9 @@ in the report.
 
     2. Send `{feed_id, pedestrian_profile_id?, access_profile_id?,
        egress_profile_id?, request}` to `POST /v1/transit-route`.
+
+[Journeys over several feeds](#journeys-over-several-feeds) and
+[live data](#live-data) have their own parts below.
 
 `GET /v1/service` reports each loaded feed with its bound-stop count and its
 available transfer profile ids.
@@ -7795,6 +8627,224 @@ fails with an error. `alternatives` is not used: the Pareto set fills
 A plain request with fares costs the same time as one without. A cost-aware
 request takes longer: about 5 to 25 ms on feeds with 600,000 to 860,000
 connections for a two-hour window, against about 2 ms for a plain request.
+
+## Journeys over several feeds
+
+One request can search several feeds as one network. A journey can then
+change from a line of one feed to a line of another.
+
+=== "CLI"
+
+    ```bash
+    netweevil analyze transit-route --feed bus --feed rail \
+      --request journey.json --out result.json
+    ```
+
+=== "HTTP"
+
+    ```bash
+    curl -s -X POST http://127.0.0.1:8080/v1/transit-route \
+      -H 'content-type: application/json' \
+      --data @examples/api/transit_route_several_feeds.json
+    ```
+
+`feed_ids` takes the place of `feed_id` in `POST /v1/transit-route`,
+`/v1/transit-directions`, `/v1/transit-service-area` and in a transit mode of
+[location-allocation](location-allocation.md#transit-layers). The feeds must
+be loaded and have the default timetable layout. The order of the ids has no
+effect.
+
+To name the feeds once, save a feed set. Then use `--feed-set north` or
+`"feed_set": "north"`:
+
+```bash
+netweevil transit feed-set save north --feed bus --feed rail
+netweevil transit feed-set list
+```
+
+The API has `GET /v1/transit-feed-sets`, and `PUT` and `DELETE
+/v1/transit-feed-sets/{set_id}`.
+
+In the result, each leg has `feed_id`, `from_feed_id` and `to_feed_id`, and
+each stop has `feed_id`. Ids are the ids of that feed. `result.feeds` lists
+the feeds with their imported dates. `in_service: false` means that the
+imported dates of the feed do not have the requested time. Import dates that
+overlap.
+
+When the feeds have different time zones, give `time.datetime` with an
+offset. Without one, the request works only when the time is the same moment
+in all the zones.
+
+### Transfers between feeds
+
+Stops of different feeds get a transfer when they are within
+`modes.max_transfer_distance_m`. The transfer leg has `link`, the reason:
+
+| `link` | Meaning |
+| --- | --- |
+| `correction` | Your correction file has the link |
+| `same_id` | Both stops have the same shared identifier |
+| `same_station` | The stops are in the same station |
+| `same_name` | The names are equal and the stops are at most 250 m apart |
+| `nearby` | Only the distance |
+
+Import the feeds with `--realtime` to keep the station ids and the shared
+identifiers of the stops. Without them more links have the reason
+`same_name` or `nearby`.
+
+Look at the links before you rely on them:
+
+```bash
+netweevil transit links list --feed bus --feed rail --out links.csv
+```
+
+`POST /v1/transit-links` gives the same list. To add a link, set its time or
+forbid it, write a correction file. The command replaces all corrections:
+
+```json
+{
+  "schema_version": 1,
+  "links": [
+    {"from": {"feed_id": "rail", "stop_id": "platform_2"},
+     "to": {"feed_id": "bus", "stop_id": "bay_c"},
+     "time_s": 240, "distance_m": 180, "both_ways": true},
+    {"from": {"feed_id": "rail", "stop_id": "platform_2"},
+     "to": {"feed_id": "bus", "stop_id": "far_side"}, "forbidden": true}
+  ]
+}
+```
+
+```bash
+netweevil transit links correct corrections.json
+```
+
+`PUT /v1/transit-links/corrections` does the same. A server that runs reads
+the file of the CLI when its feeds change or when it starts. A link of a
+correction still obeys `max_transfer_distance_m`. Its length is `distance_m`,
+or the straight line.
+
+Without a table the walks are straight lines. With a street dataset, route
+them once for each pair of feeds, with the same profile as the
+[transfer tables](#network-transfer-tables) inside the feeds:
+
+```bash
+netweevil transit links build --feed bus --feed rail \
+  --dataset groningen --profile examples/profiles/pedestrian_research_v1.yml
+```
+
+Then set `modes.transfer_profile_id`. After a new import of one feed, run
+the command again: it builds only the pairs of that feed.
+
+### The same line in two feeds
+
+A national feed and a local feed often have the same trips. Of runs with the
+same line, stops and times, one copy counts. The copy with more stops stays,
+else the one with live data, else the one of the smaller feed.
+`result.feeds[].merged_run_count` says how many were left out. Use
+`--keep-duplicates` or `"duplicates": "keep"` to search all copies.
+
+### Fares of several feeds
+
+Each ride is priced with the rules of its own feed. A ticket is not valid in
+another feed, unless the request has a fare model with
+`transfer.across_feeds: true`. `fares.feeds` sets other rules for one feed:
+
+```json
+"fares": {
+  "feeds": {"rail": {"model": {"currency": "EUR", "boarding_fare": 2.8, "per_km": 0.19}}},
+  "currency": "EUR",
+  "exchange_rates": {"GBP": 1.15}
+}
+```
+
+When the feeds have different currencies, `summary.fare.by_currency` has one
+amount for each and `fare` is `null`. With `fares.currency` and
+`fares.exchange_rates`, all amounts are converted. `fares.optimize`,
+`fares.cap` and `fares.street` need one currency.
+
+## Live data
+
+Requests can use GTFS Realtime data: delays, cancelled trips, added trips,
+skipped stops and alerts. Vehicle positions are not used, and NetWeevil makes
+no predictions of its own.
+
+A feed of the [feed catalogue](transit-catalogue.md#live-data) has its
+sources from the catalogue: steps 1 and 2 are then not needed.
+
+1. Import the feed with the details that live data needs. This adds 2 % to
+   5 % to the file. In the API the field is `realtime_details: true`.
+
+    ```bash
+    netweevil transit import gtfs-bus.zip --name bus \
+      --service-start 2026-12-14 --service-days 7 --realtime
+    ```
+
+2. Add the addresses of the producer. One feed can have several, for example
+   one for trip updates and one for alerts. Use `--header` for a key.
+
+    ```bash
+    netweevil transit realtime add bus https://producer.example/tripUpdates.pb \
+      --header 'X-Api-Key: ...'
+    netweevil transit realtime check bus
+    ```
+
+    `check` reads the sources once and prints how many trip updates fit the
+    timetable.
+
+3. Use the data. The CLI reads the sources once for each command:
+
+    ```bash
+    netweevil analyze transit-route --feed bus --realtime auto \
+      --request journey.json --out result.json
+    ```
+
+    The API reads them in the background when it runs with
+    `--transit-realtime`. The default is every 60 seconds; `--transit-realtime
+    30` is the shortest. Then send `"realtime": "auto"`, as in
+    `examples/api/transit_route_realtime.json`.
+
+| `realtime` | Meaning |
+| --- | --- |
+| `off` | The schedule. The default |
+| `auto` | Live data of each feed that has some in time, else the schedule |
+| `required` | The request fails when a feed of the journey has no live data in time. The status of the API is 503 |
+
+The field works for routes, directions, service areas and
+location-allocation, with `arrive_by` or without it.
+
+The times of the journey are the expected ones. The result also has:
+
+- `legs[].realtime`: `status` (`live`, `no_data`, `added` or `replaced`),
+  the scheduled times and the delays in seconds;
+- `stops[].scheduled_arrival_s` and `scheduled_departure_s`;
+- `result.realtime.feeds[]`: if the live data of the feed was used, its time
+  and age, or the reason why it was not used;
+- `result.realtime.cancellations` and `alerts` for the stops and lines of the
+  journey. Service areas do not have them.
+
+```json
+"realtime": {
+  "mode": "auto", "used": true,
+  "feeds": [{"feed_id": "bus", "used": true, "data_time": "2026-12-14T07:58:10Z", "age_s": 41}]
+}
+```
+
+Data older than 5 minutes is not used. `GET /v1/transit-realtime` shows each
+source: the last success, the age of the data, the share of the trip updates
+that fit (`match_rate`) and the last error. A low `match_rate` usually means
+that the GTFS file and the live data are from different versions of the
+timetable. Import the current file.
+
+A feed from an older import loads and works as before. With `realtime:
+auto` the reason is then that you must import it again with `--realtime`.
+
+!!! note
+    Addresses and headers are in
+    `.netweevil/transit-networks/realtime-sources.json`. Only your user can
+    read the file. A server reads it when it starts and when its feeds change.
+
+[Transit feeds](../concepts/transit-feeds.md) has the rules for matching,
+the rules for delays and the measured cost.
 
 ## Time zones and service days
 
@@ -8217,6 +9267,22 @@ interpolation uses the leg endpoints.
     the actual 3D network. Unknown source elevations stay marked as unknown.
     A display height of zero is not a measurement.
 
+## Change the timetable
+
+An edit is a small document that changes the timetable without a new import: more departures, a closed
+stop, a new line. Put `edits` beside the feed in a request, or use `--edit` on the command line. See
+[Edit a timetable](transit-edits.md).
+
+### Edit in the GUIs
+
+The [web console](../tools/web-console.md#timetable-editor) and the
+[browser app](browser-app.md#timetable-editor) have a timetable editor for
+these documents. It draws new lines on the map, changes the service of a
+mode, line or map area in a few clicks, keeps variants side by side, and
+shows the report, the vehicles and a journey with and without the edit
+while you edit. The transit tools have a **Timetable edits** field that
+adds `edits` to their requests.
+
 ## GTFS editor
 
 The web console has a GTFS editor. Use it to draw new lines on the map, copy
@@ -8247,13 +9313,572 @@ not write paths.
 Scenario documents are JSON files in `.netweevil/gtfs_scenarios/<id>.json`.
 Exported archives are `<id>.gtfs.zip` in the same folder.
 
+A scenario can be opened as a [timetable edit](transit-edits.md), with the same
+trips: `netweevil transit edit from-scenario` or
+`POST /v1/transit-edits/convert/scenario`.
+
 ## Related pages
 
+- [Transit feed catalogue](transit-catalogue.md)
+- [Edit a timetable](transit-edits.md)
 - [Multilayer and temporal routing](multilayer-temporal-routing.md) for 3D
   pedestrian networks.
 - [Hong Kong tutorial](hong-kong-tutorial.md) for a full transit example.
 - [Service areas](service-areas.md) for street service areas.
 - [HTTP API reference](../api/reference.md) for the full schema.
+
+<!-- netweevil-docs-page: guides/transit-catalogue.md | Transit feed catalogue -->
+
+# Transit feed catalogue
+
+NetWeevil has a catalogue of public transit feeds: about 2,980 feeds in 168
+countries and states, of which about 2,320 are timetables that you can
+import. You find a feed by name, country or area, and you download and import
+it with one command. The catalogue is part of the program and works without a
+network.
+
+Each feed has an id `<region>/<name>`, such as `fi/hsl`. The region is a
+country code (`fi`) or a country and state code (`us-ca`).
+
+## Find a feed
+
+```bash
+netweevil transit catalog list hsl
+netweevil transit catalog list --country FI --realtime
+netweevil transit catalog list --bbox 24.5,60.1,25.3,60.4 --usable
+netweevil transit catalog show fi/hsl
+```
+
+`list` has one line for each feed: the id, the publisher, the licence, and
+marks such as `realtime` and `needs key`. `show` has the address, the source
+of the entry, the licence, the options and the live data.
+
+| Option of `list` | Meaning |
+| --- | --- |
+| `[FILTER]` | Part of the id, the publisher, an operator or the region name |
+| `--country` | ISO 3166-1 code |
+| `--bbox` | Feeds whose known extent meets the box |
+| `--realtime` | Feeds with live data |
+| `--kind` | `gtfs`, `gtfs-flex`, `gbfs`, `siri`, `siri-json`, `netex`, `gtfs-rt` |
+| `--usable` | Timetables that can be downloaded and imported |
+| `--json` | One JSON document |
+
+The catalogue does not know the extent of each feed. With `--bbox` the
+command says how many feeds it left out for that reason. Feeds of other kinds
+than `gtfs` are in the list, but NetWeevil cannot route with them.
+
+## Download and import
+
+```bash
+netweevil transit fetch fi/hsl --import --name hsl --service-start 2026-12-14
+```
+
+The command shows the licence, downloads the file to `datasets/`, checks it
+and imports it. Without `--import` it only keeps the zip file. `--import`
+takes the service window, the timetable layout and the region options of
+[`transit import`](transit.md#import-a-gtfs-feed).
+
+| Option of `fetch` | Meaning |
+| --- | --- |
+| `<FEEDS>...` | Feed ids, or a region such as `fi` for all its usable feeds |
+| `--country` | All usable timetables of a country |
+| `--dry-run` | Show the feeds, licences and sizes, and download nothing |
+| `--out` | Directory for the zip files. Default: `datasets` |
+| `--yes` | Download several feeds without a question |
+| `--import` | Import the downloaded feeds |
+| `--update` | Ask for newer files, and import changed feeds again |
+| `--mirror` | Allow the [copy of Transitous](#the-mirror) |
+| `--realtime`, `--no-realtime` | Keep, or leave out, the details that [live data](#live-data) needs. Default: keep them when the catalogue has live data for the feed |
+| `--force` | Download again, also when the file is current |
+| `--sizes` | Ask for the size of each file, also for more than 50 feeds |
+
+For several feeds, the command first shows the number of feeds and the known
+total size. It then asks for permission. Without a terminal it needs `--yes`.
+A feed that fails does not stop the others. The command ends with a list of
+the failures and a non-zero exit code.
+
+A download continues after an interruption. The old file stays until the new
+one is complete and correct. The check refuses web pages, incomplete
+archives, archives without the GTFS tables, unsafe paths, and archives that
+expand to an unreasonable size. An import that would have no trips fails and
+keeps the old feed.
+
+### Update the feeds
+
+```bash
+netweevil transit fetch --update
+netweevil transit fetch fi/hsl --update --service-start 2027-01-04
+```
+
+Without ids the command asks for all fetched feeds. A server that supports it
+answers only "not changed". A changed feed is imported again with the options
+of its first import. When a new edition does not have stops that a stop
+binding names, NetWeevil leaves these bindings out and tells you. It also
+tells you which transfer tables to build again.
+
+## Use a feed directly
+
+A command that takes `--feed` also takes a feed of the catalogue:
+
+```bash
+netweevil analyze transit-route --feed catalog:fi/hsl --request request.json
+```
+
+The first use downloads the feed and imports 8 service days, from one day
+before the date of the request. Later uses read the stored feed. A request
+for a date outside the stored days imports the file again. NetWeevil prints
+each of these steps.
+
+`--offline` forbids the network. The feed must then be in the workspace, or
+its file must be downloaded.
+
+| Command | With `catalog:<region>/<name>` |
+| --- | --- |
+| `analyze transit-route`, `analyze transit-batch`, `bench transit` | The days of the requests. `catalog:<region>` gives all usable feeds of the region |
+| `analyze location-allocation` | The days of the transit modes. `catalog:<region>` gives all feeds of the region. A mode names the feed as `fi_hsl` |
+| `transit bindings apply`, `transit transfers build` | The stored feed, with the days that it has |
+| `transit links list`, `transit links build` | The stored feeds. `catalog:<region>` gives the stored feeds of the region |
+| `transit feed-set save` | The set keeps the name. The feeds are fetched when a command uses the set |
+| `transit realtime add`, `remove`, `check` | The stored feed |
+| `api serve --transit-feed` | The days around today, before the service starts. `catalog:<region>` gives all feeds of the region |
+
+`transit bindings apply` and `transit transfers build` change one feed.
+`catalog:fi` with these is an error that lists the feeds of the region,
+unless the region has only one.
+
+### Several feeds
+
+Repeat `--feed`, or name a region, to search feeds as
+[one network](transit.md#journeys-over-several-feeds):
+
+```bash
+netweevil analyze transit-route --feed catalog:fi/nysse --feed catalog:fi/digitraffic \
+  --feed catalog:fi/hsl --request request.json
+netweevil analyze transit-route --feed catalog:fi --request request.json
+```
+
+A feed of a region that cannot be fetched gives a warning, and the others are
+used. A feed that you name by its own id must work. A region can have many
+feeds: `transit fetch fi --dry-run` shows them with their sizes.
+
+## Live data
+
+The catalogue links live data (GTFS Realtime) to its timetables. `transit
+catalog list --realtime` shows the feeds that have it. You add no address:
+
+```bash
+netweevil transit fetch fi/hsl --import
+netweevil analyze transit-route --feed catalog:fi/hsl --realtime auto --request request.json
+netweevil api serve --transit-feed catalog:fi/hsl --transit-realtime
+```
+
+- The import keeps the details that live data needs when the catalogue has
+  live data for the feed. They add 2 % to 5 % to the file. `--no-realtime`
+  leaves them out. A feed that was imported without them says that it must be
+  imported again with `--realtime`.
+- A source that needs a key uses [your own key](#keys). Without it, the feed
+  has no live data. The result, or `GET /v1/transit-realtime`, then names the
+  feed and the page to get a key. NetWeevil reads the key for each request to
+  the source, so a running server takes a new key from the file.
+- Sources that have only vehicle positions are not read.
+- Sources that you add with `transit realtime add` are used too. An added
+  source with the same address takes the place of the one of the catalogue.
+- `transit realtime list` shows all sources, and `transit realtime check
+  catalog:fi/hsl` reads them once.
+- `--offline` reads no live data.
+
+The id of the stored feed is `<region>_<name>`, such as `fi_hsl`. An id with
+other characters than letters, digits, `-` and `_` gets a short hash at its
+end.
+
+## The API
+
+| Operation | Purpose |
+| --- | --- |
+| `GET /v1/transit-catalog` | Search: `q`, `country`, `region`, `bbox`, `realtime`, `kind`, `usable`, `limit`, `offset` |
+| `GET /v1/transit-catalog/feeds/{region}/{name}` | One feed |
+| `POST /v1/transit-catalog/import` | Start a job that downloads, imports and loads feeds |
+
+```bash
+curl -X POST http://127.0.0.1:8080/v1/transit-catalog/import \
+  -H 'content-type: application/json' \
+  --data @examples/api/transit_catalog_import.json
+```
+
+A request names feeds by id. It cannot give an address or a key. A route
+request never starts a download: a request with `catalog:fi/hsl` gives a 404
+that names the import operation until the feed is loaded. Then both
+`fi_hsl` and `catalog:fi/hsl` work, in `feed_id`, `feed_ids` and feed sets.
+`catalog:fi` is all loaded feeds of the region. `service.feeds_not_loaded`
+then lists the usable feeds of the region that the server does not have. See
+the [API reference](../api/index.md).
+
+## Keys
+
+Some publishers give data only with a key of your own. `show` says so and
+names the page where you can get one. Give the key in an environment variable
+or in a file.
+
+```bash
+export NETWEEVIL_FEED_KEY_FI_FINTRAFFIC='your key'
+```
+
+`transit catalog show` prints the name of the variable. A feed with more than
+one value has one variable for each, with two underscores and the name of the
+value at the end.
+
+The file is `.netweevil/transit_catalog/credentials.toml`, or the file that
+`NETWEEVIL_FEED_CREDENTIALS` names. NetWeevil refuses a file that other users
+can read. Set the permissions with `chmod 600`.
+
+```toml
+["fi/fintraffic"]
+key = "your key"
+
+# One key for all feeds of a host.
+["host:api.example.org"]
+key = "your key"
+```
+
+| Where the key goes | Value |
+| --- | --- |
+| A header | The whole header value, for example `Bearer abc` |
+| A part of the address | The value only |
+| A login | `user:password` |
+| An address that is not public | The whole address |
+
+NetWeevil does not write keys to manifests, logs, errors or API results, also
+not when a key is part of an address. It does not send a key to another host
+when the server redirects.
+
+The public lists contain some keys of their maintainers. Some are encrypted;
+NetWeevil cannot read them and never sends the encrypted text. Some are plain
+text; NetWeevil removes them when it builds the catalogue. You need your own
+key for all of these feeds.
+
+## Licences and attribution
+
+Each publisher sets the licence of its feed. You must follow it.
+
+- `list`, `show` and `fetch` show the licence before a download. A licence
+  that the catalogue does not have is `unknown`. Ask the publisher before you
+  use or publish results from such a feed.
+- The manifest of an imported feed has the catalogue id and revision, the
+  address, the time of the download, the SHA-256 of the file, the licence and
+  the attribution.
+- Results have a `credit` with the feed, the licence and the attribution
+  text. Results over several feeds have `credits`, with one entry for each
+  feed. The CLI prints them. Show this text with the results that you
+  publish.
+
+The catalogue comes from three projects:
+
+- **Transitous** (<https://transitous.org>): the feed list, which says which
+  feeds exist and how to use them.
+- **Transitland Atlas** (<https://github.com/transitland/transitland-atlas>):
+  addresses and licences of the feeds that the list refers to. Its licence is
+  CC-BY-4.0.
+- **Mobility Database** (<https://mobilitydatabase.org>): addresses, licences
+  and extents of the feeds that the list refers to.
+
+NetWeevil uses the Transitous feed list. These projects do not endorse
+NetWeevil. The file `NOTICE-feed-catalogues.md` in the repository has the
+details.
+
+### The mirror
+
+Transitous keeps copies of the files. NetWeevil downloads from the publisher
+first. It uses the copy only when the publisher fails and you give
+`--mirror`. The manifest says which source the file came from.
+
+!!! warning
+    The operators of Transitous do not allow commercial use of their service.
+    Read their terms before you use `--mirror`, above all for commercial
+    work. Do not copy the whole mirror.
+
+NetWeevil asks the mirror for one file at a time and keeps the files. The
+copies are already filtered for the Transitous service. NetWeevil does not
+apply the options of the list a second time.
+
+## Options of the feed list
+
+The list has import options for some feeds.
+
+| Option | NetWeevil |
+| --- | --- |
+| `drop-agency-names`, `keep-agency-names` | Applied. Other feeds have these agencies, so results have no double trips |
+| `drop-shapes` | Applied |
+| Request headers | Applied |
+| `extend-calendar` | Only with `--extend-calendar`, because the added days are not from the publisher |
+| `fix`, `script`, `function` and others | Not applied. `show` and the import name them |
+
+Feeds that need an FTP download, a POST request or a program of the project
+are in the list but not usable.
+
+## Update the catalogue
+
+```bash
+netweevil transit catalog update
+```
+
+The command downloads the current lists and builds the catalogue on your
+computer. It writes it to `.netweevil/transit_catalog/`. The old catalogue
+stays in use until the new one is complete. Delete
+`.netweevil/transit_catalog/catalog.json.gz` to go back to the catalogue of
+the program.
+
+The ids are stable. When a region has several feeds of one name, the first
+timetable in use has the plain id, and the others have `~2`, `~3` and so on
+in the order of the list. Live data belongs to the timetable of the same name
+in the same region.
+
+## In the browser app
+
+The [browser app](browser-app.md#feed-catalogue) runs the engine in the
+page. It searches the same catalogue, which it loads as a file of 342 kB on
+first use, and downloads feeds from the page straight into the browser's
+storage. The page imports them; no server takes part.
+
+A browser sends a request to another site only when that site allows it
+with CORS headers. Tested on 2026-12-11 with one request each:
+
+| Feed | Timetable | Live data |
+| --- | --- | --- |
+| `fi/hsl` | Refused (`infopalvelut.storage.hsldev.com`) | Refused (`realtime.hsl.fi`) |
+| `fi/digitraffic` | Works (`rata.digitraffic.fi`) | Works |
+| `fr/reseau-urbain-mat` | Works (`data.gouv.fr`, redirected to `static.data.gouv.fr`) | Works (`proxy.transport.data.gouv.fr`) |
+| `fr/breizhgo-ter` | Works (`data.gouv.fr`, redirected to `korrigo.bzh`) | None |
+| `es/Metro-Bilbao` | Refused | Refused |
+
+When a server refuses, the panel says so and names the host. Two ways work
+then:
+
+- **A file that you downloaded.** Download the zip with your own browser or
+  tool and choose it in the import form. The page checks it and imports it
+  as the download of that feed.
+- **The local proxy.** Run it on your own computer and enter its address
+  under "Feeds and sets":
+
+  ```bash
+  python3 scripts/feed_proxy.py --origin https://your-host.example
+  ```
+
+  It listens on `127.0.0.1:8737` and answers only pages of the origins that
+  you give, and pages on `localhost`. It forwards requests only to public
+  addresses and does not follow redirects. It keeps nothing, and it logs
+  only the host and the status. It needs only the Python standard library.
+
+There is no hosted proxy. The page follows these rules:
+
+- Keys that you enter are kept in the browser's storage only (the
+  workspace in the browser, not exports). They are not written to logs or
+  errors.
+- A key goes only to the host of the address that it belongs to, through the
+  local proxy if you use one. A request with a key asks the browser not to
+  follow redirects (`redirect: "error"`), so a key never reaches another
+  host. The engine follows redirects itself with the rules of
+  [Keys](#keys).
+- Requests carry no cookies and no referrer. Browsers do not allow the page
+  to set `User-Agent`.
+- Errors name the host only, never the address.
+
+Live data is read from the page every 30 seconds or more while the page is
+visible, and only when a transit tool has "Live data" on `auto` or
+`required`, or you start it under "Live data".
+
+## Design choices
+
+- `crates/feeds` has the catalogue and no network code. `crates/fetch` has
+  the HTTP code behind the trait `HttpTransport`, so another host can give
+  its own. `crates/feedstore` joins them to the workspace.
+- Maintainers rebuild the embedded catalogue with
+  `scripts/build_feed_catalog.sh`. The same sources give the same bytes. The
+  file has 342 kB.
+- A download asks a server again only after the interval that the list gives,
+  if it gives one. `--force` ignores it.
+- NetWeevil downloads at most four feeds at a time and one from each host. It
+  tries a failed request four times and follows `Retry-After`.
+- A first use with `catalog:` stores 8 days, because most feeds are small and
+  a second request for the same week must not download again. When a new date
+  is near the stored days, the stored window grows to hold both, up to 21
+  days. A request file may span up to 62 days.
+
+## Related pages
+
+- [Transit](transit.md)
+- [Browser app](browser-app.md)
+- [State directory](../concepts/state-layout.md)
+
+<!-- netweevil-docs-page: guides/transit-edits.md | Timetable edits -->
+
+# Edit a timetable
+
+This guide changes a timetable without a new import: more buses, a closed stop, a new line. An edit is a
+small JSON document on top of an imported feed. The feed stays as it is, and you can use, combine and
+remove edits at any time. For all fields and rules see [Timetable edits](../concepts/transit-edits.md).
+
+## Prerequisites
+
+- An imported feed. See [Import a GTFS feed](transit.md#import-a-gtfs-feed). Edits need the default
+  timetable layout, not `patterns`.
+- For lines that follow streets or rail: a street dataset.
+
+The examples use a feed with the id `groningen`.
+
+## More departures
+
+Write this to `more_buses.json`:
+
+```json
+{
+  "edit_id": "more_buses",
+  "label": "All buses in the city every 10 minutes",
+  "base": {"feed_ids": ["groningen"]},
+  "changes": [
+    {
+      "id": "often",
+      "op": "set_headway",
+      "select": {"modes": ["bus"], "area": {"bbox": [6.48, 53.17, 6.65, 53.26]}},
+      "windows": [{"start": "06:00", "end": "20:00", "headway_min": 10}]
+    }
+  ]
+}
+```
+
+Check what it does, and store it:
+
+```bash
+netweevil transit edit check more_buses.json
+netweevil transit edit save more_buses.json
+```
+
+`check` prints the departures that each change adds and removes, and what it did not find. `save` stores
+version 1. A changed document becomes version 2; the first version stays.
+
+## Use an edit
+
+Name the edit in an analysis. Without `--feed` the analysis uses the feeds of the edit:
+
+```bash
+netweevil analyze transit-route --edit more_buses --request request.json
+netweevil analyze transit-route --feed groningen --edit more_buses.json --request request.json
+```
+
+The second command uses the file without storing it. `--edit` is also in `analyze transit-batch`,
+`analyze location-allocation` (for the transit modes of `--mode`) and `bench transit`. Repeat it to stack
+edits, the lowest first. `more_buses@1` is a version, and `lelylijn:direct` a variant.
+
+In the API, put `edits` beside the feed:
+
+```json
+{"feed_id": "groningen", "edits": ["more_buses"], "request": {}}
+```
+
+To compare with the timetable of today, send the same request without `edits`.
+
+## Draw a new line
+
+Stops are positions, or ids of stops of the feed. This line follows the streets:
+
+```json
+{
+  "edit_id": "north_line",
+  "base": {"feed_ids": ["groningen"]},
+  "changes": [
+    {
+      "op": "add_line",
+      "line_id": "N1",
+      "short_name": "N1",
+      "mode": "bus",
+      "stops": [
+        {"name": "Zernike north", "lon": 6.535, "lat": 53.246},
+        {"name": "Vinkhuizen", "lon": 6.525, "lat": 53.222},
+        {"name": "Centre", "lon": 6.562, "lat": 53.2165},
+        {"name": "Kardinge", "lon": 6.598, "lat": 53.2385}
+      ],
+      "running": {"follow": {"network": "streets", "profile_id": "bus_city_v1"}},
+      "services": [
+        {"days": "weekdays", "windows": [{"start": "06:00", "end": "22:00", "headway_min": 10}]}
+      ]
+    }
+  ]
+}
+```
+
+The program needs the dataset and the compiled profile to find the way. `fill` writes the way into the
+document, so that later commands do not need them:
+
+```bash
+netweevil transit edit fill north_line.json \
+  --edit-dataset groningen --edit-profile examples/profiles/bus_city_v1.yml
+netweevil transit edit check north_line.json --map north_line.geojson
+```
+
+`--map` writes the changed lines and stops as GeoJSON, for QGIS. For a line on rails use
+`{"network": "rail"}` and read the tracks of the dataset one time:
+
+```bash
+netweevil transit edit tracks groningen
+```
+
+You can also draw the line in a GIS: put a GeoJSON `FeatureCollection` with one line and its stops as
+points in `geojson`, in place of `stops`.
+
+## Compare variants
+
+Variants share what they have in common. The example `examples/transit-edits/lelylijn.json` has two
+alignments for a railway from Lelystad to Groningen:
+
+```bash
+netweevil transit edit save examples/transit-edits/lelylijn.json
+netweevil analyze transit-route --edit lelylijn:via_heerenveen --request request.json
+netweevil analyze transit-route --edit lelylijn:direct --request request.json
+```
+
+## Vehicles and kilometres
+
+```bash
+netweevil transit edit fleet more_buses
+```
+
+The report compares trips, vehicles, vehicle kilometres and vehicle hours of the changed routes, before
+and after. `--date` picks the day, and `--json` writes the figures of every day.
+
+## Exchange with other programs
+
+```bash
+# The whole feed with the edit, and only the changes
+netweevil transit edit export more_buses --out more_buses.gtfs.zip
+netweevil transit edit export more_buses --content changes --out more_buses.changes.gtfs.zip
+
+# An edit from a feed that another program changed
+netweevil transit import changed.gtfs.zip --name changed --service-start 2026-12-14
+netweevil transit edit compare groningen changed --id from_elsewhere --out from_elsewhere.json
+
+# A scenario of the GTFS editor as an edit
+netweevil transit edit from-scenario .netweevil/gtfs_scenarios/tram.json --out tram.json
+```
+
+`netweevil transit edit build more_buses --output-feed groningen_more_buses` stores the feed with the
+edit as a feed of its own, for tools that take a feed id and no edits.
+
+## A new version of the feed
+
+Import the new feed under the same id. The edits stay. The next `check` says that the base has changed,
+which routes and stops were found again under another id, and what is gone:
+
+```text
+edit 'more_buses' was made for another import of its feeds
+warning: edit 'more_buses', change 'close': no feed of the request and no edit has stop '10050'
+```
+
+Change the document where it is needed, and save it. The new version knows the new import.
+
+## Related pages
+
+- [Timetable edits](../concepts/transit-edits.md): the document, the rules and the API.
+- [Transit](transit.md): imports, requests and results.
+- [Transit feeds](../concepts/transit-feeds.md): the engine behind it.
 
 <!-- netweevil-docs-page: guides/multilayer-temporal-routing.md | Multilayer and temporal routing -->
 
@@ -12692,6 +14317,30 @@ netweevil bench trip --dataset groningen \
 
 See [Trip optimization](trip-optimization.md#quality).
 
+## Benchmark transit
+
+`bench transit` measures transit routes (depart-at and arrive-by) and service
+areas between stops that a seed picks. The same feeds and options give the
+same requests.
+
+```bash
+netweevil bench transit --feed ovapi_groningen \
+  --datetime 2026-12-14T08:00:00 --json transit.json
+```
+
+| Flag | Default | Meaning |
+| --- | --- | --- |
+| `--feed`, `--feed-set`, `--realtime` | one is required | The feeds, as in `analyze transit-route` |
+| `--count` | 100 | Number of routes of each kind |
+| `--service-areas` | 20 | Number of service areas |
+| `--search-window-s` | 14400 | Search window of the routes |
+| `--max-travel-time-s` | 3600 | Longest journey of a service area |
+| `--repeat` | 3 | Runs of each request; the fastest counts |
+| `--seed` | 1 | Seed of the requests |
+
+Each row has a digest of the results. Two builds that answer the same give
+the same digest.
+
 ## Benchmark traffic
 
 `bench traffic` measures bucket customization, live swaps and route latency
@@ -14313,10 +15962,10 @@ source files.
 4. Start the import. The import runs as a background job and shows its
    progress. The list of imported networks shows the nodes and edges that
    compaction removed.
-5. In **Routing profiles**, make car, bicycle and pedestrian profiles from the
-   built-in templates.
-6. Optional: edit the YAML of a profile.
-7. Save the profiles. Setup writes them to `.netweevil/profiles/`.
+5. In **Routing profiles**, open the [profile creator](#profile-creator) and
+   start from the car, bicycle or pedestrian template.
+6. Optional: change the profile.
+7. Save the profiles. They are written to `.netweevil/profiles/`.
 8. Optional: in **Transit**, import GTFS zip files.
 9. In **Load**, select the dataset, the profiles and the feeds.
 10. Load the selection. The API compiles each profile at its first load.
@@ -14326,6 +15975,85 @@ Setup saves the selection to `.netweevil/workspace.json`. The next
 again.
 
 The [state layout](../concepts/state-layout.md) page describes each folder.
+
+## Profile creator
+
+**Profiles** at the foot of the tool list opens the profile creator. It
+makes and changes [routing profiles](../concepts/profiles.md) without writing
+YAML by hand. The [browser app](../guides/browser-app.md#profile-creator) has
+the same panel.
+
+The panel starts from a template, from any profile file ("Copy and
+change"), from an empty profile or from a YAML file you load. It then shows
+the profile as a form, as YAML, or both. You can change either side and the
+other follows. A change in the form keeps the comments of the YAML. While
+the YAML has a syntax error, the form waits and the panel names the line.
+
+1. Set the name and the id. Requests use the id, and the file gets its name.
+2. In **Roads** and **Surfaces, smoothness and tolls**, set the speed or a
+   speed factor per class. Clear the first box of a row to keep the profile
+   off that class.
+3. In **Special rules**, add rules with several conditions, such as gravel
+   on tracks, or rules on other attributes.
+4. Under **Add to this profile**, add the optional parts, such as turn
+   penalties, ferries, vehicle size, the steepest grade or facilities. Each
+   has a line that says what it does. **Remove** takes a part out again.
+5. Read the problems above the form. The engine checks each change. A problem
+   is also shown at its field, and a click on it opens the section. An
+   attribute that the loaded dataset does not have gives a warning.
+6. In **Try a route**, place a start and an end. The panel runs the edited
+   profile and the profile it started from, and shows both routes on the map
+   with time and distance. Nothing is saved for this. Another profile or
+   template can take the place of the second one.
+7. Choose **Save**, or **Save and use** to also load the profile with the
+   dataset and select it in the analyses. A profile that is already loaded
+   keeps its earlier version in the analyses until you choose **Save and
+   use**.
+
+A profile with a changed id is saved as a second profile. **Duplicate**,
+**Download** and **Delete** are below the form. The list of profiles has
+**Export all**, which writes one YAML file with all your profiles. **Load
+YAML file** reads that file again, here or in the browser app; it does not
+replace profiles that exist.
+
+Profiles are files in `.netweevil/profiles/`, which the command line reads
+too. The files in `examples/profiles/` are read-only here; copy one to change
+it.
+
+## Transit feeds
+
+**Feeds** at the foot of the tool list, or **Feed catalogue** in the transit
+step of Setup, opens the transit feeds panel. The
+[browser app](../guides/browser-app.md#feed-catalogue) has the same panel.
+
+- **Catalogue** searches the [feed catalogue](../guides/transit-catalogue.md)
+  by text, country, kind, the map extent, live data, and feeds that can be
+  imported. A feed shows its licence (`unknown` when the catalogue does not
+  have it), attribution, size when known, operators, live sources, key need
+  and notes. The import form has the service window, the clip to the loaded
+  dataset with its margin, and the mirror. You confirm the licence, then the
+  server runs `POST /v1/transit-catalog/import` as a job. The panel shows its
+  progress and errors and loads the feeds when it ends. The server reads
+  keys from its environment or its key file; the panel names both.
+- **Feeds and sets** lists the loaded feeds with their origin and credit, and
+  saves, changes and removes named feed sets.
+- **Links** shows the links between feeds on the map, coloured by the
+  reason. A link can be forbidden or get another walking time, and a link
+  can be added. **Save** writes the corrections.
+- **Live data** shows each live source: the last success, the age of its
+  data, the match rate and the last error. The server reads live data only
+  when it runs with `--transit-realtime`.
+- **Credits** credits the three catalogues as the notice file does, and
+  lists the credit of each loaded feed.
+
+The transit tools (route, directions, service area) have a **Feeds** choice:
+the timetable of the tool, several feeds, or a feed set, and whether runs
+that several feeds have are kept. **Live data** is `off`, `auto` or
+`required`. A request has the new fields only when you change these choices.
+Location-allocation has the same fields in its transit mode. The results
+show the feeds used, the walks between feeds, the live state of each ride
+with its planned and expected times, cancelled runs, alerts, and the
+credits of the feeds.
 
 ## Run an analysis
 
@@ -14652,6 +16380,61 @@ To compare with the original feed, select the original feed in the feed
 selector. **Revert** removes the built feed. **Export GTFS** downloads the
 scenario as a zip file. The editor does not change the original feed or its
 zip file. Scenario documents are in `.netweevil/gtfs_scenarios/`.
+
+### Timetable editor
+
+**Timetables** in the rail opens the timetable editor. It makes and changes
+[timetable edits](../guides/transit-edits.md): documents that change the
+timetable of loaded feeds without a new import. The browser app has the same
+editor.
+
+1. Type a name, choose the feeds under **On** and click **New edit**.
+2. Add changes:
+    - **Frequency** adds "buses every 10 minutes from 07:00 to 19:00" for
+      the trips with a stop in the part of the map on screen. Change the
+      modes, lines, area, days and times under **Trips**.
+    - **New line** starts a bus line and waits for clicks on the map. A
+      click near a stop of the feed uses that stop; elsewhere it makes a new
+      stop. Drag a stop to move it. The running times come from the speed
+      profile of the mode, from an average speed or a speed profile you give,
+      or from seconds typed for each stop. **Follow the streets** and
+      **Follow the rails** find the way when the edit is applied; **Write
+      the ways into the edit** stores it in the stops. **Read GeoJSON** takes
+      a line with points for the stops.
+    - **Copy a line** finds a route and one of its stop patterns. Untick
+      stops for an express copy, or start a new line from the pattern.
+    - **Other change** has all 22 operations, from cancelling trips to
+      joining lines.
+3. The arrows set the order in which the changes apply. The engine checks
+   the edit while you type. Each change shows the runs it adds, removes and
+   changes, and the errors and warnings that it causes.
+4. **Variant** makes an alternative. Changes above the variants apply to
+   all of them; **Only here** moves a change into the variant, and **Leave
+   out** keeps a change out of one variant. **Copy of this one** copies a
+   variant. Each variant has its own colour on the map.
+5. **On top of** applies other stored edits first, in the order shown.
+6. **Effect** shows the runs of each variant, **Count vehicles** (vehicles,
+   trips, vehicle kilometres and hours, before and after), and **Route
+   both**: the journey placed in the transit route tool, with and without
+   the edit, side by side.
+7. **Save** stores a new version. When someone else saved the edit in the
+   meantime, the editor offers to open the stored one, to save over it, or
+   to save a copy. **Versions** opens an older version.
+8. **Export and more** downloads the edit as JSON, the edited feed as GTFS
+   (the whole feed, or only the changed parts), builds and loads it as a
+   separate feed, duplicates or deletes the edit.
+
+The list of stored edits imports an edit, a scenario of the GTFS editor, or
+the difference of two loaded feeds as an edit. **Use** and **Use in transit
+tools** put an edit into the **Timetable edits** field of Transit route,
+Transit directions and Transit reach; the transit modes of
+Location-allocation have the same field. The field offers the edits made
+for the feed, the feeds or the feed set that the tool uses; one request can
+carry a feed set, edits and live data together. A request has `edits` only
+when the field names an edit. Edits are stored in `.netweevil/transit_edits/`.
+
+**Feeds**, **Timetables** and **Profiles** open in place of the tool panel.
+One of them is open at a time: opening one closes the others.
 
 ## Indoor tools
 
@@ -15253,7 +17036,8 @@ request, the cost model on every analysis that takes one, closed and
 slowed roads of a scenario, avoid areas, timed values per road, limits on
 cost components, trade-off routes, snap filters, changes to a profile,
 live traffic updates and the GTFS scenario. A whole profile document given
-with a request ("Inline profile document") is JSON only.
+with a request ("Inline profile document") is JSON only; the
+[profile creator](#profile-creator) has forms for profiles that are saved.
 
 Tables of places take rows by typing, by pasting from a spreadsheet, from
 a file (CSV, GeoJSON, and points of a GeoPackage or GeoParquet file) and by
@@ -15265,6 +17049,49 @@ form. A VRPLIB or Solomon file is solved on the distances the file defines:
 the app shows its vehicle types and clients as a table that can be edited,
 and the result as a table without a map, because such a file has no places
 on the globe.
+
+### Profile creator
+
+"Create or edit profiles" in the Data panel, or "Create or edit travel
+profiles" in the search, opens the profile creator. It makes and changes
+[travel profiles](../concepts/profiles.md) without writing YAML by hand. The
+[web console](../tools/web-console.md#profile-creator) has the same panel.
+
+The panel starts from a template, from any profile file ("Copy and
+change"), from an empty profile or from a YAML file you load. It then shows
+the profile as a form, as YAML, or both. You can change either side and the
+other follows. A change in the form keeps the comments of the YAML. While
+the YAML has a syntax error, the form waits and the panel names the line.
+
+1. Set the name and the id. Requests use the id, and the file gets its name.
+2. In **Roads** and **Surfaces, smoothness and tolls**, set the speed or a
+   speed factor per class. Clear the first box of a row to keep the profile
+   off that class.
+3. In **Special rules**, add rules with several conditions, such as gravel
+   on tracks, or rules on other attributes.
+4. Under **Add to this profile**, add the optional parts, such as turn
+   penalties, ferries, vehicle size, the steepest grade or facilities. Each
+   has a line that says what it does. **Remove** takes a part out again.
+5. Read the problems above the form. The engine checks each change. A problem
+   is also shown at its field, and a click on it opens the section. An
+   attribute that the loaded dataset does not have gives a warning.
+6. In **Try a route**, place a start and an end. The panel runs the edited
+   profile and the profile it started from, and shows both routes on the map
+   with time and distance. Nothing is saved for this. Another profile or
+   template can take the place of the second one.
+7. Choose **Save**, or **Save and use** to also load the profile with the
+   dataset and select it in the analyses. A profile that is already loaded
+   keeps its earlier version in the analyses until you choose **Save and
+   use**.
+
+A profile with a changed id is saved as a second profile. **Duplicate**,
+**Download** and **Delete** are below the form. The list of profiles has
+**Export all**, which writes one YAML file with all your profiles. **Load
+YAML file** reads that file again, here or in the web console; it does not
+replace profiles that exist.
+
+Profiles are kept in the browser's private storage, with the datasets.
+Export them to keep a copy or to move them to another computer.
 
 ### Traffic
 
@@ -15329,6 +17156,28 @@ speed of the line.
 
 The console's express variants of existing routes are not in this app. A
 line shows the colour of its `color` value, which only the JSON view sets.
+
+### Timetable editor
+
+"Edit timetables" in the search (Ctrl+K), or "Open the timetable editor"
+in the GTFS editor, opens the timetable editor of the
+[web console](../tools/web-console.md#timetable-editor). It is the same
+editor: new lines drawn on the map, copies and express copies of routes, all
+22 operations on existing service with trips chosen by mode, line, agency,
+map area and time, variants shown together on the map, stacked edits, the
+report of each change, vehicles and vehicle kilometres, and a journey with
+and without the edit. "As an edit" converts a scenario of the GTFS editor.
+
+The **Timetable edits** field of the transit tools offers the edits made
+for the feed, the feeds or the feed set that the tool uses. The timetable
+editor, the transit feeds panel and the profile creator open in place of the
+tool panel, one at a time.
+
+Edits are kept in this browser's storage with the dataset. Export them as
+JSON to keep a copy; the list of edits imports them again. "Build and load
+as a separate feed" writes the edited feed and loads it next to the others.
+"Build the rail tracks" asks for the `.osm.pbf` file of the dataset, since
+the browser does not keep it after the import.
 
 ### Simulation
 
@@ -15450,6 +17299,33 @@ once with the dataset set aside, so it has the whole limit. If that is not
 enough, the job says which of the choices of the form make it smaller. When
 the timetable is stored but does not fit next to the street network, the app
 loads what was loaded before.
+
+### Feed catalogue
+
+"Feed catalogue" in the data panel searches the
+[feed catalogue](transit-catalogue.md) and downloads feeds straight from
+the publisher's server into the browser's storage. The page imports them
+and loads them with the dataset. The catalogue is a file of 342 kB that
+the page loads on first use: the first search or the start of live data.
+The start of the app does not load it, and the engine module does not hold
+it.
+
+- The feed shows its licence, attribution, size and notes. The licence is
+  shown before the download, and you confirm that you have read it.
+- Browsers send a request to another site only when that site allows it
+  (CORS). Many publishers do not. The panel then names the host and offers
+  two other ways: pick a file that you downloaded yourself, or run the local
+  proxy. See [In the browser app](transit-catalogue.md#in-the-browser-app).
+- Keys that you enter are kept in the browser's storage only. The page sends
+  a key only to the publisher's host. It does not follow a redirect to
+  another host with a key.
+- "Live data" in the transit tools reads GTFS Realtime from the page every
+  30 seconds or more, while the page is visible. Each worker of the page
+  gets the same data.
+- "Feeds, sets, links and live data" has the loaded feeds with their origin
+  and credit, named feed sets, the links between feeds on the map with
+  their corrections, the status of the live sources, and the credits of the
+  three catalogues.
 
 ### Exports
 
@@ -15657,7 +17533,9 @@ and clean-up. They do what the matching CLI commands do.
   (a speed limit, less capacity) have no control; they can be in the
   scenario from the start.
 - **Anything that fetches from the network**: tile servers other than the
-  base map, remote DEM downloads, feed downloads by URL.
+  base map, remote DEM downloads, feed downloads by URL. Feeds of the
+  catalogue are the exception: the page downloads them when the publisher's
+  server allows requests from other sites.
 - **Parts of the console's 3D view.** Platform surfaces and boarding points
   of stations need a station file next to the timetable and a table that
   binds stops to the network; only the command line reads those. Platforms
@@ -15900,19 +17778,27 @@ are not comparable with the table above, which is from an older version.
 
 | Part | Size | Compressed (gzip) |
 | --- | --- | --- |
-| Engine module, after `wasm-opt -O3` | 21.8 MB | 7.9 MB |
-| Engine module, as the compiler made it | 28.8 MB | not measured |
+| Engine module, after `wasm-opt -O3` | 35.2 MB | 12.5 MB |
+| Engine module, as the compiler made it | 46.6 MB | not measured |
 | 64-bit engine module, after `wasm-opt -O3` (optional) | 32.2 MB; the default module of the same source is 30.5 MB | not measured |
 | Map library | 1,054 kB | 285 kB |
-| App script | 435 kB | 135 kB |
-| Styles | 96 kB | 15 kB |
+| App script | 682 kB | 211 kB |
+| Styles | 118 kB | 19 kB |
 | Sample extract | 0.4 MB | already compressed |
+| Feed catalogue, loaded on first use | 342 kB | already compressed |
 
-The whole site is 23.8 MB on disk. `wasm-opt` made the module a quarter
+The engine, app and style sizes are of the build of 2026-12-11 with the
+transit feeds and the timetable editor; the 64-bit row is older. The whole
+site is 39.1 MB on disk. `wasm-opt` made the module a quarter
 smaller and did not change the timings beyond their spread: the import took
 43.8 s with it and 44.6 to 45.4 s without. The build script took 20 min 48 s
 on the loaded machine, most of it in `wasm-opt`; `NETWEEVIL_SKIP_WASM_OPT=1`
 skips that step during development.
+
+The feed catalogue, downloads and live data in the page added 0.6 % to the
+module: 35,016,115 to 35,215,666 bytes after `wasm-opt -O3`, 12.38 to 12.45
+MB with gzip, measured on 2026-12-11. The catalogue itself is not in the
+module.
 
 <!-- netweevil-docs-page: cli/reference.md | CLI reference -->
 
@@ -16228,16 +18114,213 @@ Import GTFS feeds and prepare them for transit routing
 Usage: netweevil transit [OPTIONS] <COMMAND>
 
 Commands:
+  catalog    Find public transit feeds in the feed catalogue
+  fetch      Download feeds of the catalogue, and import them
   import     Import a GTFS feed for a window of service days
   clip       Write a part of a GTFS feed to a new GTFS zip file
   bindings   Bind transit stops to exact network nodes or edges
   transfers  Build stop-to-stop transfer tables over the street network
   list       List the imported transit feeds
+  feed-set   Name sets of feeds, to use in place of a list of feed ids
+  edit       Change timetables with small documents, without a new import
+  links      Inspect, route and correct the transfers between stops of different feeds
+  realtime   Set the GTFS Realtime addresses of the feeds
   help       Print this message or the help of the given subcommand(s)
 
 Options:
       --output <OUTPUT>  Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
   -h, --help             Print help
+```
+
+#### `netweevil transit catalog`
+
+```text
+Find public transit feeds in the feed catalogue
+
+Usage: netweevil transit catalog [OPTIONS] <COMMAND>
+
+Commands:
+  list    List the feeds of the catalogue. Works without a network
+  show    Show the address, licence, options and live data of one feed
+  update  Download the current sources of the catalogue and rebuild it
+  help    Print this message or the help of the given subcommand(s)
+
+Options:
+      --output <OUTPUT>  Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
+  -h, --help             Print help
+```
+
+##### `netweevil transit catalog list`
+
+```text
+List the feeds of the catalogue. Works without a network
+
+Usage: netweevil transit catalog list [OPTIONS] [FILTER]
+
+Arguments:
+  [FILTER]  Part of the feed id, the publisher, an operator or the region name
+
+Options:
+      --country <CODE>   Only feeds of this country (ISO 3166-1 code, such as `FI`)
+      --output <OUTPUT>  Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
+      --bbox <W,S,E,N>   Only feeds whose known extent meets this box: `west,south,east,north`
+      --realtime         Only feeds with live data sources
+      --kind <KIND>      Only feeds of this kind: `gtfs`, `gtfs-flex`, `gbfs`, `siri`, `netex`
+      --usable           Only timetables that can be downloaded and imported
+      --json             Print JSON
+  -h, --help             Print help
+```
+
+##### `netweevil transit catalog show`
+
+```text
+Show the address, licence, options and live data of one feed
+
+Usage: netweevil transit catalog show [OPTIONS] <FEED>
+
+Arguments:
+  <FEED>  Feed id, such as `fi/hsl`
+
+Options:
+      --json             Print JSON
+      --output <OUTPUT>  Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
+  -h, --help             Print help
+```
+
+##### `netweevil transit catalog update`
+
+```text
+Download the current sources of the catalogue and rebuild it.
+
+The old catalogue stays in use until the new one is complete.
+
+Usage: netweevil transit catalog update [OPTIONS]
+
+Options:
+      --output <OUTPUT>
+          Output on stdout: `text`, or `json` for one JSON document when the command ends
+
+          [default: text]
+          [possible values: text, json]
+
+  -h, --help
+          Print help (see a summary with '-h')
+```
+
+#### `netweevil transit fetch`
+
+```text
+Download feeds of the catalogue, and import them.
+
+The zip files stay in `datasets/`. The command shows the licence of each feed first. Keys come from environment variables or from a credentials file; `transit catalog show` names the variable.
+
+Usage: netweevil transit fetch [OPTIONS] [FEEDS]...
+
+Arguments:
+  [FEEDS]...
+          Catalogue ids such as `fi/hsl`, or a region such as `fi`
+
+Options:
+      --country <CODE>
+          Every usable timetable of this country (ISO 3166-1 code)
+
+      --output <OUTPUT>
+          Output on stdout: `text`, or `json` for one JSON document when the command ends
+
+          [default: text]
+          [possible values: text, json]
+
+      --dry-run
+          Show the feeds, their licences and sizes, and download nothing
+
+      --out <OUT>
+          Directory for the zip files
+
+          [default: datasets]
+
+      --update
+          Ask for newer files of the fetched feeds, and import the changed ones again with their saved options. Without ids: all fetched feeds
+
+      --mirror
+          Use the copy of the Transitous project when the publisher does not give the file. Read its terms first; commercial use is not allowed
+
+      --force
+          Download again even when the local file is current
+
+      --yes
+          Download several feeds without a question
+
+      --sizes
+          Ask every server for the size of its file, also for more than 50 feeds
+
+      --import
+          Import the downloaded feeds
+
+      --name <NAME>
+          Id of the imported feed [default: made from the catalogue id]
+
+      --service-start <SERVICE_START>
+          First service date to import (YYYY-MM-DD) [default: today, or the start of the calendar with `--timetable patterns`]. With `--update` it moves the window of the imported feeds
+
+      --service-days <SERVICE_DAYS>
+          Number of service days to import [default: 7]
+
+      --timetable <LAYOUT>
+          How to store the timetable. `patterns` is for very large feeds
+
+          Possible values:
+          - connections: One record per ride and service date, held in memory. Supports every feature
+          - patterns:    Trip patterns with each time stored once for the whole calendar, read from the file. Without fares, alternatives and the GTFS editor
+
+          [default: connections]
+
+      --extend-calendar
+          Continue the weekly calendar after its last date. The added service days are not from the publisher
+
+      --realtime
+          Keep the trip and stop details that live data needs [default: when the catalogue has live data for the feed]
+
+      --no-realtime
+          Leave out the details that live data needs, for a smaller feed
+
+  -h, --help
+          Print help (see a summary with '-h')
+
+Region and filters:
+      --clip-dataset <DATASET>
+          Keep the trips that call in the area of this imported street dataset
+
+      --clip-admin-area <AREA>
+          With `--clip-dataset`: use only the part of the dataset in this country or state. An ISO code (`NL`, `NL-GR`) or a name
+
+      --bbox <W,S,E,N>
+          Keep the trips that call in this box: `west,south,east,north`
+
+      --polygon <FILE>
+          Keep the trips that call in the polygons of this GeoJSON file
+
+      --buffer-m <METRES>
+          Margin around the region in metres [default: 2000]
+
+      --trips <POLICY>
+          Which stop times of a trip in the region stay [default: touching]
+
+          Possible values:
+          - touching: From the first call in the region to the last, with the calls outside the region between them and `--outside-stops` calls on each side
+          - inside:   Only the calls in the region
+          - whole:    All calls of a trip that calls in the region
+
+      --outside-stops <COUNT>
+          With `--trips touching`: calls kept outside the region on each side of a trip [default: 1]
+
+      --agency <AGENCY_ID>
+          Keep only this `agency_id`. Repeat the flag for more agencies
+
+      --route-type <TYPE>
+          Keep only this GTFS `route_type` (0 tram, 1 metro, 2 rail, 3 bus, 4 ferry). Repeat the flag for more types
+
+      --route <ROUTE_ID>
+          Keep only this `route_id`. Repeat the flag for more routes
 ```
 
 #### `netweevil transit import`
@@ -16280,6 +18363,9 @@ Options:
 
       --stop-bindings <STOP_BINDINGS>
           Optional JSON/CSV stop binding table applied before the bundle is written. The same operation is available later through `transit bindings apply`
+
+      --realtime
+          Keep the trip and stop details that live data needs, and that improve the links to the stops of other feeds
 
   -h, --help
           Print help (see a summary with '-h')
@@ -16424,13 +18510,16 @@ Arguments:
 
 Options:
       --feed <FEED>
-          Imported transit feed identifier
+          Imported transit feed identifier, or `catalog:<region>/<name>`
 
       --output <OUTPUT>
           Output on stdout: `text`, or `json` for one JSON document when the command ends
 
           [default: text]
           [possible values: text, json]
+
+      --offline
+          Never use the network: a `catalog:` feed must be in the workspace, or its file must be downloaded already
 
   -h, --help
           Print help (see a summary with '-h')
@@ -16463,13 +18552,16 @@ Usage: netweevil transit transfers build [OPTIONS] --feed <FEED> --dataset <DATA
 
 Options:
       --feed <FEED>
-          Imported transit feed identifier
+          Imported transit feed identifier, or `catalog:<region>/<name>`
 
       --output <OUTPUT>
           Output on stdout: `text`, or `json` for one JSON document when the command ends
 
           [default: text]
           [possible values: text, json]
+
+      --offline
+          Never use the network: a `catalog:` feed must be in the workspace, or its file must be downloaded already
 
       --dataset <DATASET>
           Street/indoor dataset containing the bound stops
@@ -16500,6 +18592,572 @@ Options:
 List the imported transit feeds
 
 Usage: netweevil transit list [OPTIONS]
+
+Options:
+      --output <OUTPUT>  Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
+  -h, --help             Print help
+```
+
+#### `netweevil transit feed-set`
+
+```text
+Name sets of feeds, to use in place of a list of feed ids
+
+Usage: netweevil transit feed-set [OPTIONS] <COMMAND>
+
+Commands:
+  save    Save a feed set. It replaces one with the same name
+  remove  Remove a feed set. The feeds stay
+  list    List the feed sets
+  help    Print this message or the help of the given subcommand(s)
+
+Options:
+      --output <OUTPUT>  Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
+  -h, --help             Print help
+```
+
+##### `netweevil transit feed-set save`
+
+```text
+Save a feed set. It replaces one with the same name
+
+Usage: netweevil transit feed-set save [OPTIONS] --feed <FEED> <SET>
+
+Arguments:
+  <SET>  Name of the set
+
+Options:
+      --feed <FEED>      Id of an imported transit feed, or `catalog:<region>/<name>` or `catalog:<region>`, which are fetched when the set is used; repeatable
+      --output <OUTPUT>  Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
+      --label <LABEL>    Text that describes the set [default: ""]
+  -h, --help             Print help
+```
+
+##### `netweevil transit feed-set remove`
+
+```text
+Remove a feed set. The feeds stay
+
+Usage: netweevil transit feed-set remove [OPTIONS] <SET>
+
+Arguments:
+  <SET>  Name of the set
+
+Options:
+      --output <OUTPUT>  Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
+  -h, --help             Print help
+```
+
+##### `netweevil transit feed-set list`
+
+```text
+List the feed sets
+
+Usage: netweevil transit feed-set list [OPTIONS]
+
+Options:
+      --output <OUTPUT>  Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
+  -h, --help             Print help
+```
+
+#### `netweevil transit edit`
+
+```text
+Change timetables with small documents, without a new import
+
+Usage: netweevil transit edit [OPTIONS] <COMMAND>
+
+Commands:
+  save           Store an edit document as the next version of the edit
+  list           List the stored edits
+  show           Print the document of a stored edit
+  remove         Remove a stored edit with all its versions
+  check          Apply edits and show what each change does, conflicts between the edits, and what the feeds no longer have
+  fleet          Compare vehicles, vehicle kilometres and vehicle hours before and after the edits
+  export         Write a feed with its edits as a GTFS zip file, or the changes only
+  build          Store a feed with its edits as a feed of its own
+  fill           Find the ways of new lines that follow streets or rail, and write them into the document
+  compare        Make an edit from two imported feeds: the base and a changed one
+  from-scenario  Turn a GTFS scenario of the console into an edit
+  tracks         Read the rail tracks of a dataset, for lines that follow rail
+  help           Print this message or the help of the given subcommand(s)
+
+Options:
+      --output <OUTPUT>  Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
+  -h, --help             Print help
+```
+
+##### `netweevil transit edit save`
+
+```text
+Store an edit document as the next version of the edit
+
+Usage: netweevil transit edit save [OPTIONS] <FILE>
+
+Arguments:
+  <FILE>  Edit document (JSON)
+
+Options:
+      --id <ID>                     Id of the edit, in place of the one in the document
+      --output <OUTPUT>             Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
+      --expected-version <VERSION>  Version that must be the stored one; 0 for a new edit
+  -h, --help                        Print help
+```
+
+##### `netweevil transit edit list`
+
+```text
+List the stored edits
+
+Usage: netweevil transit edit list [OPTIONS]
+
+Options:
+      --output <OUTPUT>  Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
+  -h, --help             Print help
+```
+
+##### `netweevil transit edit show`
+
+```text
+Print the document of a stored edit
+
+Usage: netweevil transit edit show [OPTIONS] <EDIT>
+
+Arguments:
+  <EDIT>  Edit, as `<edit>[@<version>]`
+
+Options:
+      --output <OUTPUT>  Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
+  -h, --help             Print help
+```
+
+##### `netweevil transit edit remove`
+
+```text
+Remove a stored edit with all its versions
+
+Usage: netweevil transit edit remove [OPTIONS] <EDIT>
+
+Arguments:
+  <EDIT>  Id of the edit
+
+Options:
+      --output <OUTPUT>  Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
+  -h, --help             Print help
+```
+
+##### `netweevil transit edit check`
+
+```text
+Apply edits and show what each change does, conflicts between the edits, and what the feeds no longer have
+
+Usage: netweevil transit edit check [OPTIONS] <EDIT>...
+
+Arguments:
+  <EDIT>...  Edits from the lowest to the highest, as `<edit>[@<version>][:<variant>]` or `<file>.json[:<variant>]`
+
+Options:
+      --feed <FEED>             Feed to edit, as in the analyses; repeatable [default: the feeds that the edit was made for]
+      --output <OUTPUT>         Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
+      --feed-set <SET>          Name of a feed set in place of `--feed`
+      --edit-dataset <DATASET>  Dataset whose streets and rail tracks the new lines of an edit follow
+      --edit-profile <FILE>     Compiled profile for lines that follow streets, or the foot profile of the transfers at new stops; repeatable
+      --offline                 Never use the network: a `catalog:` feed must be in the workspace, or its file must be downloaded already
+      --json <FILE>             Write the report here (JSON)
+      --map <FILE>              Write the changed lines and stops here (GeoJSON)
+  -h, --help                    Print help
+```
+
+##### `netweevil transit edit fleet`
+
+```text
+Compare vehicles, vehicle kilometres and vehicle hours before and after the edits
+
+Usage: netweevil transit edit fleet [OPTIONS] <EDIT>...
+
+Arguments:
+  <EDIT>...  Edits from the lowest to the highest, as `<edit>[@<version>][:<variant>]` or `<file>.json[:<variant>]`
+
+Options:
+      --feed <FEED>             Feed to edit, as in the analyses; repeatable [default: the feeds that the edit was made for]
+      --output <OUTPUT>         Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
+      --feed-set <SET>          Name of a feed set in place of `--feed`
+      --edit-dataset <DATASET>  Dataset whose streets and rail tracks the new lines of an edit follow
+      --edit-profile <FILE>     Compiled profile for lines that follow streets, or the foot profile of the transfers at new stops; repeatable
+      --offline                 Never use the network: a `catalog:` feed must be in the workspace, or its file must be downloaded already
+      --date <YYYY-MM-DD>       Day to show [default: the one that needs the most vehicles]
+      --layover-s <SECONDS>     Seconds between the arrival of a vehicle and its next trip [default: 300]
+      --all-routes              Count the routes that the edits do not change too
+      --json <FILE>             Write the report here (JSON), with the figures of every day
+  -h, --help                    Print help
+```
+
+##### `netweevil transit edit export`
+
+```text
+Write a feed with its edits as a GTFS zip file, or the changes only
+
+Usage: netweevil transit edit export [OPTIONS] --out <OUT> <EDIT>...
+
+Arguments:
+  <EDIT>...
+          Edits from the lowest to the highest, as `<edit>[@<version>][:<variant>]` or `<file>.json[:<variant>]`
+
+Options:
+      --feed <FEED>
+          Feed to edit, as in the analyses; repeatable [default: the feeds that the edit was made for]
+
+      --output <OUTPUT>
+          Output on stdout: `text`, or `json` for one JSON document when the command ends
+
+          [default: text]
+          [possible values: text, json]
+
+      --feed-set <SET>
+          Name of a feed set in place of `--feed`
+
+      --edit-dataset <DATASET>
+          Dataset whose streets and rail tracks the new lines of an edit follow
+
+      --edit-profile <FILE>
+          Compiled profile for lines that follow streets, or the foot profile of the transfers at new stops; repeatable
+
+      --offline
+          Never use the network: a `catalog:` feed must be in the workspace, or its file must be downloaded already
+
+      --out <OUT>
+          GTFS zip file to write
+
+      --content <CONTENT>
+          What to write
+
+          Possible values:
+          - full:    The whole feed with the edits
+          - changes: New and changed trips, the list of removed trips and the documents
+
+          [default: full]
+
+      --output-of <FEED>
+          Feed to write, when the edits are on several
+
+  -h, --help
+          Print help (see a summary with '-h')
+```
+
+##### `netweevil transit edit build`
+
+```text
+Store a feed with its edits as a feed of its own.
+
+Analyses do not need this step: `--edit` uses an edit as it is.
+
+Usage: netweevil transit edit build [OPTIONS] --output-feed <FEED> <EDIT>...
+
+Arguments:
+  <EDIT>...
+          Edits from the lowest to the highest, as `<edit>[@<version>][:<variant>]` or `<file>.json[:<variant>]`
+
+Options:
+      --feed <FEED>
+          Feed to edit, as in the analyses; repeatable [default: the feeds that the edit was made for]
+
+      --output <OUTPUT>
+          Output on stdout: `text`, or `json` for one JSON document when the command ends
+
+          [default: text]
+          [possible values: text, json]
+
+      --feed-set <SET>
+          Name of a feed set in place of `--feed`
+
+      --edit-dataset <DATASET>
+          Dataset whose streets and rail tracks the new lines of an edit follow
+
+      --edit-profile <FILE>
+          Compiled profile for lines that follow streets, or the foot profile of the transfers at new stops; repeatable
+
+      --offline
+          Never use the network: a `catalog:` feed must be in the workspace, or its file must be downloaded already
+
+      --output-feed <FEED>
+          Id of the new feed
+
+      --output-of <FEED>
+          Feed to build from, when the edits are on several
+
+      --label <LABEL>
+          Text that describes the new feed
+
+  -h, --help
+          Print help (see a summary with '-h')
+```
+
+##### `netweevil transit edit fill`
+
+```text
+Find the ways of new lines that follow streets or rail, and write them into the document
+
+Usage: netweevil transit edit fill [OPTIONS] <FILE>
+
+Arguments:
+  <FILE>  Edit document (JSON)
+
+Options:
+      --below <EDIT>            Edit below this one, as in the analyses; repeatable
+      --output <OUTPUT>         Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
+      --feed <FEED>             Feed to edit [default: the feeds that the edit was made for]
+      --edit-dataset <DATASET>  Dataset whose streets and rail tracks the new lines of an edit follow
+      --edit-profile <FILE>     Compiled profile for lines that follow streets, or the foot profile of the transfers at new stops; repeatable
+      --offline                 Never use the network: a `catalog:` feed must be in the workspace, or its file must be downloaded already
+      --out <OUT>               File to write [default: the same file]
+  -h, --help                    Print help
+```
+
+##### `netweevil transit edit compare`
+
+```text
+Make an edit from two imported feeds: the base and a changed one
+
+Usage: netweevil transit edit compare [OPTIONS] --out <OUT> <BASE> <CHANGED>
+
+Arguments:
+  <BASE>     Id of the base feed
+  <CHANGED>  Id of the changed feed
+
+Options:
+      --out <OUT>            Edit file to write
+      --output <OUTPUT>      Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
+      --id <ID>              Id of the edit [default: ""]
+      --route <ROUTE>        Compare only this route; repeatable
+      --keep-missing-routes  Keep the routes that the changed feed does not have, for a feed with the changed lines only
+      --without-paths        Leave out the geometry of changed trips
+  -h, --help                 Print help
+```
+
+##### `netweevil transit edit from-scenario`
+
+```text
+Turn a GTFS scenario of the console into an edit
+
+Usage: netweevil transit edit from-scenario [OPTIONS] --out <OUT> <SCENARIO>
+
+Arguments:
+  <SCENARIO>  Scenario document (JSON)
+
+Options:
+      --out <OUT>        Edit file to write
+      --output <OUTPUT>  Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
+  -h, --help             Print help
+```
+
+##### `netweevil transit edit tracks`
+
+```text
+Read the rail tracks of a dataset, for lines that follow rail
+
+Usage: netweevil transit edit tracks [OPTIONS] <DATASET>
+
+Arguments:
+  <DATASET>  Id of an imported dataset
+
+Options:
+      --output <OUTPUT>  Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
+  -h, --help             Print help
+```
+
+#### `netweevil transit links`
+
+```text
+Inspect, route and correct the transfers between stops of different feeds
+
+Usage: netweevil transit links [OPTIONS] <COMMAND>
+
+Commands:
+  list     List the transfers between stops of different feeds and why each is there
+  build    Route the transfers between the feeds with a foot profile
+  correct  Replace the corrections: transfers to add, to time or to forbid
+  help     Print this message or the help of the given subcommand(s)
+
+Options:
+      --output <OUTPUT>  Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
+  -h, --help             Print help
+```
+
+##### `netweevil transit links list`
+
+```text
+List the transfers between stops of different feeds and why each is there
+
+Usage: netweevil transit links list [OPTIONS]
+
+Options:
+      --feed <FEED>
+          Id of an imported transit feed, or `catalog:<region>/<name>` or `catalog:<region>`; repeatable
+      --output <OUTPUT>
+          Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
+      --feed-set <SET>
+          Name of a feed set in place of `--feed`
+      --offline
+          Never use the network: a `catalog:` feed must be in the workspace, or its file must be downloaded already
+      --max-transfer-distance-m <METRES>
+          Longest transfer in metres [default: the one of transit requests]
+      --transfer-profile <PROFILE>
+          Show the routed links of this transfer profile
+      --out <FILE>
+          Write all links to this CSV file instead of printing them
+  -h, --help
+          Print help
+```
+
+##### `netweevil transit links build`
+
+```text
+Route the transfers between the feeds with a foot profile.
+
+Each pair of feeds has a table of its own. A table that is still current is not built again, so a new version of one feed costs only the pairs of that feed.
+
+Usage: netweevil transit links build [OPTIONS] --dataset <DATASET> --profile <PROFILE>
+
+Options:
+      --feed <FEED>
+          Id of an imported transit feed, or `catalog:<region>/<name>` or `catalog:<region>`; repeatable
+
+      --output <OUTPUT>
+          Output on stdout: `text`, or `json` for one JSON document when the command ends
+
+          [default: text]
+          [possible values: text, json]
+
+      --feed-set <SET>
+          Name of a feed set in place of `--feed`
+
+      --offline
+          Never use the network: a `catalog:` feed must be in the workspace, or its file must be downloaded already
+
+      --dataset <DATASET>
+          Street or indoor dataset with the stops
+
+      --profile <PROFILE>
+          Compiled foot profile that routes the transfers
+
+      --max-transfer-distance-m <MAX_TRANSFER_DISTANCE_M>
+          Longest straight line between two stops that get a transfer
+
+          [default: 500]
+
+      --max-candidates-per-stop <MAX_CANDIDATES_PER_STOP>
+          Most stops of the other feed that are tried from each stop
+
+          [default: 32]
+
+      --rebuild
+          Build the tables that are still current too
+
+  -h, --help
+          Print help (see a summary with '-h')
+```
+
+##### `netweevil transit links correct`
+
+```text
+Replace the corrections: transfers to add, to time or to forbid
+
+Usage: netweevil transit links correct [OPTIONS] <CORRECTIONS>
+
+Arguments:
+  <CORRECTIONS>  Correction file (JSON)
+
+Options:
+      --output <OUTPUT>  Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
+  -h, --help             Print help
+```
+
+#### `netweevil transit realtime`
+
+```text
+Set the GTFS Realtime addresses of the feeds
+
+Usage: netweevil transit realtime [OPTIONS] <COMMAND>
+
+Commands:
+  add     Add a GTFS Realtime address to a feed, for trip updates or alerts
+  remove  Remove the addresses of a feed
+  list    List the addresses, without keys
+  check   Get the sources of a feed once and print how they fit the timetable
+  help    Print this message or the help of the given subcommand(s)
+
+Options:
+      --output <OUTPUT>  Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
+  -h, --help             Print help
+```
+
+##### `netweevil transit realtime add`
+
+```text
+Add a GTFS Realtime address to a feed, for trip updates or alerts.
+
+The addresses are kept in `.netweevil/transit-networks/`, in a file that other users of the machine cannot read.
+
+Usage: netweevil transit realtime add [OPTIONS] <FEED> <URL>
+
+Arguments:
+  <FEED>
+          Id of an imported transit feed
+
+  <URL>
+          HTTP or HTTPS address of a GTFS Realtime message
+
+Options:
+      --header <HEADER>
+          Header to send, as `Name: value`; repeatable. For an API key
+
+      --output <OUTPUT>
+          Output on stdout: `text`, or `json` for one JSON document when the command ends
+
+          [default: text]
+          [possible values: text, json]
+
+  -h, --help
+          Print help (see a summary with '-h')
+```
+
+##### `netweevil transit realtime remove`
+
+```text
+Remove the addresses of a feed
+
+Usage: netweevil transit realtime remove [OPTIONS] <FEED> [URL]
+
+Arguments:
+  <FEED>  Id of the transit feed
+  [URL]   Remove only this address
+
+Options:
+      --output <OUTPUT>  Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
+  -h, --help             Print help
+```
+
+##### `netweevil transit realtime list`
+
+```text
+List the addresses, without keys
+
+Usage: netweevil transit realtime list [OPTIONS]
+
+Options:
+      --output <OUTPUT>  Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
+  -h, --help             Print help
+```
+
+##### `netweevil transit realtime check`
+
+```text
+Get the sources of a feed once and print how they fit the timetable
+
+Usage: netweevil transit realtime check [OPTIONS] <FEED>
+
+Arguments:
+  <FEED>  Id of an imported transit feed
 
 Options:
       --output <OUTPUT>  Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
@@ -17808,17 +20466,43 @@ Options:
 ```text
 Find a public transit journey in an imported GTFS feed
 
-Usage: netweevil analyze transit-route [OPTIONS] --feed <FEED> --request <REQUEST>
+Usage: netweevil analyze transit-route [OPTIONS] --request <REQUEST>
 
 Options:
       --feed <FEED>
-          Id of an imported transit feed
+          Id of an imported transit feed, or `catalog:<region>/<name>` for a feed of the catalogue, which is fetched on first use. Repeat it to search several feeds as one network. `catalog:<region>` gives all usable feeds of a region
 
       --output <OUTPUT>
           Output on stdout: `text`, or `json` for one JSON document when the command ends
 
           [default: text]
           [possible values: text, json]
+
+      --feed-set <SET>
+          Name of a feed set (`transit feed-set save`) in place of `--feed`
+
+      --realtime <MODE>
+          Use live data: the sources of the feed catalogue and of `transit realtime add` are read once [default: off]
+
+          Possible values:
+          - off:      The schedule only
+          - auto:     Live data where it is in time, else the schedule
+          - required: Fail when a feed of the journey has no live data in time
+
+      --keep-duplicates
+          Keep every copy of a run that several feeds have. Without it, one copy counts
+
+      --edit <EDIT>
+          Timetable edit on top of the feeds, as `<edit>[@<version>][:<variant>]` for a stored one or as `<file>.json[:<variant>]`. Repeat it to stack edits; the first is the lowest. Without a feed the analysis uses the feeds that the edit was made for
+
+      --edit-dataset <DATASET>
+          Dataset whose streets and rail tracks the new lines of an edit follow
+
+      --edit-profile <FILE>
+          Compiled profile for lines that follow streets, or the foot profile of the transfers at new stops; repeatable
+
+      --offline
+          Never use the network: a `catalog:` feed must be in the workspace, or its file must be downloaded already
 
       --request <REQUEST>
           Transit route request (JSON)
@@ -17873,17 +20557,43 @@ Options:
 ```text
 Find a public transit journey for each request in a batch file
 
-Usage: netweevil analyze transit-batch [OPTIONS] --feed <FEED> --requests <REQUESTS>
+Usage: netweevil analyze transit-batch [OPTIONS] --requests <REQUESTS>
 
 Options:
       --feed <FEED>
-          Id of an imported transit feed
+          Id of an imported transit feed, or `catalog:<region>/<name>` for a feed of the catalogue, which is fetched on first use. Repeat it to search several feeds as one network. `catalog:<region>` gives all usable feeds of a region
 
       --output <OUTPUT>
           Output on stdout: `text`, or `json` for one JSON document when the command ends
 
           [default: text]
           [possible values: text, json]
+
+      --feed-set <SET>
+          Name of a feed set (`transit feed-set save`) in place of `--feed`
+
+      --realtime <MODE>
+          Use live data: the sources of the feed catalogue and of `transit realtime add` are read once [default: off]
+
+          Possible values:
+          - off:      The schedule only
+          - auto:     Live data where it is in time, else the schedule
+          - required: Fail when a feed of the journey has no live data in time
+
+      --keep-duplicates
+          Keep every copy of a run that several feeds have. Without it, one copy counts
+
+      --edit <EDIT>
+          Timetable edit on top of the feeds, as `<edit>[@<version>][:<variant>]` for a stored one or as `<file>.json[:<variant>]`. Repeat it to stack edits; the first is the lowest. Without a feed the analysis uses the feeds that the edit was made for
+
+      --edit-dataset <DATASET>
+          Dataset whose streets and rail tracks the new lines of an edit follow
+
+      --edit-profile <FILE>
+          Compiled profile for lines that follow streets, or the foot profile of the transfers at new stops; repeatable
+
+      --offline
+          Never use the network: a `catalog:` feed must be in the workspace, or its file must be downloaded already
 
       --requests <REQUESTS>
           Transit batch file (JSON) with a `requests` list
@@ -17968,7 +20678,10 @@ Options:
           Routing profile file (YAML or TOML). Repeat it for every street mode; a mode names a profile by its id and the first is the default
 
       --feed <FEED>
-          Id of an imported transit feed. Repeat it for every feed a transit mode uses
+          Id of an imported transit feed. Repeat it for every feed a transit mode uses. `catalog:<region>/<name>` fetches a feed of the catalogue on first use, and `catalog:<region>` all feeds of a region; a mode then names the feed as `fi_hsl` for `fi/hsl`
+
+      --offline
+          Never use the network: a `catalog:` feed must be in the workspace, or its file must be downloaded already
 
       --request <REQUEST>
           Location-allocation request (.json, .yml or .yaml), as the `request` of `POST /v1/location-allocation` or the whole payload. The flags below replace parts of it
@@ -17998,7 +20711,18 @@ Options:
           Candidate sites at the centres of H3 cells of this resolution over the demand
 
       --mode <NAME[:CUTOFF_S]>
-          Travel mode as `NAME[:CUTOFF_S]`, where NAME is the id of a `--profile` (a street mode) or of a `--feed` (a transit mode, which needs `--datetime`). Repeat it; replaces the modes of the request
+          Travel mode as `NAME[:CUTOFF_S]`, where NAME is the id of a `--profile` (a street mode) or of a `--feed` (a transit mode, which needs `--datetime`). `FEED+FEED` is one transit mode over several feeds. Repeat it; replaces the modes of the request
+
+      --realtime <MODE>
+          Live data in the transit modes given by `--mode` [default: off]
+
+          Possible values:
+          - off:      The schedule only
+          - auto:     Live data where it is in time, else the schedule
+          - required: Fail when a feed of the journey has no live data in time
+
+      --edit <EDIT>
+          Timetable edit of the transit modes given by `--mode`, as `<edit>[@<version>][:<variant>]` or `<file>.json[:<variant>]`; repeatable, the lowest first
 
       --datetime <DATETIME>
           Deadline (demand travels to the facility) or departure of transit modes given by `--mode`, as local `YYYY-MM-DDTHH:MM:SS`
@@ -19217,6 +21941,7 @@ Commands:
   http        Measure a corpus against a running HTTP routing server
   compare     Compare two benchmark JSON reports of the same corpus
   trip        Measure trip optimization quality and latency on real stop matrices
+  transit     Measure transit routes and service areas over one or several feeds
   traffic     Measure bucket customization, live swaps and route latency with traffic
   cost-model  Measure cost model preparation and route and matrix latency under a cost model
   bulk        Measure a bulk workload against a running API through the JSON endpoint and the Arrow endpoint, and compare the values they return
@@ -19486,6 +22211,89 @@ Options:
           Write the machine-readable report here
   -h, --help
           Print help
+```
+
+#### `netweevil bench transit`
+
+```text
+Measure transit routes and service areas over one or several feeds
+
+Usage: netweevil bench transit [OPTIONS] --datetime <DATETIME>
+
+Options:
+      --feed <FEED>
+          Id of an imported transit feed, or `catalog:<region>/<name>` for a feed of the catalogue, which is fetched on first use. Repeat it to search several feeds as one network. `catalog:<region>` gives all usable feeds of a region
+
+      --output <OUTPUT>
+          Output on stdout: `text`, or `json` for one JSON document when the command ends
+
+          [default: text]
+          [possible values: text, json]
+
+      --feed-set <SET>
+          Name of a feed set (`transit feed-set save`) in place of `--feed`
+
+      --realtime <MODE>
+          Use live data: the sources of the feed catalogue and of `transit realtime add` are read once [default: off]
+
+          Possible values:
+          - off:      The schedule only
+          - auto:     Live data where it is in time, else the schedule
+          - required: Fail when a feed of the journey has no live data in time
+
+      --keep-duplicates
+          Keep every copy of a run that several feeds have. Without it, one copy counts
+
+      --edit <EDIT>
+          Timetable edit on top of the feeds, as `<edit>[@<version>][:<variant>]` for a stored one or as `<file>.json[:<variant>]`. Repeat it to stack edits; the first is the lowest. Without a feed the analysis uses the feeds that the edit was made for
+
+      --edit-dataset <DATASET>
+          Dataset whose streets and rail tracks the new lines of an edit follow
+
+      --edit-profile <FILE>
+          Compiled profile for lines that follow streets, or the foot profile of the transfers at new stops; repeatable
+
+      --offline
+          Never use the network: a `catalog:` feed must be in the workspace, or its file must be downloaded already
+
+      --datetime <DATETIME>
+          Local date and time of the requests, such as 2026-12-14T08:00:00
+
+      --count <COUNT>
+          Number of routes of each kind
+
+          [default: 100]
+
+      --service-areas <SERVICE_AREAS>
+          Number of service areas
+
+          [default: 20]
+
+      --max-travel-time-s <MAX_TRAVEL_TIME_S>
+          Longest journey of a service area in seconds
+
+          [default: 3600]
+
+      --search-window-s <SEARCH_WINDOW_S>
+          Search window of the routes in seconds
+
+          [default: 14400]
+
+      --repeat <REPEAT>
+          Runs of each request; the fastest counts
+
+          [default: 3]
+
+      --seed <SEED>
+          Seed of the requests
+
+          [default: 1]
+
+      --json <JSON>
+          Write the machine-readable report here
+
+  -h, --help
+          Print help (see a summary with '-h')
 ```
 
 #### `netweevil bench traffic`
@@ -19887,10 +22695,16 @@ Options:
           Additional routing profile file to load; repeatable
 
       --transit-feed <TRANSIT_FEEDS>
-          Id of an imported transit feed to load; repeatable
+          Id of an imported transit feed to load, `catalog:<region>/<name>` for a feed of the catalogue, or `catalog:<region>` for all feeds of a region; repeatable
 
       --traffic <TRAFFIC>
           Historical traffic set (`netweevil traffic import`) for departure times; live updates work without one
+
+      --offline
+          Never use the network: a `catalog:` feed must be in the workspace, or its file must be downloaded already
+
+      --transit-realtime [<SECONDS>]
+          Poll the GTFS Realtime sources of the loaded feeds (`netweevil transit realtime add`), for requests with `realtime`. The value is the number of seconds between two requests to a source, at least 30
 
       --console-dir <CONSOLE_DIR>
           Built web console (`frontend/dist`) to serve at `/`; auto-detected

@@ -509,6 +509,7 @@ fn request_models_discount_transfers_inside_the_window_and_cap() {
     let mut model = eur(2.0);
     model.by_mode.insert(TransitMode::Rail, 3.0);
     let policy = |max_transfers, pay_difference| TransitFareTransferPolicy {
+        across_feeds: false,
         window_s: 3600,
         fare: 0.25,
         max_transfers,
@@ -1056,6 +1057,7 @@ fn cost_aware_search_matches_exhaustive_enumeration() {
         custom(TransitFareModel {
             by_route,
             transfer: Some(TransitFareTransferPolicy {
+                across_feeds: false,
                 window_s: 900,
                 fare: 0.2,
                 max_transfers: Some(1),

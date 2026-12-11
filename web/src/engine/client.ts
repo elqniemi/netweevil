@@ -333,6 +333,7 @@ export class EngineClient {
         if (this.activation) {
           await this.activateOn(worker, this.activation).catch(() => undefined);
           for (const request of this.replay) await worker.send({ type: "call", method: request.method, path: request.path, body: request.body }).catch(() => undefined);
+          await this.replayOps(worker);
         }
         return worker;
       } finally {
@@ -460,6 +461,7 @@ export class EngineClient {
         const reader = await this.spawn("reader", ceiling);
         await this.activateOn(reader, this.activation!);
         for (const request of this.replay) await reader.send({ type: "call", method: request.method, path: request.path, body: request.body });
+        await this.replayOps(reader);
         this.readers.push(reader);
         this.watchIdleReaders();
         this.changed();
@@ -497,10 +499,35 @@ export class EngineClient {
     return this.dispatch<T>(worker, { type: "call", method, path, body: encoded, contentType: options.contentType }, options);
   }
 
-  /** An operation outside the HTTP API (`vrp`, `memory`). */
+  /** An operation outside the HTTP API (`vrp`, `memory`). An `ArrayBuffer` body goes as it is. */
   async op<T = unknown>(name: string, body: unknown, options: CallOptions = {}): Promise<EngineReply<T>> {
     const worker = (options.heavy ? await this.getReader(true) : null) ?? (await this.getWriter());
-    return this.dispatch<T>(worker, { type: "op", name, body: JSON.stringify(body) }, options);
+    return this.dispatch<T>(worker, { type: "op", name, body: body instanceof ArrayBuffer ? body : JSON.stringify(body) }, options);
+  }
+
+  /** Operations that later workers repeat after loading the dataset, by key; the last one of a key counts. */
+  private opReplay = new Map<string, { name: string; body: string | ArrayBuffer }>();
+
+  /**
+   * Sends one operation to every worker that holds the dataset, as
+   * `broadcast` does for a request. With `replayKey` the last operation of
+   * that key is repeated in workers that start later.
+   */
+  async broadcastOp<T = unknown>(name: string, body: unknown, options: { replayKey?: string } = {}): Promise<EngineReply<T>> {
+    const writer = await this.getWriter();
+    const encoded = body instanceof ArrayBuffer ? body : JSON.stringify(body);
+    const reply = await this.dispatch<T>(writer, { type: "op", name, body: encoded.slice(0) }, {});
+    if (options.replayKey) this.opReplay.set(options.replayKey, { name, body: encoded });
+    await Promise.all(
+      this.readers
+        .filter((reader) => reader.alive && reader.loaded)
+        .map((reader) => this.dispatch(reader, { type: "op", name, body: encoded.slice(0) }, {}).catch(() => undefined)),
+    );
+    return reply;
+  }
+
+  private async replayOps(worker: EngineWorker): Promise<void> {
+    for (const { name, body } of this.opReplay.values()) await worker.send({ type: "op", name, body: body.slice(0) }).catch(() => undefined);
   }
 
   /** How many workers a job that can be split may use: the writer and the readers memory has room for. */
@@ -715,7 +742,7 @@ export class EngineClient {
       memoryBytes: () => worker.memoryBytes,
       call: (method, path, body, options = {}) =>
         this.dispatch(worker, { type: "call", method, path, body: body === undefined ? undefined : JSON.stringify(body) }, options),
-      op: (name, body, options = {}) => this.dispatch(worker, { type: "op", name, body: JSON.stringify(body) }, options),
+      op: (name, body, options = {}) => this.dispatch(worker, { type: "op", name, body: body instanceof ArrayBuffer ? body : JSON.stringify(body) }, options),
       job: async (path, body, options = {}) => {
         const started = await this.dispatch<{ job_id: string }>(worker, { type: "call", method: "POST", path, body: JSON.stringify(body) }, options);
         const job = await this.dispatch<JobRecord>(worker, { type: "call", method: "GET", path: `/v1/workspace/jobs/${started.data.job_id}` }, {});
