@@ -26,7 +26,7 @@ use crate::model::{
     TransitServiceAreaRequest, TransitServiceAreaReturnOptions,
 };
 use crate::network::{RidePricing, SearchNetwork};
-use crate::runtime::{PrevStep, StateKey};
+use crate::runtime::{PrevStep, StateKey, StateMap};
 use crate::service_area::{
     BackwardOriginSearchScratch, OriginSearchScratch, search_service_area_origin,
     search_service_area_target,
@@ -133,7 +133,7 @@ impl<N: SearchNetwork, P: RidePricing> RideBuilder<'_, N, P> {
 /// Rides of the journey that ends in `state`, first ride first.
 fn forward_rides<N: SearchNetwork, P: RidePricing>(
     builder: &mut RideBuilder<'_, N, P>,
-    prev: &HashMap<StateKey, PrevStep>,
+    prev: &StateMap<StateKey, PrevStep>,
     mut state: StateKey,
 ) {
     builder.rides.clear();
@@ -170,7 +170,7 @@ fn forward_rides<N: SearchNetwork, P: RidePricing>(
 /// Rides of the journey that starts in `state`, first ride first.
 fn backward_rides<N: SearchNetwork, P: RidePricing>(
     builder: &mut RideBuilder<'_, N, P>,
-    next: &HashMap<BackwardStateKey, BackwardStep>,
+    next: &StateMap<BackwardStateKey, BackwardStep>,
     mut state: BackwardStateKey,
 ) {
     builder.rides.clear();

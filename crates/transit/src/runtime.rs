@@ -1,5 +1,5 @@
 use std::cmp::Ordering;
-use std::collections::{BinaryHeap, HashMap};
+use std::collections::{BinaryHeap, HashMap, HashSet};
 use std::hash::{BuildHasher, BuildHasherDefault, Hasher};
 
 use anyhow::Result;
@@ -749,6 +749,7 @@ impl Hasher for StateHasher {
 
 /// Hash map keyed by search states.
 pub type StateMap<K, V> = HashMap<K, V, BuildHasherDefault<StateHasher>>;
+pub(crate) type StateSet<K> = HashSet<K, BuildHasherDefault<StateHasher>>;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct StateKey {
@@ -785,10 +786,6 @@ pub(crate) fn arriving_connection(state: StateKey) -> u32 {
     } else {
         state.connection_index
     }
-}
-
-pub(crate) fn can_start_transfer_walk(state: StateKey) -> bool {
-    state.boardings > 0 && state.can_alight
 }
 
 pub(crate) fn can_finish_with_egress(state: StateKey) -> bool {

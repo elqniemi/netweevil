@@ -26,9 +26,10 @@ use crate::runtime::{
     DepartureIndex, PrevStep, SearchBounds, StateKey, StateMap, StopCandidate, StopSpatialIndex,
     StreetCandidate, StreetTimeEstimator, TransitRuntime, arriving_connection,
     best_street_candidates, boarding_slack_s, build_departures_by_stop, build_transfer_candidates,
-    can_finish_with_egress, can_start_transfer_walk, relax_state,
+    can_finish_with_egress, relax_state,
 };
 use crate::service_area::execute_service_area_on;
+use crate::settled::Settled;
 use crate::transfer_pack::PackedTransitTransferTable;
 
 /// Completed journey candidate: a transit state plus the egress leg that
@@ -801,6 +802,7 @@ fn forward_search<N: SearchNetwork>(
     let mut heap = BinaryHeap::new();
     let mut best = StateMap::<StateKey, u32>::default();
     let mut prev = StateMap::<StateKey, PrevStep>::default();
+    let mut settled = Settled::default();
     for candidate in access {
         let state = StateKey {
             stop_index: candidate.stop_index,
@@ -890,7 +892,8 @@ fn forward_search<N: SearchNetwork>(
             }
         }
 
-        if can_start_transfer_walk(entry.state) {
+        let todo = settled.plan(network, entry.state, entry.time_s, &request.modes);
+        if todo.walks {
             let transfer_departure_s = entry.time_s.saturating_add(request.modes.transfer_slack_s);
             for transfer in network.transfers_from(
                 entry.state.stop_index,
@@ -909,8 +912,7 @@ fn forward_search<N: SearchNetwork>(
                     boardings: entry.state.boardings,
                     connection_index: u32::MAX,
                     can_alight: false,
-                    transfer_from_connection: network
-                        .transfer_walk_context(entry.state.connection_index),
+                    transfer_from_connection: todo.walk_context,
                 };
                 relax_state(
                     &mut heap,
@@ -929,10 +931,9 @@ fn forward_search<N: SearchNetwork>(
         }
 
         {
-            let next_index = network.next_connection(entry.state.connection_index);
+            let next_index = todo.next_connection;
             let arrived_on = arriving_connection(entry.state);
-            for (index, connection) in network.departures_from(entry.state.stop_index, entry.time_s)
-            {
+            for (index, connection) in todo.departures(network, entry.state, entry.time_s) {
                 if connection.departure_s > search_end_s
                     || reachable.is_some_and(|reachable| {
                         !reachable.departure_in_time(entry.state.stop_index, connection.departure_s)

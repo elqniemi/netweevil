@@ -30,6 +30,7 @@ mod router;
 mod run_details;
 mod runtime;
 mod service_area;
+mod settled;
 mod shape_points;
 mod stop_context;
 mod stop_costs;
