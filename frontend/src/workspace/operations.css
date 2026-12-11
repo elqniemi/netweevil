@@ -1,0 +1,79 @@
+.nw-ops {
+  --ops-rule: var(--line, var(--border));
+  --ops-muted: var(--ink-2, var(--text-2));
+  --ops-control: var(--line-strong, var(--border-control));
+  width: min(990px, 96vw);
+  height: min(780px, 92dvh);
+  max-width: none;
+  max-height: none;
+  padding: 0;
+  margin: auto;
+  border: 1px solid var(--ops-rule);
+  border-radius: 6px;
+  color: var(--ink, var(--text));
+  background: var(--surface);
+  font-size: 14px;
+  line-height: 1.45;
+  box-shadow: var(--shadow-2);
+}
+.nw-ops[open] { display: flex; flex-direction: column; }
+.nw-ops::backdrop { background: var(--scrim); }
+.ops-bar, .ops-actions { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; }
+.ops-bar { justify-content: space-between; padding: 12px 20px; border-bottom: 1px solid var(--ops-rule); }
+.nw-ops h2, .nw-ops h3, .nw-ops h4 { margin: 0; font-weight: 600; line-height: 1.3; }
+.nw-ops h2 { font-size: 17px; }
+.nw-ops h3 { font-size: 20px; }
+.nw-ops h4 { font-size: 16px; }
+.nw-ops p { white-space: pre-line; color: var(--ops-muted); margin: 0; }
+.nw-ops [role="alert"] { color: var(--danger, var(--err)); }
+.nw-ops :is(input:not([type="checkbox"]), textarea, select, button) {
+  font: inherit;
+  border: 1px solid var(--ops-control);
+  background: var(--surface);
+  color: inherit;
+  border-radius: 4px;
+  padding: 6px 9px;
+  min-height: 34px;
+  height: auto;
+  min-width: 0;
+}
+.nw-ops :is(input:not([type="checkbox"]), textarea, select) { width: 100%; font-weight: 400; }
+.nw-ops label { display: grid; gap: 5px; font-weight: 500; min-width: 0; }
+.nw-ops .ops-check { display: flex; align-items: center; padding: 4px 0; }
+.nw-ops small { color: var(--ops-muted); font-weight: 400; font-size: 12px; }
+.nw-ops :is(button, summary) { cursor: pointer; white-space: normal; text-align: left; }
+.nw-ops button:hover { background: var(--surface-2); }
+.nw-ops button:disabled { cursor: default; opacity: .6; }
+.nw-ops .ops-primary { background: var(--accent); color: var(--on-accent); border-color: var(--accent); }
+.nw-ops .ops-primary:hover { background: var(--accent-hover); }
+.ops-content { display: grid; grid-template-columns: min(300px, 34%) 1fr; min-height: 0; flex: 1; }
+.ops-nav { display: flex; flex-direction: column; gap: 10px; padding: 18px 14px 0; min-height: 0; border-right: 1px solid var(--ops-rule); }
+.ops-list, .ops-main { overflow: auto; overscroll-behavior: contain; }
+.ops-list { margin: 0 -14px; padding-bottom: 14px; }
+.nw-ops .ops-list button { display: block; width: 100%; padding: 9px 16px; border: 0; border-radius: 0; }
+.nw-ops .ops-list button[aria-current] {
+  background: var(--accent-weak, var(--accent-soft));
+  color: var(--accent-ink, var(--accent-text));
+  box-shadow: inset 3px 0 var(--accent);
+}
+.ops-main, .nw-ops fieldset { display: flex; flex-direction: column; gap: 16px; min-width: 0; }
+.ops-main { padding: 22px; overflow-wrap: anywhere; }
+.ops-main > * { flex-shrink: 0; }
+.nw-ops fieldset { padding: 0; margin: 0; border: 0; }
+.ops-groups, .ops-fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(230px, 100%), 1fr)); gap: 12px; align-items: start; }
+.nw-ops details p { margin: 8px 0; }
+.nw-ops :is(summary, a) { color: var(--accent-ink, var(--accent-text)); }
+.nw-ops textarea { resize: vertical; }
+.nw-ops :is(textarea.ops-code, code, pre) { font: 13px/1.5 var(--font-mono, var(--mono)); }
+.nw-ops pre { background: var(--surface-2); max-height: 350px; overflow: auto; padding: 12px; }
+.ops-table { overflow: auto; margin: 12px 0; }
+.ops-table :is(td, th) { padding: 6px; border-bottom: 1px solid var(--ops-rule); text-align: right; white-space: nowrap; }
+.ops-table th:first-child { text-align: left; }
+@media (max-width: 680px) {
+  .nw-ops { width: 100vw; height: 100dvh; border: 0; border-radius: 0; }
+  .ops-content { grid-template-columns: 100%; grid-template-rows: minmax(112px, 30%) 1fr; }
+  .ops-nav { display: grid; grid-template-columns: 1fr 1fr; grid-template-rows: auto 1fr; align-items: end; padding-top: 6px; border: 0; border-bottom: 1px solid var(--ops-rule); }
+  .ops-list { grid-column: 1 / -1; align-self: stretch; }
+  .ops-main { padding: 14px; }
+}
+.ops-prepare { display: grid; gap: 12px; margin: 12px 0; }

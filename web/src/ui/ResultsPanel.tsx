@@ -1,9 +1,11 @@
-import { useEffect, useMemo, useState } from "react";
+import { routeColor } from "../geo/features";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { transitTimeContext } from "../api/time";
 import { TransitAnswerNotes } from "../editors/transit/TransitAnswerNotes";
 import { formatBytes } from "../engine/budget";
 import { copyText, downloadJson, downloadText, timestampSlug, toCsv, type TableData } from "../geo/export";
-import { routeColor } from "../geo/features";
+import { FigurePair, ResultTabs, RouteComparison, splitFigures } from "../../../frontend/src/workspace/Outcomes";
+import * as display from "./format";
 import { readExport } from "../state/engine";
 import { arrowTable, canExportArrow, planExport, type PlanFormat, canExportTable, canReport, engineGeojson, exportRequest, exportResponse, exportTable, runReport, mapGeojson } from "../state/run";
 import { playSimulation, showSimulationFrame } from "../state/simulation";
@@ -15,6 +17,11 @@ import { SimulationRun } from "./SimulationRun";
 
 function isObject(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function chooseRun(runs: RunRecord[], index: number | null) {
+  setState({ selectedRun: index });
+  if (index === null || runs[index]?.features.features.length) requestFit(index);
 }
 
 function resultOf(response: unknown): Record<string, unknown> | null {
@@ -40,7 +47,7 @@ function summaryEntries(response: unknown): [string, unknown][] {
   // Settings the form already shows are not findings.
   for (const key of [...entries.keys()]) if (/_mode$/.test(key) || key === "direction" || key === "threshold_count") entries.delete(key);
   for (const key of ["route_id", "trip_id", "request_id", "dataset_id", "analysis_id", "batch_id", "scenario_id", "file"]) entries.delete(key);
-  return [...entries.entries()].slice(0, 24);
+  return [...entries.entries()];
 }
 
 interface Candidate {
@@ -81,14 +88,18 @@ function unwrapFeature(row: Record<string, unknown>): Record<string, unknown> {
 
 function toTable(rows: Record<string, unknown>[]): TableData {
   const flat = rows.map((row) => flatten(unwrapFeature(row)));
-  const columns: string[] = [];
-  for (const row of flat.slice(0, 200)) for (const key of Object.keys(row)) if (!columns.includes(key)) columns.push(key);
-  return { columns, rows: flat };
+  const keys = new Set<string>();
+  for (const row of flat) for (const key of Object.keys(row)) keys.add(key);
+  return { columns: [...keys], rows: flat };
 }
 
-const ROW_LIMIT = 300;
+const PAGE_SIZE = 100;
 
 function DataTable({ table, context }: { table: TableData; context: ReturnType<typeof transitTimeContext> }) {
+  const [page, setPage] = useState(0);
+  const pages = Math.ceil(table.rows.length / PAGE_SIZE);
+  const current = Math.max(0, Math.min(page, pages - 1));
+  const start = current * PAGE_SIZE;
   const [sort, setSort] = useState<{ column: string; descending: boolean } | null>(null);
   const rows = useMemo(() => {
     if (!sort) return table.rows;
@@ -103,12 +114,22 @@ function DataTable({ table, context }: { table: TableData; context: ReturnType<t
   const numeric = (column: string) => typeof table.rows.find((row) => row[column] !== null && row[column] !== undefined)?.[column] === "number";
   return (
     <div className="table-wrap">
+      {pages > 1 && (
+        <div className="outcome-pages">
+          <button type="button" className="btn btn-small" disabled={current === 0} onClick={() => setPage(current - 1)}>Previous</button>
+          <span role="status">{fmtNumber(start + 1)}–{fmtNumber(Math.min(start + PAGE_SIZE, rows.length))} of {fmtNumber(rows.length)}</span>
+          <button type="button" className="btn btn-small" disabled={current === pages - 1} onClick={() => setPage(current + 1)}>Next</button>
+        </div>
+      )}
       <table className="table">
         <thead>
           <tr>
             {table.columns.map((column) => (
               <th key={column} className={numeric(column) ? "num" : undefined} aria-sort={sort?.column === column ? (sort.descending ? "descending" : "ascending") : undefined}>
-                <button type="button" onClick={() => setSort((current) => (current?.column === column ? (current.descending ? null : { column, descending: true }) : { column, descending: false }))}>
+                <button type="button" title={`Sort by ${column}`} onClick={() => {
+                  setPage(0);
+                  setSort((current) => (current?.column === column ? (current.descending ? null : { column, descending: true }) : { column, descending: false }));
+                }}>
                   {fieldLabel(column)}
                   {sort?.column === column && <Icon name={sort.descending ? "chevron-down" : "chevron-up"} size={12} />}
                 </button>
@@ -117,7 +138,7 @@ function DataTable({ table, context }: { table: TableData; context: ReturnType<t
           </tr>
         </thead>
         <tbody>
-          {rows.slice(0, ROW_LIMIT).map((row, index) => (
+          {rows.slice(start, start + PAGE_SIZE).map((row, index) => (
             <tr key={index}>
               {table.columns.map((column) => (
                 <td key={column} className={typeof row[column] === "number" ? "num" : undefined}>
@@ -128,22 +149,8 @@ function DataTable({ table, context }: { table: TableData; context: ReturnType<t
           ))}
         </tbody>
       </table>
-      {rows.length > ROW_LIMIT && (
-        <p className="hint table-more">
-          Showing {ROW_LIMIT} of {fmtNumber(rows.length)} rows. The CSV export has all of them.
-        </p>
-      )}
     </div>
   );
-}
-
-/** The figures a reader looks for first; the others follow in a compact list. */
-const LEAD = [/^(total_)?distance_m$/, /^(total_)?travel_time_s$/, /^(total_)?duration_s$/, /^(total_)?generalized_cost$/, /^cost$/, /^feasible$/, /^vehicles_used$/, /^unassigned$/, /^cells$/, /^succeeded$/, /^failed$/, /^agents$/, /^arrived$/, /^state$/, /^simulated_s$/, /^objective/];
-
-function splitFigures(entries: [string, unknown][]): { lead: [string, unknown][]; rest: [string, unknown][] } {
-  const lead = entries.filter(([key]) => LEAD.some((pattern) => pattern.test(key))).slice(0, 6);
-  if (!lead.length) return { lead: [], rest: entries };
-  return { lead, rest: entries.filter((entry) => !lead.includes(entry)) };
 }
 
 function plainValue(key: string, value: unknown, context: ReturnType<typeof transitTimeContext>): string {
@@ -181,12 +188,6 @@ function inlineTable(run: RunRecord): TableData | null {
   return null;
 }
 
-function keyFigures(run: RunRecord): { distance?: number; time?: number } {
-  const entries = new Map(summaryEntries(run.response));
-  const pick = (...keys: string[]) => keys.map((key) => entries.get(key)).find((value): value is number => typeof value === "number");
-  return { distance: pick("total_distance_m", "distance_m"), time: pick("total_travel_time_s", "travel_time_s", "duration_s") };
-}
-
 function SummaryTab({ result, run }: { result: ResultRecord; run: RunRecord }) {
   const selected = useStore((s) => s.selectedRun);
   const entries = summaryEntries(run.response);
@@ -195,22 +196,7 @@ function SummaryTab({ result, run }: { result: ResultRecord; run: RunRecord }) {
   const inline = useMemo(() => inlineTable(run), [run]);
   return (
     <div className="summary">
-      {result.runs.length > 1 && (
-        <ul className="runs" aria-label="Routes">
-          {result.runs.map((entry, index) => {
-            const figures = keyFigures(entry);
-            return (
-              <li key={index}>
-                <button type="button" className={`run${selected === index ? " run-selected" : ""}`} aria-pressed={selected === index} onClick={() => setState({ selectedRun: selected === index ? null : index })}>
-                  <span className="swatch" style={{ background: routeColor(entry.colorIndex) }} />
-                  <span className="run-label">{entry.label}</span>
-                  {entry.error ? <span className="run-error">{entry.error}</span> : <span className="run-figures">{[figures.time !== undefined ? fmtDuration(figures.time) : null, figures.distance !== undefined ? fmtDistance(figures.distance) : null].filter(Boolean).join(" · ")}</span>}
-                </button>
-              </li>
-            );
-          })}
-        </ul>
-      )}
+      <RouteComparison runs={result.runs} figures={summaryEntries} selected={selected} onSelect={(index) => chooseRun(result.runs, index)} color={routeColor} display={display} />
       {run.error && <p className="problem-title">{run.error}</p>}
       {result.file && (
         <div className="file-result">
@@ -227,16 +213,7 @@ function SummaryTab({ result, run }: { result: ResultRecord; run: RunRecord }) {
           </button>
         </div>
       )}
-      {lead.length > 0 && (
-        <dl className="figures">
-          {lead.map(([key, value]) => (
-            <div key={key} className="figure">
-              <dt>{fieldLabel(key)}</dt>
-              <dd>{plainValue(key, value, context)}</dd>
-            </div>
-          ))}
-        </dl>
-      )}
+      <FigurePair entries={lead} display={display} />
       {inline && <DataTable table={inline} context={context} />}
       {rest.length > 0 && (
         <dl className="pairs details">
@@ -249,7 +226,16 @@ function SummaryTab({ result, run }: { result: ResultRecord; run: RunRecord }) {
         </dl>
       )}
       {isObject(run.response) && <TransitAnswerNotes service={run.response.service} result={run.response.result} />}
-      {!entries.length && !inline && !run.error && !result.file && <p className="placeholder">The reply has no summary figures. See the table or the JSON.</p>}
+      {!entries.length && !inline && !run.error && !result.file && <p className="placeholder">Open Table or JSON to inspect this result.</p>}
+      <details className="outcome-info">
+        <summary>Run details</summary>
+        <dl className="pairs">
+          <div className="pair"><dt>Elapsed time</dt><dd>{fmtMs(result.wallMs)}</dd></div>
+          <div className="pair"><dt>Computing time</dt><dd>{fmtMs(result.runs.reduce((sum, entry) => sum + entry.engineMs, 0))}</dd></div>
+          <div className="pair"><dt>Response size</dt><dd>{formatBytes(run.bytes)}</dd></div>
+          <div className="pair"><dt>Map features</dt><dd>{fmtNumber(run.features.features.length)}</dd></div>
+        </dl>
+      </details>
     </div>
   );
 }
@@ -257,7 +243,7 @@ function SummaryTab({ result, run }: { result: ResultRecord; run: RunRecord }) {
 /** An export the engine refused: say why where the user is looking. */
 function failed(error: unknown): null {
   const id = startJob({ label: "Export", kind: "analysis", cancellable: false });
-  updateJob(id, { state: "failed", finishedAt: Date.now(), problem: { kind: "error", title: "The export could not be written.", remedies: ["Export the reply as JSON instead, which always works."], detail: error instanceof Error ? error.message : String(error) } });
+  updateJob(id, { state: "failed", finishedAt: Date.now(), problem: { kind: "error", title: "The export could not be written.", remedies: ["Try exporting the response as JSON."], detail: error instanceof Error ? error.message : String(error) } });
   setState({ jobsOpen: true });
   return null;
 }
@@ -281,20 +267,18 @@ async function downloadStored(name: string) {
   setTimeout(() => URL.revokeObjectURL(url), 10_000);
 }
 
-function TableTab({ run, preferred, onTable }: { run: RunRecord; preferred?: string; onTable: (table: TableData | null) => void }) {
-  const tables = useMemo(() => findTables(run.response), [run]);
-  const [key, setKey] = useState<string | null>(null);
-  const current = tables.find((entry) => entry.key === key) ?? tables.find((entry) => entry.key === preferred) ?? tables[0];
+function TableTab({ run, tables, current, onPick }: {
+  run: RunRecord; tables: Candidate[]; current?: Candidate; onPick: (key: string) => void;
+}) {
   const table = useMemo(() => (current ? toTable(current.rows) : null), [current]);
-  useEffect(() => onTable(table), [table]);
-  if (!current || !table) return <p className="placeholder">The reply has no rows to tabulate.</p>;
+  if (!current || !table) return <p className="placeholder">No rows for this result. See Summary or JSON.</p>;
   return (
     <>
       {tables.length > 1 && (
         <div className="table-pick">
           <label className="field">
             <span className="sr-only">Rows</span>
-            <select value={current.key} onChange={(event) => setKey(event.target.value)}>
+            <select value={current.key} onChange={(event) => onPick(event.target.value)}>
               {tables.map((entry) => (
                 <option key={entry.key} value={entry.key}>
                   {fieldLabel(entry.key)} ({fmtNumber(entry.rows.length)})
@@ -304,7 +288,7 @@ function TableTab({ run, preferred, onTable }: { run: RunRecord; preferred?: str
           </label>
         </div>
       )}
-      <DataTable table={table} context={transitTimeContext(run.response)} />
+      <DataTable key={current.key} table={table} context={transitTimeContext(run.response)} />
     </>
   );
 }
@@ -346,34 +330,40 @@ function stepsOf(run: RunRecord): Step[] {
 
 function StepsTab({ run }: { run: RunRecord }) {
   const steps = stepsOf(run);
+  const { lead } = splitFigures(summaryEntries(run.response));
   if (run.error) return <p className="problem-title">{run.error}</p>;
   if (!steps.length) return <p className="placeholder">No directions were returned for these points and options.</p>;
   return (
-    <ol className="steps">
-      {steps.map((step, index) => (
-        <li key={index}>
-          <button
-            type="button"
-            className="step"
-            disabled={!step.location}
-            title={step.location ? "Show on the map" : undefined}
-            onClick={() => step.location && setState((prev) => ({ flyRequest: { lon: step.location![0], lat: step.location![1], zoom: 16.5, n: (prev.flyRequest?.n ?? 0) + 1 } }))}
-          >
-            <span className="step-number">{index + 1}</span>
-            <span className="step-text">{step.instruction}</span>
-            <span className="step-detail">{step.detail}</span>
-          </button>
-        </li>
-      ))}
-    </ol>
+    <>
+      <FigurePair entries={lead} display={display} />
+      <ol className="steps">
+        {steps.map((step, index) => (
+          <li key={index}>
+            <button
+              type="button"
+              className="step"
+              disabled={!step.location}
+              title={step.location ? "Show on the map" : undefined}
+              onClick={() => step.location && setState((prev) => ({ flyRequest: { lon: step.location![0], lat: step.location![1], zoom: 16.5, n: (prev.flyRequest?.n ?? 0) + 1 } }))}
+            >
+              <span className="step-number">{index + 1}</span>
+              <span className="step-text">{step.instruction}</span>
+              <span className="step-detail">{step.detail}</span>
+            </button>
+          </li>
+        ))}
+      </ol>
+    </>
   );
 }
 
 const JSON_LIMIT = 200_000;
 
 function JsonTab({ result, run }: { result: ResultRecord; run: RunRecord }) {
+  const [notice, setNotice] = useState("");
   const [side, setSide] = useState<"reply" | "request">("reply");
   const text = useMemo(() => JSON.stringify(side === "reply" ? run.response : run.requestBody, null, 2) ?? "", [run, side]);
+  useEffect(() => setNotice(""), [text]);
   return (
     <div className="json">
       <div className="json-bar">
@@ -385,53 +375,98 @@ function JsonTab({ result, run }: { result: ResultRecord; run: RunRecord }) {
             Request
           </button>
         </div>
-        <button type="button" className="btn btn-quiet btn-small" onClick={() => void copyText(text)}>
+        <button type="button" className="btn btn-quiet btn-small" onClick={async () => setNotice(await copyText(text) ? "Copied" : "Clipboard unavailable")}>
           <Icon name="copy" size={14} />
           Copy
         </button>
+        <span role="status">{notice}</span>
         <span className="hint">{result.path}</span>
       </div>
-      <pre className="code-block">{text.length > JSON_LIMIT ? `${text.slice(0, JSON_LIMIT)}\n… ${formatBytes(text.length - JSON_LIMIT)} more; export the JSON to see all of it.` : text}</pre>
+      <pre className="code-block">{text.length > JSON_LIMIT ? `${text.slice(0, JSON_LIMIT)}\n… ${formatBytes(text.length - JSON_LIMIT)} more. Export the JSON to see all of it.` : text}</pre>
     </div>
   );
 }
 
-function ExportMenu({ result, table }: { result: ResultRecord; table: TableData | null }) {
+function ExportMenu({ result, candidate }: { result: ResultRecord; candidate?: Candidate }) {
+  const anchor = useRef<HTMLDivElement>(null);
+  const trigger = useRef<HTMLButtonElement>(null);
+  const menu = useRef<HTMLDivElement>(null);
   const [open, setOpen] = useState(false);
+  useEffect(() => {
+    if (!open) return;
+    menu.current?.querySelector<HTMLButtonElement>("button:not(:disabled)")?.focus();
+    // A pointer press on a button can blur the old one without focusing
+    // the new one in WebKit. Close on an actual outside press instead.
+    const outside = (event: PointerEvent) => {
+      if (!anchor.current?.contains(event.target as Node)) setOpen(false);
+    };
+    document.addEventListener("pointerdown", outside);
+    return () => document.removeEventListener("pointerdown", outside);
+  }, [open]);
   const tool = TOOL_BY_ID[result.tool];
   const base = `netweevil-${result.tool}-${timestampSlug()}`;
   const hasFeatures = result.features.features.length > 0;
   const item = (label: string, action: () => void | Promise<void>, disabled = false) => (
     <button
       type="button"
+      tabIndex={-1}
+      key={label}
       role="menuitem"
       disabled={disabled}
       onClick={() => {
         setOpen(false);
-        void action();
+        trigger.current?.focus();
+        void Promise.resolve().then(action).catch(failed);
       }}
     >
       {label}
     </button>
   );
   return (
-    <div className="menu-anchor" onBlur={(event) => !event.currentTarget.contains(event.relatedTarget) && setOpen(false)}>
-      <button type="button" className="btn btn-small" aria-label="Export the result" aria-haspopup="menu" aria-expanded={open} onClick={() => setOpen(!open)}>
+    <div className="menu-anchor" ref={anchor}
+      onBlur={(event) => event.relatedTarget && !event.currentTarget.contains(event.relatedTarget) && setOpen(false)}
+      onKeyDown={(event) => {
+        if (!open) return;
+        if (event.key === "Tab") {
+          setOpen(false);
+          return;
+        }
+        if (event.key === "Escape") {
+          event.stopPropagation();
+          setOpen(false);
+          trigger.current?.focus();
+          return;
+        }
+        const items = Array.from(menu.current?.querySelectorAll<HTMLButtonElement>("button:not(:disabled)") ?? []);
+        const index = items.findIndex((item) => item === document.activeElement);
+        if (!items.length) return;
+        const next = { ArrowDown: (index + 1) % items.length, ArrowUp: (index + items.length - 1) % items.length, Home: 0, End: items.length - 1 }[event.key];
+        if (next !== undefined) {
+          event.preventDefault();
+          items[next].focus();
+        }
+      }}>
+      <button type="button" ref={trigger} className="btn btn-small" aria-label="Export the result" aria-haspopup="menu" aria-expanded={open} onClick={() => setOpen(!open)}>
         <Icon name="download" size={14} />
         <span className="export-label">Export</span>
       </button>
       {open && (
-        <div className="menu" role="menu">
+        <div className="menu" role="menu" aria-label="Export the result" ref={menu}>
+          {result.runs.length > 1 && item("Route comparison (CSV)", () => {
+            const rows = result.runs.map((run) => ({ route: run.label, error: run.error, ...Object.fromEntries(summaryEntries(run.response)) }));
+            downloadText(`${base}-comparison.csv`, toCsv(toTable(rows)), "text/csv");
+          })}
           {result.file && item("Full result (CSV file)", () => downloadStored(result.file!.name))}
           {item("Map layers (GeoJSON)", () => downloadJson(`${base}.geojson`, mapGeojson()), !hasFeatures)}
           {tool.supportsGeojson &&
             tool.method === "POST" &&
             !result.file &&
-            item("Result as GeoJSON, as the API returns it", async () => {
+            item("Recalculate as GeoJSON", async () => {
               const text = await engineGeojson();
               if (text) downloadText(`${base}-api.geojson`, text, "application/geo+json");
             })}
-          {item("Table (CSV)", () => { if (table) downloadText(`${base}.csv`, toCsv(table), "text/csv"); }, !table)}
+          {candidate && item(`Table · ${fieldLabel(candidate.key)} (CSV)`, () => downloadText(`${base}.csv`, toCsv(toTable(candidate.rows)), "text/csv"))}
+          {(canExportTable(result) || canExportArrow(result)) && <hr />}
           {canExportTable(result) &&
             (["gpkg", "parquet", "csv"] as const).map((extension) =>
               item(`Result table (${extension === "gpkg" ? "GeoPackage" : extension === "parquet" ? "Parquet" : "CSV"})`, async () => {
@@ -442,7 +477,7 @@ function ExportMenu({ result, table }: { result: ResultRecord; table: TableData 
           {canExportArrow(result) &&
             !result.file &&
             (["parquet", "arrow", "csv"] as const).map((format) =>
-              item(`${result.tool === "route" || result.tool === "directions" ? "Routes" : result.tool === "matrix" ? "All cells" : "All rows"} (${format === "parquet" ? "Parquet" : format === "arrow" ? "Arrow stream" : "CSV from the table endpoint"})`, async () => {
+              item(`${result.tool === "route" || result.tool === "directions" ? "Routes" : result.tool === "matrix" ? "All cells" : "All rows"} (${format === "parquet" ? "Parquet" : format === "arrow" ? "Arrow stream" : "CSV"})`, async () => {
                 try {
                   const bytes = await arrowTable(format);
                   if (bytes) downloadBytes(`${base}-table.${format}`, bytes);
@@ -472,6 +507,7 @@ function ExportMenu({ result, table }: { result: ResultRecord; table: TableData 
                 }
               }),
             )}
+          <hr />
           {canReport(result) &&
             item("Run report (HTML)", async () => {
               const report = await runReport().catch((error) => failed(error));
@@ -531,17 +567,18 @@ export function ResultsPanel() {
   const open = useStore((s) => s.resultsOpen);
   const tab = useStore((s) => s.resultsTab);
   const selectedRun = useStore((s) => s.selectedRun);
-  const [table, setTable] = useState<TableData | null>(null);
+  const [tableKey, setTableKey] = useState<string | null>(null);
+  const run = result?.runs[selectedRun ?? 0] ?? result?.runs[0];
+  const tables = useMemo(() => (run ? findTables(run.response) : []), [run]);
   if (!result) return null;
   if (result.underWay) return <SimulationRun />;
   const tool = TOOL_BY_ID[result.tool];
-  const run = result.runs[selectedRun ?? 0] ?? result.runs[0];
+
   const failed = !run || (!!result.error && !result.runs.some((entry) => !entry.error));
   const hasSteps = !!run && stepsOf(run).length > 0;
-  const tabs = (hasSteps ? ["steps", "summary", "table", "json"] : ["summary", "table", "json"]) as ("steps" | "summary" | "table" | "json")[];
-  const labels = { steps: "Directions", summary: "Summary", table: "Table", json: "JSON" };
-  const current = tabs.includes(tab) ? tab : "summary";
-  const engineMs = result.runs.reduce((sum, entry) => sum + entry.engineMs, 0);
+  const current = tab === "steps" && !hasSteps ? "summary" : tab;
+  const candidate = (current === "table" ? tables.find((entry) => entry.key === tableKey) : undefined)
+    ?? tables.find((entry) => entry.key === tool.tableKey) ?? tables[0];
   return (
     <section className={`results${open ? "" : " results-closed"}`} aria-label="Result">
       <header className="results-head">
@@ -549,32 +586,28 @@ export function ResultsPanel() {
           <Icon name={open ? "chevron-down" : "chevron-up"} size={14} />
           <span>{tool.label}</span>
         </button>
-        {!failed && (
-          <span className="meta results-timing" title="Time inside the engine, and from pressing Run to the result">
-            {fmtMs(engineMs)} computing · {fmtMs(result.wallMs)} in all
-          </span>
-        )}
         {failed && <span className="state state-error">Failed</span>}
         <span className="spacer" />
         {open && !failed && (
-          <div className="tabs" role="tablist" aria-label="Result views">
-            {tabs.map((entry) => (
-              <button key={entry} type="button" role="tab" aria-selected={current === entry} onClick={() => setState({ resultsTab: entry })}>
-                {labels[entry]}
-              </button>
-            ))}
-          </div>
+          <ResultTabs current={current} hasSteps={hasSteps} onPick={(resultsTab) => setState({ resultsTab })} />
         )}
         {!failed && result.features.features.length > 0 && (
           <button type="button" className="icon-btn results-fit" aria-label="Zoom the map to the result" title="Zoom to the result" onClick={() => requestFit(selectedRun)}>
             <Icon name="fit" />
           </button>
         )}
-        {!failed && <ExportMenu result={result} table={current === "table" ? table : firstTable(run, tool.tableKey)} />}
+        {!failed && <ExportMenu result={result} candidate={candidate} />}
         <button type="button" className="icon-btn" aria-label="Remove the result" title="Remove the result" onClick={clearMap}>
           <Icon name="close" />
         </button>
       </header>
+      {open && !failed && current !== "summary" && result.runs.length > 1 && (
+        <label className="outcome-picker">Route
+          <select value={selectedRun ?? 0} onChange={(event) => chooseRun(result.runs, Number(event.target.value))}>
+            {result.runs.map((entry, index) => <option key={index} value={index}>{entry.label}</option>)}
+          </select>
+        </label>
+      )}
       {open && result.tool === "simulation" && !failed && <SimulationBar />}
       {open && (
         <div className={`results-body${!failed && current === "table" ? " results-body-table" : ""}`}>
@@ -583,7 +616,7 @@ export function ResultsPanel() {
           ) : current === "summary" ? (
             <SummaryTab result={result} run={run} />
           ) : current === "table" ? (
-            <TableTab run={run} preferred={tool.tableKey} onTable={setTable} />
+            <TableTab key={selectedRun ?? 0} run={run} current={candidate} tables={tables} onPick={setTableKey} />
           ) : current === "steps" ? (
             <StepsTab run={run} />
           ) : (
@@ -593,11 +626,4 @@ export function ResultsPanel() {
       )}
     </section>
   );
-}
-
-function firstTable(run: RunRecord | undefined, preferred?: string): TableData | null {
-  if (!run) return null;
-  const tables = findTables(run.response);
-  const pick = tables.find((entry) => entry.key === preferred) ?? tables[0];
-  return pick ? toTable(pick.rows) : null;
 }

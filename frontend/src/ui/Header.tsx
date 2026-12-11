@@ -1,3 +1,4 @@
+import { Brand, FindTool } from "../workspace/Navigation";
 import { useRef, useState } from "react";
 import type { ServiceInfo } from "../api/types";
 import { BASEMAP_LABELS, BASEMAP_TITLES } from "../map/basemaps";
@@ -11,6 +12,7 @@ import { PlaceSearch } from "./PlaceSearch";
 const THEME_LABELS: Record<ThemeChoice, string> = { system: "Match system", light: "Light", dark: "Dark" };
 
 interface Props {
+  onSearch: () => void;
   service: ServiceInfo | null;
   error: string | null;
   loading: boolean;
@@ -18,7 +20,7 @@ interface Props {
   setupNeeded?: boolean;
 }
 
-export function Header({ service, error, loading, setupNeeded }: Props) {
+export function Header({ onSearch, service, error, loading, setupNeeded }: Props) {
   const apiBase = useStore((s) => s.apiBase);
   const basemap = useStore((s) => s.basemap);
   const [editingBase, setEditingBase] = useState(false);
@@ -36,7 +38,7 @@ export function Header({ service, error, loading, setupNeeded }: Props) {
 
   return (
     <header className="header">
-      <div className="brand">NetWeevil</div>
+      <Brand />
       <div ref={infoRef}>
         <button
           type="button"
@@ -132,16 +134,21 @@ export function Header({ service, error, loading, setupNeeded }: Props) {
           </div>
         )}
       </div>
+      <FindTool onClick={onSearch} />
       <PlaceSearch service={service} />
       <div className="header-spacer" />
       <div className="header-controls">
-        <div className="segmented" role="group" aria-label="Basemap">
-          {(Object.keys(BASEMAP_LABELS) as Basemap[]).map((id) => (
-            <button key={id} type="button" className={basemap === id ? "is-active" : ""} aria-pressed={basemap === id} title={BASEMAP_TITLES[id]} onClick={() => setState({ basemap: id })}>
-              {BASEMAP_LABELS[id]}
-            </button>
-          ))}
-        </div>
+        <Menu
+          label={`Basemap: ${BASEMAP_LABELS[basemap]}`}
+          title={BASEMAP_TITLES[basemap]}
+          align="right"
+          selected={basemap}
+          items={(Object.keys(BASEMAP_LABELS) as Basemap[]).map((id) => ({
+            id, label: BASEMAP_LABELS[id], onSelect: () => setState({ basemap: id }),
+          }))}
+        >
+          Map <Icon name="chevron-down" size={12} />
+        </Menu>
         <Menu
           buttonClass="icon-btn"
           label={`Theme: ${THEME_LABELS[theme]}`}

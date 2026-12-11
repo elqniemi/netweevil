@@ -1,33 +1,29 @@
-import { Suspense, lazy, useMemo, useState } from "react";
+import { PointEntry } from "../workspace/PointEntry";
+import { RouteEditor } from "../workspace/RouteEditor";
+import { Options, ProfileControl, withTurnRestrictions } from "../workspace/Options";
+import { releaseClickTarget, setClickTarget } from "../state/mapEdit";
+import * as routeActions from "../state/store";
+import { Suspense, lazy, useState } from "react";
 import type { ServiceInfo } from "../api/types";
 import { apiRequest, toCurl } from "../api/client";
 import { copyText } from "../geo/export";
-import { PALETTE, markerInk, routeColor, slotColor } from "../geo/features";
+import { routeColor, slotColor } from "../geo/features";
 import { currentPlan, runTool } from "../state/run";
 import { selectedModes } from "../state/transitModes";
 import {
-  addRoute,
   clearRoutes,
   clearSlots,
-  emptyRoute,
   nextPointId,
   removePoint,
-  removeRoute,
-  removeVia,
   resetForm,
-  setActiveRoute,
   setFormValue,
   setPoints,
-  setRoutes,
   setRouteEnd,
   getState,
   setState,
-  swapRoute,
   updatePoint,
-  updateVia,
   useStore,
   type InputPoint,
-  type RouteInput,
   type ToolId,
 } from "../state/store";
 import { TOOL_BY_ID, fieldDefaults, requestPath, type Field, type SlotDef, type ToolDef } from "../tools/registry";
@@ -68,7 +64,7 @@ export function ToolPanel({ service }: Props) {
             <Icon name={open ? "chevron-up" : "chevron-down"} />
           </button>
         </div>
-        {open && <p className="tool-desc">{tool.description}</p>}
+        {open && tool.id !== "route" && <p className="tool-desc">{tool.description}</p>}
         {open && tool.group === "transit" && service?.loaded_transit_feeds.some((feed) => feed.agency_timezone === "Asia/Hong_Kong") && <p className="style-note">MTR and light rail use community estimated times. Surface services use Transport Department headways. Choose a date inside the imported service window.</p>}
       </div>
       {open && tool.input !== "editor" && tool.input !== "cells" && (
@@ -78,7 +74,7 @@ export function ToolPanel({ service }: Props) {
           {tool.fields.some((f) => f.key === "traffic") && <TrafficBadge />}
           {tool.input === "routes" && <RoutesEditor tool={tool} />}
           <PointsEditor tool={tool} />
-          <FormFields tool={tool} service={service} />
+          <FormFields key={tool.id} tool={tool} service={service} />
         </>
       )}
       {tool.id === "traffic" && <TrafficPanel service={service} open={open} />}
@@ -89,7 +85,7 @@ export function ToolPanel({ service }: Props) {
           <Suspense fallback={<p className="muted">Loading…</p>}>{tool.input === "editor" ? <GtfsEditorPanel service={service} /> : <SimulationPanel service={service} />}</Suspense>
         ) : null
       ) : (
-        <RunBar tool={tool} service={service} />
+        <RunBar key={tool.id} tool={tool} service={service} />
       )}
     </section>
   );
@@ -98,32 +94,21 @@ export function ToolPanel({ service }: Props) {
 function ProfilePicker({ tool, service }: { tool: ToolDef; service: ServiceInfo | null }) {
   const profileId = useStore((s) => s.profileId);
   const feedId = useStore((s) => s.feedId);
-  const form = useStore((s) => s.form[tool.id]);
-  const engineMode = String(form?.engine_mode ?? "auto");
   const compare = useStore((s) => s.compareProfiles);
-  const showEngine = ["route", "od", "matrix", "accessibility"].includes(tool.id);
   const showFeed = tool.group === "transit";
-  const showCompare = tool.usesProfile && !!tool.buildEach;
   const active = profileId ?? service?.default_profile_id ?? "";
-  const others = (service?.loaded_profiles ?? []).filter((p) => p.profile_id !== active);
   if (!tool.usesProfile && !showFeed) return null;
   const toggleCompare = (id: string) => setState((prev) => ({ compareProfiles: prev.compareProfiles.includes(id) ? prev.compareProfiles.filter((x) => x !== id) : [...prev.compareProfiles, id] }));
   return (
     <div className="picker-row">
       {tool.usesProfile && (
-        <label className="field">
-          <span>Profile</span>
-          <select value={profileId ?? service?.default_profile_id ?? ""} onChange={(e) => setState({ profileId: e.target.value })}>
-            {(service?.loaded_profiles ?? []).map((p) => (
-              <option key={p.profile_id} value={p.profile_id}>
-                {p.profile_id} ({p.mode})
-              </option>
-            ))}
-            {!service && <option value="">Loading…</option>}
-          </select>
-          <small className="muted">{service?.loaded_profiles.find((p) => p.profile_id === active)?.label}</small>
+        <ProfileControl
+          profiles={service?.loaded_profiles ?? []} selected={active}
+          choose={(id) => setState({ profileId: id, compareProfiles: compare.filter((other) => other !== id) })}
+          compare={tool.buildEach ? compare : undefined} toggle={toggleCompare}
+        >
           <WalkingProfileHint profile={active} service={service} />
-        </label>
+        </ProfileControl>
       )}
       {showFeed && (
         <label className="field">
@@ -138,30 +123,12 @@ function ProfilePicker({ tool, service }: { tool: ToolDef; service: ServiceInfo 
           </select>
         </label>
       )}
+      {showFeed && service && !service.loaded_transit_feeds.length && (
+        <button className="journey-action" type="button" onClick={() => setState({ setupOpen: true })}>Add a transit feed</button>
+      )}
       {showFeed && FEED_CHOICE_TOOLS.has(tool.id) && service && service.loaded_transit_feeds.length > 0 && (
         <div className="field field-wide">
           <FeedChoiceControl call={feedCall} loaded={service.loaded_transit_feeds.map((feed) => feed.feed_id)} feedId={feedId ?? service.loaded_transit_feeds[0]?.feed_id ?? null} />
-        </div>
-      )}
-      {showEngine && (
-        <label className="field">
-          <span>Turn restrictions</span>
-          <select value={engineMode} onChange={(e) => setFormValue(tool.id, "engine_mode", e.target.value)}>
-            <option value="auto">all restrictions</option>
-            <option value="ignore_multi_edge_restrictions">ignore multi-edge restrictions</option>
-          </select>
-        </label>
-      )}
-      {showCompare && others.length > 0 && (
-        <div className="field field-wide compare-row">
-          <span>Compare with</span>
-          <div className="chip-row">
-            {others.map((p) => (
-              <button key={p.profile_id} type="button" className={`chip${compare.includes(p.profile_id) ? " is-active" : ""}`} onClick={() => toggleCompare(p.profile_id)} title={p.label}>
-                {p.profile_id} <span className="muted">({p.mode})</span>
-              </button>
-            ))}
-          </div>
         </div>
       )}
     </div>
@@ -177,108 +144,26 @@ function WalkingProfileHint({ profile, service }: { profile: string; service: Se
 
 // --- Routes (shared start/end pairs) ---
 
-function coord(p: InputPoint | null): string {
-  return p ? `${p.lon.toFixed(4)}, ${p.lat.toFixed(4)}` : "";
-}
-
 function RoutesEditor({ tool }: { tool: ToolDef }) {
   const routes = useStore((s) => s.routes);
-  const activeRoute = useStore((s) => s.activeRoute);
-  const activeEnd = useStore((s) => s.activeEnd);
+  const activeRoute = useStore((s) => Math.min(s.activeRoute, s.routes.length - 1));
   // Only whether a view exists: the bounds are read on click, so a map move does not render the list again.
   const hasViewport = useStore((s) => s.viewport.bbox !== null);
-  const [count, setCount] = useState(10);
-  const [pasteOpen, setPasteOpen] = useState(false);
-  const [pasteText, setPasteText] = useState("");
   const view3d = useStore((s) => s.mapStyle.view3d);
   // Swatches use the map's colours, which follow the basemap tone.
   useStore((s) => s.mapTone);
-  const multi = routes.length > 1;
-  const active = routes[Math.min(activeRoute, routes.length - 1)];
+  const active = routes[activeRoute];
   const showAltitude = view3d || [active?.origin?.z, active?.destination?.z].some((z) => typeof z === "number" && Number.isFinite(z));
-  const placed = routes.filter((r) => r.origin && r.destination).length;
-
-  const scatter = () => {
-    const viewport = getState().viewport.bbox;
-    if (!viewport) return;
-    const [w, s, e, n] = viewport;
-    const padX = (e - w) * 0.1;
-    const padY = (n - s) * 0.1;
-    const random = (prefix: string): InputPoint => ({
-      id: nextPointId(prefix),
-      lon: w + padX + Math.random() * (e - w - 2 * padX),
-      lat: s + padY + Math.random() * (n - s - 2 * padY),
-    });
-    const generated = Array.from({ length: Math.max(1, count) }, () => ({ ...emptyRoute(), origin: random("origin"), destination: random("destination") }));
-    const kept = routes.filter((r) => r.origin || r.destination);
-    setRoutes([...kept, ...generated], kept.length);
-  };
-
-  const applyPaste = () => {
-    const parsed: RouteInput[] = [];
-    const point = (prefix: string, lon: number, lat: number, z?: unknown): InputPoint => ({ id: nextPointId(prefix), lon, lat, ...(typeof z === "number" && Number.isFinite(z) ? { z } : {}) });
-    try {
-      const value = JSON.parse(pasteText);
-      const list = Array.isArray(value) ? value : Array.isArray((value as { routes?: unknown[] }).routes) ? (value as { routes: unknown[] }).routes : [];
-      for (const item of list as Record<string, unknown>[]) {
-        const o = item.origin as Record<string, unknown> | undefined;
-        const d = item.destination as Record<string, unknown> | undefined;
-        if (o && d && typeof o.lon === "number" && typeof o.lat === "number" && typeof d.lon === "number" && typeof d.lat === "number") {
-          parsed.push({ ...emptyRoute(), origin: point("origin", o.lon, o.lat, o.z), destination: point("destination", d.lon, d.lat, d.z) });
-        } else if (Array.isArray(item) && item.length >= 4 && item.every((v) => typeof v === "number")) {
-          parsed.push({ ...emptyRoute(), origin: point("origin", item[0], item[1]), destination: point("destination", item[2], item[3]) });
-        }
-      }
-    } catch {
-      // Fall back to four numbers per line: "lon lat lon lat" with any separators.
-      for (const line of pasteText.split(/\n/)) {
-        const nums = line.match(/-?\d+(?:\.\d+)?/g)?.map(Number) ?? [];
-        if (nums.length >= 4) parsed.push({ ...emptyRoute(), origin: point("origin", nums[0], nums[1]), destination: point("destination", nums[2], nums[3]) });
-      }
-    }
-    if (parsed.length) {
-      const kept = routes.filter((r) => r.origin || r.destination);
-      setRoutes([...kept, ...parsed], kept.length);
-      setPasteText("");
-      setPasteOpen(false);
-    }
-  };
-
   return (
-    <div className="points routes">
-      <div className="points-head">
-        <span className="section-title">{multi ? `${routes.length} routes` : "Start and end"}</span>
-        <button type="button" className="btn btn-ghost btn-small" onClick={() => addRoute()}>
-          Add route
-        </button>
-        {(placed > 0 || multi) && (
-          <button type="button" className="btn btn-ghost btn-small" onClick={clearRoutes}>
-            Clear
-          </button>
-        )}
-      </div>
-      <ul className="route-list">
-        {routes.slice(0, 80).map((route, index) => {
-          const isActive = index === activeRoute;
-          const color = multi ? routeColor(index) : PALETTE.crimson;
-          return (
-            <li key={route.id} className={`route-row${isActive ? " is-active" : ""}`}>
-              <button type="button" className="route-swatch" style={{ background: color, color: markerInk() }} onClick={() => setActiveRoute(index)} title="Make this the active route" aria-label={`Route ${index + 1}`} aria-pressed={isActive}>
-                {multi ? index + 1 : ""}
-              </button>
-              <EndButton label="A" point={route.origin} active={isActive && activeEnd === "origin"} onClick={() => setActiveRoute(index, "origin")} />
-              <EndButton label="B" point={route.destination} active={isActive && activeEnd === "destination"} onClick={() => setActiveRoute(index, "destination")} />
-              <button type="button" className="icon-btn" onClick={() => swapRoute(index)} title="Swap start and end" aria-label="Swap start and end" disabled={!route.origin && !route.destination}>
-                <Icon name="swap" />
-              </button>
-              <button type="button" className="icon-btn" onClick={() => removeRoute(index)} aria-label="Remove route" title="Remove route">
-                <Icon name="close" />
-              </button>
-            </li>
-          );
-        })}
-        {routes.length > 80 && <li className="muted">and {routes.length - 80} more</li>}
-      </ul>
+    <RouteEditor
+      key={tool.id + active.id}
+      hasViewport={hasViewport} routes={routes} index={activeRoute} actions={routeActions} usesVias={tool.usesVias}
+      canAddStop={!!tool.usesVias || tool.id === "route"}
+      selectWaypoints={() => setState({ tool: "waypoints" })}
+      clear={clearRoutes} color={routeColor(activeRoute)}
+      setClickTarget={setClickTarget} releaseClickTarget={releaseClickTarget}
+      icon={(name) => <Icon name={name} size={15} />}
+    >
       {showAltitude && active && <div className="altitude-inputs">
         {(["origin", "destination"] as const).map((end) => <label key={end}>{end === "origin" ? "A" : "B"} altitude m<input type="number" step={0.1} placeholder="auto snap" disabled={!active[end]} value={active[end]?.z ?? ""} onChange={(e) => {
           const point = active[end];
@@ -286,52 +171,7 @@ function RoutesEditor({ tool }: { tool: ToolDef }) {
         }} /></label>)}
       </div>}
       {showAltitude && active && <p className="style-note">Moving a marker clears its fixed elevation.</p>}
-      {tool.usesVias && active && active.vias.length > 0 && (
-        <ul className="point-list via-list">
-          {active.vias.map((via, v) => (
-            <li key={`${via.id}-${v}`}>
-              <span className="point-index">via {v + 1}</span>
-              <span className="point-coord">{coord(via)}</span>
-              <select value={via.kind ?? "break"} onChange={(e) => updateVia(activeRoute, v, { kind: e.target.value })} aria-label="Stop kind">
-                <option value="break">break</option>
-                <option value="through">through</option>
-              </select>
-              <button type="button" className="icon-btn" onClick={() => removeVia(activeRoute, v)} aria-label="Remove via" title="Remove via">
-                <Icon name="close" />
-              </button>
-            </li>
-          ))}
-        </ul>
-      )}
-      <div className="slot-body">
-        <div className="slot-actions">
-          <input type="number" min={1} max={2000} value={count} onChange={(e) => setCount(Number(e.target.value))} aria-label="Random route count" />
-          <button type="button" className="btn btn-small" onClick={scatter} disabled={!hasViewport}>
-            Scatter routes in view
-          </button>
-          <button type="button" className="btn btn-ghost btn-small" onClick={() => setPasteOpen((v) => !v)}>
-            Paste
-          </button>
-        </div>
-        {pasteOpen && (
-          <div className="paste">
-            <textarea rows={4} value={pasteText} onChange={(e) => setPasteText(e.target.value)} placeholder={'[{"origin":{"lon":6.56,"lat":53.22},"destination":{"lon":6.6,"lat":53.2}}] or one "lon,lat,lon,lat" per line'} />
-            <button type="button" className="btn btn-small" onClick={applyPaste}>
-              Add routes
-            </button>
-          </div>
-        )}
-      </div>
-    </div>
-  );
-}
-
-function EndButton({ label, point, active, onClick }: { label: string; point: InputPoint | null; active: boolean; onClick: () => void }) {
-  return (
-    <button type="button" className={`route-end${active ? " is-target" : ""}${point ? "" : " is-empty"}`} onClick={onClick} title={point ? `Next click moves ${label}` : `Next click places ${label}`}>
-      <span className="route-end-label">{label}</span>
-      <span className="route-end-coord">{point ? coord(point) : "Click the map"}</span>
-    </button>
+    </RouteEditor>
   );
 }
 
@@ -362,51 +202,9 @@ function PointsEditor({ tool }: { tool: ToolDef }) {
 }
 
 function SlotRow({ tool, slot, points, active, hasViewport }: { tool: ToolDef; slot: SlotDef; points: InputPoint[]; active: boolean; hasViewport: boolean }) {
-  const [randomCount, setRandomCount] = useState(slot.max === 1 ? 1 : 20);
-  const [pasteOpen, setPasteOpen] = useState(false);
-  const [pasteText, setPasteText] = useState("");
   useStore((s) => s.mapTone);
   const color = slotColor(slot.id);
   const multi = slot.max !== 1;
-
-  const scatter = () => {
-    const viewport = getState().viewport.bbox;
-    if (!viewport) return;
-    const [w, s, e, n] = viewport;
-    // Keep away from the edges so snapping has network nearby.
-    const padX = (e - w) * 0.1;
-    const padY = (n - s) * 0.1;
-    const generated: InputPoint[] = Array.from({ length: Math.max(1, randomCount) }, () => ({
-      id: nextPointId(slot.id),
-      lon: w + padX + Math.random() * (e - w - 2 * padX),
-      lat: s + padY + Math.random() * (n - s - 2 * padY),
-    }));
-    setPoints(slot.id, multi ? [...points, ...generated] : generated.slice(0, 1));
-  };
-
-  const applyPaste = () => {
-    const parsed: InputPoint[] = [];
-    try {
-      const value = JSON.parse(pasteText);
-      const list = Array.isArray(value) ? value : Array.isArray((value as { points?: unknown[] }).points) ? (value as { points: unknown[] }).points : [];
-      for (const item of list as Record<string, unknown>[]) {
-        if (typeof item.lon === "number" && typeof item.lat === "number") {
-          parsed.push({ id: String(item.id ?? nextPointId(slot.id)), lon: item.lon, lat: item.lat, z: typeof item.z === "number" ? item.z : undefined, weight: typeof item.weight === "number" ? item.weight : undefined });
-        }
-      }
-    } catch {
-      // Fall back to "lon,lat" or "lon lat" per line.
-      for (const line of pasteText.split(/\n/)) {
-        const m = line.trim().match(/^(-?\d+(?:\.\d+)?)[ ,;\t]+(-?\d+(?:\.\d+)?)/);
-        if (m) parsed.push({ id: nextPointId(slot.id), lon: Number(m[1]), lat: Number(m[2]) });
-      }
-    }
-    if (parsed.length) {
-      setPoints(slot.id, multi ? [...points, ...parsed] : parsed.slice(0, 1));
-      setPasteText("");
-      setPasteOpen(false);
-    }
-  };
 
   return (
     <div className={`slot${active ? " is-active" : ""}`}>
@@ -417,24 +215,9 @@ function SlotRow({ tool, slot, points, active, hasViewport }: { tool: ToolDef; s
       </button>
       {active && (
         <div className="slot-body">
-          {slot.hint && <div className="muted">{slot.hint}</div>}
-          <div className="slot-actions">
-            {multi && <input type="number" min={1} max={5000} value={randomCount} onChange={(e) => setRandomCount(Number(e.target.value))} aria-label="Random point count" />}
-            <button type="button" className="btn btn-small" onClick={scatter} disabled={!hasViewport}>
-              {multi ? "Scatter in view" : "Random in view"}
-            </button>
-            <button type="button" className="btn btn-ghost btn-small" onClick={() => setPasteOpen((v) => !v)}>
-              Paste
-            </button>
-          </div>
-          {pasteOpen && (
-            <div className="paste">
-              <textarea rows={4} value={pasteText} onChange={(e) => setPasteText(e.target.value)} placeholder={'[{"id":"a","lon":6.56,"lat":53.22}] or one "lon,lat" per line'} />
-              <button type="button" className="btn btn-small" onClick={applyPaste}>
-                Add points
-              </button>
-            </div>
-          )}
+          <div className="muted">{slot.hint ?? (multi ? "Click the map to add points." : "Click the map to set the point.")}</div>
+          <PointEntry multiple={multi} hasViewport={hasViewport} getBounds={() => getState().viewport.bbox}
+            add={(list) => setPoints(slot.id, [...(multi ? points : []), ...list.map((point) => ({ ...point, id: point.id ?? nextPointId(slot.id) }))])} />
           {points.length > 0 && (
             <ul className="point-list">
               {points.slice(0, 60).map((p, index) => (
@@ -504,35 +287,11 @@ function StopTiming({ slot, index, point }: { slot: string; index: number; point
 
 function FormFields({ tool, service }: { tool: ToolDef; service: ServiceInfo | null }) {
   const form = useStore((s) => s.form[tool.id]) ?? {};
-  const merged = useMemo(() => ({ ...fieldDefaults(tool), ...form }), [tool, form]);
-  const [openGroups, setOpenGroups] = useState<Record<string, boolean>>({});
-  const groups: { name: string | undefined; fields: Field[] }[] = [];
-  for (const field of tool.fields) {
-    if (field.when && !field.when(merged)) continue;
-    const last = groups[groups.length - 1];
-    if (last && last.name === field.group) last.fields.push(field);
-    else groups.push({ name: field.group, fields: [field] });
-  }
+  const merged = { ...fieldDefaults(tool), ...form };
   return (
     <div className="form">
-      {groups.map((group, i) =>
-        group.name ? (
-          <details key={`${group.name}-${i}`} open={openGroups[group.name] ?? false} onToggle={(e) => setOpenGroups((g) => ({ ...g, [group.name!]: (e.target as HTMLDetailsElement).open }))}>
-            <summary>{group.name}</summary>
-            <div className="form-grid">
-              {group.fields.map((f) => (
-                <FieldControl key={f.key} tool={tool.id} field={f} value={merged[f.key]} service={service} />
-              ))}
-            </div>
-          </details>
-        ) : (
-          <div className="form-grid" key={`ungrouped-${i}`}>
-            {group.fields.map((f) => (
-              <FieldControl key={f.key} tool={tool.id} field={f} value={merged[f.key]} service={service} />
-            ))}
-          </div>
-        ),
-      )}
+      <Options fields={withTurnRestrictions(tool)} form={merged} grid="form-grid" initiallyOpen={tool.input !== "routes" || tool.group === "transit"}
+        render={(field) => <FieldControl key={field.key} tool={tool.id} field={field} value={merged[field.key]} service={service} />} />
     </div>
   );
 }
@@ -587,13 +346,14 @@ function FieldControl({ tool, field, value, service }: { tool: ToolId; field: Fi
     return (
       <label className="field">
         <span>{field.label}</span>
-        <select value={String(value ?? "")} onChange={(e) => set(e.target.value)}>
+        <select value={String(value ?? field.default ?? "")} onChange={(e) => set(e.target.value)}>
           {options.map((o) => (
             <option key={o.value} value={o.value}>
               {o.label}
             </option>
           ))}
         </select>
+        {field.hint && <small className="muted">{field.hint}</small>}
         {(field.key === "pedestrian_profile_id" || field.key === "transfer_profile_id") && <WalkingProfileHint profile={String(value ?? "")} service={service} />}
       </label>
     );
@@ -670,8 +430,7 @@ function RunBar({ tool, service }: { tool: ToolDef; service: ServiceInfo | null 
   const live = useStore((s) => s.live);
   const apiBase = useStore((s) => s.apiBase);
   const raw = useStore((s) => s.raw[tool.id] ?? null);
-  // Before the first run the results area says what is missing; after it, the hint sits under the button.
-  const hasResult = useStore((s) => s.result !== null);
+  useStore((s) => s.compareProfiles);
   // Re-derive the preview when points, routes or form values change.
   useStore((s) => s.points);
   useStore((s) => s.routes);
@@ -755,8 +514,8 @@ function RunBar({ tool, service }: { tool: ToolDef; service: ServiceInfo | null 
       </details>
       <div className="run-bar">
         <div className="run-row">
-          <button type="button" className="btn btn-primary" onClick={run} disabled={running || !!plan.error}>
-            {running ? "Running…" : count > 1 ? `Run ${count} routes` : (tool.runLabel ?? `Run ${lowerFirst(tool.label)}`)}
+          <button type="button" className="btn btn-primary" onClick={run} disabled={running || !service || !!plan.error}>
+            {running ? "Running…" : count > 1 ? `Run ${count} requests` : tool.id === "route" ? "Calculate route" : (tool.runLabel ?? `Run ${lowerFirst(tool.label)}`)}
           </button>
           {tool.live && (
             <label className="field-check live-toggle" title="Run again whenever a marker moves or an option changes">
@@ -769,7 +528,7 @@ function RunBar({ tool, service }: { tool: ToolDef; service: ServiceInfo | null 
           <span>The request JSON was edited, so form changes are ignored.</span>
           <button type="button" className="btn btn-small" onClick={() => setState((prev) => ({ raw: { ...prev.raw, [tool.id]: null } }))}>Use the form</button>
         </div>}
-        {plan.error && (hasResult || plan.raw) && <div className="hint-text">{plan.error}</div>}
+        {service && plan.error && <div role="status" className="hint-text">{plan.error}</div>}
       </div>
     </>
   );

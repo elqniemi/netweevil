@@ -1,3 +1,4 @@
+import { tintLandmarks } from "../../../frontend/src/workspace/cartography";
 import maplibregl, { type ExpressionSpecification, type GeoJSONSource, type Map as MapLibreMap, type MapLayerMouseEvent, type MapMouseEvent, type MapTouchEvent, type StyleSpecification } from "maplibre-gl";
 import "maplibre-gl/dist/maplibre-gl.css";
 import { useEffect, useMemo, useRef } from "react";
@@ -291,6 +292,7 @@ export function MapView() {
     };
     map.on("moveend", syncViewport);
     map.on("style.load", () => {
+      if (resolvedBasemap(getState()) === "positron") tintLandmarks(map);
       addLayers(map, resolvedBasemap(getState()) === "dark");
       ready.current = true;
       sync();

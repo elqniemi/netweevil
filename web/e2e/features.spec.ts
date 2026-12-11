@@ -183,10 +183,18 @@ test("downloads a run report and the result as GeoPackage and Parquet", async ({
   expect(parquet.bytes.subarray(0, 4).toString("latin1")).toBe("PAR1");
 });
 
-test("downloads a matrix as Parquet from the Arrow endpoint", async ({ page }) => {
+test("pages through a matrix and downloads it as Parquet from the Arrow endpoint", async ({ page }) => {
   await importSample(page);
-  const outcome = await run(page, "matrix", { origins: around(3, "o"), destinations: around(4, "d") });
+  const outcome = await run(page, "matrix", { origins: around(11, "o"), destinations: around(12, "d") });
   expect(outcome.error).toBeNull();
+  const result = page.locator(".results");
+  await result.getByRole("tab", { name: "Summary" }).press("ArrowRight");
+  await expect(result.getByRole("tab", { name: "Table" })).toHaveAttribute("aria-selected", "true");
+  await expect(result.locator("tbody tr")).toHaveCount(100);
+  await result.getByRole("button", { name: "Next" }).click();
+  await expect(result.locator("tbody tr")).toHaveCount(32);
+  await result.getByRole("button", { name: "Previous" }).click();
+  await expect(result.locator("tbody tr")).toHaveCount(100);
   await page.getByRole("button", { name: "Export the result" }).click();
   const [download] = await Promise.all([page.waitForEvent("download"), page.getByRole("menuitem", { name: "All cells (Parquet)" }).click()]);
   const chunks: Buffer[] = [];

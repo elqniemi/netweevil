@@ -5,6 +5,8 @@ on:
     branches: [main]
     paths:
       - "web/**"
+      - "frontend/src/workspace/**"
+      - "docs/api/openapi.yaml"
       - "crates/**"
       - "Cargo.toml"
       - "Cargo.lock"
@@ -13,6 +15,8 @@ on:
   pull_request:
     paths:
       - "web/**"
+      - "frontend/src/workspace/**"
+      - "docs/api/openapi.yaml"
       - "crates/wasm/**"
       - "scripts/build_web.sh"
       - ".github/workflows/web.yml"

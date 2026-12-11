@@ -1,0 +1,20 @@
+@import "../workspace/inputs.css";
+
+.tool-panel {
+  --divider: var(--border);
+  --action: var(--accent-text);
+  --secondary: var(--text-2);
+  --invalid: var(--err);
+}
+.tool-panel > .tool-head { padding-bottom: 12px; border-bottom: 1px solid var(--border); }
+.tool-panel > .tool-head h1 { font-size: 20px; }
+.tool-panel > .journey { margin-bottom: 16px; }
+.tool-panel > .picker-row { grid-template-columns: minmax(0, 1fr); margin-bottom: 16px; }
+.tool-panel > .form > .analysis-options:last-child { border-bottom: 0; }
+.tool-panel > .form:has(+ .request-group) { margin-bottom: 0; }
+.tool-panel > .request-group { margin-bottom: 0; }
+.tool-panel > .request-group > summary { min-height: 38px; padding: 10px 0; font-size: 13px; }
+.tool-panel > .run-bar { padding-top: 12px; }
+.tool-panel .slot-actions { flex-wrap: wrap; }
+.tool-panel .form-grid > .field:has(small) { grid-column: 1 / -1; }
+.tool-panel { scroll-padding-bottom: 72px; }

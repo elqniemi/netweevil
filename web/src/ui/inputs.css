@@ -1,0 +1,24 @@
+@import "../../../frontend/src/workspace/inputs.css";
+
+.panel-body:has(.analysis-inputs) {
+  --divider: var(--line);
+  --action: var(--accent-ink);
+  --secondary: var(--ink-2);
+  --invalid: var(--danger);
+}
+.analysis-inputs .tool-picker { padding-bottom: 12px; border-bottom: 1px solid var(--line); }
+.analysis-inputs .tool-picker h1 { font-size: 20px; font-weight: 600; margin: 0; line-height: 1.3; }
+.analysis-inputs > .groups { margin-top: -16px; }
+.analysis-inputs > .groups > .group > .group-head { height: 38px; }
+.analysis-inputs + .run-bar .request-warning { color: var(--warn); }
+.analysis-inputs + .run-bar .kbd-hint { display: none; }
+.analysis-inputs + .run-bar .run-row { flex-wrap: wrap; }
+.analysis-inputs .timed-point { flex-wrap: wrap; padding: 6px 0; }
+.analysis-inputs .arrival-window {
+  order: 1;
+  width: 100%;
+  display: grid;
+  align-items: end;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 6px;
+}

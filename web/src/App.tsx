@@ -1,3 +1,4 @@
+import { ToolNavigation } from "./ui/Navigation";
 import { Component, Suspense, lazy, useEffect, useState, type ReactNode } from "react";
 import { MapView } from "./map/MapView";
 import { Legend } from "./ui/Legend";
@@ -8,7 +9,7 @@ import { setPoints, setState, useStore } from "./state/store";
 import { TOOL_BY_ID } from "./tools/catalog";
 import { DataPanel, FileButton, SampleButton } from "./ui/DataPanel";
 import { ResultsPanel } from "./ui/ResultsPanel";
-import { AreaBanner, CommandPalette, HoverCard, JobsPanel, Settings, TopBar, useThemeAttribute } from "./ui/Shell";
+import { AreaBanner, HoverCard, JobsPanel, Settings, TopBar, useThemeAttribute } from "./ui/Shell";
 import { ToolPanel, runCurrentTool } from "./ui/ToolPanel";
 import { getState } from "./state/store";
 import { useProfilesOpen } from "./editors/profile/host";
@@ -78,12 +79,12 @@ function Welcome() {
   return (
     <div className="welcome welcome-first">
       <h1>Open a street network</h1>
-      <p>Drop an OpenStreetMap extract (.osm.pbf) here, or choose one. Routes, travel time matrices, service areas, transit, vehicle routing and simulation then run on this computer.</p>
+      <p>Drop an OpenStreetMap file (.osm.pbf) here, or try the centre of Groningen.</p>
       <div className="row-actions">
         <FileButton label="Choose a file" primary />
         <SampleButton />
       </div>
-      <p className="hint">Extracts by region are available from download.geofabrik.de. The sample is the centre of Groningen, 0.4 MB. Files stay on this computer; nothing is uploaded.</p>
+      <p className="hint">Get regional extracts from <a href="https://download.geofabrik.de/" target="_blank" rel="noreferrer">Geofabrik</a>. Files stay on this computer.</p>
     </div>
   );
 }
@@ -137,6 +138,7 @@ function useFileDrop(): boolean {
 function useShortcuts() {
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
+      if (document.querySelector("dialog[open]")) return;
       const mod = event.ctrlKey || event.metaKey;
       if (mod && event.key.toLowerCase() === "k") {
         event.preventDefault();
@@ -170,6 +172,7 @@ export function App() {
         Skip to the analysis panel
       </a>
       <TopBar />
+      <ToolNavigation />
       <div className="workspace">
         <div id="panel" className="sidebar-slot">
           {profilesOpen ? (
@@ -213,7 +216,6 @@ export function App() {
           <div className="drop-message">Drop to add: .osm.pbf street network, GTFS .zip timetable, or .csv / .geojson points</div>
         </div>
       )}
-      <CommandPalette />
       <Settings />
     </div>
   );

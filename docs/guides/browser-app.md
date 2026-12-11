@@ -63,7 +63,7 @@ worker add the headers on a host that cannot.
    choose "Use the sample area" (the centre of Groningen, 0.4 MB).
 2. Check the name, the area and the travel profiles, then choose Import. The
    form shows the memory the import is expected to need.
-3. Pick an analysis from the list or with the search (Ctrl+K), click the map
+3. Choose a tool from the top bar or use **Find a tool** (Ctrl+K or ⌘K). Click the map
    to place points, and run it. Routes update as you drag their points.
 4. Read the result on the map and in the panel below it. Export gives the
    map layers as GeoJSON, the rows as CSV and the reply as JSON. For a
@@ -85,6 +85,19 @@ The link button copies an address that holds the chosen analysis, its
 points and its options. It opens the same view on a computer that has the
 same dataset imported under the same name. The address does not contain the
 data.
+
+### Find a tool
+
+Start with **Routes → Route**. Click the map twice or enter coordinates
+in longitude, latitude order. **Add stop** switches to waypoints.
+Open **Options** to search for a setting. For a travel time map choose
+**Reach → Service area**. Use **Transit** for timetables and feeds,
+**Plan** for scenarios and fleet planning, and **Traffic** for simulation.
+
+**Explore → All operations** lists advanced requests from the API reference.
+The browser runs requests against its own workspace. Operations that need
+server files or a remote connection can have different requirements in
+the browser.
 
 ### What it runs
 

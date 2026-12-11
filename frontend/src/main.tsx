@@ -6,6 +6,9 @@ import "./styles.css";
 import "./editors/transit/transit.css";
 // The edit pickers of the transit tools use the timetable editor's styles.
 import "./editors/timetable/timetable.css";
+import "./workspace/navigation.css";
+import "./ui/inputs.css";
+import "./ui/outcomes.css";
 
 const queryClient = new QueryClient({
   defaultOptions: { queries: { refetchOnWindowFocus: false, retry: 0 } },

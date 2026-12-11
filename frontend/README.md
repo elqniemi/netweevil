@@ -36,6 +36,11 @@ The console uses Vite, React 19, TanStack Query, MapLibre GL and deck.gl.
    cargo build --release -p netweevil-cli
    ```
 
+The console and browser app share the navigation, analysis controls, result
+summaries and operation browser in `frontend/src/workspace/`. Both read
+`docs/api/openapi.yaml` at build time. Keep these paths in the checkout
+when building either app.
+
 ## Develop
 
 1. Start an API on `127.0.0.1:8080`, for example with
@@ -93,7 +98,7 @@ a rule or in a `style` attribute.
 | Data | `--on-data`, `--sign-bg`, `--elevation-low`, `--elevation-high` (the same in both themes) |
 | Type | `--font`, `--mono`, `--text-xs` (11 px), `--text-sm` (12), `--text-md` (13), `--text-lg` (15), `--text-xl` (18), `--leading`, `--weight-medium`, `--weight-strong` |
 | Space | `--space-1` to `--space-8`: 2, 4, 6, 8, 12, 16, 24, 32 px |
-| Size | `--control-h` (28 px), `--control-h-sm` (24), `--row-h` (26), `--header-h`, `--rail-w`, `--sidebar-w` |
+| Size | `--control-h` (34 px), `--control-h-sm` (24), `--row-h` (26), `--header-h`, `--nav-height`, `--sidebar-w` |
 | Radius | `--radius-sm`, `--radius`, `--radius-lg`, `--radius-pill` |
 | Elevation | `--shadow-1` (things on the map), `--shadow-2` (menus and dialogs) |
 | Motion | `--dur-fast` (120 ms), `--dur` (180 ms), `--ease` |

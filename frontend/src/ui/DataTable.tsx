@@ -1,7 +1,7 @@
 import { memo, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { TransitTimeContext } from "../api/time";
 import type { TableData } from "../geo/export";
-import { fmtValue } from "./format";
+import { fieldLabel, fmtValue } from "./format";
 import { Icon } from "./icons";
 
 // --- Sortable table ---
@@ -135,8 +135,8 @@ export function DataTable({ table, activeRow = null, onRowClick, rowColor, timeC
             {rowColor && <th className="th-swatch" />}
             {table.columns.map((c) => (
               <th key={c} className={`${sort?.column === c ? "is-sorted" : ""}${numeric.has(c) ? " num" : ""}`} aria-sort={sort?.column === c ? (sort.direction === 1 ? "ascending" : "descending") : undefined}>
-                <button type="button" className="th-sort" onClick={() => toggle(c)} title={`Sort by ${c}`}>
-                  {c}
+                <button type="button" className="th-sort" onClick={() => toggle(c)} title={`Sort by ${fieldLabel(c)} (${c})`}>
+                  {fieldLabel(c) || c}
                   {sort?.column === c && <Icon name={sort.direction === 1 ? "chevron-up" : "chevron-down"} size={10} />}
                 </button>
               </th>

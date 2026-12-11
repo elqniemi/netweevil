@@ -11,9 +11,9 @@
   /* Only for ids, coordinates and code. */
   --font-mono: ui-monospace, "SF Mono", "Cascadia Mono", "Roboto Mono", Menlo, Consolas, monospace;
   --text-xs: 11px;
-  --text-sm: 12px;
-  --text-md: 13px;
-  --text-lg: 15px;
+  --text-sm: 13px;
+  --text-md: 14px;
+  --text-lg: 16px;
   --text-xl: 20px;
   --leading: 1.45;
   --weight-normal: 400;
@@ -29,10 +29,10 @@
   --space-6: 32px;
 
   /* Sizes of fixed parts. */
-  --control-height: 30px;
+  --control-height: 34px;
   --control-height-small: 24px;
-  --topbar-height: 44px;
-  --sidebar-width: 348px;
+  --topbar-height: 54px;
+  --sidebar-width: 372px;
 
   /* Radius: controls, panels, dialogs. */
   --radius-1: 4px;
@@ -54,17 +54,17 @@
   --ink: #16232e;
   --ink-2: #44525e;
   --ink-3: #6b7a87;
-  --accent: #0e7c86;
-  --accent-hover: #0b6a73;
-  --accent-ink: #0a5f67;
-  --accent-weak: #e2f1f2;
+  --accent: #124de4;
+  --accent-hover: #0d3ebf;
+  --accent-ink: #0b40bc;
+  --accent-weak: #e1ebff;
   --on-accent: #ffffff;
   --danger: #b3261e;
   --danger-weak: #fbecea;
   --warn: #8a5a00;
   --warn-weak: #fcf2d9;
   --ok: #1d7a4f;
-  --focus: #0e7c86;
+  --focus: #124de4;
   --scrim: rgb(22 35 46 / 0.32);
   /* Elevation: only for what floats over the map. */
   --shadow-1: 0 1px 2px rgb(22 35 46 / 0.1), 0 2px 8px rgb(22 35 46 / 0.1);
@@ -82,17 +82,17 @@
   --ink: #e6edf2;
   --ink-2: #b1bec8;
   --ink-3: #8494a0;
-  --accent: #3fb5bf;
-  --accent-hover: #5cc5ce;
-  --accent-ink: #7fd3da;
-  --accent-weak: #12363b;
-  --on-accent: #05252a;
+  --accent: #91b5ff;
+  --accent-hover: #b0cbff;
+  --accent-ink: #a6c3ff;
+  --accent-weak: #1e365d;
+  --on-accent: #0b1d3f;
   --danger: #f08a80;
   --danger-weak: #3a1c1a;
   --warn: #e3b352;
   --warn-weak: #33290f;
   --ok: #5fc493;
-  --focus: #5cc5ce;
+  --focus: #b0cbff;
   --scrim: rgb(0 0 0 / 0.5);
   --shadow-1: 0 1px 2px rgb(0 0 0 / 0.4), 0 2px 8px rgb(0 0 0 / 0.35);
   --shadow-2: 0 2px 4px rgb(0 0 0 / 0.4), 0 12px 32px rgb(0 0 0 / 0.5);

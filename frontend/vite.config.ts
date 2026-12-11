@@ -9,6 +9,7 @@ const apiTarget = process.env.NETWEEVIL_API ?? "http://127.0.0.1:8080";
 export default defineConfig({
   plugins: [react()],
   server: {
+    fs: { allow: [".", "../docs/api/openapi.yaml"] },
     port: 5173,
     proxy: {
       "/v1": { target: apiTarget, changeOrigin: true },

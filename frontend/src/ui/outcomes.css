@@ -1,0 +1,114 @@
+@import "../workspace/outcomes.css";
+
+.sidebar .results {
+  --outcome-line: var(--border);
+  --outcome-muted: var(--text-2);
+  --outcome-error: var(--err);
+  padding-top: 10px;
+}
+.sidebar .results-empty {
+  flex: 0 0 auto;
+  padding-block: 0;
+  min-height: 0;
+}
+.results-empty > p {
+  margin: 8px 0;
+}
+.results-failed {
+  overflow-y: auto;
+}
+.results .results-title {
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.results .results-title h2 {
+  font-size: 15px;
+  overflow-wrap: anywhere;
+}
+.results .tabs {
+  margin: 4px 0 10px;
+  flex-shrink: 0;
+  gap: 12px;
+  overflow-x: auto;
+}
+.results .tabs button {
+  margin: 0;
+}
+.results .summary,
+.results .directions:not(.transit-directions) {
+  gap: 12px;
+}
+.results .outcome-details {
+  margin: 0;
+  font-variant-numeric: tabular-nums;
+}
+.results .outcome-details > div {
+  padding: 6px 0;
+  display: flex;
+  gap: 10px;
+  justify-content: space-between;
+  align-items: baseline;
+  border-top: 1px solid var(--border);
+}
+.results .outcome-details dt {
+  color: var(--text-2);
+}
+.results .outcome-details dd {
+  margin: 0;
+  text-align: right;
+  overflow-wrap: anywhere;
+}
+.results .outcome-details .is-text {
+  display: block;
+}
+.results .outcome-details .is-text dd {
+  text-align: left;
+}
+.results .service-context {
+  margin: 0;
+}
+.results .service-context .kv {
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  overflow-wrap: anywhere;
+}
+.results .directions-head {
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: 0;
+  padding-bottom: 6px;
+}
+.results .directions:not(.transit-directions) {
+  overflow: auto;
+}
+.results .directions .steps {
+  min-height: 80px;
+}
+.results .table-tab {
+  overflow: auto;
+}
+.results .table-scroll,
+.results .json-view {
+  min-height: 90px;
+}
+.results .table-toolbar {
+  gap: 6px;
+  margin-bottom: 8px;
+}
+.results .table-toolbar select {
+  max-width: 100%;
+  flex: 1 1 110px;
+  min-width: 0;
+}
+.results:has(.menu-list) {
+  overflow: visible;
+}
+.results .menu-list {
+  max-height: 36dvh;
+  overflow-y: auto;
+}
+@media (min-width: 761px) {
+  .tool-panel:not(.is-collapsed) + .results .menu-list {
+    top: auto;
+    bottom: calc(100% + 4px);
+  }
+}
