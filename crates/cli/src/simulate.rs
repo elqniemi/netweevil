@@ -384,9 +384,14 @@ fn run_with_progress(
 
     // Progress reporter while the engine runs on this thread.
     let progress_handle = handle.clone();
+    // The reporter stops when the run ends, not at its next report.
+    let (done, ended) = std::sync::mpsc::channel::<()>();
     let reporter = std::thread::spawn(move || {
         loop {
-            std::thread::sleep(std::time::Duration::from_secs(2));
+            let wait = ended.recv_timeout(std::time::Duration::from_secs(2));
+            if wait != Err(std::sync::mpsc::RecvTimeoutError::Timeout) {
+                break;
+            }
             let status = progress_handle.status();
             match status.state {
                 SimRunState::Completed | SimRunState::Cancelled | SimRunState::Failed => break,
@@ -414,8 +419,10 @@ fn run_with_progress(
         "running scenario '{}' (seed {})",
         scenario.scenario.id, scenario.scenario.seed
     );
-    let result = runner.run().context("running simulation")?;
+    let result = runner.run().context("running simulation");
+    drop(done);
     let _ = reporter.join();
+    let result = result?;
     Ok((result, network))
 }
 
