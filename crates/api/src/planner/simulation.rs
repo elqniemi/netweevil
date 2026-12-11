@@ -17,7 +17,7 @@ use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use futures_util::StreamExt;
 use netweevil_core::TopologyBundle;
-use netweevil_scenario::compare::{Analysis, Difference};
+use netweevil_scenario::compare::{Analysis, Difference, Indicator};
 use netweevil_scenario::simulation::{
     SimulationView, Spread, apply, change_between, edge_difference, spread,
 };
@@ -433,6 +433,8 @@ fn seeds(given: Option<Seeds>, first: u64) -> Result<Vec<u64>, ApiError> {
 
 fn exports(request: &RunRequest) -> Result<Vec<ExportQuery>, ApiError> {
     let options = &request.export_options;
+    // A mistake shows before the runs, not after them.
+    crate::simulation::parse_crs(options.crs.as_deref(), (0.0, 0.0))?;
     let query = |name: &String| {
         if !EXPORTS.iter().any(|(known, _)| known == name) {
             let known = EXPORTS.map(|(name, _)| name).join(", ");
@@ -527,13 +529,16 @@ struct Progress<'a> {
 }
 
 impl Progress<'_> {
-    fn set(&self, run: usize, share: f64, message: &str) {
-        let total = {
+    fn set(&self, run: usize, share: f64) {
+        let (total, done, count) = {
             let mut shares = self.shares.lock().unwrap_or_else(|e| e.into_inner());
             shares[run] = share;
-            shares.iter().sum::<f64>() / shares.len() as f64
+            let done = shares.iter().filter(|share| **share >= 1.0).count();
+            let total = shares.iter().sum::<f64>() / shares.len() as f64;
+            (total, done, shares.len())
         };
-        self.watch.note(total, message);
+        let message = format!("{done} of {count} simulations finished");
+        self.watch.note(total, &message);
     }
 }
 
@@ -680,7 +685,7 @@ impl Context<'_> {
         let place = |seed: usize| index * study.seeds.len() + seed;
         for (seed, record) in records.iter().enumerate() {
             if record.is_some() {
-                self.progress.set(place(seed), 1.0, "read stored runs");
+                self.progress.set(place(seed), 1.0);
             }
         }
         let facts;
@@ -705,10 +710,9 @@ impl Context<'_> {
                         if self.progress.watch.cancelled() {
                             return Err(cancelled());
                         }
-                        let message = format!("scenario '{id}', seed {seed}");
+                        // Complete only when the record is stored.
                         let report =
-                            |share: f64| self.progress.set(place(position), share, &message);
-                        report(0.0);
+                            |share: f64| self.progress.set(place(position), share.min(0.99));
                         let runner = ready
                             .runner
                             .with_seed(seed)
@@ -717,7 +721,7 @@ impl Context<'_> {
                         let record = self
                             .store(case, seed, key, finished, &ready.topology)
                             .await?;
-                        report(1.0);
+                        self.progress.set(place(position), 1.0);
                         Ok((position, record))
                     }
                 })
@@ -912,6 +916,20 @@ impl Views {
         Self {
             baseline: read(&run.baseline),
             scenarios: run.scenarios.iter().map(read).collect(),
+        }
+    }
+
+    /// Counts the agents that arrived per seed, like the other figures.
+    pub(super) fn per_seed(&self, figures: &mut [Indicator]) {
+        let seeds = self.baseline.as_ref().map_or(1, |view| view.seeds()) as f64;
+        for figure in figures.iter_mut().filter(|f| f.name == "reached_items") {
+            let values = figure
+                .values
+                .iter_mut()
+                .flat_map(|value| [&mut value.value, &mut value.change]);
+            for number in values.chain([&mut figure.baseline]).flatten() {
+                *number /= seeds;
+            }
         }
     }
 

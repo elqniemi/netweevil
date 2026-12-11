@@ -370,7 +370,7 @@ impl PlanRun {
         options: &PlanOptions,
     ) -> Result<(Vec<u8>, PlanSummary), ApiError> {
         let (baseline, tables) = self.tables();
-        let figures = baseline.as_ref().map_or_else(Vec::new, |baseline| {
+        let mut figures = baseline.as_ref().map_or_else(Vec::new, |baseline| {
             let scenarios = self
                 .scenarios
                 .iter()
@@ -380,6 +380,9 @@ impl PlanRun {
             indicators(baseline, &scenarios)
         });
         let views = (analysis == Analysis::Simulation).then(|| Views::of(self));
+        if let Some(views) = &views {
+            views.per_seed(&mut figures);
+        }
         let mut scenarios = Vec::new();
         for (index, (outcome, table)) in self.scenarios.iter().zip(&tables).enumerate() {
             let compared = baseline

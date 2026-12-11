@@ -644,6 +644,11 @@ async fn run_analyses(
     let directory = run_dir(&state, &run_id);
     let plan = Arc::new(plan);
     let count = analyses.len();
+    // A result whose file is gone is made again.
+    state_of_run.results.retain(|result| {
+        let path = result["path"].as_str().map(std::path::Path::new);
+        path.is_some_and(std::path::Path::exists)
+    });
     for (index, (analysis, planned)) in analyses.into_iter().enumerate() {
         let id = planned.id.clone();
         if state_of_run.results.iter().any(|found| found["id"] == id) {
@@ -677,7 +682,8 @@ async fn run_analyses(
         })
         .await?
         .map_err(|error| failed(&id, error))?;
-        state_of_run.results.push(json!({
+        let place = index.min(state_of_run.results.len());
+        let result = json!({
             "id": id,
             "label": planned.label,
             "analysis": analysis.name(),
@@ -685,7 +691,8 @@ async fn run_analyses(
             "bytes": bytes,
             "url": format!("/v1/plans/runs/{run_id}/{id}"),
             "summary": summary,
-        }));
+        });
+        state_of_run.results.insert(place, result);
         state_of_run
             .write(&directory)
             .map_err(|error| failed(&id, error))?;

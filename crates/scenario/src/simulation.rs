@@ -328,6 +328,10 @@ impl SimulationView {
             .map_err(|error| ScenarioError::internal(format!("reading a simulation: {error}")))
     }
 
+    pub fn seeds(&self) -> usize {
+        self.runs.len()
+    }
+
     /// Agents of every seed, with the means over the seeds as totals.
     pub fn agents(&self) -> Table {
         Self::table(&self.runs.iter().collect::<Vec<_>>())

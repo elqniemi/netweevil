@@ -805,6 +805,20 @@ pub(crate) async fn simulation_export(
         .map_err(|error| ApiError::internal(format!("export task failed: {error}")))?
 }
 
+/// The coordinate system of an export. `center` decides the UTM zone.
+pub(crate) fn parse_crs(text: Option<&str>, center: (f64, f64)) -> Result<CoordSystem, ApiError> {
+    let text = text.unwrap_or("utm");
+    match text.to_ascii_lowercase().as_str() {
+        "utm" => Ok(CoordSystem::Utm(Utm::for_point(center.0, center.1))),
+        "wgs84" => Ok(CoordSystem::Wgs84),
+        _ => CoordSystem::from_epsg(text).ok_or_else(|| {
+            ApiError::bad_request(format!(
+                "unknown crs '{text}'; use utm, wgs84 or the EPSG code of a UTM zone"
+            ))
+        }),
+    }
+}
+
 /// Writes a run in the format of `query`.
 pub(crate) fn render_export(
     result: &SimulationResult,
@@ -816,24 +830,6 @@ pub(crate) fn render_export(
         .interval_s
         .filter(|value| *value > 0.0)
         .unwrap_or(900.0);
-    let crs = || -> Result<CoordSystem, ApiError> {
-        let text = query.crs.as_deref().unwrap_or("utm");
-        match text.to_ascii_lowercase().as_str() {
-            "utm" => {
-                let [min_lon, min_lat, max_lon, max_lat] = network_bounds_bbox(network);
-                Ok(CoordSystem::Utm(Utm::for_point(
-                    (min_lon + max_lon) / 2.0,
-                    (min_lat + max_lat) / 2.0,
-                )))
-            }
-            "wgs84" => Ok(CoordSystem::Wgs84),
-            _ => CoordSystem::from_epsg(text).ok_or_else(|| {
-                ApiError::bad_request(format!(
-                    "unknown crs '{text}'; use utm, wgs84 or the EPSG code of a UTM zone"
-                ))
-            }),
-        }
-    };
     let mode = result
         .fleets
         .first()
@@ -841,7 +837,13 @@ pub(crate) fn render_export(
         .unwrap_or_else(|| "car".to_string());
     let timezone = query.timezone.as_deref().unwrap_or("UTC");
     let needs_crs = matches!(query.format.as_str(), "matsim-network" | "matsim-plans");
-    let crs = if needs_crs { Some(crs()?) } else { None };
+    let crs = if needs_crs {
+        let [min_lon, min_lat, max_lon, max_lat] = network_bounds_bbox(network);
+        let center = ((min_lon + max_lon) / 2.0, (min_lat + max_lat) / 2.0);
+        Some(parse_crs(query.crs.as_deref(), center)?)
+    } else {
+        None
+    };
 
     const XML: &str = "application/xml; charset=utf-8";
     const CSV: &str = "text/csv; charset=utf-8";
