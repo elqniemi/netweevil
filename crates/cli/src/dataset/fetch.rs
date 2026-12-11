@@ -1,16 +1,16 @@
 //! `netweevil dataset fetch`: download an OSM extract from Geofabrik (or any
 //! `.osm.pbf` URL) with resume and md5 verification, then optionally import it.
 
-use std::fs::{self, File, OpenOptions};
-use std::io::{self, Read, Write};
-use std::path::{Path, PathBuf};
-use std::time::{Duration, Instant};
+use std::path::PathBuf;
 
 use anyhow::{Context, Result, anyhow, bail};
 use clap::Args;
+use netweevil_fetch::{
+    FetchStatus, HttpTransport, NativeTransport, Timeouts, fetch_file, fetch_text,
+    file_name_from_url,
+};
 use netweevil_persist::WorkspacePaths;
 use serde::Deserialize;
-use ureq::ResponseExt;
 
 use super::{DatasetImportArgs, dataset_import};
 
@@ -30,8 +30,6 @@ const GEOFABRIK_ROOTS: &[&str] = &[
     "south-america",
 ];
 const USER_AGENT: &str = concat!("netweevil/", env!("CARGO_PKG_VERSION"));
-const PROGRESS_INTERVAL: Duration = Duration::from_secs(2);
-const COPY_BUFFER_BYTES: usize = 1 << 20;
 
 #[derive(Args, Debug)]
 #[command(group(
@@ -66,9 +64,9 @@ pub(crate) struct DatasetFetchArgs {
 }
 
 pub(crate) fn dataset_fetch(paths: &WorkspacePaths, args: DatasetFetchArgs) -> Result<()> {
-    let agent = http_agent();
+    let transport = http_transport();
     if let Some(filter) = args.list.as_deref() {
-        let regions = load_index(&agent)?;
+        let regions = load_index(&transport)?;
         for region in filter_regions(&regions, filter) {
             println!(
                 "{}\t{}\t{}",
@@ -87,13 +85,13 @@ pub(crate) fn dataset_fetch(paths: &WorkspacePaths, args: DatasetFetchArgs) -> R
             if is_region_path(&query) {
                 FetchTarget::from_region_path(&query)
             } else {
-                resolve_region_name(&load_index(&agent)?, &query)?
+                resolve_region_name(&load_index(&transport)?, &query)?
             }
         }
         (None, None) => bail!("give a region, --url or --list"),
     };
 
-    let outcome = fetch_file(&agent, &target.url, &args.out, args.force, true)?;
+    let outcome = fetch_file(&transport, &target.url, &args.out, args.force, true)?;
     match outcome.status {
         FetchStatus::Current => eprintln!("{} is current", outcome.path.display()),
         FetchStatus::Downloaded => eprintln!("downloaded {}", outcome.path.display()),
@@ -121,14 +119,8 @@ pub(crate) fn dataset_fetch(paths: &WorkspacePaths, args: DatasetFetchArgs) -> R
     Ok(())
 }
 
-fn http_agent() -> ureq::Agent {
-    ureq::Agent::config_builder()
-        .user_agent(USER_AGENT)
-        .http_status_as_error(false)
-        .timeout_connect(Some(Duration::from_secs(30)))
-        .timeout_recv_response(Some(Duration::from_secs(60)))
-        .build()
-        .into()
+fn http_transport() -> NativeTransport {
+    NativeTransport::new(USER_AGENT, Timeouts::default())
 }
 
 /// What to download and the default dataset id for it.
@@ -180,20 +172,11 @@ struct RegionUrls {
     pbf: Option<String>,
 }
 
-fn load_index(agent: &ureq::Agent) -> Result<Vec<Region>> {
-    let mut response = agent
-        .get(GEOFABRIK_INDEX)
-        .call()
-        .with_context(|| format!("fetching {GEOFABRIK_INDEX}"))?;
-    if response.status().as_u16() != 200 {
-        bail!("{GEOFABRIK_INDEX} returned HTTP {}", response.status());
+fn load_index(transport: &dyn HttpTransport) -> Result<Vec<Region>> {
+    let (status, text) = fetch_text(transport, GEOFABRIK_INDEX, 64 << 20)?;
+    if status != 200 {
+        bail!("{GEOFABRIK_INDEX} returned HTTP {status}");
     }
-    let text = response
-        .body_mut()
-        .with_config()
-        .limit(64 << 20)
-        .read_to_string()
-        .context("reading the Geofabrik region index")?;
     parse_index(&text)
 }
 
@@ -334,442 +317,12 @@ fn filter_regions<'a>(regions: &'a [Region], filter: &str) -> Vec<&'a Region> {
     selected
 }
 
-fn file_name_from_url(url: &str) -> Result<String> {
-    let path = url
-        .split(['?', '#'])
-        .next()
-        .unwrap_or_default()
-        .trim_end_matches('/');
-    let (scheme, rest) = path
-        .split_once("://")
-        .ok_or_else(|| anyhow!("'{url}' is not an http(s) URL"))?;
-    if scheme != "http" && scheme != "https" {
-        bail!("'{url}' is not an http(s) URL");
-    }
-    match rest.split_once('/') {
-        Some((_, file_path)) if !file_path.is_empty() => {
-            let file = last_segment(file_path);
-            if file.is_empty() || file == "." || file == ".." {
-                bail!("'{url}' has no file name");
-            }
-            Ok(file.to_string())
-        }
-        _ => bail!("'{url}' has no file name"),
-    }
-}
-
 fn dataset_name_from_file(file: &str) -> String {
     let stem = file
         .strip_suffix(".osm.pbf")
         .or_else(|| file.strip_suffix(".pbf"))
         .unwrap_or(file);
     stem.strip_suffix("-latest").unwrap_or(stem).to_string()
-}
-
-/// The md5 hex digest from a `.md5` sidecar (`<hex>  <file>`).
-fn parse_md5_sidecar(text: &str) -> Option<String> {
-    let token = text.split_whitespace().next()?.to_ascii_lowercase();
-    (token.len() == 32 && token.bytes().all(|byte| byte.is_ascii_hexdigit())).then_some(token)
-}
-
-/// Parses `Content-Range: bytes <start>-<end>/<total|*>`.
-fn parse_content_range(value: &str) -> Option<(u64, u64, Option<u64>)> {
-    let range = value.trim().strip_prefix("bytes")?.trim_start();
-    let (span, total) = range.split_once('/')?;
-    let (start, end) = span.split_once('-')?;
-    let total = match total.trim() {
-        "*" => None,
-        total => Some(total.parse().ok()?),
-    };
-    Some((start.trim().parse().ok()?, end.trim().parse().ok()?, total))
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum ResumePlan {
-    /// Start from an empty `.part` file.
-    Restart,
-    /// Request the remaining bytes from this offset.
-    Resume(u64),
-    /// The `.part` file already holds the full length.
-    Complete,
-}
-
-/// Decides how to continue from a `.part` file of `part_len` bytes that was
-/// written from `part_source` (the resolved URL and length recorded next to
-/// it).
-fn resume_plan(
-    part_len: u64,
-    part_source: Option<&str>,
-    source: &str,
-    remote_len: Option<u64>,
-) -> ResumePlan {
-    if part_len == 0 || part_source != Some(source) {
-        return ResumePlan::Restart;
-    }
-    match remote_len {
-        Some(total) if part_len == total => ResumePlan::Complete,
-        Some(total) if part_len > total => ResumePlan::Restart,
-        _ => ResumePlan::Resume(part_len),
-    }
-}
-
-fn source_identity(url: &str, remote_len: Option<u64>) -> String {
-    match remote_len {
-        Some(len) => format!("{url} {len}"),
-        None => url.to_string(),
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum FetchStatus {
-    Downloaded,
-    Current,
-}
-
-#[derive(Debug)]
-struct FetchOutcome {
-    path: PathBuf,
-    status: FetchStatus,
-}
-
-/// Remote facts about a download: the URL after redirects, its length and
-/// its md5 when the server publishes a `.md5` sidecar.
-#[derive(Debug)]
-struct RemoteFile {
-    url: String,
-    len: Option<u64>,
-    md5: Option<String>,
-}
-
-fn probe_remote(agent: &ureq::Agent, url: &str) -> Result<RemoteFile> {
-    let response = agent
-        .head(url)
-        .call()
-        .with_context(|| format!("requesting {url}"))?;
-    let status = response.status().as_u16();
-    if !(200..300).contains(&status) {
-        bail!("{url} returned HTTP {status}");
-    }
-    let resolved = response.get_uri().to_string();
-    let len = header_u64(&response, "content-length");
-    let mut md5 = fetch_md5(agent, &format!("{resolved}.md5"))?;
-    if md5.is_none() && resolved != url {
-        md5 = fetch_md5(agent, &format!("{url}.md5"))?;
-    }
-    Ok(RemoteFile {
-        url: resolved,
-        len,
-        md5,
-    })
-}
-
-fn fetch_md5(agent: &ureq::Agent, url: &str) -> Result<Option<String>> {
-    let mut response = agent
-        .get(url)
-        .call()
-        .with_context(|| format!("requesting {url}"))?;
-    if response.status().as_u16() != 200 {
-        return Ok(None);
-    }
-    let text = response
-        .body_mut()
-        .with_config()
-        .limit(4096)
-        .read_to_string()
-        .with_context(|| format!("reading {url}"))?;
-    Ok(parse_md5_sidecar(&text))
-}
-
-fn header_u64<B>(response: &ureq::http::Response<B>, name: &str) -> Option<u64> {
-    response
-        .headers()
-        .get(name)?
-        .to_str()
-        .ok()?
-        .trim()
-        .parse()
-        .ok()
-}
-
-fn header_str<'a, B>(response: &'a ureq::http::Response<B>, name: &str) -> Option<&'a str> {
-    response.headers().get(name)?.to_str().ok()
-}
-
-fn file_md5(path: &Path) -> Result<String> {
-    let mut file = File::open(path).with_context(|| format!("opening {}", path.display()))?;
-    let mut context = md5::Context::new();
-    hash_reader(&mut file, &mut context).with_context(|| format!("reading {}", path.display()))?;
-    Ok(format!("{:x}", context.finalize()))
-}
-
-fn hash_reader(reader: &mut impl Read, context: &mut md5::Context) -> io::Result<u64> {
-    let mut buffer = vec![0_u8; COPY_BUFFER_BYTES];
-    let mut total = 0_u64;
-    loop {
-        let read = reader.read(&mut buffer)?;
-        if read == 0 {
-            return Ok(total);
-        }
-        context.consume(&buffer[..read]);
-        total += read as u64;
-    }
-}
-
-fn with_suffix(path: &Path, suffix: &str) -> PathBuf {
-    let mut name = path.as_os_str().to_os_string();
-    name.push(suffix);
-    PathBuf::from(name)
-}
-
-fn fetch_file(
-    agent: &ureq::Agent,
-    url: &str,
-    out_dir: &Path,
-    force: bool,
-    show_progress: bool,
-) -> Result<FetchOutcome> {
-    let file_name = file_name_from_url(url)?;
-    let path = out_dir.join(&file_name);
-    let part_path = with_suffix(&path, ".part");
-    let source_path = with_suffix(&path, ".part.source");
-    let remote = probe_remote(agent, url)?;
-
-    if !force && path.is_file() && local_is_current(&path, &remote)? {
-        return Ok(FetchOutcome {
-            path,
-            status: FetchStatus::Current,
-        });
-    }
-
-    fs::create_dir_all(out_dir).with_context(|| format!("creating {}", out_dir.display()))?;
-    let source = source_identity(&remote.url, remote.len);
-    let part_len = if force {
-        0
-    } else {
-        fs::metadata(&part_path).map(|meta| meta.len()).unwrap_or(0)
-    };
-    let part_source = fs::read_to_string(&source_path).ok();
-    let plan = resume_plan(
-        part_len,
-        part_source.as_deref().map(str::trim),
-        &source,
-        remote.len,
-    );
-    fs::write(&source_path, &source)
-        .with_context(|| format!("writing {}", source_path.display()))?;
-
-    let mut context = md5::Context::new();
-    let offset = match plan {
-        ResumePlan::Restart => {
-            File::create(&part_path)
-                .with_context(|| format!("creating {}", part_path.display()))?;
-            0
-        }
-        ResumePlan::Resume(_) | ResumePlan::Complete => {
-            let mut part = File::open(&part_path)
-                .with_context(|| format!("opening {}", part_path.display()))?;
-            hash_reader(&mut part, &mut context)
-                .with_context(|| format!("reading {}", part_path.display()))?
-        }
-    };
-
-    let written = if plan == ResumePlan::Complete {
-        offset
-    } else {
-        download_into(
-            agent,
-            &remote,
-            &part_path,
-            offset,
-            &mut context,
-            show_progress,
-        )?
-    };
-
-    if let Some(total) = remote.len
-        && written != total
-    {
-        bail!(
-            "{} has {written} bytes, expected {total}; run the command again to resume",
-            part_path.display()
-        );
-    }
-    let digest = format!("{:x}", context.finalize());
-    if let Some(expected) = remote.md5.as_deref()
-        && digest != expected
-    {
-        let _ = fs::remove_file(&part_path);
-        let _ = fs::remove_file(&source_path);
-        bail!(
-            "md5 mismatch for {}: expected {expected}, got {digest}",
-            remote.url
-        );
-    }
-    fs::rename(&part_path, &path)
-        .with_context(|| format!("renaming {} to {}", part_path.display(), path.display()))?;
-    let _ = fs::remove_file(&source_path);
-    Ok(FetchOutcome {
-        path,
-        status: FetchStatus::Downloaded,
-    })
-}
-
-fn local_is_current(path: &Path, remote: &RemoteFile) -> Result<bool> {
-    let local_len = fs::metadata(path)
-        .with_context(|| format!("reading {}", path.display()))?
-        .len();
-    if remote.len.is_some_and(|len| len != local_len) {
-        return Ok(false);
-    }
-    match remote.md5.as_deref() {
-        Some(expected) => Ok(file_md5(path)? == expected),
-        None => Ok(remote.len.is_some()),
-    }
-}
-
-/// Streams the remote body into `part_path` from `offset`, restarting from
-/// zero when the server ignores the range. Returns the final file length.
-fn download_into(
-    agent: &ureq::Agent,
-    remote: &RemoteFile,
-    part_path: &Path,
-    offset: u64,
-    context: &mut md5::Context,
-    show_progress: bool,
-) -> Result<u64> {
-    let mut request = agent.get(&remote.url);
-    if offset > 0 {
-        request = request.header("Range", format!("bytes={offset}-"));
-    }
-    let response = request
-        .call()
-        .with_context(|| format!("requesting {}", remote.url))?;
-    let status = response.status().as_u16();
-    let (start, mut file) = match status {
-        206 => {
-            let (start, _, _) = header_str(&response, "content-range")
-                .and_then(parse_content_range)
-                .ok_or_else(|| anyhow!("{} sent 206 without a Content-Range", remote.url))?;
-            if start != offset {
-                bail!("{} resumed at byte {start}, requested {offset}", remote.url);
-            }
-            let file = OpenOptions::new()
-                .append(true)
-                .open(part_path)
-                .with_context(|| format!("opening {}", part_path.display()))?;
-            (offset, file)
-        }
-        200 => {
-            if offset > 0 {
-                *context = md5::Context::new();
-            }
-            let file = File::create(part_path)
-                .with_context(|| format!("creating {}", part_path.display()))?;
-            (0, file)
-        }
-        416 => {
-            let _ = fs::remove_file(part_path);
-            bail!(
-                "{} rejected the resume range; run the command again to restart",
-                remote.url
-            );
-        }
-        _ => bail!("{} returned HTTP {status}", remote.url),
-    };
-
-    let mut progress = Progress::new(start, remote.len, show_progress);
-    let mut reader = response.into_body().into_reader();
-    let mut buffer = vec![0_u8; COPY_BUFFER_BYTES];
-    let mut written = start;
-    loop {
-        let read = reader
-            .read(&mut buffer)
-            .with_context(|| format!("reading {}", remote.url))?;
-        if read == 0 {
-            break;
-        }
-        file.write_all(&buffer[..read])
-            .with_context(|| format!("writing {}", part_path.display()))?;
-        context.consume(&buffer[..read]);
-        written += read as u64;
-        progress.update(written);
-    }
-    file.sync_all()
-        .with_context(|| format!("writing {}", part_path.display()))?;
-    progress.finish(written);
-    Ok(written)
-}
-
-struct Progress {
-    enabled: bool,
-    start_bytes: u64,
-    total: Option<u64>,
-    started: Instant,
-    last: Instant,
-}
-
-impl Progress {
-    fn new(start_bytes: u64, total: Option<u64>, enabled: bool) -> Self {
-        let now = Instant::now();
-        Self {
-            enabled,
-            start_bytes,
-            total,
-            started: now,
-            last: now,
-        }
-    }
-
-    fn update(&mut self, bytes: u64) {
-        if self.enabled && self.last.elapsed() >= PROGRESS_INTERVAL {
-            self.last = Instant::now();
-            eprint!("\r{}", self.line(bytes));
-        }
-    }
-
-    fn finish(&self, bytes: u64) {
-        if self.enabled {
-            eprintln!("\r{}", self.line(bytes));
-        }
-    }
-
-    fn line(&self, bytes: u64) -> String {
-        let seconds = self.started.elapsed().as_secs_f64();
-        let rate = (bytes - self.start_bytes) as f64 / seconds.max(1e-3);
-        format_progress(bytes, self.total, rate)
-    }
-}
-
-fn format_progress(bytes: u64, total: Option<u64>, rate_bytes_per_s: f64) -> String {
-    match total {
-        Some(total) if total > 0 => format!(
-            "{} of {} ({:.1}%) at {}/s   ",
-            format_bytes(bytes as f64),
-            format_bytes(total as f64),
-            bytes as f64 * 100.0 / total as f64,
-            format_bytes(rate_bytes_per_s)
-        ),
-        _ => format!(
-            "{} at {}/s   ",
-            format_bytes(bytes as f64),
-            format_bytes(rate_bytes_per_s)
-        ),
-    }
-}
-
-fn format_bytes(bytes: f64) -> String {
-    const UNITS: [&str; 5] = ["B", "KiB", "MiB", "GiB", "TiB"];
-    let mut value = bytes;
-    let mut unit = 0;
-    while value >= 1024.0 && unit + 1 < UNITS.len() {
-        value /= 1024.0;
-        unit += 1;
-    }
-    if unit == 0 {
-        format!("{value:.0} {}", UNITS[unit])
-    } else {
-        format!("{value:.1} {}", UNITS[unit])
-    }
 }
 
 #[cfg(test)]

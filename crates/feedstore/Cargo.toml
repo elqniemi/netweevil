@@ -1,0 +1,33 @@
+[package]
+name = "netweevil-feedstore"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+description = "Downloads catalogue feeds into a NetWeevil workspace and imports them"
+repository.workspace = true
+keywords.workspace = true
+categories.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+flate2.workspace = true
+hex.workspace = true
+netweevil-core = { path = "../core" }
+netweevil-feeds = { path = "../feeds" }
+netweevil-fetch = { path = "../fetch" }
+netweevil-persist = { path = "../persist" }
+netweevil-transit = { path = "../transit" }
+netweevil-transit-patterns = { path = "../transit-patterns" }
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+time.workspace = true
+zip.workspace = true
+
+# The browser build gets the catalogue as a separate file.
+[target.'cfg(not(target_family = "wasm"))'.dependencies]
+netweevil-feeds = { path = "../feeds", features = ["snapshot"] }
+
+[lints]
+workspace = true
