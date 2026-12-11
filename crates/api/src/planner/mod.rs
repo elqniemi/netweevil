@@ -9,6 +9,7 @@
 mod documents;
 mod network;
 mod plan;
+mod simulation;
 #[cfg(test)]
 mod tests;
 
@@ -43,6 +44,8 @@ use crate::state::{ApiState, ServiceRuntime};
 
 pub(crate) use documents::routes;
 pub(crate) use network::{ScenarioCache, ScenarioEngine, ScenarioNetwork};
+pub(crate) use plan::parallel_scenarios;
+pub(crate) use simulation::{PlannedSimulation, is_planned_simulation, ready_simulations};
 
 /// Facts about the scenario of a response that is not JSON.
 const SCENARIO_HEADER: &str = "x-netweevil-scenario";
@@ -73,6 +76,7 @@ fn endpoint(analysis: Analysis) -> MethodRouter<ApiState> {
         Analysis::Dispatch => post(crate::h3::layers::dispatch_handler),
         Analysis::H3Network => get(crate::h3::h3_network_handler),
         Analysis::NetworkEdges => post(crate::network::network_edges_handler),
+        Analysis::Simulation => post(simulation::run_handler),
         Analysis::Tiles => get(crate::tiles::network_tile_handler),
         Analysis::ArrowMatrix => post(arrow::arrow_matrix_handler),
         Analysis::ArrowRoutes => post(arrow::arrow_routes_handler),
@@ -155,7 +159,7 @@ struct Asked {
     options: PlanOptions,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, default)]
 pub(crate) struct PlanOptions {
     /// Put the response of each scenario in the result.
@@ -365,6 +369,9 @@ async fn run_scenario(
 ) -> Result<Response, ApiError> {
     let runtime = planned.state.runtime()?;
     let resolved = resolve_scenario(&store(&planned.state), scenario)?;
+    if planned.analysis == Analysis::Simulation {
+        return simulation::run_on_scenario(&planned.state, &body, resolved, options).await;
+    }
     let input = Input::of(planned.analysis, parts, &body)?;
     let changes = StreetChanges::of(&resolved, &runtime.topology, &input.engines)?;
     let policy = options.conflicts.unwrap_or_default();
@@ -505,6 +512,7 @@ struct Prepared {
 }
 
 /// What the changes of a scenario did to its network.
+#[derive(Clone)]
 struct NetworkFacts {
     changed_edges: usize,
     applied: Vec<AppliedChange>,

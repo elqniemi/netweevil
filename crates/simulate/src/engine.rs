@@ -376,7 +376,29 @@ impl SimulationRunner {
             .collect();
         let network = build_sim_network(topology.as_ref(), &metrics)
             .context("building simulation network")?;
+        Self::on_network(scenario, network, profiles, profile_order)
+    }
 
+    /// A runner of the same scenario with another seed, on the same network
+    /// in memory.
+    pub fn with_seed(&self, seed: u64) -> Result<Self> {
+        let mut scenario = self.scenario.clone();
+        scenario.scenario.seed = seed;
+        let runner = Self::on_network(
+            scenario,
+            self.network.clone(),
+            self.profiles.clone(),
+            self.profile_order.clone(),
+        )?;
+        Ok(runner.with_context(self.context.clone()))
+    }
+
+    fn on_network(
+        scenario: SimulationScenario,
+        network: Arc<SimNetwork>,
+        profiles: BTreeMap<String, Arc<PreparedRoutingEngine>>,
+        profile_order: Vec<String>,
+    ) -> Result<Self> {
         let mut fleets = Vec::with_capacity(scenario.fleets.len());
         for fleet_config in &scenario.fleets {
             fleets.push(make_fleet_runtime(

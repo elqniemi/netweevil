@@ -19,7 +19,8 @@ use serde_json::Value;
 
 use crate::error::ApiError;
 use crate::simulation::{
-    SimulationCreateRequest, SimulationCreateResponse, frame_columns, lookup, prepare_simulation,
+    Creation, SimulationCreateResponse, frame_columns, lookup, planned_response, prepare_planned,
+    prepare_simulation,
 };
 use crate::state::ApiState;
 
@@ -36,13 +37,28 @@ pub(crate) fn router(state: ApiState) -> Router {
 /// `POST /v1/simulation` without running the simulation.
 async fn start_simulation(
     State(state): State<ApiState>,
-    Json(payload): Json<SimulationCreateRequest>,
+    request: Creation,
 ) -> Result<Json<SimulationCreateResponse>, ApiError> {
+    let payload = match request {
+        Creation::Plain(payload) => payload,
+        // One session for each scenario and seed. The caller advances them.
+        Creation::Planned(request) => {
+            let mut entries = Vec::new();
+            for (runner, mut entry) in prepare_planned(&state, request).await? {
+                entry.run = Mutex::new(Some(runner.start()));
+                let entry = Arc::new(entry);
+                state.simulations.insert(Arc::clone(&entry));
+                entries.push(entry);
+            }
+            return planned_response(&entries).map(Json);
+        }
+    };
     let (runner, mut entry) = prepare_simulation(&state, payload).await?;
     entry.run = Mutex::new(Some(runner.start()));
     let response = SimulationCreateResponse {
         simulation_id: entry.simulation_id.clone(),
         status: entry.handle.status(),
+        simulations: Vec::new(),
     };
     state.simulations.insert(Arc::new(entry));
     Ok(Json(response))

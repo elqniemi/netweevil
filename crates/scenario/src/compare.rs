@@ -12,6 +12,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::value::RawValue;
 use serde_json::{Map, Value};
 
+use crate::simulation::SimulationView;
 use crate::{Engine, Result, ScenarioError};
 
 /// The analyses that take a scenario or a plan.
@@ -38,6 +39,7 @@ pub enum Analysis {
     Dispatch,
     H3Network,
     NetworkEdges,
+    Simulation,
     Tiles,
     ArrowMatrix,
     ArrowRoutes,
@@ -48,7 +50,7 @@ pub enum Analysis {
 }
 
 impl Analysis {
-    pub const ALL: [Self; 27] = [
+    pub const ALL: [Self; 28] = [
         Self::Route,
         Self::Directions,
         Self::BarebonesRoute,
@@ -69,6 +71,7 @@ impl Analysis {
         Self::Dispatch,
         Self::H3Network,
         Self::NetworkEdges,
+        Self::Simulation,
         Self::Tiles,
         Self::ArrowMatrix,
         Self::ArrowRoutes,
@@ -101,6 +104,7 @@ impl Analysis {
             Self::Dispatch => "/v1/dispatch",
             Self::H3Network => "/v1/h3/network",
             Self::NetworkEdges => "/v1/network/edges",
+            Self::Simulation => "/v1/simulation/run",
             Self::Tiles => "/v1/tiles/{z}/{x}/{tile}",
             Self::ArrowMatrix => "/v1/arrow/matrix",
             Self::ArrowRoutes => "/v1/arrow/routes",
@@ -134,6 +138,7 @@ impl Analysis {
         match self {
             Self::LocationAllocation => &[Engine::Street, Engine::Siting],
             Self::Vrp | Self::Dispatch => &[Engine::Street, Engine::Fleet],
+            Self::Simulation => &[Engine::Street, Engine::Simulation],
             _ => &[Engine::Street],
         }
     }
@@ -153,6 +158,7 @@ impl Analysis {
         let read = || ResultTable::read(self, body);
         match self {
             Self::NetworkEdges | Self::Tiles => Ok(None),
+            Self::Simulation => Ok(Some(SimulationView::read(body)?.agents())),
             _ if self.is_arrow() => Ok(None),
             _ => read().map(Some).map_err(|error| {
                 ScenarioError::internal(format!("reading the {} result: {error}", self.name()))
@@ -198,7 +204,11 @@ pub struct Measure {
     better: &'static str,
 }
 
-const fn mean(name: &'static str, unit: &'static str, indicator: &'static str) -> Measure {
+pub(crate) const fn mean(
+    name: &'static str,
+    unit: &'static str,
+    indicator: &'static str,
+) -> Measure {
     Measure {
         name,
         unit,
@@ -208,7 +218,7 @@ const fn mean(name: &'static str, unit: &'static str, indicator: &'static str) -
     }
 }
 
-const fn total(
+pub(crate) const fn total(
     name: &'static str,
     unit: &'static str,
     indicator: &'static str,

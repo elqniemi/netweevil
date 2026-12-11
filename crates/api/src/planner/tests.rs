@@ -10,6 +10,8 @@ use netweevil_query::testing::{DirectedEdge, acceleration, edge, topology};
 use serde_json::{Value, json};
 use tower::ServiceExt;
 
+mod simulation;
+
 use super::SCENARIO_HEADER;
 use crate::dynamic_profiles::compile_engine;
 use crate::state::ApiState;

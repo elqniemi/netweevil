@@ -28,6 +28,7 @@ mod links;
 mod math;
 mod network;
 mod output;
+mod record;
 mod rng;
 mod scenario;
 mod signals;
@@ -57,6 +58,7 @@ pub use output::{
     edge_usage_to_geojson, frame_to_geojson, frames_to_temporal_geojson, trajectory_position_at,
     trajectory_to_geojson, trapezoidal_distance,
 };
+pub use record::{AgentColumns, EdgeColumns, RunFigures, RunRecord};
 pub use rng::SimRng;
 pub use scenario::{
     AssignmentConfig, BehaviorConfig, CongestionModel, DemandConfig, DepartureConfig,

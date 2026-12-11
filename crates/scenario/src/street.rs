@@ -46,6 +46,9 @@ pub struct StreetChanges {
     pub not_applicable: Vec<String>,
     /// The content of the changes: equal keys give equal engines.
     pub key: String,
+    /// `simulation` changes, for [`crate::simulation::apply`]. They change no
+    /// engine.
+    pub simulation: Vec<StreetChange>,
 }
 
 impl StreetChanges {
@@ -77,7 +80,8 @@ impl StreetChanges {
                 result.not_applicable.push(origin.clone());
                 continue;
             };
-            if !is_street_kind(&change.kind) {
+            let of_simulation = matches!(change.kind, ChangeKind::Simulation(_));
+            if !of_simulation && !is_street_kind(&change.kind) {
                 let error = ScenarioError::not_supported(engine, Some(change.kind.name()), "");
                 return Err(error.within(format!("change '{origin}'")));
             }
@@ -91,6 +95,19 @@ impl StreetChanges {
                     continue;
                 }
                 when = None;
+            }
+            if of_simulation {
+                // A simulation has no date, so a time limit needs `at`.
+                if when.is_some() {
+                    result.inactive.push(origin.clone());
+                } else {
+                    result.simulation.push(StreetChange {
+                        origin: origin.clone(),
+                        kind: change.kind.clone(),
+                        when,
+                    });
+                }
+                continue;
             }
             let content = crate::Change {
                 id: None,

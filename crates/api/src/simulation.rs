@@ -7,10 +7,12 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
 use axum::Json;
-use axum::extract::{Path as AxumPath, Query, State};
+use axum::body::Bytes;
+use axum::extract::{FromRequest, Path as AxumPath, Query, Request, State};
 use axum::http::HeaderValue;
 use axum::http::header;
 use axum::response::{IntoResponse, Response};
+use futures_util::StreamExt;
 use netweevil_core::TopologyBundle;
 use netweevil_query::PreparedRoutingEngine;
 use netweevil_simulate::interchange::{
@@ -31,6 +33,7 @@ use tracing::{info, warn};
 
 use crate::error::ApiError;
 use crate::geojson::geojson_response;
+use crate::planner::{PlannedSimulation, is_planned_simulation, ready_simulations};
 use crate::state::ApiState;
 
 pub(crate) struct SimulationEntry {
@@ -43,6 +46,8 @@ pub(crate) struct SimulationEntry {
     /// The run itself, when the caller advances it (`simulation_session`).
     /// Removing the entry frees it.
     pub(crate) run: Mutex<Option<SimulationRun>>,
+    /// Scenario, plan, seed and reproduction of a run of the planner.
+    pub(crate) planner: Option<Value>,
 }
 
 #[derive(Default)]
@@ -94,9 +99,51 @@ pub(crate) struct SimulationCreateRequest {
     pub(crate) scenario: SimulationScenario,
 }
 
+/// The two forms of a new simulation: a simulation document as `scenario`,
+/// or as `simulation` with the members of the scenario planner.
+pub(crate) enum Creation {
+    Plain(SimulationCreateRequest),
+    Planned(PlannedSimulation),
+}
+
+impl FromRequest<ApiState> for Creation {
+    type Rejection = Response;
+
+    async fn from_request(request: Request, state: &ApiState) -> Result<Self, Self::Rejection> {
+        let (parts, body) = request.into_parts();
+        let body = Bytes::from_request(Request::from_parts(parts.clone(), body), state)
+            .await
+            .map_err(IntoResponse::into_response)?;
+        let planned = is_planned_simulation(&body);
+        let request = Request::from_parts(parts, body.into());
+        let rejection = IntoResponse::into_response;
+        if planned {
+            let read = Json::from_request(request, state).await;
+            read.map(|Json(read)| Self::Planned(read))
+                .map_err(rejection)
+        } else {
+            let read = Json::from_request(request, state).await;
+            read.map(|Json(read)| Self::Plain(read)).map_err(rejection)
+        }
+    }
+}
+
 #[derive(Debug, Serialize)]
 pub(crate) struct SimulationCreateResponse {
     pub(crate) simulation_id: String,
+    pub(crate) status: SimulationStatus,
+    /// All simulations of a request of the planner, the first included.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub(crate) simulations: Vec<PlannedEntry>,
+}
+
+/// One simulation of a request with a scenario, a plan or seeds.
+#[derive(Debug, Serialize)]
+pub(crate) struct PlannedEntry {
+    pub(crate) simulation_id: String,
+    /// Id of the scenario.
+    pub(crate) scenario: Value,
+    pub(crate) seed: Value,
     pub(crate) status: SimulationStatus,
 }
 
@@ -108,6 +155,8 @@ pub(crate) struct SimulationInfo {
     pub(crate) status: SimulationStatus,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) error: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) planner: Option<Value>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) summary: Option<Value>,
 }
@@ -153,6 +202,7 @@ fn entry_info(entry: &SimulationEntry, include_summary: bool) -> SimulationInfo 
         created_at: entry.created_at.clone(),
         status,
         error,
+        planner: entry.planner.clone(),
         summary,
     }
 }
@@ -200,23 +250,136 @@ pub(crate) async fn prepare_simulation(
             .map_err(|error| ApiError::internal(format!("simulation build task failed: {error}")))?
             .map_err(|error| ApiError::bad_request(format!("{error:#}")))?;
 
-    let entry = SimulationEntry {
+    let entry = new_entry(simulation_id, scenario_id, &runner, entry_topology, None);
+    Ok((runner, entry))
+}
+
+fn new_entry(
+    simulation_id: String,
+    scenario_id: String,
+    runner: &SimulationRunner,
+    topology: Arc<TopologyBundle>,
+    planner: Option<Value>,
+) -> SimulationEntry {
+    SimulationEntry {
         simulation_id,
         scenario_id,
         created_at: netweevil_persist::manifest::now_rfc3339()
             .unwrap_or_else(|_| "unknown".to_string()),
         handle: runner.handle(),
-        topology: entry_topology,
+        topology,
         result: Arc::new(OnceLock::new()),
         run: Mutex::new(None),
+        planner,
+    }
+}
+
+/// The runners and the entries of a request of the planner. The entries are
+/// not registered yet.
+pub(crate) async fn prepare_planned(
+    state: &ApiState,
+    request: PlannedSimulation,
+) -> Result<Vec<(SimulationRunner, SimulationEntry)>, ApiError> {
+    let ready = ready_simulations(state, request).await?;
+    let entries = ready.into_iter().map(|found| {
+        let id = state.simulations.next_id(&found.document_id);
+        let (topology, facts) = (found.topology, found.facts);
+        let entry = new_entry(id, found.document_id, &found.runner, topology, Some(facts));
+        (found.runner, entry)
+    });
+    Ok(entries.collect())
+}
+
+/// The response to a request of the planner.
+pub(crate) fn planned_response(
+    entries: &[Arc<SimulationEntry>],
+) -> Result<SimulationCreateResponse, ApiError> {
+    let simulations = entries.iter().map(|entry| {
+        let facts = entry.planner.as_ref().unwrap_or(&Value::Null);
+        PlannedEntry {
+            simulation_id: entry.simulation_id.clone(),
+            scenario: facts["scenario"]["id"].clone(),
+            seed: facts["seed"].clone(),
+            status: entry.handle.status(),
+        }
+    });
+    let first = entries
+        .first()
+        .ok_or_else(|| ApiError::bad_request("the request gives no simulation"))?;
+    Ok(SimulationCreateResponse {
+        simulation_id: first.simulation_id.clone(),
+        status: first.handle.status(),
+        simulations: simulations.collect(),
+    })
+}
+
+async fn create_planned(
+    state: ApiState,
+    request: PlannedSimulation,
+) -> Result<Json<SimulationCreateResponse>, ApiError> {
+    let (mut runners, mut entries) = (Vec::new(), Vec::new());
+    for (runner, entry) in prepare_planned(&state, request).await? {
+        let entry = Arc::new(entry);
+        state.simulations.insert(Arc::clone(&entry));
+        runners.push((runner, Arc::clone(&entry)));
+        entries.push(entry);
+    }
+    let response = planned_response(&entries)?;
+    let runs = async move {
+        let runs = runners
+            .into_iter()
+            .map(|(runner, entry)| start(runner, &entry));
+        // Each starts when the stream polls it.
+        let limit = crate::planner::parallel_scenarios();
+        futures_util::stream::iter(runs)
+            .buffer_unordered(limit)
+            .for_each(|_| std::future::ready(()))
+            .await;
     };
-    Ok((runner, entry))
+    #[cfg(not(target_family = "wasm"))]
+    tokio::spawn(runs);
+    #[cfg(target_family = "wasm")]
+    runs.await;
+    Ok(Json(response))
+}
+
+/// Runs a simulation on a blocking thread and keeps its result.
+fn start(runner: SimulationRunner, entry: &SimulationEntry) -> impl Future<Output = ()> + use<> {
+    let result_slot = entry.result.clone();
+    let task_id = entry.simulation_id.clone();
+    async move {
+        let _ =
+            crate::rt::spawn_blocking(move || run_to_slot(runner, &result_slot, &task_id)).await;
+    }
+}
+
+fn run_to_slot(
+    runner: SimulationRunner,
+    result_slot: &OnceLock<Result<Arc<SimulationResult>, String>>,
+    task_id: &str,
+) {
+    match runner.run() {
+        Ok(result) => {
+            info!(simulation_id = %task_id, agents = result.summary.agents_total,
+                arrived = result.summary.agents_arrived,
+                wall_ms = result.summary.wall_time_ms, "simulation finished");
+            let _ = result_slot.set(Ok(Arc::new(result)));
+        }
+        Err(error) => {
+            warn!(simulation_id = %task_id, %error, "simulation failed");
+            let _ = result_slot.set(Err(format!("{error:#}")));
+        }
+    }
 }
 
 pub(crate) async fn create_simulation(
     State(state): State<ApiState>,
-    Json(payload): Json<SimulationCreateRequest>,
+    request: Creation,
 ) -> Result<Json<SimulationCreateResponse>, ApiError> {
+    let payload = match request {
+        Creation::Plain(payload) => payload,
+        Creation::Planned(request) => return create_planned(state, request).await,
+    };
     let (runner, entry) = prepare_simulation(&state, payload).await?;
     let entry = Arc::new(entry);
     state.simulations.insert(entry.clone());
@@ -224,25 +387,12 @@ pub(crate) async fn create_simulation(
     let simulation_id = entry.simulation_id.clone();
     let result_slot = entry.result.clone();
     let task_id = simulation_id.clone();
-    crate::rt::spawn_blocking(move || {
-        let outcome = runner.run();
-        match outcome {
-            Ok(result) => {
-                info!(simulation_id = %task_id, agents = result.summary.agents_total,
-                    arrived = result.summary.agents_arrived,
-                    wall_ms = result.summary.wall_time_ms, "simulation finished");
-                let _ = result_slot.set(Ok(Arc::new(result)));
-            }
-            Err(error) => {
-                warn!(simulation_id = %task_id, %error, "simulation failed");
-                let _ = result_slot.set(Err(format!("{error:#}")));
-            }
-        }
-    });
+    crate::rt::spawn_blocking(move || run_to_slot(runner, &result_slot, &task_id));
 
     Ok(Json(SimulationCreateResponse {
         simulation_id,
         status: entry.handle.status(),
+        simulations: Vec::new(),
     }))
 }
 
@@ -624,7 +774,7 @@ pub(crate) async fn simulation_links(
     }
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Clone, Deserialize)]
 pub(crate) struct ExportQuery {
     pub(crate) format: String,
     /// Coordinates of MATSim files: "utm" (default), "wgs84" or an EPSG code.
@@ -647,6 +797,21 @@ pub(crate) async fn simulation_export(
         .network()
         .ok_or_else(|| ApiError::internal("simulation network unavailable"))?;
     let result = finished_result(&entry, "exports")?;
+    let topology = entry.topology.clone();
+
+    // The exports walk every trajectory: keep them off the async threads.
+    crate::rt::spawn_blocking(move || render_export(&result, &network, &topology, &query))
+        .await
+        .map_err(|error| ApiError::internal(format!("export task failed: {error}")))?
+}
+
+/// Writes a run in the format of `query`.
+pub(crate) fn render_export(
+    result: &SimulationResult,
+    network: &SimNetwork,
+    topology: &TopologyBundle,
+    query: &ExportQuery,
+) -> Result<Response, ApiError> {
     let interval_s = query
         .interval_s
         .filter(|value| *value > 0.0)
@@ -655,7 +820,7 @@ pub(crate) async fn simulation_export(
         let text = query.crs.as_deref().unwrap_or("utm");
         match text.to_ascii_lowercase().as_str() {
             "utm" => {
-                let [min_lon, min_lat, max_lon, max_lat] = network_bounds_bbox(&network);
+                let [min_lon, min_lat, max_lon, max_lat] = network_bounds_bbox(network);
                 Ok(CoordSystem::Utm(Utm::for_point(
                     (min_lon + max_lon) / 2.0,
                     (min_lat + max_lat) / 2.0,
@@ -674,93 +839,86 @@ pub(crate) async fn simulation_export(
         .first()
         .map(|fleet| fleet.mode.clone())
         .unwrap_or_else(|| "car".to_string());
-    let format = query.format.clone();
-    let topology = entry.topology.clone();
-    let timezone = query.timezone.clone().unwrap_or_else(|| "UTC".to_string());
-    let needs_crs = matches!(format.as_str(), "matsim-network" | "matsim-plans");
+    let timezone = query.timezone.as_deref().unwrap_or("UTC");
+    let needs_crs = matches!(query.format.as_str(), "matsim-network" | "matsim-plans");
     let crs = if needs_crs { Some(crs()?) } else { None };
 
-    // The exports walk every trajectory: keep them off the async threads.
-    crate::rt::spawn_blocking(move || -> Result<Response, ApiError> {
-        const XML: &str = "application/xml; charset=utf-8";
-        const CSV: &str = "text/csv; charset=utf-8";
-        let trajectories = || {
-            result.trajectories.as_deref().ok_or_else(|| {
-                ApiError::bad_request("this simulation was run with store_trajectories=false")
-            })
-        };
-        Ok(match format.as_str() {
-            "matsim-network" => text_response(
-                XML,
-                matsim_network_xml(&network, 0, &mode, crs.expect("crs resolved")),
-            ),
-            "matsim-plans" => text_response(
-                XML,
-                matsim_plans_xml(trajectories()?, &mode, crs.expect("crs resolved")),
-            ),
-            "matsim-events" => {
-                let mut body = Vec::new();
-                write_matsim_events(trajectories()?, &mode, &mut body)
-                    .map_err(|error| ApiError::internal(format!("{error:#}")))?;
-                text_response(XML, body)
-            }
-            "sumo-nodes" => text_response(XML, sumo_nodes_xml(&network, 0)),
-            "sumo-edges" => text_response(XML, sumo_edges_xml(&network, 0)),
-            "sumo-routes" => text_response(XML, sumo_routes_xml(trajectories()?)),
-            "sumo-trips" => text_response(
-                XML,
-                sumo_trips_xml(&trips_from_trajectories(trajectories()?, false)),
-            ),
-            "sumo-edge-data" => text_response(
-                XML,
-                sumo_edge_data_xml(trajectories()?, &network, interval_s),
-            ),
-            "sumo-fcd" => text_response(
-                XML,
-                sumo_fcd_xml(result.frames.iter().map(|frame| frame.as_ref()), &network),
-            ),
-            "trajectories-csv" => text_response(CSV, trajectories_to_csv(trajectories()?)),
-            "trips-csv" => text_response(
-                CSV,
-                trips_to_csv(&trips_from_trajectories(trajectories()?, true)),
-            ),
-            "counts-csv" => text_response(
-                CSV,
-                link_counts_to_csv(&link_counts_from_trajectories(trajectories()?, interval_s)),
-            ),
-            "traffic" => {
-                let bucket_minutes = [5u16, 10, 15, 20, 30, 60]
-                    .into_iter()
-                    .find(|minutes| *minutes as f64 * 60.0 >= interval_s)
-                    .unwrap_or(60);
-                let export = traffic_source_from_trajectories(
-                    trajectories()?,
-                    &network,
-                    &|edge| {
-                        (
-                            topology.edge_source_way_id(edge),
-                            topology.edge_source_direction(edge),
-                        )
-                    },
-                    &format!("simulation_{}", result.scenario.scenario.id),
-                    &timezone,
-                    bucket_minutes,
-                    "assignments.csv",
-                    1,
-                );
-                Json(json!(export)).into_response()
-            }
-            other => {
-                return Err(ApiError::bad_request(format!(
-                    "unknown format '{other}'; use matsim-network, matsim-plans, matsim-events, \
+    const XML: &str = "application/xml; charset=utf-8";
+    const CSV: &str = "text/csv; charset=utf-8";
+    let trajectories = || {
+        result.trajectories.as_deref().ok_or_else(|| {
+            ApiError::bad_request("this simulation was run with store_trajectories=false")
+        })
+    };
+    Ok(match query.format.as_str() {
+        "matsim-network" => text_response(
+            XML,
+            matsim_network_xml(network, 0, &mode, crs.expect("crs resolved")),
+        ),
+        "matsim-plans" => text_response(
+            XML,
+            matsim_plans_xml(trajectories()?, &mode, crs.expect("crs resolved")),
+        ),
+        "matsim-events" => {
+            let mut body = Vec::new();
+            write_matsim_events(trajectories()?, &mode, &mut body)
+                .map_err(|error| ApiError::internal(format!("{error:#}")))?;
+            text_response(XML, body)
+        }
+        "sumo-nodes" => text_response(XML, sumo_nodes_xml(network, 0)),
+        "sumo-edges" => text_response(XML, sumo_edges_xml(network, 0)),
+        "sumo-routes" => text_response(XML, sumo_routes_xml(trajectories()?)),
+        "sumo-trips" => text_response(
+            XML,
+            sumo_trips_xml(&trips_from_trajectories(trajectories()?, false)),
+        ),
+        "sumo-edge-data" => text_response(
+            XML,
+            sumo_edge_data_xml(trajectories()?, network, interval_s),
+        ),
+        "sumo-fcd" => text_response(
+            XML,
+            sumo_fcd_xml(result.frames.iter().map(|frame| frame.as_ref()), network),
+        ),
+        "trajectories-csv" => text_response(CSV, trajectories_to_csv(trajectories()?)),
+        "trips-csv" => text_response(
+            CSV,
+            trips_to_csv(&trips_from_trajectories(trajectories()?, true)),
+        ),
+        "counts-csv" => text_response(
+            CSV,
+            link_counts_to_csv(&link_counts_from_trajectories(trajectories()?, interval_s)),
+        ),
+        "traffic" => {
+            let bucket_minutes = [5u16, 10, 15, 20, 30, 60]
+                .into_iter()
+                .find(|minutes| *minutes as f64 * 60.0 >= interval_s)
+                .unwrap_or(60);
+            let export = traffic_source_from_trajectories(
+                trajectories()?,
+                network,
+                &|edge| {
+                    (
+                        topology.edge_source_way_id(edge),
+                        topology.edge_source_direction(edge),
+                    )
+                },
+                &format!("simulation_{}", result.scenario.scenario.id),
+                timezone,
+                bucket_minutes,
+                "assignments.csv",
+                1,
+            );
+            Json(json!(export)).into_response()
+        }
+        other => {
+            return Err(ApiError::bad_request(format!(
+                "unknown format '{other}'; use matsim-network, matsim-plans, matsim-events, \
                      sumo-nodes, sumo-edges, sumo-routes, sumo-trips, sumo-edge-data, sumo-fcd, \
                      trajectories-csv, trips-csv, counts-csv or traffic"
-                )));
-            }
-        })
+            )));
+        }
     })
-    .await
-    .map_err(|error| ApiError::internal(format!("export task failed: {error}")))?
 }
 
 #[derive(Debug, Deserialize)]

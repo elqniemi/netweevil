@@ -13,7 +13,7 @@ use netweevil_core::{
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
-use crate::{Engine, Result, ScenarioError, SignalsChange};
+use crate::{Engine, Result, ScenarioError, SignalsChange, SimulationChange};
 
 pub const PART_SCHEMA: &str = "netweevil.part/1";
 pub const SCENARIO_SCHEMA: &str = "netweevil.scenario/1";
@@ -684,13 +684,6 @@ pub struct FeedsChange {
 pub struct IndoorChange {
     pub site_id: String,
     pub operations: Vec<Value>,
-}
-
-/// Members of a simulation scenario that replace those of the run.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct SimulationChange {
-    pub overrides: Map<String, Value>,
 }
 
 /// One mode or a group of modes.
