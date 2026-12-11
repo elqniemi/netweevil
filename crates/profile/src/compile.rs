@@ -1126,6 +1126,9 @@ fn transition_range(topology: &TopologyBundle, edge_index: usize) -> std::ops::R
     first_out[edge_index] as usize..first_out[edge_index + 1] as usize
 }
 
+/// Blocks in which [`elimination_tasks`] reads the incoming upward arcs.
+const TREE_BLOCKS: usize = 4;
+
 /// Splits the elimination order into independent subtrees (CSR of middle
 /// ranks in rank order) plus the remaining top middles in rank order.
 fn elimination_tasks(bundle: &DatasetAccelerationBundle) -> EliminationTasks {
@@ -1144,43 +1147,65 @@ fn elimination_tasks(bundle: &DatasetAccelerationBundle) -> EliminationTasks {
     // `u` with `u -> v` upward or `v -> u` downward: `v`'s lower
     // neighbours. Linking every lower neighbour's current root under `v`
     // makes each of them a descendant of `v`.
-    let mut upward_in_first = vec![0_u64; states + 1];
+    //
+    // The upward arcs are stored by tail. Their tails by head are listed
+    // for one block of middles at a time, so the list stays small.
+    let mut upward_in = vec![0_u32; states];
     for &head in bundle.upward_head.iter() {
-        upward_in_first[head as usize] += 1;
+        upward_in[head as usize] += 1;
     }
-    // Row ends, moved to the row starts by filling every row backwards.
-    for rank in 0..states {
-        upward_in_first[rank + 1] += upward_in_first[rank];
-    }
-    let mut upward_in_tail = vec![0_u32; bundle.upward_head.len()];
-    for tail in (0..states).rev() {
-        for &head in &bundle.upward_head[bundle.upward_range(tail)] {
-            let write_index = &mut upward_in_first[head as usize];
-            *write_index -= 1;
-            upward_in_tail[*write_index as usize] = tail as u32;
-        }
-    }
+    let block_arcs = (bundle.upward_head.len() / TREE_BLOCKS).clamp(1 << 16, 1 << 30);
+    let mut tails = Vec::new();
     let mut parent = vec![NO_VERTEX; states];
     let mut ancestor = vec![NO_VERTEX; states];
-    for middle in 0..states as u32 {
-        let lower_neighbours = upward_in_tail[upward_in_first[middle as usize] as usize
-            ..upward_in_first[middle as usize + 1] as usize]
-            .iter()
-            .chain(&bundle.downward_head[bundle.downward_out_range(middle as usize)]);
-        for &neighbour in lower_neighbours {
-            let mut root = neighbour;
-            while ancestor[root as usize] != NO_VERTEX && ancestor[root as usize] != middle {
-                let next = ancestor[root as usize];
-                ancestor[root as usize] = middle;
-                root = next;
-            }
-            if ancestor[root as usize] == NO_VERTEX && root != middle {
-                ancestor[root as usize] = middle;
-                parent[root as usize] = middle;
+    let mut start = 0;
+    while start < states {
+        // Turns the counts of the block into row ends; filling the rows
+        // backwards moves them to the row starts.
+        let mut end = start;
+        let mut arcs = 0_usize;
+        while end < states && (end == start || arcs + upward_in[end] as usize <= block_arcs) {
+            arcs += upward_in[end] as usize;
+            upward_in[end] = arcs as u32;
+            end += 1;
+        }
+        tails.clear();
+        tails.resize(arcs, 0_u32);
+        for tail in (0..end).rev() {
+            for &head in &bundle.upward_head[bundle.upward_range(tail)] {
+                if (start..end).contains(&(head as usize)) {
+                    let position = &mut upward_in[head as usize];
+                    *position -= 1;
+                    tails[*position as usize] = tail as u32;
+                }
             }
         }
+        for middle in start..end {
+            let row_end = if middle + 1 < end {
+                upward_in[middle + 1] as usize
+            } else {
+                arcs
+            };
+            let lower_neighbours = tails[upward_in[middle] as usize..row_end]
+                .iter()
+                .chain(&bundle.downward_head[bundle.downward_out_range(middle)]);
+            let middle = middle as u32;
+            for &neighbour in lower_neighbours {
+                let mut root = neighbour;
+                while ancestor[root as usize] != NO_VERTEX && ancestor[root as usize] != middle {
+                    let next = ancestor[root as usize];
+                    ancestor[root as usize] = middle;
+                    root = next;
+                }
+                if ancestor[root as usize] == NO_VERTEX && root != middle {
+                    ancestor[root as usize] = middle;
+                    parent[root as usize] = middle;
+                }
+            }
+        }
+        start = end;
     }
-    drop((ancestor, upward_in_first, upward_in_tail));
+    drop((ancestor, upward_in, tails));
 
     // Cut the tree into subtrees of at most `task_limit` middles.
     let mut subtree_size = vec![1_u32; states];
