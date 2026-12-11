@@ -1943,7 +1943,7 @@ returns. For the steps, see
 
 The status column of each table says what works now:
 
-- **Works**: evaluated by the street engines.
+- **Works**: evaluated by the engines that the table names.
 - **Stored**: the document is accepted, stored, versioned, exported and
   checked. An analysis that the change affects returns the error
   `not_supported_yet`.
@@ -2112,18 +2112,84 @@ such an edge.
 The result of a `speed_factor` can differ in its last digits from a dataset
 that has the new speed as an attribute.
 
+### Traffic, demand, places and indoor kinds
+
+| Kind | Members | Counts for | Status |
+| --- | --- | --- | --- |
+| `traffic` | `where`, `modes` (default: motor vehicles), one of `speed_kph`, `factor`, `closed`; `updates` (live states by feature); `live` (`keep`, `ignore`); `set` (id of a traffic set) | Street analyses, and every analysis that uses street times | Works |
+| `demand` | `layer`, `column`, `where`, `to`, `factor`, `weight`, `add`, `remove`, `move`, `mode_share` | The points, trips and cells of the request | Works |
+| `places` | `layer`, `column`, `add`, `remove`, `set` | The destinations, candidates, vehicles and depots of the request | Works |
+| `indoor` | `site_id`, `operations`: `elements` or `spaces`, `wait_s`, `reason` | Indoor and door-to-door routes, and transfers through a site | Works |
+
+#### Traffic
+
+`speed_kph` and `factor` take a number, or a list of
+`{"days": [...], "hours": [...], "value": 25}` for a time of the week.
+
+- A number without `when` counts for every request. It changes the profile
+  time of the edges.
+- A value with a time, or a change with `when`, needs a departure time or `at`.
+- The changes apply in order. A speed replaces the measured speed and all
+  factors before it. A factor multiplies what is there.
+- `speed_kph` and `closed` need `where`. A `factor` without `where` counts for
+  the whole network.
+- A request with departure buckets takes the values that hold at the departure.
+  The exact time-dependent search takes the value at the entry of each edge.
+- `set` takes an imported traffic set in place of the loaded one, for the whole
+  request.
+- `updates` add to the live states of the server, or replace them with
+  `"live": "ignore"`.
+
+Scenarios do not build a bucket engine of their own. The time bucket of the
+loaded network is patched at the changed edges, as the plain engine is.
+
+#### Demand and places
+
+These changes do not touch the network. The planner changes the data of the
+request before the handler runs. Each analysis names its lists:
+
+| Analysis | `demand` | `places` |
+| --- | --- | --- |
+| Matrix, accessibility, betweenness | `origins` | `destinations`, or the id of an accessibility category |
+| OD | `pairs` | |
+| Service area | `population` | `origins` |
+| Location-allocation | `demand` | `candidates`, and the existing sites |
+| Vehicle routing | `jobs`, `shipments` | `depots`, `vehicles` |
+| Dispatch | `requests` | `vehicles` |
+| H3 surge | `demand` | `supply` |
+
+- `layer` names one of these lists, a category, or a stored H3 layer that the
+  request reads. The list must be of the kind of the change: a `demand` change
+  never adds an origin to a service area. Without `layer`, a change counts for every list of its kind
+  that has the items.
+- An `add` goes to the first list that fits. Where this is not clear, it is an
+  error that asks for `layer`.
+- `where` chooses items by `ids`, `area`, `near` or `cells`.
+- `factor` scales the weight, the population groups and the fields of an item.
+  `move` takes a share of the weight of some items and gives it to others, in
+  proportion to what they have.
+- `mode_share` counts for the demand points of location-allocation only. Other
+  analyses give a warning.
+- A stored H3 layer changes in memory, for the scenario only.
+- A change that finds no data in the request is listed in `not_applicable`.
+- Two changes of one item are not a conflict. They apply in order.
+
+#### Indoor
+
+An operation closes elements (doors, lifts, stairs, edges) or whole spaces. With
+`wait_s` the elements stay open and take longer. The operations go into the
+search as closures of the query. The indoor graph is not built again, so the
+cost follows the size of the change. With closures, the costs from the
+entrances of a site use one search for each entrance.
+
 ### Kinds for later work
 
 | Kind | Members | Affects | Status |
 | --- | --- | --- | --- |
 | `network_edit` | `operations`: `add_node`, `add_edge`, `split_edge`, `move_node`, `reshape_edge`, `delete_edge`, `add_reverse` | street, transit, simulation | Stored |
 | `signals` | `where` (nodes), `plan`: `cycle_s`, `phases`, `offset_s`; or `remove`, `add` with `control` (`signals`, `priority`, `roundabout`, `stop`) | street, simulation | Stored |
-| `traffic` | `where`, `speed_kph` or `factor` by time of week, or `set` (id of a traffic set) | street, simulation | Stored |
-| `demand` | `layer`, `factor`, `add`, `move`, `mode_share` | siting, fleet, simulation | Stored |
-| `places` | `layer`, `add`, `remove`, `set`: facilities, depots, candidates | siting, fleet, accessibility | Stored |
 | `transit` | `feed_id`, `operations` (stops, lines, trips, frequencies) or `document` (a GTFS editor document id) | transit, door to door | Stored |
 | `feeds` | `add`, `remove`, `replace`: the set of feeds in use | transit, door to door | Stored |
-| `indoor` | `site_id`, `operations`: close doors, lifts, stairs, corridors | indoor, door to door | Stored |
 | `simulation` | `overrides`: members of a simulation scenario | simulation | Stored |
 
 A change that does not affect the engine of a request is left out and listed
@@ -2171,8 +2237,19 @@ A closed edge stays closed, also when a later change sets its speed. A later
 A conflict is two changes that set the same property of the same edge for
 the same modes to different values. The report lists for each pair of changes
 the property, the number of edges, and the change that wins. With
-`"conflicts": "error"` a conflict stops the analysis. Changes with time
-limits that go to the time-dependent engine are not checked for conflicts.
+`"conflicts": "error"` a conflict stops the analysis.
+
+Two changes with time limits conflict when they set the same property at times
+that overlap:
+
+| Property | Result |
+| --- | --- |
+| Access | A closure wins. The report lists the conflict |
+| Traffic speed | The later change wins. The report lists the conflict |
+| Speed limit, direction | The error `conflicting_changes`, because the engine cannot order the rules |
+
+A change with a time limit on top of one without is an exception, not a
+conflict.
 
 ### Time
 
@@ -2261,9 +2338,16 @@ The API keeps the prepared state of recent scenarios.
 
 Historical and live speeds apply on the engine of the scenario. A closed edge
 stays closed. A measured speed replaces the profile speed of cars, taxis and
-motorcycles. For these modes a lower speed limit has an effect only on edges
-without a measured speed. Send `"traffic": "off"` to study a speed limit
-alone. A scenario whose time limits stay in the rules of the edges uses the
+motorcycles, with one exception: where a scenario makes an edge slower than on
+the base, the measured speed is at most the speed of the scenario. The reason is
+that a speed was measured under the old limit.
+
+- A lower limit thus has an effect also where speeds are measured.
+- A higher limit does not change a measured speed. Nobody measured what drivers
+  do under it. Use a `traffic` change to set the speed that you expect.
+- A limit with a time multiplies the measured speed.
+
+A scenario whose time limits stay in the rules of the edges uses the
 exact time-dependent search.
 
 ### Other engines
@@ -2271,8 +2355,9 @@ exact time-dependent search.
 | Engine | How a scenario will apply | Status |
 | --- | --- | --- |
 | Transit | Street changes through the engines of access and egress, with new transfer tables for changed areas; timetable changes as a patched feed, shared by line | Not supported yet |
-| Door to door, indoor | The street, transit and indoor shares of the scenario | Not supported yet |
-| Location-allocation with a transit mode | Needs the transit share | Not supported yet |
+| Door to door | The street and indoor shares of the scenario; the transit share is missing | Works without transit changes |
+| Indoor | Closures of the query | Works |
+| Location-allocation with a transit mode | Demand and candidates of the scenario; street changes need the transit share | Works for demand and places |
 | Simulation | The patched topology and engines as the network of the run; signals, demand and traffic from their own changes | Not supported yet |
 
 ## Requests
@@ -2284,7 +2369,7 @@ request body, next to `request` and `profile_id`:
 | --- | --- |
 | `scenario` | A reference (`"bridge-works"`, `"bridge-works@2"`); an object with `scenario`, `parameters` and `at`; an inline scenario document; or an overlay document with `features` |
 | `plan` | A reference, or an inline plan document |
-| `plan_options` | `responses` (default true), `max_differences` (default 1000 for each scenario), `conflicts` |
+| `plan_options` | `responses` (default true), `max_differences` (default 1000 for each scenario), `conflicts`, `geometry` (default false; true for a plan run), `thresholds_s` (for the opportunities of a matrix, default 900 and 1800) |
 
 A request gives one of the two. `GET` endpoints and Arrow endpoints take
 references in the query: `?scenario=` and `?plan=`. In the CLI they are
@@ -2360,13 +2445,79 @@ An Arrow endpoint returns one stream for a plan. The rows of the baseline come
 first, then the rows of each scenario, with the scenario id in a first column
 `scenario`.
 
+The response of the baseline equals the response without a plan, byte for
+byte, except for fields that say how long the work took. Three analyses have
+them: trip (`matrix_ms`, `solve_ms`, `legs_ms`), vehicle routing (`timings`,
+`build_ms`, `elapsed_s`, `best_found_at_s`) and location-allocation (`timings`
+and the `*_ms` fields of a mode). A solver with a time limit can also find
+another solution in each run.
+
+### Indicators
+
+Plain indicators count every item one time. Weighted indicators count people,
+trips and opportunities. The weights are in the request, so a `demand` or
+`places` change shows in them. The analyses do not read these members for
+their result.
+
+| Analysis | Weights in the request | Indicators |
+| --- | --- | --- |
+| All | | Mean travel time, distance, generalized cost and money; reached items |
+| Accessibility | `weight` and `groups` of origins, `weight` of destinations | `people_within_<t>_s`, `places_within_<t>_s`, `people_mean_travel_time_s`, `people_gained`, `people_lost`, `equity_gap_s` |
+| Matrix | The same | `opportunities_within_<t>_s`, `people_mean_travel_time_s`, `equity_gap_<t>_s` |
+| OD | `trips` (or `weight`) and `groups` of a pair | `trips_served`, `vehicle_km`, `vehicle_hours`, `delay_h`, `time_saved_h`, `trip_mean_travel_time_s`, `trips_gained`, `trips_lost`, `equity_gap_s` |
+| Service area | `population` next to `request`: `{"points": []}`, `{"cells": []}` or `{"layer_id": "", "column": ""}` | `people_in_catchment`, with each person one time for each threshold. The request must return polygons |
+| Vehicle routing | | `vehicle_km` |
+
+- `groups` holds weights by population group. Each indicator of people then
+  has one more value for each group.
+- An equity gap is the difference between the mean of the group that is best off
+  and the mean of the group that is worst off. Lower is better.
+- An indicator has `category` (a category of places, a threshold) and `group`
+  where they apply.
+
+Traffic simulation and transit have no indicators yet. Their names are in
+`netweevil_scenario::weighted::reserved`.
+
+### Charts, geometry and a second run
+
+- `charts` holds the numbers of two charts: the change of each indicator in
+  percent, and how the changes of single items spread.
+- `geometry` of a listed item is GeoJSON: the route, the place, the line
+  between two places, or the area. `baseline_geometry` is there when the item
+  moved.
+- `rerun` holds `analysis`, `request`, `plan` (every change written out) and
+  `plan_options`. These four are a body of `POST /v1/plans/run`. `rerun.base`
+  names the software, the dataset build, the compiled profiles and the traffic
+  set of this run. An Arrow result has the
+  same text in the schema metadata `netweevil.rerun`.
+
+### Reports and exports
+
+A report is one HTML page without scripts. An export is a table for other
+programs. Both read the result of a plan only, so they need no dataset.
+
+| Format | Content |
+| --- | --- |
+| `html` | Scenarios, indicators, charts, difference maps, largest differences, changes, conflicts, warnings, and the data for a second run |
+| `geojson` | One feature for each listed item. An item that moved has a second one with `side: baseline`. The indicators are a member of the collection |
+| `gpkg` | The tables `indicators` and `differences`, and the layers `differences_point`, `differences_line` and `differences_polygon` |
+| `csv` | One table. The geometry is WKT |
+| `parquet`, `arrow` | One table. The geometry is WKB, and the Parquet file is GeoParquet |
+
+The table `differences` has the columns `scenario`, `state`, the members of the
+key, and for each value `baseline_<name>`, `scenario_<name>` and
+`change_<name>`. The table `indicators` has one row for each indicator and
+scenario.
+
 ### Jobs
 
 `POST /v1/plans/run` runs one analysis of a plan as a job, for plans that take
 long. Without `analysis`, it runs all analyses of the plan. The job reports
 progress per scenario. `DELETE /v1/workspace/jobs/{id}` cancels it; scenarios
 that have not started do not start. The results are in `.netweevil/runs/`, and
-`GET /v1/plans/runs/{run_id}/{analysis_id}` returns them.
+`GET /v1/plans/runs/{run_id}/{analysis_id}` returns them. `format` gives a
+report or an export. `GET /v1/plans/runs/{run_id}?format=html` gives one report
+of all analyses.
 
 ## Base updates
 
@@ -2377,6 +2528,23 @@ loaded dataset and reports for each change: the edges it matches now, edge
 ids that moved, and features that are gone. With `migrate` it returns the
 document with edge ids found again by their anchors. Selectors by feature,
 area and class need no migration.
+
+| Kind | Check |
+| --- | --- |
+| Street kinds, `traffic` | The edges of `where`, and the features of `updates` |
+| `demand`, `places` | Always `ok`. They count on the data of a request |
+| `indoor` | The elements and spaces that the site does not have |
+| `signals`, `network_edit`, `transit`, `feeds`, `simulation` | `not_supported_yet` |
+
+An update of a dataset (`netweevil dataset update`, or `POST
+/v1/workspace/datasets/{id}/update`) checks the newest version of each stored
+document that was made on the dataset, and every version that these name. The
+result lists the changes that do not match any more. With
+`migrate_scenarios`, the documents that name edges by id get a new version, with
+the ids and the base of the new build, and
+references to the migrated version (`id@3`) move with it. An older version that
+another document names is reported but not migrated: its copy would become the
+newest version.
 
 ## Older documents
 
@@ -2402,11 +2570,20 @@ The code has these parts:
 | `crates/scenario/src/resolve.rs` | References, parameters, sweeps and phases to a flat list: `ResolvedScenario`, `ResolvedPlan` |
 | `crates/scenario/src/street.rs` | The street share: `StreetChanges` (what applies, and the key) and `StreetState` (the network patch) |
 | `crates/scenario/src/store.rs` | `PlannerStore`, with the stores `FileStore`, `MemoryStore` and `EmptyStore` |
-| `crates/scenario/src/compare.rs` | `Analysis`, result tables, differences and indicators |
+| `crates/scenario/src/street/traffic.rs` | The traffic share: rules for `TrafficOverlay` and `TrafficRouter::on_scenario` |
+| `crates/scenario/src/street/timed.rs` | Conflicts of changes with time limits |
+| `crates/scenario/src/data.rs` | The data share: `DataChanges` rewrites a request, changes cell layers and gives indoor closures |
+| `crates/scenario/src/compare.rs` | `Analysis`, result tables, differences and plain indicators |
+| `crates/scenario/src/weighted.rs` | Indicators of people, trips and opportunities, and the reserved names |
+| `crates/scenario/src/charts.rs` | Chart data |
+| `crates/report/src/plan.rs` | `PlanResult`, `render_plan_html` and `write_plan` |
 | `crates/query/src/engine/network_patch.rs` | `NetworkPatchBuilder` and `PreparedRoutingEngine::with_network_patch` |
 | `crates/api/src/planner/network.rs` | `ScenarioNetwork`, the prepared state, and `ScenarioCache` |
 | `crates/api/src/planner/mod.rs` | `planned`, `not_planned`, and the choice of the profiles to prepare |
+| `crates/api/src/planner/data.rs` | `ScenarioData`: the layers and sites of a scenario, read through `ApiState` |
 | `crates/api/src/planner/plan.rs` | The run of a plan |
+| `crates/api/src/planner/results.rs` | Stored results, reports and exports |
+| `crates/api/src/planner/updates.rs` | The check after an update of a dataset |
 
 To add a street change:
 
@@ -2428,6 +2605,7 @@ To add an engine:
 ## Related pages
 
 - [Scenario planner](../guides/scenario-planner.md).
+- [Reports and experiments](../guides/reports-and-experiments.md).
 - [Routing engine](routing-engine.md).
 - [State directory](state-layout.md).
 - [Time-dependent routing](../guides/multilayer-temporal-routing.md).
@@ -3515,8 +3693,8 @@ for the merge rules.
 
 # Scenario planner
 
-This guide shows how to describe changes to the street network, run an
-analysis on the changed network, and compare several scenarios. The design and
+This guide shows how to describe changes to streets, traffic, demand and
+places, run an analysis on them, compare several scenarios and make a report. The design and
 all members of the documents are in
 [Scenarios and plans](../concepts/scenarios.md).
 
@@ -3526,6 +3704,7 @@ flowchart LR
     S --> L[Plan]
     L --> R[Run one analysis or many]
     R --> C[Baseline, each scenario, differences, indicators]
+    C --> O[Report and exports]
 ```
 
 A scenario never changes the dataset. A closed bridge takes some milliseconds
@@ -3658,6 +3837,64 @@ With the API, send `plan` in place of `scenario`. `plan_options` makes the
 answer smaller: `{"responses": false}` leaves out the full response of each
 scenario, and `max_differences` limits the list of changed items.
 
+## Change traffic, people and places
+
+One scenario can hold changes for several engines. Each analysis takes its
+share.
+
+| Aim | Change |
+| --- | --- |
+| Half the speed around a building site | `{"kind": "traffic", "where": {"near": {"lon": 6.5705, "lat": 53.2095, "radius_m": 700}}, "factor": 0.5}` |
+| 25 km/h in the morning peak | `{"kind": "traffic", "where": {"names": ["Hereweg"]}, "speed_kph": [{"days": ["weekdays"], "hours": ["07:00-09:00"], "value": 25}]}` |
+| An incident from 8 to 10 | `{"kind": "traffic", "where": {"features": [7372849]}, "closed": true, "when": {"hours": ["08:00-10:00"]}}` |
+| 10 % more people | `{"kind": "demand", "layer": "origins", "factor": 1.1}` |
+| A new neighbourhood | `{"kind": "demand", "layer": "origins", "add": [{"id": "new", "lon": 6.58, "lat": 53.19, "weight": 400}]}` |
+| A fifth of the demand moves | `{"kind": "demand", "move": [{"from": {"ids": ["north"]}, "to": {"ids": ["south"]}, "share": 0.2}]}` |
+| A clinic closes | `{"kind": "places", "remove": ["clinic"]}` |
+| A candidate site for location-allocation | `{"kind": "places", "layer": "candidates", "add": [{"id": "site_9", "lon": 6.56, "lat": 53.22}]}` |
+| A lift is out of order | `{"kind": "indoor", "site_id": "station", "operations": [{"elements": ["lift_2"]}]}` |
+
+Items have the form that they have in the request of the analysis. `layer` names
+the list in the request, a category of an accessibility request, or a stored H3
+layer. The stored layer does not change. The member `not_applicable` of the
+response lists changes that found no data in the request. See
+[Demand and places](../concepts/scenarios.md#demand-and-places) for the lists of
+each analysis.
+
+## Make a report
+
+The file `examples/scenarios/groningen_report_plan.yml` holds two scenarios and
+three analyses: a route, a catchment with people, and a matrix with people and
+places. It needs no stored documents.
+
+1. Run the plan with a report and exports:
+
+    ```bash
+    netweevil plan run examples/scenarios/groningen_report_plan.yml \
+      --dataset groningen --profile examples/profiles/car_research_v1.yml \
+      --report report.html --out results --export gpkg --export csv
+    ```
+
+2. Open `report.html` in a browser. It has the indicators, charts, maps of the
+   differences, the changes of each scenario, and what you need to run the plan
+   again.
+
+3. Make another file from a result later. This needs no dataset:
+
+    ```bash
+    netweevil plan report results/route.json results/travel_times.json --out short.html
+    netweevil plan export results/travel_times.json --out indicators.csv --table indicators
+    ```
+
+The extension of `--out` selects the format: `.geojson`, `.gpkg`, `.csv`,
+`.parquet`, `.arrow` or `.html`. A result lists at most 1000 differences for each
+scenario. `--max-differences` of `plan run` changes this.
+
+The weights in the request give the indicators of people: `weight` and `groups`
+on origins, `weight` on destinations, `trips` on OD pairs, and `population` next
+to the `request` of a service area. See
+[Indicators](../concepts/scenarios.md#indicators).
+
 ## Run a long plan as a job
 
 ```bash
@@ -3669,6 +3906,16 @@ The answer has a `job_id`. `GET /v1/workspace/jobs/{job_id}` shows the
 progress for each scenario. `DELETE /v1/workspace/jobs/{job_id}` cancels the
 job. The result of the job names a `run_id`;
 `GET /v1/plans/runs/{run_id}/{analysis_id}` returns the result of an analysis.
+
+| Request | Answer |
+| --- | --- |
+| `GET /v1/plans/runs/{run_id}` | The analyses of the run |
+| `GET /v1/plans/runs/{run_id}?format=html` | One report of all analyses |
+| `GET /v1/plans/runs/{run_id}/{analysis_id}?format=gpkg` | An export: `geojson`, `gpkg`, `csv`, `parquet` or `arrow` |
+| `…?format=csv&table=indicators` | The indicators in place of the differences |
+
+Each result has a member `rerun`. Without its member `base`, it is a body of
+`POST /v1/plans/run` that gives the same result on the same dataset.
 
 ## Limit a change in time
 
@@ -3700,6 +3947,10 @@ a scenario at a date.
 | Follow edge ids to the updated dataset | add `--migrate` |
 | Store only if nobody saved in between | `netweevil scenario save … --expected-version 3` |
 
+`netweevil dataset update` checks the stored documents that were made on the
+dataset and names the changes that do not match any more. `--migrate-scenarios`
+stores new versions of the documents that name edges by id.
+
 Select streets by name, feature id or area when you can. Edge ids change with
 each import. A document that uses them needs `--dataset` and `--profile` when
 you store it, so that `check --migrate` can find the edges again.
@@ -3718,12 +3969,15 @@ netweevil plan run plan.json --dataset groningen \
 
 ## Limits
 
-- Transit, indoor and door-to-door requests do not take a scenario yet. They
+- Transit requests do not take a scenario yet. Door-to-door routes take one
+  without transit changes. A location-allocation with a transit mode takes
+  changes of demand and places only. Other requests
   answer `501` with the code `not_supported_yet`. The same holds for a street
   analysis with a change of another kind, such as new streets or signals.
 - Simulation has its own scenario documents and does not read planner
   documents yet.
-- With traffic data, a measured speed wins over a speed limit for cars. See
+- With traffic data, a higher speed limit does not change a measured speed. Use
+  a `traffic` change for the speed that you expect. See
   [Traffic](../concepts/scenarios.md#traffic).
 - `analyze route-batch` takes `--scenario`, not `--plan`.
 - `analyze location-allocation` uses `--network-scenario`. Its `--scenario`
@@ -8444,6 +8698,31 @@ live expiry. Thus the first request after the boundary finds a ready engine.
 A workspace reload (`/v1/workspace/reload`, dataset updates) carries the live
 state over to the new runtime.
 
+## Traffic in a scenario
+
+A `traffic` change of the [scenario planner](scenario-planner.md) changes speeds
+for one request or one plan. The server keeps its traffic data, and no import is
+needed:
+
+```json
+{"id": "detour", "changes": [
+  {"kind": "traffic", "where": {"names": ["Hereweg"]}, "factor": 0.6},
+  {"kind": "traffic", "where": {"features": [7372849]}, "closed": true,
+   "when": {"hours": ["08:00-10:00"]}}
+]}
+```
+
+- `speed_kph` replaces the measured speed, `factor` multiplies it, and `closed`
+  is an incident. Values can differ by time of the week.
+- `updates` takes the states of `POST /v1/traffic/live` for this scenario only.
+  `"live": "ignore"` leaves out the live states of the server.
+- `set` uses another imported traffic set.
+- A lower speed limit of a scenario holds for measured speeds too. A higher one
+  does not change them.
+
+See [Traffic](../concepts/scenarios.md#traffic-demand-places-and-indoor-kinds)
+for the rules.
+
 ## Result
 
 Responses of traffic-aware analyses carry `service.traffic`. It reports:
@@ -12041,8 +12320,26 @@ scenario count, the succeeded and failed counts, and one entry per scenario.
 
 Rendered reports go to `.netweevil/reports/` by convention.
 
+## Report of a scenario plan
+
+`report render` works on one run. To compare scenarios, use a plan. `netweevil
+plan report` makes one HTML page from the results of a plan, and `netweevil plan
+export` writes the differences or the indicators as GeoJSON, GeoPackage, CSV,
+Parquet or Arrow:
+
+```bash
+netweevil plan report results/*.json --out plan.html
+netweevil plan export results/travel_times.json --out differences.gpkg
+```
+
+Each result of a plan stores what a second run needs: the request, the plan with
+every change written out, the options, and the dataset build, profiles and
+traffic set of the run. See
+[Scenario planner](scenario-planner.md#make-a-report).
+
 ## Related pages
 
+- [Scenario planner](scenario-planner.md).
 - [Batch analysis](batch-analysis.md).
 - [Simulation](simulation.md).
 - [Benchmarking](benchmarking.md).
@@ -15068,6 +15365,9 @@ Options:
 
           [default: 1.1]
 
+      --migrate-scenarios
+          Store new versions of the scenarios, parts and plans that name edges by id. Without it the command only reports changes that differ
+
   -h, --help
           Print help (see a summary with '-h')
 ```
@@ -17311,8 +17611,10 @@ Compare the scenarios of a plan over its analyses
 Usage: netweevil plan [OPTIONS] <COMMAND>
 
 Commands:
-  run   Run the analyses of a plan for the baseline and each scenario
-  help  Print this message or the help of the given subcommand(s)
+  run     Run the analyses of a plan for the baseline and each scenario
+  report  Make one HTML report from the results of a plan
+  export  Write the differences or indicators of a plan result as a table
+  help    Print this message or the help of the given subcommand(s)
 
 Options:
       --output <OUTPUT>  Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
@@ -17330,13 +17632,78 @@ Arguments:
   <PLAN>  Id of a stored plan, or a plan file (JSON/YAML)
 
 Options:
-      --dataset <DATASET>    Id of an imported dataset
-      --output <OUTPUT>      Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
-      --profile <PROFILE>    Routing profile file (YAML or TOML). Repeat it for more profiles; the first is the default
-      --traffic <TRAFFIC>    Id of an imported traffic set
-      --analysis <ANALYSIS>  Run this analysis in place of those of the plan: the path of an endpoint without `/v1/`, such as `matrix`
-      --request <REQUEST>    Request body (JSON/YAML) of `--analysis`
-  -h, --help                 Print help
+      --dataset <DATASET>
+          Id of an imported dataset
+      --output <OUTPUT>
+          Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
+      --profile <PROFILE>
+          Routing profile file (YAML or TOML). Repeat it for more profiles; the first is the default
+      --traffic <TRAFFIC>
+          Id of an imported traffic set
+      --analysis <ANALYSIS>
+          Run this analysis in place of those of the plan: the path of an endpoint without `/v1/`, such as `matrix`
+      --request <REQUEST>
+          Request body (JSON/YAML) of `--analysis`
+      --report <REPORT>
+          Report (HTML) of all analyses of the run
+      --out <OUT>
+          Directory for a copy of each result and its exports
+      --export <EXPORT>
+          Format to write to `--out` besides JSON: geojson, gpkg, csv, parquet or arrow. Repeat it for more
+      --max-differences <MAX_DIFFERENCES>
+          Items that differ to list for each scenario [default: 1000]
+  -h, --help
+          Print help
+```
+
+#### `netweevil plan report`
+
+```text
+Make one HTML report from the results of a plan
+
+Usage: netweevil plan report [OPTIONS] --out <OUT> <RESULTS>...
+
+Arguments:
+  <RESULTS>...  Result files (JSON) of `plan run` or of an analysis with `--plan`
+
+Options:
+      --out <OUT>        Report file (HTML)
+      --output <OUTPUT>  Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
+  -h, --help             Print help
+```
+
+#### `netweevil plan export`
+
+```text
+Write the differences or indicators of a plan result as a table
+
+Usage: netweevil plan export [OPTIONS] --out <OUT> <RESULT>
+
+Arguments:
+  <RESULT>
+          Result file (JSON) of `plan run` or of an analysis with `--plan`
+
+Options:
+      --out <OUT>
+          Output file: `.geojson`, `.gpkg`, `.csv`, `.parquet`, `.arrow` or `.html`. GeoJSON and GeoPackage hold both tables
+
+      --output <OUTPUT>
+          Output on stdout: `text`, or `json` for one JSON document when the command ends
+
+          [default: text]
+          [possible values: text, json]
+
+      --table <TABLE>
+          Table for a format that holds one
+
+          Possible values:
+          - differences: One row for each item that differs
+          - indicators:  One row for each indicator and scenario
+
+          [default: differences]
+
+  -h, --help
+          Print help (see a summary with '-h')
 ```
 
 ### `netweevil experiment`

@@ -7,7 +7,7 @@ returns. For the steps, see
 
 The status column of each table says what works now:
 
-- **Works**: evaluated by the street engines.
+- **Works**: evaluated by the engines that the table names.
 - **Stored**: the document is accepted, stored, versioned, exported and
   checked. An analysis that the change affects returns the error
   `not_supported_yet`.
@@ -176,18 +176,84 @@ such an edge.
 The result of a `speed_factor` can differ in its last digits from a dataset
 that has the new speed as an attribute.
 
+### Traffic, demand, places and indoor kinds
+
+| Kind | Members | Counts for | Status |
+| --- | --- | --- | --- |
+| `traffic` | `where`, `modes` (default: motor vehicles), one of `speed_kph`, `factor`, `closed`; `updates` (live states by feature); `live` (`keep`, `ignore`); `set` (id of a traffic set) | Street analyses, and every analysis that uses street times | Works |
+| `demand` | `layer`, `column`, `where`, `to`, `factor`, `weight`, `add`, `remove`, `move`, `mode_share` | The points, trips and cells of the request | Works |
+| `places` | `layer`, `column`, `add`, `remove`, `set` | The destinations, candidates, vehicles and depots of the request | Works |
+| `indoor` | `site_id`, `operations`: `elements` or `spaces`, `wait_s`, `reason` | Indoor and door-to-door routes, and transfers through a site | Works |
+
+#### Traffic
+
+`speed_kph` and `factor` take a number, or a list of
+`{"days": [...], "hours": [...], "value": 25}` for a time of the week.
+
+- A number without `when` counts for every request. It changes the profile
+  time of the edges.
+- A value with a time, or a change with `when`, needs a departure time or `at`.
+- The changes apply in order. A speed replaces the measured speed and all
+  factors before it. A factor multiplies what is there.
+- `speed_kph` and `closed` need `where`. A `factor` without `where` counts for
+  the whole network.
+- A request with departure buckets takes the values that hold at the departure.
+  The exact time-dependent search takes the value at the entry of each edge.
+- `set` takes an imported traffic set in place of the loaded one, for the whole
+  request.
+- `updates` add to the live states of the server, or replace them with
+  `"live": "ignore"`.
+
+Scenarios do not build a bucket engine of their own. The time bucket of the
+loaded network is patched at the changed edges, as the plain engine is.
+
+#### Demand and places
+
+These changes do not touch the network. The planner changes the data of the
+request before the handler runs. Each analysis names its lists:
+
+| Analysis | `demand` | `places` |
+| --- | --- | --- |
+| Matrix, accessibility, betweenness | `origins` | `destinations`, or the id of an accessibility category |
+| OD | `pairs` | |
+| Service area | `population` | `origins` |
+| Location-allocation | `demand` | `candidates`, and the existing sites |
+| Vehicle routing | `jobs`, `shipments` | `depots`, `vehicles` |
+| Dispatch | `requests` | `vehicles` |
+| H3 surge | `demand` | `supply` |
+
+- `layer` names one of these lists, a category, or a stored H3 layer that the
+  request reads. The list must be of the kind of the change: a `demand` change
+  never adds an origin to a service area. Without `layer`, a change counts for every list of its kind
+  that has the items.
+- An `add` goes to the first list that fits. Where this is not clear, it is an
+  error that asks for `layer`.
+- `where` chooses items by `ids`, `area`, `near` or `cells`.
+- `factor` scales the weight, the population groups and the fields of an item.
+  `move` takes a share of the weight of some items and gives it to others, in
+  proportion to what they have.
+- `mode_share` counts for the demand points of location-allocation only. Other
+  analyses give a warning.
+- A stored H3 layer changes in memory, for the scenario only.
+- A change that finds no data in the request is listed in `not_applicable`.
+- Two changes of one item are not a conflict. They apply in order.
+
+#### Indoor
+
+An operation closes elements (doors, lifts, stairs, edges) or whole spaces. With
+`wait_s` the elements stay open and take longer. The operations go into the
+search as closures of the query. The indoor graph is not built again, so the
+cost follows the size of the change. With closures, the costs from the
+entrances of a site use one search for each entrance.
+
 ### Kinds for later work
 
 | Kind | Members | Affects | Status |
 | --- | --- | --- | --- |
 | `network_edit` | `operations`: `add_node`, `add_edge`, `split_edge`, `move_node`, `reshape_edge`, `delete_edge`, `add_reverse` | street, transit, simulation | Stored |
 | `signals` | `where` (nodes), `plan`: `cycle_s`, `phases`, `offset_s`; or `remove`, `add` with `control` (`signals`, `priority`, `roundabout`, `stop`) | street, simulation | Stored |
-| `traffic` | `where`, `speed_kph` or `factor` by time of week, or `set` (id of a traffic set) | street, simulation | Stored |
-| `demand` | `layer`, `factor`, `add`, `move`, `mode_share` | siting, fleet, simulation | Stored |
-| `places` | `layer`, `add`, `remove`, `set`: facilities, depots, candidates | siting, fleet, accessibility | Stored |
 | `transit` | `feed_id`, `operations` (stops, lines, trips, frequencies) or `document` (a GTFS editor document id) | transit, door to door | Stored |
 | `feeds` | `add`, `remove`, `replace`: the set of feeds in use | transit, door to door | Stored |
-| `indoor` | `site_id`, `operations`: close doors, lifts, stairs, corridors | indoor, door to door | Stored |
 | `simulation` | `overrides`: members of a simulation scenario | simulation | Stored |
 
 A change that does not affect the engine of a request is left out and listed
@@ -235,8 +301,19 @@ A closed edge stays closed, also when a later change sets its speed. A later
 A conflict is two changes that set the same property of the same edge for
 the same modes to different values. The report lists for each pair of changes
 the property, the number of edges, and the change that wins. With
-`"conflicts": "error"` a conflict stops the analysis. Changes with time
-limits that go to the time-dependent engine are not checked for conflicts.
+`"conflicts": "error"` a conflict stops the analysis.
+
+Two changes with time limits conflict when they set the same property at times
+that overlap:
+
+| Property | Result |
+| --- | --- |
+| Access | A closure wins. The report lists the conflict |
+| Traffic speed | The later change wins. The report lists the conflict |
+| Speed limit, direction | The error `conflicting_changes`, because the engine cannot order the rules |
+
+A change with a time limit on top of one without is an exception, not a
+conflict.
 
 ### Time
 
@@ -325,9 +402,16 @@ The API keeps the prepared state of recent scenarios.
 
 Historical and live speeds apply on the engine of the scenario. A closed edge
 stays closed. A measured speed replaces the profile speed of cars, taxis and
-motorcycles. For these modes a lower speed limit has an effect only on edges
-without a measured speed. Send `"traffic": "off"` to study a speed limit
-alone. A scenario whose time limits stay in the rules of the edges uses the
+motorcycles, with one exception: where a scenario makes an edge slower than on
+the base, the measured speed is at most the speed of the scenario. The reason is
+that a speed was measured under the old limit.
+
+- A lower limit thus has an effect also where speeds are measured.
+- A higher limit does not change a measured speed. Nobody measured what drivers
+  do under it. Use a `traffic` change to set the speed that you expect.
+- A limit with a time multiplies the measured speed.
+
+A scenario whose time limits stay in the rules of the edges uses the
 exact time-dependent search.
 
 ### Other engines
@@ -335,8 +419,9 @@ exact time-dependent search.
 | Engine | How a scenario will apply | Status |
 | --- | --- | --- |
 | Transit | Street changes through the engines of access and egress, with new transfer tables for changed areas; timetable changes as a patched feed, shared by line | Not supported yet |
-| Door to door, indoor | The street, transit and indoor shares of the scenario | Not supported yet |
-| Location-allocation with a transit mode | Needs the transit share | Not supported yet |
+| Door to door | The street and indoor shares of the scenario; the transit share is missing | Works without transit changes |
+| Indoor | Closures of the query | Works |
+| Location-allocation with a transit mode | Demand and candidates of the scenario; street changes need the transit share | Works for demand and places |
 | Simulation | The patched topology and engines as the network of the run; signals, demand and traffic from their own changes | Not supported yet |
 
 ## Requests
@@ -348,7 +433,7 @@ request body, next to `request` and `profile_id`:
 | --- | --- |
 | `scenario` | A reference (`"bridge-works"`, `"bridge-works@2"`); an object with `scenario`, `parameters` and `at`; an inline scenario document; or an overlay document with `features` |
 | `plan` | A reference, or an inline plan document |
-| `plan_options` | `responses` (default true), `max_differences` (default 1000 for each scenario), `conflicts` |
+| `plan_options` | `responses` (default true), `max_differences` (default 1000 for each scenario), `conflicts`, `geometry` (default false; true for a plan run), `thresholds_s` (for the opportunities of a matrix, default 900 and 1800) |
 
 A request gives one of the two. `GET` endpoints and Arrow endpoints take
 references in the query: `?scenario=` and `?plan=`. In the CLI they are
@@ -424,13 +509,79 @@ An Arrow endpoint returns one stream for a plan. The rows of the baseline come
 first, then the rows of each scenario, with the scenario id in a first column
 `scenario`.
 
+The response of the baseline equals the response without a plan, byte for
+byte, except for fields that say how long the work took. Three analyses have
+them: trip (`matrix_ms`, `solve_ms`, `legs_ms`), vehicle routing (`timings`,
+`build_ms`, `elapsed_s`, `best_found_at_s`) and location-allocation (`timings`
+and the `*_ms` fields of a mode). A solver with a time limit can also find
+another solution in each run.
+
+### Indicators
+
+Plain indicators count every item one time. Weighted indicators count people,
+trips and opportunities. The weights are in the request, so a `demand` or
+`places` change shows in them. The analyses do not read these members for
+their result.
+
+| Analysis | Weights in the request | Indicators |
+| --- | --- | --- |
+| All | | Mean travel time, distance, generalized cost and money; reached items |
+| Accessibility | `weight` and `groups` of origins, `weight` of destinations | `people_within_<t>_s`, `places_within_<t>_s`, `people_mean_travel_time_s`, `people_gained`, `people_lost`, `equity_gap_s` |
+| Matrix | The same | `opportunities_within_<t>_s`, `people_mean_travel_time_s`, `equity_gap_<t>_s` |
+| OD | `trips` (or `weight`) and `groups` of a pair | `trips_served`, `vehicle_km`, `vehicle_hours`, `delay_h`, `time_saved_h`, `trip_mean_travel_time_s`, `trips_gained`, `trips_lost`, `equity_gap_s` |
+| Service area | `population` next to `request`: `{"points": []}`, `{"cells": []}` or `{"layer_id": "", "column": ""}` | `people_in_catchment`, with each person one time for each threshold. The request must return polygons |
+| Vehicle routing | | `vehicle_km` |
+
+- `groups` holds weights by population group. Each indicator of people then
+  has one more value for each group.
+- An equity gap is the difference between the mean of the group that is best off
+  and the mean of the group that is worst off. Lower is better.
+- An indicator has `category` (a category of places, a threshold) and `group`
+  where they apply.
+
+Traffic simulation and transit have no indicators yet. Their names are in
+`netweevil_scenario::weighted::reserved`.
+
+### Charts, geometry and a second run
+
+- `charts` holds the numbers of two charts: the change of each indicator in
+  percent, and how the changes of single items spread.
+- `geometry` of a listed item is GeoJSON: the route, the place, the line
+  between two places, or the area. `baseline_geometry` is there when the item
+  moved.
+- `rerun` holds `analysis`, `request`, `plan` (every change written out) and
+  `plan_options`. These four are a body of `POST /v1/plans/run`. `rerun.base`
+  names the software, the dataset build, the compiled profiles and the traffic
+  set of this run. An Arrow result has the
+  same text in the schema metadata `netweevil.rerun`.
+
+### Reports and exports
+
+A report is one HTML page without scripts. An export is a table for other
+programs. Both read the result of a plan only, so they need no dataset.
+
+| Format | Content |
+| --- | --- |
+| `html` | Scenarios, indicators, charts, difference maps, largest differences, changes, conflicts, warnings, and the data for a second run |
+| `geojson` | One feature for each listed item. An item that moved has a second one with `side: baseline`. The indicators are a member of the collection |
+| `gpkg` | The tables `indicators` and `differences`, and the layers `differences_point`, `differences_line` and `differences_polygon` |
+| `csv` | One table. The geometry is WKT |
+| `parquet`, `arrow` | One table. The geometry is WKB, and the Parquet file is GeoParquet |
+
+The table `differences` has the columns `scenario`, `state`, the members of the
+key, and for each value `baseline_<name>`, `scenario_<name>` and
+`change_<name>`. The table `indicators` has one row for each indicator and
+scenario.
+
 ### Jobs
 
 `POST /v1/plans/run` runs one analysis of a plan as a job, for plans that take
 long. Without `analysis`, it runs all analyses of the plan. The job reports
 progress per scenario. `DELETE /v1/workspace/jobs/{id}` cancels it; scenarios
 that have not started do not start. The results are in `.netweevil/runs/`, and
-`GET /v1/plans/runs/{run_id}/{analysis_id}` returns them.
+`GET /v1/plans/runs/{run_id}/{analysis_id}` returns them. `format` gives a
+report or an export. `GET /v1/plans/runs/{run_id}?format=html` gives one report
+of all analyses.
 
 ## Base updates
 
@@ -441,6 +592,23 @@ loaded dataset and reports for each change: the edges it matches now, edge
 ids that moved, and features that are gone. With `migrate` it returns the
 document with edge ids found again by their anchors. Selectors by feature,
 area and class need no migration.
+
+| Kind | Check |
+| --- | --- |
+| Street kinds, `traffic` | The edges of `where`, and the features of `updates` |
+| `demand`, `places` | Always `ok`. They count on the data of a request |
+| `indoor` | The elements and spaces that the site does not have |
+| `signals`, `network_edit`, `transit`, `feeds`, `simulation` | `not_supported_yet` |
+
+An update of a dataset (`netweevil dataset update`, or `POST
+/v1/workspace/datasets/{id}/update`) checks the newest version of each stored
+document that was made on the dataset, and every version that these name. The
+result lists the changes that do not match any more. With
+`migrate_scenarios`, the documents that name edges by id get a new version, with
+the ids and the base of the new build, and
+references to the migrated version (`id@3`) move with it. An older version that
+another document names is reported but not migrated: its copy would become the
+newest version.
 
 ## Older documents
 
@@ -466,11 +634,20 @@ The code has these parts:
 | `crates/scenario/src/resolve.rs` | References, parameters, sweeps and phases to a flat list: `ResolvedScenario`, `ResolvedPlan` |
 | `crates/scenario/src/street.rs` | The street share: `StreetChanges` (what applies, and the key) and `StreetState` (the network patch) |
 | `crates/scenario/src/store.rs` | `PlannerStore`, with the stores `FileStore`, `MemoryStore` and `EmptyStore` |
-| `crates/scenario/src/compare.rs` | `Analysis`, result tables, differences and indicators |
+| `crates/scenario/src/street/traffic.rs` | The traffic share: rules for `TrafficOverlay` and `TrafficRouter::on_scenario` |
+| `crates/scenario/src/street/timed.rs` | Conflicts of changes with time limits |
+| `crates/scenario/src/data.rs` | The data share: `DataChanges` rewrites a request, changes cell layers and gives indoor closures |
+| `crates/scenario/src/compare.rs` | `Analysis`, result tables, differences and plain indicators |
+| `crates/scenario/src/weighted.rs` | Indicators of people, trips and opportunities, and the reserved names |
+| `crates/scenario/src/charts.rs` | Chart data |
+| `crates/report/src/plan.rs` | `PlanResult`, `render_plan_html` and `write_plan` |
 | `crates/query/src/engine/network_patch.rs` | `NetworkPatchBuilder` and `PreparedRoutingEngine::with_network_patch` |
 | `crates/api/src/planner/network.rs` | `ScenarioNetwork`, the prepared state, and `ScenarioCache` |
 | `crates/api/src/planner/mod.rs` | `planned`, `not_planned`, and the choice of the profiles to prepare |
+| `crates/api/src/planner/data.rs` | `ScenarioData`: the layers and sites of a scenario, read through `ApiState` |
 | `crates/api/src/planner/plan.rs` | The run of a plan |
+| `crates/api/src/planner/results.rs` | Stored results, reports and exports |
+| `crates/api/src/planner/updates.rs` | The check after an update of a dataset |
 
 To add a street change:
 
@@ -492,6 +669,7 @@ To add an engine:
 ## Related pages
 
 - [Scenario planner](../guides/scenario-planner.md).
+- [Reports and experiments](../guides/reports-and-experiments.md).
 - [Routing engine](routing-engine.md).
 - [State directory](state-layout.md).
 - [Time-dependent routing](../guides/multilayer-temporal-routing.md).

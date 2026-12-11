@@ -18,6 +18,25 @@ All notable changes to NetWeevil are in this file.
 - `netweevil scenario` (list, show, save, delete, export, import, check,
   resolve, convert) and `netweevil plan run`. The API has the same under
   `/v1/planner`, and `POST /v1/plans/run` runs a plan as a job.
+- Scenario planner: changes of `traffic` (speeds, factors and incidents by time
+  of the week, live states, another traffic set), `demand` (people, trips, jobs,
+  H3 layers), `places` (destinations, candidates, depots, vehicles) and `indoor`
+  (closed lifts, doors and spaces). Location-allocation, vehicle routing,
+  dispatch, H3 surge, indoor and door-to-door routes take scenarios. Nothing is
+  built again for these changes.
+- Scenario planner: indicators of people, trips, opportunities, vehicle
+  kilometres, delay and equity by population group, from weights in the request.
+  A plan result also has chart data, geometries of the differences, and what a
+  second run needs.
+- `netweevil plan report` and `netweevil plan export`, and `plan run --report
+  --out --export`: a report as one HTML page with charts and difference maps, and
+  tables as GeoJSON, GeoPackage, CSV, Parquet and Arrow. The API gives the same
+  with `format` at `GET /v1/plans/runs/{run_id}/{analysis_id}`, and lists a run
+  at `GET /v1/plans/runs/{run_id}`.
+- An update of a dataset checks the stored scenarios, parts and plans and names
+  the changes that do not match any more. `--migrate-scenarios` (API:
+  `migrate_scenarios`) stores new versions with the new edge ids. References to a
+  migrated version follow it.
 - `DELETE /v1/workspace/jobs/{job_id}` cancels the job of a plan. Jobs have
   the new state `cancelled`.
 - Overlay files, `scenario-batch` requests and `experiment` studies convert

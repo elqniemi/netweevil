@@ -5183,6 +5183,16 @@ components:
         version: {type: integer}
         key: {type: string, description: Equal keys stand for equal networks.}
         at: {type: string}
+        sources:
+          type: array
+          description: The stored documents that the scenario uses, with their versions and the topology bundle that each was made on.
+          items:
+            type: object
+            properties:
+              kind: {type: string, enum: [part, scenario, plan]}
+              id: {type: string}
+              version: {type: integer}
+              topology: {type: string}
         changed_edges: {type: integer}
         changes:
           type: array
@@ -12517,7 +12527,7 @@ components:
         migrate_scenarios:
           type: boolean
           default: false
-          description: Store new versions of the scenarios, parts and plans whose edge ids moved.
+          description: Store new versions of the scenarios, parts and plans that name edges by id.
         diffs:
           type: array
           description: osmChange upload names in `.netweevil/uploads/`. The service applies them in order.
