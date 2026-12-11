@@ -25,7 +25,10 @@ their overlays. Nothing is copied from the base timetable.
 | Links between feeds, duplicates | `crates/transit-network`, `links` and `duplicates` |
 | Live data: decoding, matching, snapshot | `crates/transit-network`, `realtime` |
 | Fares over several feeds | `crates/transit-network`, `fares` |
-| Fetching | `crates/api` (polling) and `crates/cli` (one time), behind `RealtimeSource` |
+| Poll state, back-off, status of the sources | `crates/transit-network`, `realtime` (`LiveData`) |
+| Fetching | `realtime::HttpSource` behind the trait `RealtimeSource`, in the feature `http` |
+| Poll worker and endpoints; one-time fetch | `crates/api`, `transit_feeds`; `crates/cli`, `transit_network` |
+| Feed sets, sources, corrections, link tables | `crates/transit-network`, `NetworkStore`, in `.netweevil/transit-networks/` |
 
 ## One search, two networks
 
@@ -59,20 +62,32 @@ the overlay. Stops that the overlay does not touch have only the test of the hid
 ### Interface
 
 ```rust
-let mut builder = OverlayBuilder::new(&base);            // or OverlayBuilder::on(&base, &lower)
+let lookup = RunLookup::new(router.clone())?;             // needs a feed with run details
+let mut builder = OverlayBuilder::new(&router);           // or OverlayBuilder::on(&router, &lower)?
 builder.remove_run(run);
-builder.replace_run(run, NewRun { trip, calls, .. })?;   // changed times, stops, dwell
+builder.replace_run(run, NewRun { trip, calls, status })?; // changed times, stops, dwell
 let stop  = builder.add_stop(stop);
+let shape = builder.add_shape(shape);
 let route = builder.add_route(route);
-let trip  = builder.add_trip(trip);
-let run   = builder.add_run(NewRun { trip, calls, .. })?; // one vehicle on one date
-builder.replace_route(route, changed);
+let trip  = builder.add_trip(trip)?;
+let run   = builder.add_run(NewRun { trip, calls, status })?; // one vehicle on one date
+builder.replace_route(route, changed)?;
 let overlay: Arc<FeedOverlay> = builder.finish();
+
+let feed = NetworkFeed { edits: Some(overlay), ..NetworkFeed::scheduled(router) };
+let view = networks.view(vec![feed], &NetworkOptions::new(now))?;
+let result = view.execute_route(&request, None)?;
 ```
+
+A `RunCall` has the stop, the arrival and the departure in seconds from the time origin of the feed, and
+whether riders can board and alight. Edits set `status: None`: the edited timetable is the schedule then.
+Live data sets `status` and the scheduled time of each call, which results show beside the expected one.
+`TransitNetworks` keeps what joined feeds share between requests, so a host keeps one of it.
 
 `OverlayBuilder::on` starts from a lower overlay: its contents are copied and the calls above change
 them. Live data is applied on top of the edits in this way, so a live update of an edited run works, and a
-run that only the edit has gets no live data.
+run that only the edit has gets no live data. `LiveData::live_feed(router, edits, now)` gives the live
+data of a feed on top of an edit, and keeps the result for the last four edits.
 
 ### How the edits map to it
 
@@ -109,8 +124,8 @@ Service dates, sequence lists and starts are stored once and shared between trip
 
 | Feed | Window | Trips | Runs | Sequence lists | Bundle | Section |
 |---|---|---:|---:|---:|---:|---:|
-| Groningen | 7 days | 23,612 | 43,694 | 527 | 15.7 MB | see below |
-| Netherlands | 2 days | 135,769 | 243,548 | 2,297 | 178.2 MB | see below |
+| Groningen | 7 days | 23,612 | 43,694 | 527 | 15.7 MB | 0.67 MB |
+| Netherlands | 2 days | 135,769 | 243,548 | 2,297 | 178.2 MB | 4.4 MB |
 
 A bundle without the section stays byte for byte as it was. It loads, and a request for live data
 reports "import the feed again with --realtime". Nothing is guessed.
@@ -125,7 +140,21 @@ swaps it in. A request takes one set of snapshots at its start and keeps it.
 
 Two designs were compared: a patch overlay, and a router rebuilt from a changed timetable.
 
-<!-- numbers:snapshot -->
+| | Overlay | Rebuilt router |
+|---|---:|---:|
+| Groningen, 1,412 changed runs: make it | 20 ms | 103 ms, and the time to change the timetable |
+| Groningen: memory | 2.8 MB | 28 MB for the connections alone |
+| Groningen: depart-at query, mean | 1.38 ms | 0.52 ms |
+| Netherlands, 24,122 changed runs: make it | 315 ms | 397 ms, and the time to change the timetable |
+| Netherlands: memory | 39 MB | 139 MB for the connections alone |
+| Netherlands: depart-at query, mean | 10.4 ms | 2.0 ms |
+
+Both gave the same journeys for all queries (200 and 100). Decoding the message took 5 ms (0.4 MB) and
+98 ms (6.3 MB). The overlay is the choice: it takes less time and memory for each update, and the same
+code serves edits, whose cost must follow their size. The price is paid only by requests with `realtime`.
+All numbers on this page are from `examples/network_bench.rs` in release mode on a 16-thread AMD EPYC
+Milan machine. The trip updates were made from the timetable: every run within 90 minutes of the request
+was late. A real message usually changes fewer runs.
 
 ### Matching
 
@@ -136,6 +165,8 @@ Two designs were compared: a patch overlay, and a router rebuilt from a changed 
    time in the update. Without an absolute time: the run whose interval from first departure to last
    arrival is nearest to the time of the data. On a tie, the earlier run. So at 00:30, a trip of the
    previous service day that runs past midnight is matched to the previous day.
+   With a service date, times after 24:00 belong to that date. A `start_date` is never moved to another
+   day.
 3. Without `trip_id`: `route_id`, `start_time` and `start_date`, when exactly one run has them.
 4. Within a run: `stop_sequence`, else `stop_id` when the run calls at that stop only one time.
 
@@ -156,13 +187,30 @@ What does not match is counted by reason and left out.
   `is_deleted`.
 - A run that clipping shortened is matched by `stop_sequence`. Updates before its first kept stop still
   give the delay it arrives with.
-- Data older than the limit (300 seconds by default) is not used.
+- Data older than the limit (300 seconds) is not used. The age counts from the time in the message. With
+  several sources of one feed, an old one is left out and the others stay.
+- Vehicle positions, shapes and `TripModifications` are counted and not used.
+
+### Fetching
+
+A source has a URL and headers. They are in `.netweevil/transit-networks/realtime-sources.json`, which only
+the user can read, because they can hold keys. The API has no endpoint that sets a URL: a server that
+fetches any address it is sent could be used to reach private machines. Status and errors name a source
+without its query.
+
+Each source has its own state and its own thread while a request runs, so a slow source delays nothing
+else. A request has a timeout of 20 seconds and a limit of 128 MB, and sends `If-None-Match` and
+`If-Modified-Since`. The interval is at least 30 seconds. After a failure the time to the next request
+doubles, up to 30 minutes, with 20 % jitter. The last good snapshot stays until it is too old.
 
 ### Request field
 
 `realtime` is `off`, `auto` or `required`. Without the field the request takes the same path and gives
 the same bytes as before. `auto` uses the schedule of a feed whose data is missing or old and says so.
-`required` fails when a feed used in the journey has no live data in time.
+`required` fails when a feed used in the journey has no live data in time; the API then sends status 503.
+For a service area these are the feeds of the reached stops. When nothing is found, all feeds in service
+must have live data. Cancelled runs and alerts are in the results of routes and directions, not of
+service areas.
 
 ## Several feeds
 
@@ -177,8 +225,9 @@ numbers are internal. Results name the feed of each leg and each stop, with the 
 Each feed counts seconds from its own origin. The network takes the earliest origin and adds one fixed
 shift to each feed. Daylight saving is already in the seconds of a feed. A local time without an offset
 is accepted when it names the same moment in all time zones of the network; else the request must give an
-offset. A feed whose service window does not hold the requested time is reported and not searched. When
-no feed holds it, the request fails.
+offset. A feed whose service window does not hold the requested time stays in the network, so that other
+requests can use the same one. It has no departures to find. The result has `in_service: false` for it and
+a diagnostic with its dates.
 
 ### Links between feeds
 
@@ -192,8 +241,10 @@ the request, like transfers inside a feed. Each link keeps the first reason that
 
 A shared identifier counts only when the stops are at most 1 km apart. With a street dataset, a table of
 routed links is built for each pair of feeds, with the same router, limits and minimum times as the
-tables inside a feed. When one feed changes, only its pairs are rebuilt. A correction file adds links
-with a time, or forbids them:
+tables inside a feed. When one feed changes, only its pairs are rebuilt. A table names the import time of
+both feeds and the profile. One that does not fit any more is left out and reported. A correction file
+adds links with a time, or forbids them. An added link still obeys the transfer radius of the request,
+with `distance_m` when given. A link with a stop that no feed has is reported.
 
 ```json
 {"schema_version": 1,
@@ -206,10 +257,11 @@ with a time, or forbids them:
 
 Two runs of different feeds are the same vehicle when the route name and mode are equal, the stops match
 through `same_id`, `same_station` or `same_name` links or lie within 100 m, and every time differs by at
-most 60 seconds. A run that is contained in the other one, as in a clipped feed, also counts. The run to
-keep comes from the feed with live data, then the feed with fewer stops (the local one), then the first feed
-id. When the kept feed has no live data for the run and the other one does, the other one is kept. The
-others are hidden with the same bit as a removed run. The result reports how many runs of which feed were
+most 60 seconds. A run that is contained in the other one, as in a clipped feed, also counts; then the
+longer run stays, and it takes over the live times of the shorter one. Of two equal runs, the one with
+live data stays, then the one of a feed with live data, then of the feed with fewer stops (the local one),
+then of the first feed id. A run that one feed cancels is cancelled in all. The others are hidden with the
+same bit as a removed run. The result reports how many runs of which feed were
 merged. `duplicates: "keep"` turns this off.
 
 ### Fares
@@ -217,7 +269,8 @@ merged. `duplicates: "keep"` turns this off.
 Each leg is priced by the rules of its feed. A ticket never crosses to another feed, unless the fare model
 of the request sets `transfer.across_feeds`. Amounts in different currencies are listed for each currency and
 never added. Objectives that compare money (`cheapest`, `generalized_cost`, `pareto`, a cap or a budget)
-need one currency: with mixed currencies the request must give `exchange_rates`.
+need one currency: with mixed currencies the request must give `fares.currency` and
+`fares.exchange_rates`. `fares.feeds` sets other rules for one feed.
 
 The cost-aware search keeps the open ticket of each feed in its labels. A label rules out another one only
 when the tickets of at most one feed differ and that feed's rules say so. At most four tickets are held
@@ -230,4 +283,27 @@ The network shares the prepared feeds. Joining them costs a table of two bytes f
 and one bit for each run that is hidden. Links and duplicates are kept for each pair of feeds, so a change
 of one feed does not touch the pairs of the others.
 
-<!-- numbers:network -->
+| Network | Join | Links | Beside the feeds | One feed replaced | Same feeds again |
+|---|---:|---:|---:|---:|---:|
+| Groningen split by line into 3 feeds, all with all 9,512 stops | 26 ms | 94 ms, 664,356 links | 16.1 MB | 98 ms | 0.04 ms |
+| Two of these parts and the whole Groningen feed | 241 ms | 97 ms | 16.1 MB | 145 ms | 0.04 ms |
+| Two of these parts and the Netherlands (56,667 stops, 4.3 million connections) | 193 ms | 96 ms, 708,892 links | 17.5 MB | 251 ms | 0.08 ms |
+
+These feeds overlap fully, so the links and the duplicates are the worst case. The first row has no
+duplicates. The time to join is paid by the first request.
+
+| Query, mean | One feed, own router | The same timetable as a network |
+|---|---:|---:|
+| Groningen in 3 parts, depart-at | 0.46 ms | 1.62 ms |
+| Groningen in 3 parts, arrive-by | 0.41 ms | 1.42 ms |
+| Groningen in 3 parts, service area of 45 minutes | 6.2 ms | 8.8 ms |
+| Netherlands and 2 parts, depart-at | 1.96 ms | 6.66 ms |
+| Netherlands and 2 parts, arrive-by | 1.94 ms | 6.67 ms |
+
+A network is slower because each stop has the departures of several feeds and links to the copies of the
+stop. Every journey had the same times and boardings as in the one feed, in all rows. Requests with one
+feed do not use the network. Their results and times did not change: the 12 result files of the engine benchmark and 540 API answers
+were byte for byte equal before and after, and the means of 12 kinds of query stayed within the noise.
+
+Link tables with routed walks are built before use (`netweevil transit links build`). For the 3 parts in
+Groningen, each pair took about 2 s and gave 113,548 links in a file of 4.9 MB.

@@ -265,6 +265,9 @@ Commands:
   bindings   Bind transit stops to exact network nodes or edges
   transfers  Build stop-to-stop transfer tables over the street network
   list       List the imported transit feeds
+  feed-set   Name sets of feeds, to use in place of a list of feed ids
+  links      Inspect, route and correct the transfers between stops of different feeds
+  realtime   Set the GTFS Realtime addresses of the feeds
   help       Print this message or the help of the given subcommand(s)
 
 Options:
@@ -312,6 +315,9 @@ Options:
 
       --stop-bindings <STOP_BINDINGS>
           Optional JSON/CSV stop binding table applied before the bundle is written. The same operation is available later through `transit bindings apply`
+
+      --realtime
+          Keep the trip and stop details that live data needs, and that improve the links to the stops of other feeds
 
   -h, --help
           Print help (see a summary with '-h')
@@ -532,6 +538,262 @@ Options:
 List the imported transit feeds
 
 Usage: netweevil transit list [OPTIONS]
+
+Options:
+      --output <OUTPUT>  Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
+  -h, --help             Print help
+```
+
+#### `netweevil transit feed-set` { #netweevil-transit-feed-set }
+
+```text
+Name sets of feeds, to use in place of a list of feed ids
+
+Usage: netweevil transit feed-set [OPTIONS] <COMMAND>
+
+Commands:
+  save    Save a feed set. It replaces one with the same name
+  remove  Remove a feed set. The feeds stay
+  list    List the feed sets
+  help    Print this message or the help of the given subcommand(s)
+
+Options:
+      --output <OUTPUT>  Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
+  -h, --help             Print help
+```
+
+##### `netweevil transit feed-set save` { #netweevil-transit-feed-set-save }
+
+```text
+Save a feed set. It replaces one with the same name
+
+Usage: netweevil transit feed-set save [OPTIONS] --feed <FEED> <SET>
+
+Arguments:
+  <SET>  Name of the set
+
+Options:
+      --feed <FEED>      Id of an imported transit feed; repeatable
+      --output <OUTPUT>  Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
+      --label <LABEL>    Text that describes the set [default: ""]
+  -h, --help             Print help
+```
+
+##### `netweevil transit feed-set remove` { #netweevil-transit-feed-set-remove }
+
+```text
+Remove a feed set. The feeds stay
+
+Usage: netweevil transit feed-set remove [OPTIONS] <SET>
+
+Arguments:
+  <SET>  Name of the set
+
+Options:
+      --output <OUTPUT>  Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
+  -h, --help             Print help
+```
+
+##### `netweevil transit feed-set list` { #netweevil-transit-feed-set-list }
+
+```text
+List the feed sets
+
+Usage: netweevil transit feed-set list [OPTIONS]
+
+Options:
+      --output <OUTPUT>  Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
+  -h, --help             Print help
+```
+
+#### `netweevil transit links` { #netweevil-transit-links }
+
+```text
+Inspect, route and correct the transfers between stops of different feeds
+
+Usage: netweevil transit links [OPTIONS] <COMMAND>
+
+Commands:
+  list     List the transfers between stops of different feeds and why each is there
+  build    Route the transfers between the feeds with a foot profile
+  correct  Replace the corrections: transfers to add, to time or to forbid
+  help     Print this message or the help of the given subcommand(s)
+
+Options:
+      --output <OUTPUT>  Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
+  -h, --help             Print help
+```
+
+##### `netweevil transit links list` { #netweevil-transit-links-list }
+
+```text
+List the transfers between stops of different feeds and why each is there
+
+Usage: netweevil transit links list [OPTIONS]
+
+Options:
+      --feed <FEED>
+          Id of an imported transit feed; repeatable
+      --output <OUTPUT>
+          Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
+      --feed-set <SET>
+          Name of a feed set in place of `--feed`
+      --max-transfer-distance-m <METRES>
+          Longest transfer in metres [default: the one of transit requests]
+      --transfer-profile <PROFILE>
+          Show the routed links of this transfer profile
+      --out <FILE>
+          Write all links to this CSV file instead of printing them
+  -h, --help
+          Print help
+```
+
+##### `netweevil transit links build` { #netweevil-transit-links-build }
+
+```text
+Route the transfers between the feeds with a foot profile.
+
+Each pair of feeds has a table of its own. A table that is still current is not built again, so a new version of one feed costs only the pairs of that feed.
+
+Usage: netweevil transit links build [OPTIONS] --dataset <DATASET> --profile <PROFILE>
+
+Options:
+      --feed <FEED>
+          Id of an imported transit feed; repeatable
+
+      --output <OUTPUT>
+          Output on stdout: `text`, or `json` for one JSON document when the command ends
+          
+          [default: text]
+          [possible values: text, json]
+
+      --feed-set <SET>
+          Name of a feed set in place of `--feed`
+
+      --dataset <DATASET>
+          Street or indoor dataset with the stops
+
+      --profile <PROFILE>
+          Compiled foot profile that routes the transfers
+
+      --max-transfer-distance-m <MAX_TRANSFER_DISTANCE_M>
+          Longest straight line between two stops that get a transfer
+          
+          [default: 500]
+
+      --max-candidates-per-stop <MAX_CANDIDATES_PER_STOP>
+          Most stops of the other feed that are tried from each stop
+          
+          [default: 32]
+
+      --rebuild
+          Build the tables that are still current too
+
+  -h, --help
+          Print help (see a summary with '-h')
+```
+
+##### `netweevil transit links correct` { #netweevil-transit-links-correct }
+
+```text
+Replace the corrections: transfers to add, to time or to forbid
+
+Usage: netweevil transit links correct [OPTIONS] <CORRECTIONS>
+
+Arguments:
+  <CORRECTIONS>  Correction file (JSON)
+
+Options:
+      --output <OUTPUT>  Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
+  -h, --help             Print help
+```
+
+#### `netweevil transit realtime` { #netweevil-transit-realtime }
+
+```text
+Set the GTFS Realtime addresses of the feeds
+
+Usage: netweevil transit realtime [OPTIONS] <COMMAND>
+
+Commands:
+  add     Add a GTFS Realtime address to a feed, for trip updates or alerts
+  remove  Remove the addresses of a feed
+  list    List the addresses, without keys
+  check   Get the sources of a feed once and print how they fit the timetable
+  help    Print this message or the help of the given subcommand(s)
+
+Options:
+      --output <OUTPUT>  Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
+  -h, --help             Print help
+```
+
+##### `netweevil transit realtime add` { #netweevil-transit-realtime-add }
+
+```text
+Add a GTFS Realtime address to a feed, for trip updates or alerts.
+
+The addresses are kept in `.netweevil/transit-networks/`, in a file that other users of the machine cannot read.
+
+Usage: netweevil transit realtime add [OPTIONS] <FEED> <URL>
+
+Arguments:
+  <FEED>
+          Id of an imported transit feed
+
+  <URL>
+          HTTP or HTTPS address of a GTFS Realtime message
+
+Options:
+      --header <HEADER>
+          Header to send, as `Name: value`; repeatable. For an API key
+
+      --output <OUTPUT>
+          Output on stdout: `text`, or `json` for one JSON document when the command ends
+          
+          [default: text]
+          [possible values: text, json]
+
+  -h, --help
+          Print help (see a summary with '-h')
+```
+
+##### `netweevil transit realtime remove` { #netweevil-transit-realtime-remove }
+
+```text
+Remove the addresses of a feed
+
+Usage: netweevil transit realtime remove [OPTIONS] <FEED> [URL]
+
+Arguments:
+  <FEED>  Id of the transit feed
+  [URL]   Remove only this address
+
+Options:
+      --output <OUTPUT>  Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
+  -h, --help             Print help
+```
+
+##### `netweevil transit realtime list` { #netweevil-transit-realtime-list }
+
+```text
+List the addresses, without keys
+
+Usage: netweevil transit realtime list [OPTIONS]
+
+Options:
+      --output <OUTPUT>  Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
+  -h, --help             Print help
+```
+
+##### `netweevil transit realtime check` { #netweevil-transit-realtime-check }
+
+```text
+Get the sources of a feed once and print how they fit the timetable
+
+Usage: netweevil transit realtime check [OPTIONS] <FEED>
+
+Arguments:
+  <FEED>  Id of an imported transit feed
 
 Options:
       --output <OUTPUT>  Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
@@ -1812,17 +2074,31 @@ Options:
 ```text
 Find a public transit journey in an imported GTFS feed
 
-Usage: netweevil analyze transit-route [OPTIONS] --feed <FEED> --request <REQUEST>
+Usage: netweevil analyze transit-route [OPTIONS] --request <REQUEST>
 
 Options:
       --feed <FEED>
-          Id of an imported transit feed
+          Id of an imported transit feed. Repeat it to search several feeds as one network
 
       --output <OUTPUT>
           Output on stdout: `text`, or `json` for one JSON document when the command ends
           
           [default: text]
           [possible values: text, json]
+
+      --feed-set <SET>
+          Name of a feed set (`transit feed-set save`) in place of `--feed`
+
+      --realtime <MODE>
+          Use live data: the sources of `transit realtime add` are read once [default: off]
+
+          Possible values:
+          - off:      The schedule only
+          - auto:     Live data where it is in time, else the schedule
+          - required: Fail when a feed of the journey has no live data in time
+
+      --keep-duplicates
+          Keep every copy of a run that several feeds have. Without it, one copy counts
 
       --request <REQUEST>
           Transit route request (JSON)
@@ -1877,17 +2153,31 @@ Options:
 ```text
 Find a public transit journey for each request in a batch file
 
-Usage: netweevil analyze transit-batch [OPTIONS] --feed <FEED> --requests <REQUESTS>
+Usage: netweevil analyze transit-batch [OPTIONS] --requests <REQUESTS>
 
 Options:
       --feed <FEED>
-          Id of an imported transit feed
+          Id of an imported transit feed. Repeat it to search several feeds as one network
 
       --output <OUTPUT>
           Output on stdout: `text`, or `json` for one JSON document when the command ends
           
           [default: text]
           [possible values: text, json]
+
+      --feed-set <SET>
+          Name of a feed set (`transit feed-set save`) in place of `--feed`
+
+      --realtime <MODE>
+          Use live data: the sources of `transit realtime add` are read once [default: off]
+
+          Possible values:
+          - off:      The schedule only
+          - auto:     Live data where it is in time, else the schedule
+          - required: Fail when a feed of the journey has no live data in time
+
+      --keep-duplicates
+          Keep every copy of a run that several feeds have. Without it, one copy counts
 
       --requests <REQUESTS>
           Transit batch file (JSON) with a `requests` list
@@ -2000,7 +2290,15 @@ Options:
           Candidate sites at the centres of H3 cells of this resolution over the demand
 
       --mode <NAME[:CUTOFF_S]>
-          Travel mode as `NAME[:CUTOFF_S]`, where NAME is the id of a `--profile` (a street mode) or of a `--feed` (a transit mode, which needs `--datetime`). Repeat it; replaces the modes of the request
+          Travel mode as `NAME[:CUTOFF_S]`, where NAME is the id of a `--profile` (a street mode) or of a `--feed` (a transit mode, which needs `--datetime`). `FEED+FEED` is one transit mode over several feeds. Repeat it; replaces the modes of the request
+
+      --realtime <MODE>
+          Live data in the transit modes given by `--mode` [default: off]
+
+          Possible values:
+          - off:      The schedule only
+          - auto:     Live data where it is in time, else the schedule
+          - required: Fail when a feed of the journey has no live data in time
 
       --datetime <DATETIME>
           Deadline (demand travels to the facility) or departure of transit modes given by `--mode`, as local `YYYY-MM-DDTHH:MM:SS`
@@ -2588,6 +2886,7 @@ Commands:
   http        Measure a corpus against a running HTTP routing server
   compare     Compare two benchmark JSON reports of the same corpus
   trip        Measure trip optimization quality and latency on real stop matrices
+  transit     Measure transit routes and service areas over one or several feeds
   traffic     Measure bucket customization, live swaps and route latency with traffic
   cost-model  Measure cost model preparation and route and matrix latency under a cost model
   bulk        Measure a bulk workload against a running API through the JSON endpoint and the Arrow endpoint, and compare the values they return
@@ -2857,6 +3156,77 @@ Options:
           Write the machine-readable report here
   -h, --help
           Print help
+```
+
+#### `netweevil bench transit` { #netweevil-bench-transit }
+
+```text
+Measure transit routes and service areas over one or several feeds
+
+Usage: netweevil bench transit [OPTIONS] --datetime <DATETIME>
+
+Options:
+      --feed <FEED>
+          Id of an imported transit feed. Repeat it to search several feeds as one network
+
+      --output <OUTPUT>
+          Output on stdout: `text`, or `json` for one JSON document when the command ends
+          
+          [default: text]
+          [possible values: text, json]
+
+      --feed-set <SET>
+          Name of a feed set (`transit feed-set save`) in place of `--feed`
+
+      --realtime <MODE>
+          Use live data: the sources of `transit realtime add` are read once [default: off]
+
+          Possible values:
+          - off:      The schedule only
+          - auto:     Live data where it is in time, else the schedule
+          - required: Fail when a feed of the journey has no live data in time
+
+      --keep-duplicates
+          Keep every copy of a run that several feeds have. Without it, one copy counts
+
+      --datetime <DATETIME>
+          Local date and time of the requests, such as 2026-12-14T08:00:00
+
+      --count <COUNT>
+          Number of routes of each kind
+          
+          [default: 100]
+
+      --service-areas <SERVICE_AREAS>
+          Number of service areas
+          
+          [default: 20]
+
+      --max-travel-time-s <MAX_TRAVEL_TIME_S>
+          Longest journey of a service area in seconds
+          
+          [default: 3600]
+
+      --search-window-s <SEARCH_WINDOW_S>
+          Search window of the routes in seconds
+          
+          [default: 14400]
+
+      --repeat <REPEAT>
+          Runs of each request; the fastest counts
+          
+          [default: 3]
+
+      --seed <SEED>
+          Seed of the requests
+          
+          [default: 1]
+
+      --json <JSON>
+          Write the machine-readable report here
+
+  -h, --help
+          Print help (see a summary with '-h')
 ```
 
 #### `netweevil bench traffic` { #netweevil-bench-traffic }
@@ -3262,6 +3632,9 @@ Options:
 
       --traffic <TRAFFIC>
           Historical traffic set (`netweevil traffic import`) for departure times; live updates work without one
+
+      --transit-realtime [<SECONDS>]
+          Poll the GTFS Realtime sources of the loaded feeds (`netweevil transit realtime add`), for requests with `realtime`. The value is the number of seconds between two requests to a source, at least 30
 
       --console-dir <CONSOLE_DIR>
           Built web console (`frontend/dist`) to serve at `/`; auto-detected

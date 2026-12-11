@@ -6,6 +6,27 @@ All notable changes to NetWeevil are in this file.
 
 ### Added
 
+- Transit: journeys over several feeds. `feed_ids` or `feed_set` in
+  `POST /v1/transit-route`, `/v1/transit-directions`,
+  `/v1/transit-service-area` and the transit modes of location-allocation,
+  and a repeated `--feed` in `analyze transit-route`, `transit-batch` and
+  `location-allocation`, search the feeds as one network. Legs and stops name
+  their feed. Transfers between feeds have a reason, can be routed on a
+  street dataset (`transit links build`) and corrected (`transit links
+  correct`, `PUT /v1/transit-links/corrections`). Runs that several feeds
+  have count one time. Each ride has the fares of its feed, and several
+  currencies are reported separately. A request with one `feed_id` gives the
+  same bytes as before.
+- Transit: live data from GTFS Realtime trip updates and alerts, with the
+  request field `realtime` (`off`, `auto`, `required`) and the CLI flag
+  `--realtime`. Results have expected and scheduled times, cancellations,
+  alerts and the age of the data. `transit realtime add` sets the sources,
+  `api serve --transit-realtime` reads them in the background, and
+  `GET /v1/transit-realtime` shows their state. Import a feed with
+  `--realtime` (`realtime_details` in the API) to use it; older imports keep
+  working with the schedule.
+- `netweevil bench transit`: latency and a result digest of transit routes
+  and service areas.
 - Transit: a second timetable layout for very large feeds and long
   calendars. `transit import --timetable patterns`, or `timetable:
   patterns` in `POST /v1/workspace/transit/import` and the console, stores

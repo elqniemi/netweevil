@@ -9617,9 +9617,9 @@ components:
       default: merge
       description: |
         What to do with a run that several feeds have. `merge` keeps one
-        copy: the one with more stops, then the one of the feed that gives
-        more of the data, then the one of the first feed id. `keep` keeps
-        all copies.
+        copy: the one with more stops, then the one with live data, then the
+        one of the feed with fewer stops, then the one of the first feed id.
+        `keep` keeps all copies.
     TransitRealtimeMode:
       type: string
       enum: ['off', auto, required]

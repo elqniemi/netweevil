@@ -18,6 +18,7 @@ the API give the same result for the same request.
 | `crates/h3` | `netweevil-h3` | H3 cell layers: cell sets with mixed resolutions, point aggregation, coverage and network summaries. |
 | `crates/transit` | `netweevil-transit` | GTFS import, street access (walk, bicycle, car) and transit routing. |
 | `crates/transit-patterns` | `netweevil-transit-patterns` | The pattern timetable: a second timetable layout and router for very large feeds. |
+| `crates/transit-network` | `netweevil-transit-network` | Several feeds as one network, links between feeds, live data and timetable overlays. See [Transit feeds](transit-feeds.md). |
 | `crates/simulate` | `netweevil-simulate` | Agent-based traffic simulation. |
 | `crates/facility` | `netweevil-facility` | The location-allocation solver: p-median, coverage, p-center, fixed-cost, attendance and market share problems on sparse cost matrices. It has no routing. |
 | `crates/siting` | `netweevil-siting` | Location-allocation on the engines: demand and candidate inputs, street and transit cost layers, mode combination, and tables for GeoJSON, CSV and GeoPackage. |
@@ -49,6 +50,7 @@ graph TD
     profile[netweevil-profile]
     transit[netweevil-transit]
     patterns[netweevil-transit-patterns]
+    network[netweevil-transit-network]
     site[netweevil-site]
     indoor[netweevil-indoor]
     h3[netweevil-h3]
@@ -68,6 +70,7 @@ graph TD
     cli --> profile
     cli --> transit
     cli --> patterns
+    cli --> network
     cli --> site
     cli --> core
 
@@ -79,6 +82,8 @@ graph TD
     api --> profile
     api --> transit
     api --> patterns
+    api --> network
+    network --> transit
     patterns --> transit
     api --> site
     api --> h3

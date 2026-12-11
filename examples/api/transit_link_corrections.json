@@ -1,0 +1,29 @@
+{
+  "schema_version": 1,
+  "links": [
+    {
+      "from": {
+        "feed_id": "rail",
+        "stop_id": "platform_2"
+      },
+      "to": {
+        "feed_id": "bus",
+        "stop_id": "bay_c"
+      },
+      "time_s": 240,
+      "distance_m": 180.0,
+      "both_ways": true
+    },
+    {
+      "from": {
+        "feed_id": "rail",
+        "stop_id": "platform_2"
+      },
+      "to": {
+        "feed_id": "bus",
+        "stop_id": "far_side"
+      },
+      "forbidden": true
+    }
+  ]
+}
