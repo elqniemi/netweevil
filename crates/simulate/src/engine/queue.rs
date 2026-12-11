@@ -298,6 +298,7 @@ struct Sim<'a> {
     network: &'a SimNetwork,
     links: &'a LinkGraph,
     traffic: crate::scenario::TrafficModelConfig,
+    math: Math,
     seed: u64,
     warmup_s: f64,
     fleet_table: Vec<usize>,
@@ -348,7 +349,7 @@ impl<'a> Sim<'a> {
         let storage = cap.storage_pcu.max(0.1);
         let ratio = ((dynamics.occupancy_pcu + cap.background_pcu) / storage).max(0.0);
         dynamics.ratio = ratio;
-        dynamics.factor = congestion_factor(ratio, &self.traffic);
+        dynamics.factor = congestion_factor(ratio, &self.traffic, self.math);
     }
 
     fn touch(&mut self, link: usize) {
@@ -972,6 +973,7 @@ impl SimulationRunner {
             network: &network,
             links: &links,
             traffic: self.scenario.traffic.clone(),
+            math: self.context.math,
             seed,
             warmup_s: self.scenario.time.warmup_s,
             fleet_table: Vec::new(),

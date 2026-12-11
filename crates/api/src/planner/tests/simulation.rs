@@ -90,6 +90,23 @@ async fn an_empty_scenario_is_the_baseline_and_equal_seeds_give_equal_bytes() {
         let before = trajectories(&state, &json!({"scenario": document(engine)})).await;
         let request = json!({"simulation": document(engine), "scenario": empty});
         assert!(trajectories(&state, &request).await == before, "{engine}");
+
+        // A result holds what makes it again.
+        let changes = json!([
+            {"id": "c", "kind": "signals", "where": {"nodes": [14]}, "plan": {"cycle_s": 120}},
+            {"id": "d", "kind": "simulation", "demand_factor": 0.5},
+        ]);
+        let changed = json!({"id": "s", "changes": changes});
+        let request = json!({"simulation": document(engine), "seeds": 2, "scenario": changed});
+        let parse = |text: String| serde_json::from_str::<Value>(&text).unwrap();
+        let first = parse(run(&state, &request).await);
+        let made = &first["reproduction"];
+        let again = json!({
+            "simulation": made["simulation"], "seeds": made["seeds"],
+            "scenario": {"id": "again", "changes": made["changes"]},
+        });
+        assert_eq!(parse(run(&state, &again).await)["runs"], first["runs"]);
+        assert_ne!(first["runs"], parse(plain)["runs"]);
     }
 }
 

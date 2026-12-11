@@ -49,6 +49,13 @@ impl Math {
         }
     }
 
+    pub(crate) fn powf32(self, x: f32, y: f32) -> f32 {
+        match self {
+            Self::Platform => x.powf(y),
+            Self::Portable => libm::powf(x, y),
+        }
+    }
+
     /// As [`netweevil_core::geo::haversine_meters`].
     pub(crate) fn haversine_m(self, from: [f64; 2], to: [f64; 2]) -> f64 {
         if self == Self::Platform {

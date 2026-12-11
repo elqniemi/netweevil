@@ -31,13 +31,13 @@ fn signal_draws(
     };
     let seed = seed ^ 0x51_67_4a_11;
     let mut mix = SplitMix64::new(seed);
-    for edge in 0..network.edge_count() {
+    for (edge, &signal) in network.edge_signal.iter().enumerate() {
         if signals.get(edge).copied().unwrap_or(false) {
             let hash = mix.next_u64();
-            if network.edge_signal[edge] {
+            if signal {
                 use_draw(edge, hash);
             }
-        } else if network.edge_signal[edge] {
+        } else if signal {
             let own = (edge as u64 + 1).wrapping_mul(0x9e37_79b9_7f4a_7c15);
             use_draw(edge, SplitMix64::new(seed ^ own).next_u64());
         }

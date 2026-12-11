@@ -319,6 +319,9 @@ impl Study {
             "profiles": profiles.collect::<Map<_, _>>(),
             "seeds": self.seeds,
             "network": case.changes.key_hash(),
+            // The key is the content of the changes, without their names.
+            "changes": serde_json::from_str::<Value>(&case.changes.key)
+                .unwrap_or_else(|_| json!([])),
             // Links and agents have the random numbers of this run.
             "reference": content(baseline),
             "simulation": case.document,
@@ -688,10 +691,9 @@ impl Context<'_> {
                 self.progress.set(place(seed), 1.0);
             }
         }
-        let facts;
-        if records.iter().all(Option::is_some) {
+        let facts = if records.iter().all(Option::is_some) {
             let network = study.network(case).await?;
-            facts = network.map(|network| NetworkFacts::of(&network));
+            network.map(|network| NetworkFacts::of(&network))
         } else {
             let own;
             let ready = if index == 0 {
@@ -734,8 +736,8 @@ impl Context<'_> {
                 let (position, record) = made?;
                 records[position] = Some(record);
             }
-            facts = ready.facts.clone();
-        }
+            ready.facts.clone()
+        };
         let header = &case.document.scenario;
         let body = serde_json::to_vec(&RunBody {
             simulation: json!({

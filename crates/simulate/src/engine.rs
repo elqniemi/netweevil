@@ -261,6 +261,7 @@ struct EdgeDynamics {
     signal_offset_s: Vec<f32>,
     /// Only for a network with a junction table.
     junctions: Option<JunctionRules>,
+    math: Math,
     bin_acc: Vec<BinAcc>,
     /// Edges with activity in the current stat bin (each pushed once).
     bin_touched: Vec<u32>,
@@ -279,6 +280,7 @@ impl EdgeDynamics {
         network: &SimNetwork,
         signal_offset_s: Vec<f32>,
         junctions: Option<JunctionRules>,
+        math: Math,
     ) -> Self {
         let edges = network.edge_count();
         Self {
@@ -297,6 +299,7 @@ impl EdgeDynamics {
             congested_seconds: vec![0.0; edges],
             signal_offset_s,
             junctions,
+            math,
             bin_acc: vec![BinAcc::default(); edges],
             bin_touched: Vec::new(),
         }
@@ -673,6 +676,7 @@ impl SimulationRunner {
             &self.network,
             signal_offsets(&self.network, reference, traffic.signal_cycle_s, seed),
             JunctionRules::new(&self.network, reference, traffic, seed),
+            self.context.math,
         );
         dynamics.apply_zones(
             &self.network,
@@ -1281,14 +1285,15 @@ impl SimulationRunner {
                 break;
             }
             // Stop, give way and roundabout: each vehicle stands for a time.
-            if let Some(junctions) = &dynamics.junctions {
-                if agent.obey_signals && agent.held_s + 0.5 * (dt as f32) < junctions.hold_s(edge) {
-                    agent.held_s += dt as f32;
-                    agent.pos_m = length;
-                    agent.wait_s += dt as f32;
-                    blocked = true;
-                    break;
-                }
+            if let Some(junctions) = &dynamics.junctions
+                && agent.obey_signals
+                && agent.held_s + 0.5 * (dt as f32) < junctions.hold_s(edge)
+            {
+                agent.held_s += dt as f32;
+                agent.pos_m = length;
+                agent.wait_s += dt as f32;
+                blocked = true;
+                break;
             }
             // Outflow capacity of the current edge.
             let flow_cap =
@@ -1834,7 +1839,7 @@ fn edge_factor(
     let storage = (network.edge_storage_pcu[edge] * dynamics.zone_capacity[edge]).max(0.1);
     let load = dynamics.occupancy_pcu[edge] + dynamics.background_pcu[edge];
     let ratio = (load / storage).max(0.0);
-    let factor = congestion_factor(ratio, traffic);
+    let factor = congestion_factor(ratio, traffic, dynamics.math);
     dynamics.cache_tick[edge] = tick;
     dynamics.cache_factor[edge] = factor;
     dynamics.cache_ratio[edge] = ratio;
@@ -1851,14 +1856,18 @@ fn edge_factor(
     (factor, ratio)
 }
 
-pub(crate) fn congestion_factor(ratio: f32, traffic: &crate::scenario::TrafficModelConfig) -> f32 {
+pub(crate) fn congestion_factor(
+    ratio: f32,
+    traffic: &crate::scenario::TrafficModelConfig,
+    math: Math,
+) -> f32 {
     let min_factor = traffic.min_speed_factor as f32;
     match traffic.model {
         CongestionModel::Greenshields => (1.0 - ratio).clamp(min_factor, 1.0),
         CongestionModel::Bpr => {
             let alpha = traffic.bpr_alpha as f32;
             let beta = traffic.bpr_beta as f32;
-            (1.0 / (1.0 + alpha * ratio.powf(beta))).clamp(min_factor, 1.0)
+            (1.0 / (1.0 + alpha * math.powf32(ratio, beta))).clamp(min_factor, 1.0)
         }
     }
 }
@@ -1899,7 +1908,7 @@ fn live_edge_cost(
     }
     let storage = (network.edge_storage_pcu[edge] * dynamics.zone_capacity[edge]).max(0.1);
     let load = dynamics.occupancy_pcu[edge] + dynamics.background_pcu[edge];
-    let factor = congestion_factor(load / storage, traffic);
+    let factor = congestion_factor(load / storage, traffic, dynamics.math);
     let speed = (freeflow * dynamics.zone_speed[edge] * factor).max(SPEED_FLOOR_MPS);
     let mut cost = network.edge_length_m[edge] / speed;
     if let Some(junctions) = &dynamics.junctions

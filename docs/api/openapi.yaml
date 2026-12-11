@@ -5519,8 +5519,20 @@ components:
         seeds:
           type: array
           items: {type: integer}
-        network: {description: The scenario that changed the network. Its documents and versions.}
-        reference: {description: The baseline whose agents the runs are matched with.}
+        network: {type: string, description: Key of the network. Equal keys stand for equal networks.}
+        changes:
+          type: array
+          description: |
+            The changes of the network in their order, with the values of the
+            parameters. As the `changes` of a scenario they give this network
+            again.
+          items: {type: object, additionalProperties: true}
+        reference:
+          type: object
+          description: Keys of the baseline whose random numbers the runs have.
+          properties:
+            network: {type: string}
+            simulation: {type: string}
         simulation:
           $ref: '#/components/schemas/SimulationScenario'
     # ------------------------------------------------------------------
@@ -12308,8 +12320,9 @@ components:
           type: object
           description: Present when the planner form started the simulation.
           properties:
-            plan: {type: string}
-            scenario: {type: string}
+            plan: {type: [object, string, 'null'], description: The plan, when the request has one.}
+            scenario:
+              $ref: '#/components/schemas/ScenarioFacts'
             seed: {type: integer}
             reproduction:
               $ref: '#/components/schemas/SimulationReproduction'

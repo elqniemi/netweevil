@@ -218,7 +218,7 @@ pub(crate) fn apply(
             let minor = !major.contains(&edge);
             let mut approach = match control {
                 None => builder.approach(edge),
-                Some(JunctionControl::Signals) => Some(ApproachControl::Signal).map(Approach::new),
+                Some(JunctionControl::Signals) => Some(Approach::new(ApproachControl::Signal)),
                 Some(JunctionControl::Priority) => {
                     minor.then(|| Approach::new(ApproachControl::GiveWay))
                 }
