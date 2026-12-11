@@ -62,6 +62,12 @@ The console import endpoint is `POST /v1/workspace/transit/import` with
 `{source, name, service_start, service_days}`. `source` is the name of a file
 in `.netweevil/uploads/`. The endpoint starts a job.
 
+The import reads the tables of the zip row by row and keeps the timetable in
+a packed form, so the memory it takes follows the trips of the chosen service
+days and not the size of the text. Measured on Linux with 16 threads: a feed
+of the Netherlands (275.6 MB zip, 1.2 GB of `stop_times.txt`, 13.7 million
+departures in 7 days) imports in 11 s with a peak of 745 MB.
+
 ### Import a part of a feed
 
 A national feed is much larger than the street dataset of one province. The

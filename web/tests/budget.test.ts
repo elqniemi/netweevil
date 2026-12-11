@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { MATRIX_INLINE_CELLS, defaultBudget, estimateOsmImport, formatBytes, judge, pagesFor, planMatrix } from "../src/engine/budget";
+import { MATRIX_INLINE_CELLS, defaultBudget, estimateGtfsImport, estimateOsmImport, formatBytes, judge, pagesFor, planMatrix } from "../src/engine/budget";
 
 const GIB = 1024 ** 3;
 
@@ -34,6 +34,40 @@ describe("estimateOsmImport", () => {
     expect(groningen.peakBytes).toBeGreaterThan(449e6);
     expect(groningen.peakBytes).toBeLessThan(3 * 449e6);
     expect(estimateOsmImport(200 * 1024 ** 2).peakBytes).toBeGreaterThan(groningen.peakBytes);
+  });
+});
+
+describe("estimateGtfsImport", () => {
+  // Measured in Chromium with web/bench/feeds.mjs: zip bytes, days, clipped, import peak, growth of the loaded dataset.
+  const measured: [number, number, boolean, number, number][] = [
+    [19.4e6, 1, false, 38e6, 0],
+    [19.4e6, 7, false, 71e6, 28e6],
+    [19.4e6, 28, false, 159e6, 115e6],
+    [275.6e6, 7, false, 755e6, 691e6],
+    [275.6e6, 28, false, 2066e6, 2295e6],
+    [19.4e6, 7, true, 110e6, 18e6],
+    [19.4e6, 28, true, 145e6, 63e6],
+    [275.6e6, 7, true, 110e6, 18e6],
+    [275.6e6, 28, true, 176e6, 63e6],
+  ];
+  it("stays above every measured import, and within twice it for a whole feed", () => {
+    for (const [bytes, serviceDays, clipped, peak, loaded] of measured) {
+      const estimate = estimateGtfsImport(bytes, { serviceDays, clipped });
+      expect(estimate.peakBytes).toBeGreaterThan(peak * 1.15);
+      expect(estimate.loadedBytes).toBeGreaterThan(loaded * 1.15);
+      if (!clipped) expect(estimate.peakBytes).toBeLessThan(peak * 2);
+    }
+  });
+  it("grows with the service days and shrinks when a large feed is clipped", () => {
+    const of = (serviceDays: number, clipped: boolean) => estimateGtfsImport(275.6e6, { serviceDays, clipped }).peakBytes;
+    expect(of(28, false)).toBeGreaterThan(2 * of(7, false));
+    expect(of(7, true)).toBeLessThan(of(7, false) / 2);
+  });
+  it("lets a clipped national feed start within the smallest automatic limit", () => {
+    expect(judge(estimateGtfsImport(275.6e6, { serviceDays: 7, clipped: true }).peakBytes, defaultBudget(0.5).workerBytes).kind).toBe("fits");
+  });
+  it("takes an empty days field as one day", () => {
+    expect(estimateGtfsImport(1e6, { serviceDays: Number.NaN, clipped: false })).toEqual(estimateGtfsImport(1e6, { serviceDays: 1, clipped: false }));
   });
 });
 

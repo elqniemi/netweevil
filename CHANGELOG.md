@@ -413,6 +413,12 @@ All notable changes to NetWeevil are in this file.
 
 ### Fixed
 
+- Browser app: a large GTFS feed cut to the area of the street network is
+  imported. The form allowed it, but the import was then judged as if the
+  whole feed was kept and was refused. The memory estimate now follows the
+  service days and the clipping. An import that runs out of memory next to a
+  loaded dataset starts again with the dataset set aside, and the messages
+  name what makes a timetable import smaller.
 - Web console: Setup, Load did not tick the profiles that `api serve` was
   started with under **Also load these profiles** when their paths were
   written in another way than the console lists them (a relative path on
@@ -476,6 +482,13 @@ All notable changes to NetWeevil are in this file.
 
 ### Changed
 
+- Transit: a GTFS import streams the tables and takes less memory and time.
+  A feed of the Netherlands (7 service days) went from 2,865 to 745 MB at
+  its peak and from 23 to 11 s. A loaded timetable takes less memory, and
+  loading it no longer reads the bundle into memory first. Bundles and
+  results are unchanged; feeds do not have to be imported again.
+- API: activating a dataset again keeps the transit feeds whose files did
+  not change, instead of reading them again.
 - Topology and acceleration bundles are smaller. The acceleration bundle
   stores the row offsets of the CCH as 32-bit values while the arc count
   allows (new type `CsrOffsets` in `netweevil-core`), and the topology

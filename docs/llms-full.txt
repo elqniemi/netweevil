@@ -5508,6 +5508,12 @@ The console import endpoint is `POST /v1/workspace/transit/import` with
 `{source, name, service_start, service_days}`. `source` is the name of a file
 in `.netweevil/uploads/`. The endpoint starts a job.
 
+The import reads the tables of the zip row by row and keeps the timetable in
+a packed form, so the memory it takes follows the trips of the chosen service
+days and not the size of the text. Measured on Linux with 16 threads: a feed
+of the Netherlands (275.6 MB zip, 1.2 GB of `stop_times.txt`, 13.7 million
+departures in 7 days) imports in 11 s with a peak of 745 MB.
+
 ### Import a part of a feed
 
 A national feed is much larger than the street dataset of one province. The
@@ -13487,8 +13493,32 @@ for a batch of 200 routes, and more with terrain.
 A GTFS import has "Keep only the area of this dataset", which is on. It
 keeps the stops inside the area of the loaded network plus a margin, and
 the trips that serve them; the margin and what happens to trips that leave
-the area are under Advanced. With the option on, the tables of the zip are
-read row by row. With it off, each table is read whole.
+the area are under Advanced. The tables of the zip are read row by row in
+both cases. The form's estimate follows the size of the zip, the number of
+service days and this option. How much of the feed lies in the area is not
+known before it is read: the estimate takes a quarter of the zip, or all of
+it up to 32 MB.
+
+Measured in headless Chromium on Linux with feeds of the Netherlands, from
+2026-12-14, and the Groningen extract as the street network
+(`web/bench/feeds.mjs`). "Added when loaded" is the growth of the memory of
+the worker that holds the street network, whose import and load already left
+free room in it.
+
+| Feed | Days | Import | Peak of the import | Added when loaded | Stored |
+| --- | --- | --- | --- | --- | --- |
+| Groningen, 19.4 MB | 7 | 1.9 to 2.2 s | 71 MB | 28 MB | 16 MB |
+| Groningen, 19.4 MB | 28 | 2.2 s | 159 MB | 115 MB | 19 MB |
+| National, 275.6 MB, only the area | 7 | 18.8 s | 110 MB | 18 MB | 7 MB |
+| National, 275.6 MB, only the area | 28 | 18.9 s | 176 MB | 63 MB | 9 MB |
+| National, 275.6 MB | 7 | 21.6 s | 755 MB | 691 MB | 210 MB |
+| National, 275.6 MB | 28 | 29.6 s | 2,066 MB | 2,295 MB | 260 MB |
+
+An import that runs out of memory while a dataset is loaded starts again
+once with the dataset set aside, so it has the whole limit. If that is not
+enough, the job says which of the choices of the form make it smaller. When
+the timetable is stored but does not fit next to the street network, the app
+loads what was loaded before.
 
 ### Exports
 
@@ -13706,8 +13736,6 @@ and clean-up. They do what the matching CLI commands do.
   JSON.
 - **VRPLIB and Solomon problems on the street network.** They are solved
   on their own distances and shown as a table.
-- **Streaming of an unclipped GTFS import.** With "Keep only the area of
-  this dataset" off, each table of the zip is read whole.
 - **Overture files in the browser read whole.** A Parquet file is read
   into memory before it is scanned, so it counts against the memory of the
   import. An import of 3,976 segments of central Groningen (1 MB, from the

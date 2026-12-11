@@ -87,12 +87,44 @@ export const IMPORT_PEAK_PER_BYTE = 10;
 export const LOADED_PER_BYTE = 10;
 export const STORED_PER_BYTE = 2.2;
 
-/** A GTFS feed expands to roughly this many bytes of memory per zipped byte. */
-export function estimateGtfsImport(fileBytes: number): ImportEstimate {
+export interface FeedScope {
+  serviceDays: number;
+  /** Whether only the area of a street network is kept. */
+  clipped: boolean;
+}
+
+/**
+ * Memory of a GTFS import, from the size of the zip and the service days.
+ * A part of it follows the timetable whatever the days (stops, trips, stop
+ * times, shapes), a part follows the departures, which add up day by day.
+ *
+ * Measured in Chromium (`web/bench/feeds.mjs`) with two feeds of the
+ * Netherlands, peak of the import and growth of the loaded dataset in MB:
+ *
+ *   feed, zip size          days   import   loaded
+ *   Groningen, 19.4 MB         1       38        0
+ *   Groningen, 19.4 MB         7       71       28
+ *   Groningen, 19.4 MB        28      159      115
+ *   national, 275.6 MB         7      755      691
+ *   national, 275.6 MB        28     2066     2295
+ *   Groningen, clipped         7      110       18
+ *   Groningen, clipped        28      145       63
+ *   national, clipped          7      110       18
+ *   national, clipped         28      176       63
+ *
+ * A fit of the whole national feed gives 1.1 bytes per zipped byte plus 0.23
+ * per service day for the import, and 0.6 plus 0.28 for the loaded feed. The
+ * factors below add about a third. How much of a feed lies in the area is not
+ * known before it is read: a quarter is assumed, and all of a feed small
+ * enough to be a regional one. Clipping holds some memory of its own.
+ */
+export function estimateGtfsImport(fileBytes: number, scope: FeedScope): ImportEstimate {
+  const days = Math.max(1, Number.isFinite(scope.serviceDays) ? scope.serviceDays : 1);
+  const read = scope.clipped ? Math.min(fileBytes, Math.max(fileBytes * 0.25, 32 * MIB)) : fileBytes;
   return {
-    peakBytes: Math.round(64 * MIB + fileBytes * 30),
-    loadedBytes: Math.round(32 * MIB + fileBytes * 8),
-    storedBytes: Math.round(fileBytes * 4),
+    peakBytes: Math.round((scope.clipped ? 96 : 32) * MIB + read * (1.4 + 0.32 * days)),
+    loadedBytes: Math.round(16 * MIB + read * (1 + 0.35 * days)),
+    storedBytes: Math.round(read * (0.9 + 0.015 * days)),
   };
 }
 

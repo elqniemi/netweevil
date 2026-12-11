@@ -7,6 +7,7 @@ import {
   attachFile,
   addProfile,
   changeSelection,
+  checkFeedImport,
   checkImport,
   chooseFiles,
   chooseSample,
@@ -71,7 +72,7 @@ function DatasetImportForm({ file }: { file: PendingFile }) {
   const bbox = scope === "area" ? (area?.bbox ?? null) : null;
   // Read so the check below is redone when the limit changes in Settings.
   useStore((s) => s.memoryLimit);
-  const check = checkImport(file.kind === "overture" ? "overture" : "osm", file.size, scope === "area" ? 0.25 : 1, compact, compactMode);
+  const check = checkImport(file.size, scope === "area" ? 0.25 : 1, compact, compactMode);
   const nameTaken = existing.some((dataset) => dataset.dataset_id === name);
   const nameValid = /^[a-z0-9][a-z0-9_-]*$/.test(name);
   const blocked = busy || !nameValid || nameTaken || chosen.length === 0 || (scope === "area" && !bbox) || (scope === "all" && check.verdict.kind === "too-large") || (isPackage && !mapping);
@@ -222,8 +223,7 @@ function FeedImportForm({ file }: { file: PendingFile }) {
   const [advanced, setAdvanced] = useState(false);
   useStore((s) => s.memoryLimit);
   const clipping = clip && !!clipDataset;
-  // A clipped import reads the tables as streams and keeps the rows of the area.
-  const check = checkImport("gtfs", file.size, clipping ? 0.25 : 1);
+  const check = checkFeedImport(file.size, { serviceDays: days, clipped: clipping });
   const nameTaken = existing.some((feed) => feed.feed_id === name);
   const nameValid = /^[a-z0-9][a-z0-9_-]*$/.test(name);
   const blocked = busy || !nameValid || nameTaken || !/^\d{4}-\d{2}-\d{2}$/.test(start) || days < 1 || check.verdict.kind === "too-large";
