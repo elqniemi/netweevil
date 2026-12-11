@@ -190,9 +190,10 @@ fn line(value: &Value) -> Option<Value> {
 }
 
 /// Adds a geometry to each listed item that has a place.
+/// `topologies` are the networks of the baseline and of the scenario.
 pub(super) fn place(
     difference: &mut Difference,
-    topology: &TopologyBundle,
+    [base_topology, topology]: [&TopologyBundle; 2],
     baseline: &Places,
     scenario: &Places,
 ) {
@@ -204,7 +205,7 @@ pub(super) fn place(
             baseline_geometry,
             ..
         } = item;
-        let before = baseline.of(key, topology);
+        let before = baseline.of(key, base_topology);
         let after = scenario.of(key, topology);
         *geometry = match state {
             ItemState::Lost => before.clone().or_else(|| after.clone()),

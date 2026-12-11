@@ -8,6 +8,7 @@ use axum::http::request::Parts;
 use axum::http::{HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use futures_util::StreamExt;
+use netweevil_core::TopologyBundle;
 use netweevil_scenario::charts::{Chart, charts};
 use netweevil_scenario::compare::{Analysis, Difference, Indicator, Table, difference, indicators};
 use netweevil_scenario::simulation::Spread;
@@ -95,6 +96,8 @@ pub(super) struct Outcome {
     pub(super) label: Option<String>,
     pub(super) info: ScenarioInfo,
     pub(super) answer: Arc<Answer>,
+    /// The network of a changed scenario.
+    pub(super) topology: Option<Arc<TopologyBundle>>,
 }
 
 pub(super) struct PlanRun {
@@ -104,6 +107,8 @@ pub(super) struct PlanRun {
     /// The request as it came, without the members of the planner.
     pub(super) request: Box<RawValue>,
     pub(super) runtime: Arc<ServiceRuntime>,
+    /// The label of the analysis in the plan.
+    pub(super) label: Option<String>,
 }
 
 /// Scenarios that are evaluated at the same time. Large analyses use all
@@ -225,6 +230,7 @@ pub(super) async fn run(
             label: scenario.label.clone(),
             info,
             answer: Arc::clone(answer),
+            topology: facts.as_ref().map(|facts| Arc::clone(&facts.topology)),
         });
     }
     let mut outcomes = outcomes.into_iter();
@@ -234,6 +240,7 @@ pub(super) async fn run(
         analysis: planned.analysis,
         request: given_request(parts, &body),
         runtime: Arc::clone(runtime),
+        label: None,
     })
 }
 
@@ -363,6 +370,9 @@ pub(super) struct PlanFacts<'a> {
     #[serde(skip_serializing_if = "Option::is_none")]
     version: Option<u32>,
     analysis: &'static str,
+    /// The label of the analysis in a plan document.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    analysis_label: Option<&'a str>,
 }
 
 #[derive(Serialize)]
@@ -527,23 +537,32 @@ impl PlanRun {
             Places::read(analysis, &outcome.answer.request, &outcome.answer.body)
         };
         let base_places = (options.geometry == Some(true)).then(|| places(&self.baseline));
+        let topology = |outcome: &Outcome| {
+            let own = outcome.topology.as_ref();
+            Arc::clone(own.unwrap_or(&self.runtime.topology))
+        };
+        let base_topology = topology(&self.baseline);
         let mut scenarios = Vec::new();
         for (index, (outcome, table)) in self.scenarios.iter().zip(&tables).enumerate() {
+            let own = topology(outcome);
+            let topologies = [base_topology.as_ref(), own.as_ref()];
+            let placed = |mut found: Difference| {
+                if let Some(base_places) = &base_places {
+                    place(&mut found, topologies, base_places, &places(outcome));
+                }
+                found
+            };
             let compared = baseline
                 .as_ref()
                 .zip(table.as_ref())
                 .map(|(baseline, table)| {
-                    let mut found = difference(baseline, table, options.max_differences);
-                    if let Some(base_places) = &base_places {
-                        let topology = &self.runtime.topology;
-                        place(&mut found, topology, base_places, &places(outcome));
-                    }
-                    found
+                    placed(difference(baseline, table, options.max_differences))
                 });
             let mut result = outcome.result(compared, options)?;
             result.edges = views
                 .as_ref()
-                .and_then(|views| views.edges(index, options.max_differences));
+                .and_then(|views| views.edges(index, options.max_differences))
+                .map(placed);
             scenarios.push(result);
         }
         let spread = views.map_or_else(Vec::new, |views| views.spread(self));
@@ -576,6 +595,7 @@ impl PlanRun {
                 label: plan.label.as_deref(),
                 version: plan.version,
                 analysis: analysis.name(),
+                analysis_label: self.label.as_deref(),
             },
             baseline: self.baseline.result(None, options)?,
             scenarios,

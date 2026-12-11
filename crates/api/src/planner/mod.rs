@@ -555,6 +555,8 @@ struct Prepared {
 /// What the changes of a scenario did to its network.
 #[derive(Clone)]
 struct NetworkFacts {
+    /// The network, for the places of new edges.
+    topology: Arc<netweevil_core::TopologyBundle>,
     changed_edges: usize,
     applied: Vec<AppliedChange>,
     conflicts: Vec<Conflict>,
@@ -563,6 +565,7 @@ struct NetworkFacts {
 
 impl NetworkFacts {
     fn of(network: &ServiceRuntime) -> Self {
+        let topology = Arc::clone(&network.topology);
         let network = network.scenario.as_ref();
         let network = network.expect("a scenario network has its changes");
         let street = &network.street;
@@ -571,6 +574,7 @@ impl NetworkFacts {
         edges.sort_unstable();
         edges.dedup();
         Self {
+            topology,
             changed_edges: edges.len(),
             applied: street.applied.clone(),
             conflicts: street.conflicts.clone(),

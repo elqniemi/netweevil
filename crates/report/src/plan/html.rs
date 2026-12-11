@@ -3,7 +3,9 @@
 use std::fmt::Write;
 
 use netweevil_scenario::charts::Chart;
-use netweevil_scenario::compare::{DifferenceItem, Indicator, IndicatorValue, ItemState};
+use netweevil_scenario::compare::{
+    Difference, DifferenceItem, Indicator, IndicatorValue, ItemState,
+};
 use serde_json::{Map, Value};
 
 use super::table::{extent, positions, state_name};
@@ -79,10 +81,15 @@ pub fn render_plan_html(results: &[PlanResult]) -> String {
 }
 
 fn analysis(html: &mut String, result: &PlanResult) {
+    let plan = &result.plan;
+    let endpoint = match plan.analysis_label {
+        Some(_) => format!(" <small>{}</small>", code_html(&plan.analysis)),
+        None => String::new(),
+    };
     let _ = write!(
         html,
-        "<section><h2>Analysis: {}</h2>",
-        escape_html(&result.plan.analysis)
+        "<section><h2>Analysis: {}{endpoint}</h2>",
+        escape_html(plan.analysis_title())
     );
     for scenario in result.scenarios.iter().filter(|s| s.status >= 400) {
         let error = scenario.error.as_ref();
@@ -99,6 +106,9 @@ fn analysis(html: &mut String, result: &PlanResult) {
     if !result.indicators.is_empty() {
         indicator_table(html, result);
     }
+    if !result.spread.is_empty() {
+        spread_table(html, result);
+    }
     for chart in &result.charts {
         if chart.kind == "bar" {
             bars(html, chart, result);
@@ -108,7 +118,9 @@ fn analysis(html: &mut String, result: &PlanResult) {
     }
     maps(html, result);
     for scenario in &result.scenarios {
-        items(html, scenario);
+        for (list, found) in scenario.lists() {
+            items(html, scenario, list, found);
+        }
     }
     for scenario in &result.scenarios {
         facts(html, scenario);
@@ -439,7 +451,7 @@ fn maps(html: &mut String, result: &PlanResult) {
     let all = result
         .scenarios
         .iter()
-        .flat_map(|scenario| scenario.difference.iter().flat_map(|found| &found.items))
+        .flat_map(|scenario| scenario.lists().flat_map(|(_, found)| &found.items))
         .flat_map(|item| item.geometry.iter().chain(&item.baseline_geometry));
     let Some(bounds) = extent(all) else {
         return;
@@ -469,10 +481,11 @@ fn maps(html: &mut String, result: &PlanResult) {
          <span><i style=\"background:var(--muted)\"></i>Other change, or the place on the baseline (thin)</span></div>\
          <div class=\"maps\">",
     );
-    for scenario in &result.scenarios {
-        let Some(found) = scenario.difference.as_ref() else {
-            continue;
-        };
+    let lists = result.scenarios.iter().flat_map(|scenario| {
+        let lists = scenario.lists();
+        lists.map(move |(list, found)| (scenario, list, found))
+    });
+    for (scenario, list, found) in lists {
         if found.items.iter().all(|item| item.geometry.is_none()) {
             continue;
         }
@@ -481,7 +494,7 @@ fn maps(html: &mut String, result: &PlanResult) {
             .iter()
             .filter_map(|item| first_change(item, &found.measure))
             .fold(0.0_f64, |a, b| a.max(b.abs()));
-        let title = escape_html(scenario.title());
+        let title = list_title(scenario, list);
         let _ = write!(
             html,
             "<figure><figcaption>{title}: {} changed, {} gained, {} lost</figcaption>\
@@ -632,21 +645,66 @@ fn key_text(key: &Map<String, Value>) -> String {
     escape_html(&parts.collect::<Vec<_>>().join(", "))
 }
 
-fn items(html: &mut String, scenario: &ScenarioResult) {
-    let Some(found) = scenario
-        .difference
-        .as_ref()
-        .filter(|found| !found.items.is_empty())
-    else {
+/// The title of a scenario, and of its links for the second list.
+fn list_title(scenario: &ScenarioResult, list: &str) -> String {
+    let title = escape_html(scenario.title());
+    if list == "edges" {
+        format!("{title}, links")
+    } else {
+        title
+    }
+}
+
+/// The indicators of a simulation over several seeds: the mean change, its
+/// 95 % interval and the paired test.
+fn spread_table(html: &mut String, result: &PlanResult) {
+    let seeds = result.spread.first().map_or(0, |spread| spread.seeds);
+    let _ = write!(
+        html,
+        "<h3>Spread over {seeds} seeds</h3><div class=\"scroll\"><table><thead><tr><th>Indicator</th>\
+         <th>Scenario</th><th class=\"n\">Mean change</th><th class=\"n\">95 % interval</th>\
+         <th class=\"n\">p</th><th>Significant</th></tr></thead><tbody>"
+    );
+    for spread in &result.spread {
+        for value in &spread.values {
+            let test = &value.change;
+            let unit = if spread.unit.is_empty() {
+                String::new()
+            } else {
+                format!(" <small>{}</small>", escape_html(&spread.unit))
+            };
+            let _ = write!(
+                html,
+                "<tr><td>{}{unit}</td><td>{}</td><td class=\"n\">{}</td><td class=\"n\">{} to {}</td>\
+                 <td class=\"n\">{}</td><td>{}</td></tr>",
+                escape_html(&indicator_words(&spread.name, &spread.unit)),
+                escape_html(scenario_title(result, &value.scenario)),
+                signed(test.mean),
+                signed(test.low_95),
+                signed(test.high_95),
+                number(test.p_value),
+                if test.significant { "yes" } else { "no" }
+            );
+        }
+    }
+    html.push_str("</tbody></table></div>");
+    html.push_str(
+        "<p class=\"note\">Each seed of a scenario is compared with the same seed of the baseline \
+         (paired t test). Significant: p below 0.05.</p>",
+    );
+}
+
+fn items(html: &mut String, scenario: &ScenarioResult, list: &str, found: &Difference) {
+    if found.items.is_empty() {
         return;
-    };
+    }
     let shown = &found.items[..found.items.len().min(LISTED_ITEMS)];
     let all = found.items.len() + found.items_omitted;
     let _ = write!(
         html,
         "<h3>Largest differences: {}</h3><div class=\"scroll\"><table><thead><tr><th>Item</th><th>State</th>\
          <th class=\"n\">Baseline</th><th class=\"n\">Scenario</th><th class=\"n\">Change</th></tr></thead><tbody>",
-        escape_html(scenario.title())
+        list_title(scenario, list)
     );
     let cell = |values: &Map<String, Value>, format: fn(f64) -> String| {
         let value = values.get(&found.measure).and_then(Value::as_f64);

@@ -685,9 +685,10 @@ async fn run_analyses(
         };
         let (parts, body) = analysis_request(analysis, &planned.request)?;
         let context = Planned::new(&state, analysis);
-        let run = plan::run(&context, &parts, body, &plan, &options, &watch)
+        let mut run = plan::run(&context, &parts, body, &plan, &options, &watch)
             .await
             .map_err(|error| failed(&id, error))?;
+        run.label.clone_from(&planned.label);
         if let Some((status, body)) = run.mistake() {
             anyhow::bail!("{id}: {status}: {}", String::from_utf8_lossy(body));
         }

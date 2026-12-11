@@ -49,17 +49,21 @@ pub(super) fn state_name(state: ItemState) -> &'static str {
     }
 }
 
-/// One row for each listed item of each scenario.
+/// One row for each listed item of each scenario. With the links of a
+/// simulation, the column `list` says `difference` or `edges`.
 pub(super) fn differences(result: &PlanResult) -> PlanTable {
     let items = || {
         result.scenarios.iter().flat_map(|scenario| {
-            let items = scenario.difference.iter().flat_map(|found| &found.items);
-            items.map(move |item| (scenario, item))
+            let lists = scenario.lists();
+            lists.flat_map(move |(list, found)| {
+                found.items.iter().map(move |item| (scenario, list, item))
+            })
         })
     };
+    let with_list = result.has_edges();
     let mut keys = Vec::<&str>::new();
     let mut values = Vec::<&str>::new();
-    for (_, item) in items() {
+    for (_, _, item) in items() {
         keys.extend(item.key.keys().map(String::as_str));
         values.extend(
             item.baseline
@@ -74,6 +78,9 @@ pub(super) fn differences(result: &PlanResult) -> PlanTable {
         }
     }
     let mut columns = vec![("scenario".to_string(), false), ("state".into(), false)];
+    if with_list {
+        columns.push(("list".into(), false));
+    }
     columns.extend(keys.iter().map(|name| (column_name(name), false)));
     for name in &values {
         for side in ["baseline", "scenario", "change"] {
@@ -81,11 +88,14 @@ pub(super) fn differences(result: &PlanResult) -> PlanTable {
         }
     }
     let (mut rows, mut places) = (Vec::new(), Vec::new());
-    for (scenario, item) in items() {
+    for (scenario, list, item) in items() {
         let mut row = vec![
             Cell::Text(Some(scenario.id.clone())),
             Cell::Text(Some(state_name(item.state).into())),
         ];
+        if with_list {
+            row.push(Cell::Text(Some(list.into())));
+        }
         row.extend(
             keys.iter()
                 .map(|name| Cell::Text(item.key.get(*name).and_then(text))),
@@ -105,8 +115,18 @@ pub(super) fn differences(result: &PlanResult) -> PlanTable {
     }
 }
 
-/// One row for each indicator of each scenario.
+/// One row for each indicator of each scenario. A simulation over several
+/// seeds adds the spread of the change and its paired test.
 pub(super) fn indicators(result: &PlanResult) -> PlanTable {
+    let spread_columns = [
+        ("seeds", true),
+        ("change_sd", true),
+        ("change_low_95", true),
+        ("change_high_95", true),
+        ("p_value", true),
+        ("significant", false),
+    ];
+    let with_spread = !result.spread.is_empty();
     let columns = [
         ("indicator", false),
         ("category", false),
@@ -121,8 +141,13 @@ pub(super) fn indicators(result: &PlanResult) -> PlanTable {
     ];
     let mut rows = Vec::new();
     for indicator in &result.indicators {
+        let spread = result.spread.iter().find(|spread| {
+            spread.name == indicator.name
+                && indicator.category.is_none()
+                && indicator.group.is_none()
+        });
         for value in &indicator.values {
-            rows.push(vec![
+            let mut row = vec![
                 Cell::Text(Some(indicator.name.clone())),
                 Cell::Text(indicator.category.clone()),
                 Cell::Text(indicator.group.clone()),
@@ -133,13 +158,42 @@ pub(super) fn indicators(result: &PlanResult) -> PlanTable {
                 Cell::Real(value.value),
                 Cell::Real(value.change),
                 Cell::Real(value.change_percent),
-            ]);
+            ];
+            if with_spread {
+                let of = spread.and_then(|spread| {
+                    let found = spread.values.iter().find(|v| v.scenario == value.scenario);
+                    Some((spread.seeds, found?.change))
+                });
+                row.extend(match of {
+                    Some((seeds, test)) => vec![
+                        Cell::Real(Some(seeds as f64)),
+                        Cell::Real(Some(test.sd)),
+                        Cell::Real(Some(test.low_95)),
+                        Cell::Real(Some(test.high_95)),
+                        Cell::Real(Some(test.p_value)),
+                        Cell::Text(Some(test.significant.to_string())),
+                    ],
+                    None => vec![
+                        Cell::Real(None),
+                        Cell::Real(None),
+                        Cell::Real(None),
+                        Cell::Real(None),
+                        Cell::Real(None),
+                        Cell::Text(None),
+                    ],
+                });
+            }
+            rows.push(row);
         }
     }
+    let mut columns = columns
+        .map(|(name, real)| (name.to_string(), real))
+        .to_vec();
+    if with_spread {
+        columns.extend(spread_columns.map(|(name, real)| (name.to_string(), real)));
+    }
     PlanTable {
-        columns: columns
-            .map(|(name, real)| (name.to_string(), real))
-            .to_vec(),
+        columns,
         rows,
         places: Vec::new(),
     }

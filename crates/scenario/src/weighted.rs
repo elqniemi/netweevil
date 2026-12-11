@@ -21,19 +21,14 @@ use crate::{Area, Result, ScenarioError};
 /// its own.
 pub const MATRIX_THRESHOLDS_S: [f64; 2] = [900.0, 1800.0];
 
-/// Names that other engines give their indicators when they take scenarios.
-/// Their tables set them as [`crate::compare::Table`] totals; nothing
-/// computes them yet.
+/// Names of the indicators of other engines. Their tables set them as
+/// [`crate::compare::Table`] totals.
 pub mod reserved {
-    /// `(name, unit, better)` of a traffic simulation. A run with several
-    /// seeds gives the mean, and the spread as `<name>_spread`.
-    pub const SIMULATION_INDICATORS: &[(&str, &str, &str)] = &[
-        ("simulated_vehicle_km", "km", "lower"),
-        ("simulated_delay_h", "h", "lower"),
-        ("mean_link_speed_kph", "km/h", "higher"),
-        ("emissions_co2_kg", "kg", "lower"),
-    ];
-    /// `(name, unit, better)` of transit analyses.
+    /// `(name, unit, better)` of a traffic simulation, which computes them;
+    /// see [`crate::simulation::INDICATORS`].
+    pub const SIMULATION_INDICATORS: &[(&str, &str, &str)] = crate::simulation::INDICATORS;
+    /// `(name, unit, better)` of transit analyses. Nothing computes them
+    /// yet.
     pub const TRANSIT_INDICATORS: &[(&str, &str, &str)] = &[
         ("mean_fare", "", "lower"),
         ("vehicles_needed", "", "lower"),

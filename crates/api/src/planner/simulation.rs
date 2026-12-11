@@ -648,6 +648,7 @@ pub(super) async fn run(
                     label: case.scenario.label.clone(),
                     info: study.info(case, facts.as_ref()),
                     answer: Arc::clone(answer),
+                    topology: facts.as_ref().map(|facts| Arc::clone(&facts.topology)),
                 }
             }
             (Err(error), _) => {
@@ -658,6 +659,7 @@ pub(super) async fn run(
                     label: scenario.label.clone(),
                     info: ScenarioInfo::of(scenario, None),
                     answer: Arc::new(answer),
+                    topology: None,
                 }
             }
             (Ok(_), None) => unreachable!("every case has a group"),
@@ -670,6 +672,7 @@ pub(super) async fn run(
         analysis: Analysis::Simulation,
         request: serde_json::from_slice(body).unwrap_or_default(),
         runtime: state.runtime()?,
+        label: None,
     })
 }
 

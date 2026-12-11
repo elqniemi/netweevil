@@ -385,3 +385,115 @@ async fn a_signal_at_a_new_junction_delays_a_simulation() {
         assert!(signal > junction + 2.0, "{engine}: {junction} and {signal}");
     }
 }
+
+/// A simulation in a plan gives the report and the exports of the other
+/// analyses: its label, the indicators with their spread, and the links on
+/// the map, also the links of a new street.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_simulation_gives_the_report_and_exports_of_a_plan() {
+    let edges = with_signals();
+    let state = api(&edges, Vec::new());
+    let bypass = json!({"kind": "network_edit", "operations": [{
+        "id": "bypass", "op": "add_edge", "points": [[6.5, 53.202], [6.5025, 53.2035], [6.505, 53.202]],
+        "set": {"highway": "primary", "max_speed_kph": 90}
+    }]});
+    let closure = json!({"kind": "close", "where": {"features": [102]}});
+    let plan = json!({"id": "peak", "scenarios": [
+        {"id": "bypass", "label": "New bypass", "changes": [closure, bypass]},
+    ], "analyses": [{
+        "id": "sim", "label": "Evening peak", "analysis": "simulation/run",
+        "request": {"simulation": document("queue"), "seeds": 3},
+    }]});
+    let started = call(&state, "POST", "/v1/plans/run", &json!({"plan": plan})).await;
+    let started = started.json();
+    assert_eq!(finished(&state, &started).await["state"], "done");
+    let run_path = format!("/v1/plans/runs/{}", started["run_id"].as_str().unwrap());
+    let get = |path: String| {
+        let state = state.clone();
+        async move {
+            let answer = call(&state, "GET", &path, &Value::Null).await;
+            assert_eq!(answer.status, StatusCode::OK, "{path}");
+            answer.body
+        }
+    };
+
+    let result: Value = serde_json::from_slice(&get(format!("{run_path}/sim")).await).unwrap();
+    assert_eq!(result["plan"]["analysis_label"], "Evening peak");
+    let indicators = result["indicators"].as_array().unwrap();
+    let names = indicators
+        .iter()
+        .map(|found| found["name"].as_str().unwrap());
+    let names = names.collect::<Vec<_>>();
+    for (name, _, _) in netweevil_scenario::weighted::reserved::SIMULATION_INDICATORS {
+        if ![
+            "agents_never_departed",
+            "dispatch_failed",
+            "total_reroutes",
+            "fuel_l",
+        ]
+        .contains(name)
+        {
+            assert!(names.contains(name), "{name} in {names:?}");
+        }
+    }
+    let speed = indicators
+        .iter()
+        .find(|i| i["name"] == "mean_link_speed_kph")
+        .unwrap();
+    assert!(speed["baseline"].as_f64().unwrap() > 0.0);
+    let spread = result["spread"].as_array().unwrap();
+    assert!(
+        spread
+            .iter()
+            .any(|found| found["name"] == "mean_link_speed_kph")
+    );
+    assert_eq!(spread[0]["seeds"], 3);
+
+    let links = &result["scenarios"][0]["edges"];
+    let items = links["items"].as_array().unwrap();
+    let base_edges = edges.len() as u64;
+    let new = items.iter().find(|item| {
+        item["state"] == "gained" && item["key"]["edge_id"].as_u64().unwrap() >= base_edges
+    });
+    let new = new.unwrap_or_else(|| panic!("no new link in {links}"));
+    assert_eq!(new["geometry"]["type"], "LineString", "{new}");
+    let lost = items.iter().find(|item| item["state"] == "lost").unwrap();
+    assert_eq!(lost["geometry"]["type"], "LineString");
+
+    let page = String::from_utf8(get(format!("{run_path}?format=html")).await).unwrap();
+    assert!(
+        page.contains("Analysis: Evening peak"),
+        "the label, not the endpoint"
+    );
+    assert!(page.contains("Spread over 3 seeds"));
+    assert!(page.contains("New bypass, links"));
+    let table = get(format!("{run_path}/sim?format=csv&table=indicators")).await;
+    let table = String::from_utf8(table).unwrap();
+    assert!(
+        table
+            .lines()
+            .next()
+            .unwrap()
+            .ends_with("p_value,significant"),
+        "{table}"
+    );
+    let table = String::from_utf8(get(format!("{run_path}/sim?format=csv")).await).unwrap();
+    assert!(table.starts_with("scenario,state,list,"), "{table}");
+    assert!(table.contains(",edges,"));
+    let collection = get(format!("{run_path}/sim?format=geojson")).await;
+    let collection: Value = serde_json::from_slice(&collection).unwrap();
+    assert!(collection["spread"].is_array());
+    let features = collection["features"].as_array().unwrap();
+    assert!(
+        features
+            .iter()
+            .any(|f| f["properties"]["list"] == "edges" && f["geometry"].is_object())
+    );
+    for format in ["gpkg", "parquet", "arrow"] {
+        assert!(
+            !get(format!("{run_path}/sim?format={format}"))
+                .await
+                .is_empty()
+        );
+    }
+}

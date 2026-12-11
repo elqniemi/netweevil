@@ -309,6 +309,31 @@ const EDGES: &[Measure] = &[
     mean_of("mean_time_s", "s", ""),
 ];
 
+/// The indicators of a simulation in a plan: name, unit and better
+/// direction. The first three are means over the agents that arrived, the
+/// others totals of a run. With several seeds a value is the mean over the
+/// seeds, and `spread` of the plan result has the spread and the paired test
+/// of each one.
+pub const INDICATORS: &[(&str, &str, &str)] = &[
+    ("mean_travel_time_s", "s", "lower"),
+    ("mean_delay_s", "s", "lower"),
+    ("mean_distance_m", "m", ""),
+    FIGURES[0],
+    FIGURES[1],
+    FIGURES[2],
+    LINK_SPEED,
+    FIGURES[3],
+    FIGURES[4],
+    FIGURES[5],
+    FIGURES[6],
+    FIGURES[7],
+    FIGURES[8],
+];
+
+/// Vehicle kilometres over vehicle hours: the mean speed on the links,
+/// weighted by the distance that vehicles drove there.
+const LINK_SPEED: (&str, &str, &str) = ("mean_link_speed_kph", "km/h", "higher");
+
 /// Figures of a run that become indicators: name, unit and better direction.
 const FIGURES: [(&str, &str, &str); 9] = [
     ("vehicle_km", "km", "lower"),
@@ -358,22 +383,44 @@ impl SimulationView {
                 }
             })
         });
-        let totals = FIGURES.iter().filter_map(|&(name, unit, better)| {
-            let values = runs.iter().map(|run| run.figures.get(name)?.as_f64());
-            let values = values.collect::<Option<Vec<_>>>()?;
-            Some(Total {
-                name,
-                unit,
-                better,
-                value: mean(&values),
+        let figure = |run: &RunView, name: &str| run.figures.get(name)?.as_f64();
+        let mut totals = FIGURES
+            .iter()
+            .filter_map(|&(name, unit, better)| {
+                let values = runs.iter().map(|run| figure(run, name));
+                let values = values.collect::<Option<Vec<_>>>()?;
+                Some(Total {
+                    name,
+                    unit,
+                    better,
+                    value: mean(&values),
+                })
             })
+            .collect::<Vec<_>>();
+        let speeds = runs.iter().map(|run| {
+            let hours = figure(run, "vehicle_hours").filter(|hours| *hours > 0.0)?;
+            Some(figure(run, "vehicle_km")? / hours)
         });
+        if let Some(speeds) = speeds.collect::<Option<Vec<_>>>() {
+            let (name, unit, better) = LINK_SPEED;
+            // After the distance and the time that give it.
+            let place = totals.len().min(3);
+            totals.insert(
+                place,
+                Total {
+                    name,
+                    unit,
+                    better,
+                    value: mean(&speeds),
+                },
+            );
+        }
         Table {
             key: &["seed", "fleet_id", "agent_id"],
             measures: AGENTS,
             counts: Vec::new(),
             rows: rows.collect(),
-            totals: totals.collect(),
+            totals,
         }
     }
 

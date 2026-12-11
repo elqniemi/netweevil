@@ -47,6 +47,16 @@ pub struct PlanName {
     #[serde(default)]
     pub version: Option<u32>,
     pub analysis: String,
+    /// The label of the analysis in the plan document.
+    #[serde(default)]
+    pub analysis_label: Option<String>,
+}
+
+impl PlanName {
+    /// The label of the analysis, or the name of its endpoint.
+    pub fn analysis_title(&self) -> &str {
+        self.analysis_label.as_deref().unwrap_or(&self.analysis)
+    }
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -76,6 +86,22 @@ impl PlanResult {
 impl ScenarioResult {
     fn title(&self) -> &str {
         self.label.as_deref().unwrap_or(&self.id)
+    }
+
+    /// The compared lists: the items of the analysis, and the links of a
+    /// simulation. The name is the member of the result.
+    pub fn lists(&self) -> impl Iterator<Item = (&'static str, &Difference)> {
+        let items = self.difference.iter().map(|found| ("difference", found));
+        items.chain(self.edges.iter().map(|found| ("edges", found)))
+    }
+}
+
+impl PlanResult {
+    /// Whether a scenario has a second list, the links of a simulation.
+    fn has_edges(&self) -> bool {
+        self.scenarios
+            .iter()
+            .any(|scenario| scenario.edges.is_some())
     }
 }
 
@@ -206,7 +232,7 @@ fn geojson(result: &PlanResult) -> Value {
             features.push(feature(&properties, before));
         }
     }
-    json!({
+    let mut collection = json!({
         "type": "FeatureCollection",
         "plan": {
             "id": result.plan.id, "version": result.plan.version,
@@ -214,7 +240,14 @@ fn geojson(result: &PlanResult) -> Value {
         },
         "indicators": result.indicators,
         "features": features,
-    })
+    });
+    if let Some(label) = &result.plan.analysis_label {
+        collection["plan"]["analysis_label"] = label.as_str().into();
+    }
+    if !result.spread.is_empty() {
+        collection["spread"] = json!(result.spread);
+    }
+    collection
 }
 
 /// The table `indicators`, the table `differences`, and a layer

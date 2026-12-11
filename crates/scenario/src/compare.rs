@@ -271,7 +271,7 @@ pub struct Table {
     pub counts: Vec<String>,
     pub rows: Vec<Row>,
     /// Figures of the whole result. [`crate::weighted::reserved`] lists the
-    /// names for engines that have no table yet.
+    /// names of the simulation and of transit.
     pub totals: Vec<Total>,
 }
 
