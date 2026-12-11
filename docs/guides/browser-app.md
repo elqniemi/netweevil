@@ -228,6 +228,23 @@ speed of the line.
 The console's express variants of existing routes are not in this app. A
 line shows the colour of its `color` value, which only the JSON view sets.
 
+### Timetable editor
+
+"Edit timetables" in the search (Ctrl+K), or "Open the timetable editor"
+in the GTFS editor, opens the timetable editor of the
+[web console](../tools/web-console.md#timetable-editor). It is the same
+editor: new lines drawn on the map, copies and express copies of routes, all
+22 operations on existing service with trips chosen by mode, line, agency,
+map area and time, variants shown together on the map, stacked edits, the
+report of each change, vehicles and vehicle kilometres, and a journey with
+and without the edit. "As an edit" converts a scenario of the GTFS editor.
+
+Edits are kept in this browser's storage with the dataset. Export them as
+JSON to keep a copy; the list of edits imports them again. "Build and load
+as a separate feed" writes the edited feed and loads it next to the others.
+"Build the rail tracks" asks for the `.osm.pbf` file of the dataset, since
+the browser does not keep it after the import.
+
 ### Simulation
 
 A traffic simulation is drawn while it computes: the vehicles at their

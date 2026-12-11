@@ -497,6 +497,56 @@ selector. **Revert** removes the built feed. **Export GTFS** downloads the
 scenario as a zip file. The editor does not change the original feed or its
 zip file. Scenario documents are in `.netweevil/gtfs_scenarios/`.
 
+### Timetable editor
+
+**Timetables** in the rail opens the timetable editor. It makes and changes
+[timetable edits](../guides/transit-edits.md): documents that change the
+timetable of loaded feeds without a new import. The browser app has the same
+editor.
+
+1. Type a name, choose the feeds under **On** and click **New edit**.
+2. Add changes:
+    - **Frequency** adds "buses every 10 minutes from 07:00 to 19:00" for
+      the trips with a stop in the part of the map on screen. Change the
+      modes, lines, area, days and times under **Trips**.
+    - **New line** starts a bus line and waits for clicks on the map. A
+      click near a stop of the feed uses that stop; elsewhere it makes a new
+      stop. Drag a stop to move it. The running times come from the speed
+      profile of the mode, from an average speed or a speed profile you give,
+      or from seconds typed for each stop. **Follow the streets** and
+      **Follow the rails** find the way when the edit is applied; **Write
+      the ways into the edit** stores it in the stops. **Read GeoJSON** takes
+      a line with points for the stops.
+    - **Copy a line** finds a route and one of its stop patterns. Untick
+      stops for an express copy, or start a new line from the pattern.
+    - **Other change** has all 22 operations, from cancelling trips to
+      joining lines.
+3. The arrows set the order in which the changes apply. The engine checks
+   the edit while you type. Each change shows the runs it adds, removes and
+   changes, and the errors and warnings that it causes.
+4. **Variant** makes an alternative. Changes above the variants apply to
+   all of them; **Only here** moves a change into the variant, and **Leave
+   out** keeps a change out of one variant. **Copy of this one** copies a
+   variant. Each variant has its own colour on the map.
+5. **On top of** applies other stored edits first, in the order shown.
+6. **Effect** shows the runs of each variant, **Count vehicles** (vehicles,
+   trips, vehicle kilometres and hours, before and after), and **Route
+   both**: the journey placed in the transit route tool, with and without
+   the edit, side by side.
+7. **Save** stores a new version. When someone else saved the edit in the
+   meantime, the editor offers to open the stored one, to save over it, or
+   to save a copy. **Versions** opens an older version.
+8. **Export and more** downloads the edit as JSON, the edited feed as GTFS
+   (the whole feed, or only the changed parts), builds and loads it as a
+   separate feed, duplicates or deletes the edit.
+
+The list of stored edits imports an edit, a scenario of the GTFS editor, or
+the difference of two loaded feeds as an edit. **Use** and **Use in transit
+tools** put an edit into the **Timetable edits** field of Transit route,
+Transit directions and Transit reach; the transit modes of
+Location-allocation have the same field. A request has `edits` only when
+the field names an edit. Edits are stored in `.netweevil/transit_edits/`.
+
 ## Indoor tools
 
 **Indoor route** and **Door to door** use the indoor sites of the workspace.
