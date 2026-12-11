@@ -6097,6 +6097,7 @@ components:
             label: {type: string}
             version: {type: integer}
             analysis: {type: string}
+            analysis_label: {type: string, description: The label of the analysis in the plan. A report shows it in place of `analysis`.}
         baseline:
           $ref: '#/components/schemas/PlanScenarioResult'
         scenarios:
