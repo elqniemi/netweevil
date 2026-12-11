@@ -50,6 +50,11 @@ impl EditCache {
         Self::default()
     }
 
+    /// Forgets the prepared edits, whose ways can be others now.
+    pub(crate) fn clear(&self) {
+        locked(&self.prepared).clear();
+    }
+
     pub(crate) fn index(&self, router: &Arc<PreparedTransitRouter>) -> Result<FeedIndex> {
         let known = {
             let mut indexes = locked(&self.indexes);

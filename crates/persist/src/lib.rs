@@ -75,6 +75,16 @@ impl WorkspacePaths {
         self.state_dir.join("transit-networks")
     }
 
+    /// Timetable edits: a directory for each, with a file for each version.
+    pub fn transit_edits_dir(&self) -> PathBuf {
+        self.state_dir.join("transit_edits")
+    }
+
+    /// Track networks of the datasets, which lines of edits can follow.
+    pub fn track_bundles_dir(&self) -> PathBuf {
+        self.bundles_dir.join("tracks")
+    }
+
     pub fn discover(root: impl AsRef<Path>) -> Result<Self> {
         let root = root.as_ref().to_path_buf();
         let state_dir = root.join(".netweevil");

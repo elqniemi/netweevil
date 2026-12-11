@@ -3,15 +3,15 @@
 use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 
-use anyhow::{Context, Result};
-use netweevil_transit::{PreparedTransitRouter, TransitStop};
+use anyhow::{Context, Result, ensure};
+use netweevil_transit::{PreparedTransitRouter, TransitBundle, TransitStop};
 use netweevil_transit_network::FeedOverlay;
 
 use crate::document::{ChangeAction, EditStop, TransitEdit, change_name};
 use crate::index::{FeedIndex, folded};
 use crate::report::{AppliedEdit, ChangeEffect, EditConflict, EditIssue, EditReport, Severity};
 use crate::running::{PathFinder, distance_m};
-use crate::work::{Effect, FeedWork};
+use crate::work::FeedWork;
 
 /// Most route ids in the effect of a change.
 const REPORTED_ROUTES: usize = 50;
@@ -193,6 +193,24 @@ impl EditedFeeds {
             feeds.push(feed);
         }
         Ok(feeds)
+    }
+
+    /// One feed with its changes as a feed of its own, to store and load.
+    pub fn build(&mut self, feed_id: &str, output_feed_id: &str) -> Result<TransitBundle> {
+        ensure!(
+            feed_id != output_feed_id,
+            "the built feed needs another id than '{feed_id}'"
+        );
+        let feeds = self.overlays()?;
+        let feed = feeds
+            .iter()
+            .find(|feed| feed.router.bundle().feed_id == feed_id)
+            .with_context(|| format!("the request has no feed '{feed_id}'"))?;
+        let overlay = feed
+            .overlay
+            .as_ref()
+            .with_context(|| format!("the edits do not change feed '{feed_id}'"))?;
+        Ok(overlay.merged_bundle(output_feed_id))
     }
 }
 

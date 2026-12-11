@@ -285,6 +285,7 @@ impl TransitNetworks {
             live,
             options: *options,
             added_walks,
+            notes: Vec::new(),
         })
     }
 }
@@ -353,9 +354,17 @@ pub struct NetworkView {
     live: Vec<LiveState>,
     options: NetworkOptions,
     added_walks: Option<Arc<AddedStopWalks>>,
+    notes: Vec<String>,
 }
 
 impl NetworkView {
+    /// Adds lines to the diagnostics of every result, as what is wrong with
+    /// the edits of the request.
+    pub fn with_notes(mut self, notes: Vec<String>) -> Self {
+        self.notes.extend(notes);
+        self
+    }
+
     pub fn network(&self) -> &TransitNetwork {
         &self.network
     }
@@ -564,6 +573,7 @@ impl NetworkView {
         feeds: &mut Vec<TransitFeedUse>,
         diagnostics: &mut Vec<String>,
     ) -> Result<()> {
+        diagnostics.extend(self.notes.iter().cloned());
         if !self.network.name_feeds {
             return Ok(());
         }

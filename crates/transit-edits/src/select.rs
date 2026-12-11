@@ -356,7 +356,6 @@ impl Applier<'_> {
             let index = &work.index;
             let bundle = index.bundle();
             let area_stops = region.as_ref().map(|region| {
-                
                 (0..bundle.stops.len() as u32 + work.stops.len() as u32)
                     .filter(|stop| {
                         let [lon, lat] = work.place(*stop);

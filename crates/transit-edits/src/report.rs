@@ -113,6 +113,31 @@ impl EditReport {
     }
 }
 
+impl EditBrief {
+    /// What a person has to know of the edits, as one line each. Empty when
+    /// they were applied as they are.
+    pub fn notes(&self) -> Vec<String> {
+        let conflicts = self.conflicts.iter().map(|conflict| {
+            format!(
+                "edit '{}', change '{}': {}",
+                conflict.edit_id, conflict.change, conflict.message
+            )
+        });
+        let issues = self
+            .issues
+            .iter()
+            .filter(|issue| issue.severity != Severity::Info);
+        let issues = issues.map(|issue| match &issue.change {
+            Some(change) => format!(
+                "edit '{}', change '{change}': {}",
+                issue.edit_id, issue.message
+            ),
+            None => format!("edit '{}': {}", issue.edit_id, issue.message),
+        });
+        conflicts.chain(issues).collect()
+    }
+}
+
 /// The edits of a request in its result.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct EditBrief {

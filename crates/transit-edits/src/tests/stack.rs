@@ -237,3 +237,34 @@ fn ways_that_follow_a_network_are_kept_in_the_document() {
     let kept = timetable(&built(&mut apply_one(&edit)), "N", MONDAY);
     assert_eq!(with_finder, kept);
 }
+
+#[test]
+fn the_map_shows_the_lines_before_and_after() {
+    let edit = edit(json!([
+        {"op": "add_line", "line_id": "N", "short_name": "N", "bidirectional": false,
+         "stops": [{"stop_id": "A"}, {"name": "New", "lon": 6.02, "lat": 53.01}],
+         "services": [{"departures": ["12:00"]}]},
+        {"op": "set_running_times", "select": {"route_ids": ["1"]}, "factor": 0.5}
+    ]));
+    let map = apply_one(&edit).geojson();
+    let features = map["features"].as_array().unwrap();
+    let of = |status: &str, kind: &str| {
+        let matching = features.iter().map(|feature| &feature["properties"]);
+        matching
+            .filter(|found| found["status"] == status && found["kind"] == kind)
+            .collect::<Vec<_>>()
+    };
+    let added = of("added", "line");
+    assert_eq!(added.len(), 1);
+    assert_eq!(added[0]["route_id"], "N");
+    assert_eq!(added[0]["stops"].as_array().unwrap().len(), 2);
+    assert_eq!(of("added", "stop").len(), 1);
+    // Other times leave the line where it was, with as many runs.
+    let changed = of("changed", "line");
+    assert!(!changed.is_empty() && of("removed", "line").is_empty());
+    assert!(
+        changed
+            .iter()
+            .all(|line| line["runs_before"] == line["runs_after"])
+    );
+}
