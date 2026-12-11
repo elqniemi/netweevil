@@ -15,6 +15,7 @@ pub mod elevation;
 pub mod geo;
 pub mod graph;
 pub mod guidance;
+pub mod junction;
 pub mod local_frame;
 pub mod metrics;
 mod private_copy;
@@ -46,7 +47,7 @@ pub use elevation::{
 pub use graph::{
     AccessMask, ConnectedComponentKind, ConnectedComponentsMeta, DirectedEdge,
     EDGE_FLAG_INFERRED_BICYCLE_CONTRAFLOW, EDGE_FLAG_INFERRED_FOOT_REVERSE_ONEWAY,
-    EDGE_FLAG_ROUNDABOUT, EDGE_FLAG_TARGET_TRAFFIC_SIGNAL,
+    EDGE_FLAG_JUNCTION_CONTROL, EDGE_FLAG_ROUNDABOUT, EDGE_FLAG_TARGET_TRAFFIC_SIGNAL,
     EDGE_FLAG_TEMPORAL_MATERIALIZED_DIRECTION, EdgeBasedTopology, EdgeId, EdgeProfileAttributes,
     HighwayClass, NodeId, NodeSpatialIndex, RoadClass, RoutingEdge, SmoothnessClass,
     SpatialIndexCell, SurfaceClass, TOPOLOGY_BUNDLE_SCHEMA_VERSION, TopologyBounds, TopologyBundle,
@@ -54,6 +55,10 @@ pub use graph::{
     TurnRestrictionCondition, TurnRestrictionKind,
 };
 pub use guidance::{EDGE_NAME_BUNDLE_SCHEMA_VERSION, EdgeGuidance, EdgeNameBundle};
+pub use junction::{
+    Approach, ApproachControl, DEFAULT_SIGNAL_CYCLE_S, DEFAULT_SIGNAL_GREEN_SHARE, JunctionTable,
+    SignalPriority, SignalTiming, junction_penalty_s,
+};
 pub use local_frame::LocalFrame;
 pub use metrics::{
     CCH_WEIGHT_INFINITY, CCH_WEIGHT_OVERFLOW, CCH_WEIGHT_SCALE,

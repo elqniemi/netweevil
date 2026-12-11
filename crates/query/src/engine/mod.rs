@@ -56,8 +56,7 @@ use std::sync::Arc;
 
 use anyhow::Result;
 use netweevil_core::{
-    CompiledProfileBundle, DatasetAccelerationBundle, EDGE_FLAG_ROUNDABOUT,
-    EDGE_FLAG_TARGET_TRAFFIC_SIGNAL, TopologyBundle,
+    CompiledProfileBundle, DatasetAccelerationBundle, EDGE_FLAG_ROUNDABOUT, TopologyBundle,
 };
 use netweevil_profile::ReturnConfig;
 
@@ -1077,10 +1076,13 @@ pub(crate) fn turn_penalty_seconds(
         return 0.0;
     }
 
-    let mut penalty_s = 0.0;
-    if previous.flags & EDGE_FLAG_TARGET_TRAFFIC_SIGNAL != 0 {
-        penalty_s += metrics.turn_costs.traffic_signal_penalty_s;
-    }
+    let mut penalty_s = netweevil_core::junction_penalty_s(
+        topology.edge_layers.junctions.as_deref(),
+        previous.flags,
+        previous_edge_index,
+        metrics.mode.access_bit(),
+        metrics.turn_costs.traffic_signal_penalty_s,
+    );
     if previous.flags & EDGE_FLAG_ROUNDABOUT == 0 && next.flags & EDGE_FLAG_ROUNDABOUT != 0 {
         penalty_s += metrics.turn_costs.roundabout_entry_penalty_s;
     }

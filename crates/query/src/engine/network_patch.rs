@@ -14,9 +14,10 @@ use std::sync::Arc;
 
 use anyhow::{Result, bail};
 use netweevil_core::{
-    CompiledEdgeMetric, CompiledProfileBundle, EDGE_FLAG_ROUNDABOUT,
-    EDGE_FLAG_TARGET_TRAFFIC_SIGNAL, EdgeProfileAttributes, TemporalRule, TemporalRuleSet,
-    TopologyBundle, TurnRestriction,
+    Approach, ApproachControl, CompiledEdgeMetric, CompiledProfileBundle,
+    EDGE_FLAG_JUNCTION_CONTROL, EDGE_FLAG_ROUNDABOUT, EDGE_FLAG_TARGET_TRAFFIC_SIGNAL,
+    EdgeProfileAttributes, JunctionTable, TemporalRule, TemporalRuleSet, TopologyBundle,
+    TurnRestriction,
 };
 use netweevil_profile::{ProfileDocument, compile_profile_edges};
 
@@ -72,6 +73,8 @@ pub struct NetworkPatchBuilder {
     edits: BTreeMap<u32, EdgeEdit>,
     adjustments: Vec<EdgeAdjustment>,
     restrictions: Option<Vec<TurnRestriction>>,
+    /// Approaches with a plan or a control that a flag cannot say.
+    junctions: BTreeMap<u32, Approach>,
 }
 
 impl NetworkPatchBuilder {
@@ -81,6 +84,7 @@ impl NetworkPatchBuilder {
             edits: BTreeMap::new(),
             adjustments: Vec::new(),
             restrictions: None,
+            junctions: BTreeMap::new(),
         }
     }
 
@@ -105,6 +109,41 @@ impl NetworkPatchBuilder {
     pub fn turn_restrictions(&mut self) -> &mut Vec<TurnRestriction> {
         self.restrictions
             .get_or_insert_with(|| self.base.turn_restrictions.clone())
+    }
+
+    /// The control at the end of an edge: `None` when nothing is there.
+    pub fn approach(&self, edge: u32) -> Option<Approach> {
+        self.junctions.get(&edge).cloned().or_else(|| {
+            let flags = match self.edits.get(&edge) {
+                Some(edit) => edit.flags,
+                None => self.base.routing_edge(edge as usize).flags,
+            };
+            (flags & EDGE_FLAG_TARGET_TRAFFIC_SIGNAL != 0)
+                .then(|| Approach::new(ApproachControl::Signal))
+        })
+    }
+
+    /// Sets the control at the end of an edge.
+    pub fn set_approach(&mut self, edge: u32, approach: Option<Approach>) {
+        let signal = approach
+            .as_ref()
+            .is_some_and(|approach| approach.control == ApproachControl::Signal);
+        // A signal as the dataset knows it needs no entry.
+        let entry = approach.filter(|approach| *approach != Approach::new(ApproachControl::Signal));
+        let flags = &mut self.edge(edge).flags;
+        *flags &= !(EDGE_FLAG_TARGET_TRAFFIC_SIGNAL | EDGE_FLAG_JUNCTION_CONTROL);
+        if signal {
+            *flags |= EDGE_FLAG_TARGET_TRAFFIC_SIGNAL;
+        }
+        match entry {
+            Some(entry) => {
+                *flags |= EDGE_FLAG_JUNCTION_CONTROL;
+                self.junctions.insert(edge, entry);
+            }
+            None => {
+                self.junctions.remove(&edge);
+            }
+        }
     }
 
     pub fn build(self) -> Result<NetworkPatch> {
@@ -165,6 +204,9 @@ impl NetworkPatchBuilder {
             let mut topology = TopologyBundle::clone(&base);
             if !changes.is_empty() {
                 topology.edge_layers.patch_edges(&changes);
+            }
+            if !self.junctions.is_empty() {
+                topology.edge_layers.junctions = Some(Arc::new(JunctionTable::new(self.junctions)));
             }
             topology.temporal_rule_sets.extend(rule_sets);
             if let Some(restrictions) = restrictions {
@@ -444,7 +486,8 @@ impl GraphChanges {
         turns_changed: bool,
     ) -> Self {
         let mode_bit = metrics.mode.access_bit();
-        let turn_flags = EDGE_FLAG_ROUNDABOUT | EDGE_FLAG_TARGET_TRAFFIC_SIGNAL;
+        let turn_flags =
+            EDGE_FLAG_ROUNDABOUT | EDGE_FLAG_TARGET_TRAFFIC_SIGNAL | EDGE_FLAG_JUNCTION_CONTROL;
         let mut changes = Self {
             changed: Vec::new(),
             closed: Vec::new(),

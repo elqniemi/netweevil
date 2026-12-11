@@ -1,6 +1,9 @@
 use std::sync::Arc;
 
-use netweevil_core::{AccessMask, EDGE_FLAG_TARGET_TRAFFIC_SIGNAL, HighwayClass};
+use netweevil_core::{
+    AccessMask, Approach, ApproachControl, EDGE_FLAG_TARGET_TRAFFIC_SIGNAL, HighwayClass,
+    SignalPriority, SignalTiming,
+};
 
 use super::*;
 use crate::engine::recustomize::tests::{graph_view, grid};
@@ -148,6 +151,21 @@ fn a_patched_engine_equals_one_built_on_the_changed_network() {
             }),
         ),
         (
+            "junction control",
+            PatchPreparation::Patched,
+            Box::new(|patch| {
+                let mut bus = Approach::new(ApproachControl::Signal);
+                bus.timing = Some(SignalTiming::simple(90.0, 0.4));
+                bus.priority = Some(SignalPriority {
+                    modes: AccessMask::BUS,
+                    early_green_s: 10.0,
+                    extension_s: 10.0,
+                });
+                patch.set_approach(6, Some(bus));
+                patch.set_approach(9, Some(Approach::new(ApproachControl::Stop)));
+            }),
+        ),
+        (
             "a banned turn",
             PatchPreparation::Patched,
             Box::new(|patch| {
@@ -226,4 +244,29 @@ fn factors_change_time_cost_and_components() {
         2.0 * base.metrics.components[0].edge_values[4]
     );
     assert_eq!(time(&engine, 5), time(&base, 5));
+}
+
+#[test]
+fn a_junction_costs_in_proportion_to_its_wait() {
+    let (topology, metrics) = grid();
+    let (bundle, _) = build_test_cch(&topology, &metrics);
+    let topology = Arc::new(topology);
+    let base = fresh(&topology, &bundle);
+    let delay = |approach: Option<Approach>| {
+        let mut builder = NetworkPatchBuilder::new(topology.clone());
+        builder.set_approach(6, approach);
+        let patch = builder.build().unwrap();
+        let engine = base.patched_for_test(&profile(), &patch).unwrap();
+        let next = topology.edge_based_topology.edge_transition_edges
+            [topology.edge_based_topology.edge_transition_first_out[6] as usize];
+        turn_penalty_seconds(&engine.topology, &engine.metrics, 6, next as usize)
+            - turn_penalty_seconds(&topology, &base.metrics, 6, next as usize)
+    };
+    let mut signal = Approach::new(ApproachControl::Signal);
+    assert_eq!(delay(Some(signal.clone())), 6.0);
+    signal.timing = Some(SignalTiming::simple(60.0, 0.55));
+    assert_eq!(delay(Some(signal.clone())), 6.0, "the default plan");
+    signal.timing = Some(SignalTiming::simple(120.0, 0.55));
+    assert!((delay(Some(signal)) - 12.0).abs() < 1e-9, "twice the cycle");
+    assert_eq!(delay(None), 0.0);
 }

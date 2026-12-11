@@ -837,9 +837,12 @@ impl<'a> CostBaseArcs<'a> {
                 &metrics.turn_costs,
                 self.mode_bit,
             )(tail, head),
-            Some(ServiceAreaMetric::TravelTime) => {
-                time_base_weight(topology, &metrics.edge_metrics, &metrics.turn_costs)(tail, head)
-            }
+            Some(ServiceAreaMetric::TravelTime) => time_base_weight(
+                topology,
+                &metrics.edge_metrics,
+                &metrics.turn_costs,
+                self.mode_bit,
+            )(tail, head),
             Some(ServiceAreaMetric::Distance) => distance_base_weight(topology)(tail, head),
         };
         transitions.edge_transition_edges[transitions.edge_transition_first_out[tail] as usize
@@ -883,7 +886,7 @@ pub fn customize_service_area_metric(
             topology,
             edge_metrics,
             mode_bit,
-            time_base_weight(topology, edge_metrics, &metrics.turn_costs),
+            time_base_weight(topology, edge_metrics, &metrics.turn_costs, mode_bit),
             |_| {},
         ),
         ServiceAreaMetric::Distance => customize_once(
@@ -913,12 +916,14 @@ fn customization_shapes_match(
 fn turn_penalty(
     topology: &TopologyBundle,
     turns: &CompiledTurnCostConfig,
+    mode_bit: u16,
     edge_index: usize,
     next_index: usize,
     time_weight: f64,
 ) -> f64 {
     transition_turn_penalty_cost(
         topology,
+        mode_bit,
         edge_index,
         next_index,
         turns.left_penalty_s,
@@ -943,6 +948,7 @@ fn cost_base_weight<'a>(
                 cost + turn_penalty(
                     topology,
                     turns,
+                    mode_bit,
                     edge_index,
                     next_index,
                     turns.cost_time_weight,
@@ -955,12 +961,13 @@ fn time_base_weight<'a>(
     topology: &'a TopologyBundle,
     edge_metrics: &'a [CompiledEdgeMetric],
     turns: &'a CompiledTurnCostConfig,
+    mode_bit: u16,
 ) -> impl Fn(usize, usize) -> f64 + Sync + 'a {
     move |edge_index, next_index| {
         edge_metrics[next_index]
             .travel_time_s()
             .map_or(f64::INFINITY, |time| {
-                time + turn_penalty(topology, turns, edge_index, next_index, 1.0)
+                time + turn_penalty(topology, turns, mode_bit, edge_index, next_index, 1.0)
             })
     }
 }
@@ -1616,7 +1623,7 @@ fn compile_acceleration_with_progress(
             representable(tables.customize(
                 bundle,
                 topology,
-                time_base_weight(topology, edge_metrics, turns),
+                time_base_weight(topology, edge_metrics, turns, mode_bit),
                 |_| {},
             ))
             .unwrap_or_default()
