@@ -96,3 +96,17 @@ pub fn check_planner_documents(
         saved,
     }))
 }
+
+/// [`check_planner_documents`] for the result of a job that changed a
+/// dataset. The job is done either way; a failed check is reported in the
+/// result and does not fail it.
+pub(crate) fn planner_check_result(
+    paths: &WorkspacePaths,
+    dataset_id: &str,
+    migrate: bool,
+) -> Value {
+    match check_planner_documents(paths, dataset_id, migrate) {
+        Ok(found) => serde_json::json!(found),
+        Err(error) => serde_json::json!({ "error": format!("{error:#}") }),
+    }
+}

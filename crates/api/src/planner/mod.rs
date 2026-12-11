@@ -54,6 +54,7 @@ pub(crate) use edits::EditStates;
 pub(crate) use network::{ScenarioCache, ScenarioEngine, ScenarioNetwork};
 pub(crate) use plan::parallel_scenarios;
 pub(crate) use simulation::{PlannedSimulation, is_planned_simulation, ready_simulations};
+pub(crate) use updates::planner_check_result;
 pub use updates::{PlannerUpdate, check_planner_documents};
 
 /// Facts about the scenario of a response that is not JSON.

@@ -747,7 +747,10 @@ fn check_change(
         };
         return check;
     }
-    if matches!(change.kind, ChangeKind::Demand(_) | ChangeKind::Places(_)) {
+    if matches!(
+        change.kind,
+        ChangeKind::Demand(_) | ChangeKind::Places(_) | ChangeKind::Simulation(_)
+    ) {
         check.message = Some("counts on the data of a request, not on the streets".into());
         return check;
     }

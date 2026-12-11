@@ -230,6 +230,74 @@ fn an_update_checks_every_kind_and_moves_references() {
     assert_eq!(read(DocumentKind::Scenario, "s")["parts"], json!(["p@2"]));
 }
 
+/// The street side and the data side in one store: an edit log, a network
+/// edit and a signal on renumbered edges and nodes, and changes of data that
+/// name no ids.
+#[test]
+fn an_update_moves_edits_logs_and_signal_nodes() {
+    let nodes = [(6.50, 53.2), (6.51, 53.2), (6.52, 53.2)];
+    let before = topology(&nodes, &[edge(0, 0, 1, 7, 668), edge(1, 1, 2, 8, 668)]);
+    // The same streets with other node and edge ids.
+    let nodes = [(6.51, 53.2), (6.50, 53.2), (6.52, 53.2)];
+    let after = topology(&nodes, &[edge(0, 0, 2, 8, 668), edge(1, 1, 0, 7, 668)]);
+    let base = |topology, topology_id| Base {
+        dataset_id: "d",
+        topology_id,
+        topology,
+        names: None,
+        unknown_elements: None,
+    };
+    let store = MemoryStore::default();
+    let mut log = json!({"schema": EDITS_SCHEMA, "id": "l", "operations": [
+        {"op": "delete_edge", "edge": {"edge": 1}}
+    ]});
+    stamp(&mut log, base(&before, "one")).unwrap();
+    put(&store, DocumentKind::Edits, log);
+    let mut part = json!({"schema": PART_SCHEMA, "id": "p", "changes": [
+        {"id": "road", "kind": "network_edit", "operations": [
+            {"op": "delete_edge", "edge": 0},
+            {"op": "add_edge", "points": [{"node": 1}, [6.515, 53.21]], "set": {"highway": "residential"}}
+        ]},
+        {"id": "lights", "kind": "signals", "where": {"nodes": [1]}, "control": "signals"},
+        {"id": "shops", "kind": "places", "add": [{"id": "x", "lon": 6.5, "lat": 53.2}]},
+        {"id": "run", "kind": "simulation", "demand_factor": 1.2}
+    ]});
+    stamp(&mut part, base(&before, "one")).unwrap();
+    put(&store, DocumentKind::Part, part);
+    put(
+        &store,
+        DocumentKind::Scenario,
+        json!({"id": "s", "parts": ["p@1"]}),
+    );
+
+    let documents = base::stored_documents(&store).unwrap();
+    let report = check(&documents, base(&after, "two"), true).unwrap();
+    use CheckStatus::{Moved, Ok as Same};
+    let states = |id: &str| {
+        let document = report.documents.iter().find(|document| document.id == id);
+        let changes = document.unwrap().changes.iter();
+        changes.map(|change| change.status).collect::<Vec<_>>()
+    };
+    assert_eq!(states("p"), [Moved, Moved, Same, Same]);
+    assert_eq!(states("l"), [Moved]);
+
+    let saved = base::save_migrated(&store, &documents, &report, &SaveOptions::default()).unwrap();
+    assert_eq!(
+        saved.len(),
+        3,
+        "the log, the part and the scenario: {saved:?}"
+    );
+    let read = |kind, id: &str| store.find(kind, &Reference::parse(id).unwrap()).unwrap();
+    let part = read(DocumentKind::Part, "p@2");
+    let road = &part["changes"][0]["operations"];
+    assert_eq!(road[0]["edge"], 1);
+    assert_eq!(road[1]["points"][0]["node"], 0);
+    assert_eq!(part["changes"][1]["where"]["nodes"], json!([0]));
+    let log = read(DocumentKind::Edits, "l@2");
+    assert_eq!(log["operations"][0]["edge"]["edge"], 0);
+    assert_eq!(read(DocumentKind::Scenario, "s")["parts"], json!(["p@2"]));
+}
+
 /// A batch ignores traffic. The plan keeps that, so that it gives the same
 /// times on a server with traffic data.
 #[test]

@@ -81,7 +81,7 @@ pub(crate) fn dataset_restore(paths: &WorkspacePaths, dataset: &str, state: u32)
     println!(
         "compile the profiles again: run `netweevil profile compile`, or POST /v1/workspace/reload to a running API"
     );
-    Ok(())
+    print_planner_check(paths, dataset, false)
 }
 
 #[derive(Args, Debug)]
@@ -365,7 +365,8 @@ pub(crate) fn dataset_compact(paths: &WorkspacePaths, args: DatasetCompactArgs) 
     println!(
         "compiled profiles for the previous build are stale: rerun `netweevil profile compile`, or POST /v1/workspace/reload to a running API"
     );
-    Ok(())
+    // Compaction numbers every edge anew.
+    print_planner_check(paths, &manifest.dataset_id.0, false)
 }
 
 pub(crate) fn dataset_update(paths: &WorkspacePaths, args: DatasetUpdateArgs) -> Result<()> {
@@ -448,7 +449,11 @@ pub(crate) fn dataset_update(paths: &WorkspacePaths, args: DatasetUpdateArgs) ->
         .collect::<Vec<_>>()
         .join(", ");
     println!("stages: {stages}");
-    print_planner_check(paths, &manifest.dataset_id.0, args.migrate_scenarios)
+    print_planner_check(paths, &manifest.dataset_id.0, args.migrate_scenarios)?;
+    println!(
+        "compiled profiles for the previous build are stale: rerun `netweevil profile compile`, or POST /v1/workspace/reload to a running API"
+    );
+    Ok(())
 }
 
 /// What the new build does to the stored scenarios.
@@ -486,9 +491,6 @@ fn print_planner_check(paths: &WorkspacePaths, dataset_id: &str, migrate: bool) 
             saved.version
         );
     }
-    println!(
-        "compiled profiles for the previous build are stale: rerun `netweevil profile compile`, or POST /v1/workspace/reload to a running API"
-    );
     Ok(())
 }
 

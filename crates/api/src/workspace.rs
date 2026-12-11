@@ -1506,7 +1506,13 @@ pub(crate) async fn restore_dataset_state_handler(
         move |job| {
             netweevil_persist::restore_dataset_state(&workspace.paths, &dataset_id, number)?;
             let reloaded = reload_if_loaded(&workspace, &dataset_id, &job)?;
-            Ok(json!({"dataset_id": dataset_id, "state": number, "reloaded": reloaded}))
+            // Stored documents can name edges of another build of the dataset.
+            let planner =
+                crate::planner::planner_check_result(&workspace.paths, &dataset_id, false);
+            Ok(json!({
+                "dataset_id": dataset_id, "state": number, "reloaded": reloaded,
+                "planner": planner,
+            }))
         },
     );
     Ok(Json(JobStarted { job_id }))
@@ -1642,17 +1648,11 @@ pub(crate) async fn update_dataset_handler(
                 |event| job.progress(event.stage.label(), &event.message, event.stage_percent),
             )?;
             let reloaded = reload_if_loaded(&workspace, &dataset_id, &job)?;
-            // The update is done; a document that fails the check does not
-            // take that back.
-            let planner = crate::planner::check_planner_documents(
+            let planner = crate::planner::planner_check_result(
                 &workspace.paths,
                 &dataset_id,
                 payload.migrate_scenarios,
             );
-            let planner = match planner {
-                Ok(found) => json!(found),
-                Err(error) => json!({ "error": format!("{error:#}") }),
-            };
             Ok(json!({
                 "dataset_id": dataset_id,
                 "planner": planner,

@@ -614,6 +614,8 @@ async fn apply(
             let dataset_id = applied.dataset_id.clone();
             let mut result = serde_json::to_value(applied)?;
             result["reloaded"] = reload_if_loaded(&workspace, &dataset_id, &job)?;
+            // The other documents name edges of the build before the edits.
+            result["planner"] = super::planner_check_result(&workspace.paths, &dataset_id, false);
             Ok(result)
         },
     );
