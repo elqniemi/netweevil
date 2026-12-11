@@ -1488,6 +1488,12 @@ paths:
         the street legs. A foot profile must be loaded. Use
         `pedestrian_profile_id`, `access_profile_id` and `egress_profile_id`
         to select the profiles.
+
+        `feed_ids` or `feed_set` search several feeds as one network: the
+        journey can change between the feeds. `realtime` uses GTFS Realtime
+        data. A request with neither field gets the timetable of the one
+        feed, and none of the fields for feeds and live data are in the
+        response.
       requestBody:
         required: true
         content:
@@ -1532,7 +1538,7 @@ paths:
         '422':
           $ref: '#/components/responses/UnprocessableBody'
         '503':
-          $ref: '#/components/responses/SetupMode'
+          $ref: '#/components/responses/LiveDataUnavailable'
 
   /v1/transit-directions:
     post:
@@ -1577,7 +1583,7 @@ paths:
         '422':
           $ref: '#/components/responses/UnprocessableBody'
         '503':
-          $ref: '#/components/responses/SetupMode'
+          $ref: '#/components/responses/LiveDataUnavailable'
 
   /v1/transit-service-area:
     post:
@@ -1638,7 +1644,217 @@ paths:
         '422':
           $ref: '#/components/responses/UnprocessableBody'
         '503':
+          $ref: '#/components/responses/LiveDataUnavailable'
+
+  /v1/transit-realtime:
+    get:
+      tags: [Transit]
+      operationId: transitRealtimeStatus
+      summary: Show the state of the realtime sources
+      description: |
+        Sends the state of each GTFS Realtime source of the loaded feeds: the
+        last success, the age of the data, the share of the trip updates that
+        fit the timetable and the last error. The server reads the sources
+        when it runs with `--transit-realtime`. `netweevil transit realtime
+        add` sets them. The addresses in the response have no query, because
+        it can hold a key.
+      responses:
+        '200':
+          description: The state of the sources.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TransitRealtimeStatus'
+
+  /v1/transit-feed-sets:
+    get:
+      tags: [Transit]
+      operationId: listTransitFeedSets
+      summary: List the named feed sets
+      description: Sends the saved feed sets. A request names one with `feed_set`.
+      responses:
+        '200':
+          description: The feed sets by name.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [feed_sets]
+                properties:
+                  feed_sets:
+                    type: object
+                    additionalProperties:
+                      $ref: '#/components/schemas/TransitFeedSet'
+              example:
+                feed_sets:
+                  north: {label: Bus and rail, feed_ids: [bus, rail]}
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /v1/transit-feed-sets/{set_id}:
+    put:
+      tags: [Transit]
+      operationId: putTransitFeedSet
+      summary: Save a feed set
+      description: |
+        Saves a feed set under a name. It replaces the set with the same
+        name. Each feed must be imported. A request can use the set when its
+        feeds are loaded.
+      parameters:
+        - $ref: '#/components/parameters/FeedSetIdPath'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/TransitFeedSet'
+            example:
+              label: Bus and rail
+              feed_ids: [bus, rail]
+      responses:
+        '200':
+          description: The saved set.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TransitFeedSet'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '415':
+          $ref: '#/components/responses/UnsupportedMediaType'
+        '422':
+          $ref: '#/components/responses/UnprocessableBody'
+    delete:
+      tags: [Transit]
+      operationId: deleteTransitFeedSet
+      summary: Delete a feed set
+      description: Deletes a feed set. Its feeds stay.
+      parameters:
+        - $ref: '#/components/parameters/FeedSetIdPath'
+      responses:
+        '200':
+          description: The set is deleted.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  deleted: {type: boolean}
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /v1/transit-links:
+    post:
+      tags: [Transit]
+      operationId: transitLinks
+      summary: List the transfers between stops of different feeds
+      description: |
+        Sends the transfers that a journey over the feeds can use between
+        two feeds, with the reason for each. Use it to check the links and to
+        write corrections.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              properties:
+                feed_ids:
+                  $ref: '#/components/schemas/TransitFeedIds'
+                feed_set:
+                  $ref: '#/components/schemas/TransitFeedSetName'
+                max_transfer_distance_m: {type: number, description: As in `modes` of a transit request.}
+                transfer_profile_id: {type: string, description: Send the links that this foot profile routed.}
+                walk_speed_kph: {type: number, description: As in `modes` of a transit request.}
+                limit: {type: integer, default: 1000, description: Most links to send.}
+            example:
+              feed_ids: [bus, rail]
+              max_transfer_distance_m: 400
+      responses:
+        '200':
+          description: The links.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [feed_ids, link_count, links, diagnostics]
+                properties:
+                  feed_ids:
+                    type: array
+                    items: {type: string}
+                  link_count: {type: integer, description: Number of links before `limit`.}
+                  links:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/TransitStopLink'
+                  diagnostics:
+                    type: array
+                    description: Corrections and link tables that could not be used.
+                    items: {type: string}
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '415':
+          $ref: '#/components/responses/UnsupportedMediaType'
+        '422':
+          $ref: '#/components/responses/UnprocessableBody'
+        '503':
           $ref: '#/components/responses/SetupMode'
+
+  /v1/transit-links/corrections:
+    get:
+      tags: [Transit]
+      operationId: getTransitLinkCorrections
+      summary: Show the corrections of the links between feeds
+      description: Sends the corrections of the workspace.
+      responses:
+        '200':
+          description: The corrections.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TransitLinkCorrections'
+        '500':
+          $ref: '#/components/responses/InternalError'
+    put:
+      tags: [Transit]
+      operationId: putTransitLinkCorrections
+      summary: Replace the corrections of the links between feeds
+      description: |
+        Replaces all corrections. A correction adds a link, sets its time or
+        forbids it. Requests use the new corrections from then on.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/TransitLinkCorrections'
+            example:
+              schema_version: 1
+              links:
+                - from: {feed_id: rail, stop_id: platform_2}
+                  to: {feed_id: bus, stop_id: bay_c}
+                  time_s: 240
+                  both_ways: true
+      responses:
+        '200':
+          description: The corrections as saved.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TransitLinkCorrections'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '415':
+          $ref: '#/components/responses/UnsupportedMediaType'
+        '422':
+          $ref: '#/components/responses/UnprocessableBody'
+        '500':
+          $ref: '#/components/responses/InternalError'
 
   /v1/transit-feeds/{feed_id}/station-geometry:
     post:
@@ -4391,6 +4607,13 @@ components:
       schema:
         type: string
       example: openov_nl_2026_05
+    FeedSetIdPath:
+      name: set_id
+      in: path
+      required: true
+      description: Name of a feed set. Letters, digits, `-`, `_` and `.`.
+      schema:
+        type: string
     DatasetIdPath:
       name: dataset_id
       in: path
@@ -4504,6 +4727,17 @@ components:
         application/json:
           schema:
             $ref: '#/components/schemas/ErrorResponse'
+    LiveDataUnavailable:
+      description: |
+        The request has `realtime: required`, and a feed of the answer has no
+        live data in time. The service also sends this status in setup mode.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+          example:
+            error: "the request requires live data, but feed 'bus': the feed has no realtime source"
+
     SetupMode:
       description: |
         The service is in setup mode. No dataset is loaded. Some operations
@@ -4775,6 +5009,9 @@ components:
         bound_stop_count: {type: integer}
         timetable:
           $ref: '#/components/schemas/TransitTimetableLayout'
+        realtime_details:
+          type: boolean
+          description: True when the feed has the details that live data needs. Absent otherwise.
         transfer_profile_ids:
           type: array
           description: Profiles that have a network transfer table for this feed.
@@ -7293,11 +7530,20 @@ components:
                     description: The value that the solver uses for the pair. `cost` is the cost that the profile or the cost model optimizes. `money` and `generalized` need a `cost_model`.
                   value_of_time_per_hour: {type: number, description: 'Money for one hour, for `generalized`.'}
               - type: object
-                required: [type, name, feed_id, datetime]
+                required: [type, name, datetime]
+                description: Give one of `feed_id`, `feed_ids` and `feed_set`.
                 properties:
                   type: {const: transit}
                   name: {type: string}
                   feed_id: {type: string}
+                  feed_ids:
+                    $ref: '#/components/schemas/TransitFeedIds'
+                  feed_set:
+                    $ref: '#/components/schemas/TransitFeedSetName'
+                  realtime:
+                    $ref: '#/components/schemas/TransitRealtimeMode'
+                  duplicates:
+                    $ref: '#/components/schemas/TransitDuplicateRuns'
                   datetime: {type: string, description: 'The latest arrival (`to_facility`) or the departure (`from_facility`).'}
                   search_window_s: {type: integer}
                   window:
@@ -7825,6 +8071,13 @@ components:
                   network: {type: string, enum: [street, transit]}
                   profile_id: {type: string}
                   feed_id: {type: string}
+                  feeds:
+                    type: array
+                    description: Transit mode with several feeds.
+                    items:
+                      $ref: '#/components/schemas/TransitFeedUse'
+                  realtime:
+                    $ref: '#/components/schemas/TransitRealtimeReport'
                   impedance: {type: string}
                   cutoff_s: {type: number}
                   pairs: {type: integer, description: 'The demand and candidate pairs within the cutoff.'}
@@ -9186,6 +9439,26 @@ components:
             $ref: '#/components/schemas/TransitStreetCost'
         optimize:
           $ref: '#/components/schemas/TransitFareOptimization'
+        feeds:
+          type: object
+          description: Other rules for some feeds of a request with several feeds, by feed id. The fields given replace the ones above for that feed.
+          additionalProperties:
+            type: object
+            additionalProperties: false
+            properties:
+              source: {type: string, enum: [auto, gtfs_v1, gtfs_v2, custom]}
+              model:
+                $ref: '#/components/schemas/TransitFareModel'
+              fare_media_id: {type: string}
+              rider_category_id: {type: string}
+        currency:
+          type: string
+          description: Currency of the result, the cap and the street costs. Needed when the feeds have several currencies and the request has `cap`, `street` or `optimize`.
+        exchange_rates:
+          type: object
+          description: For each other currency, how much of `currency` one unit of it is.
+          additionalProperties: {type: number, exclusiveMinimum: 0}
+          example: {GBP: 1.15}
     TransitStreetCost:
       type: object
       description: 'Cost of one access or egress leg: `flat + per_km * km + per_min * minutes`.'
@@ -9241,6 +9514,10 @@ components:
               type: boolean
               default: false
               description: Also charge what the ride costs more than the dearest ride on the ticket so far.
+            across_feeds:
+              type: boolean
+              default: false
+              description: The ticket is also valid in the other feeds of the request that this model prices.
     TransitFareOptimization:
       type: object
       description: >-
@@ -9273,9 +9550,18 @@ components:
       required: [currency, fare, total, complete, source, components]
       properties:
         currency: {type: string}
-        fare: {type: number, description: Transit fare after the cap.}
+        fare: {type: [number, 'null'], description: 'Transit fare after the cap. `null` when the journey has fares in several currencies; see `by_currency`.'}
         street_cost: {type: number, description: Cost of the access and egress legs. Absent when zero.}
-        total: {type: number, description: '`fare` plus `street_cost`.'}
+        total: {type: [number, 'null'], description: '`fare` plus `street_cost`.'}
+        by_currency:
+          type: array
+          description: The fare in each currency. Present when there are several.
+          items:
+            type: object
+            required: [currency, fare]
+            properties:
+              currency: {type: string}
+              fare: {type: number}
         complete:
           type: boolean
           description: False when a ride matched no fare rule. Such a ride counts as free.
@@ -9316,13 +9602,245 @@ components:
         name: {type: string}
         leg_group_id: {type: string, description: Fares V2 leg group of the ride.}
         transfer_from_leg_index: {type: integer, description: The leg whose ticket a `transfer` continues.}
+        feed_id: {type: string, description: Feed whose rules gave this line. Present with several feeds.}
+        currency: {type: string, description: Currency of `amount`. Present when the journey has fares in several.}
+    TransitFeedIds:
+      type: array
+      description: Ids of loaded feeds that are searched as one network. The order has no effect on the result.
+      items: {type: string}
+    TransitFeedSetName:
+      type: string
+      description: Name of a saved feed set, in place of `feed_ids`.
+    TransitDuplicateRuns:
+      type: string
+      enum: [merge, keep]
+      default: merge
+      description: |
+        What to do with a run that several feeds have. `merge` keeps one
+        copy: the one with more stops, then the one of the feed that gives
+        more of the data, then the one of the first feed id. `keep` keeps
+        all copies.
+    TransitRealtimeMode:
+      type: string
+      enum: ['off', auto, required]
+      default: 'off'
+      description: |
+        Use of GTFS Realtime data. `auto` uses the live data of each feed
+        that has some in time, and the schedule for the others; `realtime`
+        in the result says which. `required` gives a 503 error when a feed of
+        the answer has no live data in time.
+    TransitLinkReason:
+      type: string
+      enum: [correction, same_id, same_station, same_name, nearby]
+      description: |
+        Why two stops of different feeds are linked: a correction, the same
+        shared identifier, the same station, the same name close together, or
+        only the distance.
+    TransitLegRealtime:
+      type: object
+      required: [status]
+      description: |
+        Live state of a ride. Present with live data. The times of the leg
+        are the expected ones.
+      properties:
+        status:
+          type: string
+          enum: [no_data, live, added, replaced]
+          description: |
+            `no_data`: the feed says nothing about the run, so the times are
+            the schedule. `added`: the run is not in the schedule.
+            `replaced`: the run goes another way than in the schedule.
+        scheduled_departure_s: {type: integer}
+        scheduled_arrival_s: {type: integer}
+        departure_delay_s: {type: integer, description: Expected minus scheduled. Negative for an early vehicle.}
+        arrival_delay_s: {type: integer}
+    TransitFeedUse:
+      type: object
+      required: [feed_id, agency_timezone, service_start_date, service_end_date, in_service]
+      properties:
+        feed_id: {type: string}
+        agency_timezone: {type: string}
+        service_start_date: {type: string, format: date}
+        service_end_date: {type: string, format: date}
+        in_service:
+          type: boolean
+          description: False when the imported dates of the feed do not have the requested time.
+        merged_run_count: {type: integer, description: Runs left out because another feed has them too.}
+        merged_into:
+          type: array
+          description: The feeds that have the runs left out here.
+          items: {type: string}
+    TransitRealtimeReport:
+      type: object
+      required: [mode, used, feeds]
+      description: Live data in a result. Present when the request has `realtime` other than `off`.
+      properties:
+        mode:
+          $ref: '#/components/schemas/TransitRealtimeMode'
+        used: {type: boolean, description: True when the search used live data of at least one feed.}
+        feeds:
+          type: array
+          items:
+            type: object
+            required: [feed_id, used]
+            properties:
+              feed_id: {type: string}
+              used: {type: boolean}
+              data_time: {type: string, format: date-time, description: When the producer made the data.}
+              age_s: {type: integer}
+              reason: {type: string, description: Why the live data of the feed is not used.}
+        cancellations:
+          type: array
+          description: Cancelled runs that a rider of the journey could have taken. Not in service areas.
+          items:
+            type: object
+            required: [feed_id, route_id, route_short_name, trip_id, headsign, stop_id, stop_name, scheduled_departure_s]
+            properties:
+              feed_id: {type: string}
+              route_id: {type: string}
+              route_short_name: {type: string}
+              trip_id: {type: string}
+              headsign: {type: string}
+              stop_id: {type: string}
+              stop_name: {type: string}
+              scheduled_departure_s: {type: integer}
+        alerts:
+          type: array
+          description: Alerts about the stops, routes and trips of the journey. Not in service areas.
+          items:
+            type: object
+            required: [feed_id, alert_id]
+            properties:
+              feed_id: {type: string}
+              alert_id: {type: string}
+              header: {type: string}
+              description: {type: string}
+              url: {type: string}
+              cause: {type: string}
+              effect: {type: string}
+              leg_indexes:
+                type: array
+                description: Indexes into `legs`.
+                items: {type: integer}
+    TransitRealtimeStatus:
+      type: object
+      required: [polling, max_age_s, feeds]
+      properties:
+        polling: {type: boolean, description: True when the server runs with `--transit-realtime`.}
+        interval_s: {type: integer, description: Time between two requests to a source.}
+        max_age_s: {type: integer, description: Data older than this is not used.}
+        feeds:
+          type: array
+          description: The loaded feeds with a source.
+          items:
+            type: object
+            required: [feed_id, usable, data_time, age_s, changed_run_count, sources]
+            properties:
+              feed_id: {type: string}
+              usable: {type: boolean, description: Requests with `realtime` use the data now.}
+              reason: {type: string}
+              data_time: {type: [string, 'null'], format: date-time}
+              age_s: {type: [integer, 'null']}
+              changed_run_count: {type: integer}
+              sources:
+                type: array
+                items:
+                  type: object
+                  required: [source, last_attempt, last_success, data_time, age_s, entity_count, byte_count, fetch_ms, consecutive_failures, next_attempt]
+                  properties:
+                    source: {type: string, description: The address without its query.}
+                    last_attempt: {type: [string, 'null'], format: date-time}
+                    last_success: {type: [string, 'null'], format: date-time}
+                    data_time: {type: [string, 'null'], format: date-time}
+                    age_s: {type: [integer, 'null']}
+                    entity_count: {type: integer}
+                    byte_count: {type: integer}
+                    fetch_ms: {type: [integer, 'null']}
+                    consecutive_failures: {type: integer}
+                    last_error: {type: string}
+                    next_attempt: {type: [string, 'null'], format: date-time}
+                    match_rate: {type: number, description: Share of the trip updates that fit the timetable.}
+                    match:
+                      type: object
+                      description: Counts of the last message.
+                      properties:
+                        trip_updates: {type: integer}
+                        matched: {type: integer}
+                        cancelled: {type: integer}
+                        added: {type: integer}
+                        unmatched:
+                          type: object
+                          description: Trip updates that were left out, by reason.
+                          additionalProperties: {type: integer}
+                        stop_updates: {type: integer}
+                        unmatched_stop_updates: {type: integer}
+                        alerts: {type: integer}
+                        other_entities: {type: integer}
+    TransitFeedSet:
+      type: object
+      required: [feed_ids]
+      properties:
+        label: {type: string}
+        feed_ids:
+          type: array
+          items: {type: string}
+    TransitLinkStop:
+      type: object
+      required: [feed_id, stop_id]
+      properties:
+        feed_id: {type: string}
+        stop_id: {type: string}
+    TransitStopLink:
+      type: object
+      required: [from, from_name, to, to_name, distance_m, time_s, reason]
+      properties:
+        from:
+          $ref: '#/components/schemas/TransitLinkStop'
+        from_name: {type: string}
+        to:
+          $ref: '#/components/schemas/TransitLinkStop'
+        to_name: {type: string}
+        distance_m: {type: number}
+        time_s: {type: integer, description: Walking time without the transfer slack.}
+        reason:
+          $ref: '#/components/schemas/TransitLinkReason'
+    TransitLinkCorrections:
+      type: object
+      additionalProperties: false
+      required: [schema_version, links]
+      properties:
+        schema_version: {type: integer, const: 1}
+        links:
+          type: array
+          items:
+            type: object
+            additionalProperties: false
+            required: [from, to]
+            properties:
+              from:
+                $ref: '#/components/schemas/TransitLinkStop'
+              to:
+                $ref: '#/components/schemas/TransitLinkStop'
+              time_s: {type: integer, description: Walking time. Without it the time comes from the distance.}
+              distance_m: {type: number, description: Compared with `max_transfer_distance_m` in place of the straight line.}
+              forbidden: {type: boolean, default: false, description: No transfer between the two stops.}
+              both_ways: {type: boolean, default: false, description: The same holds from `to` to `from`.}
     TransitRouteExecutionRequest:
       type: object
-      required: [feed_id, request]
+      required: [request]
+      description: Give one of `feed_id`, `feed_ids` and `feed_set`.
       properties:
         feed_id:
           type: string
           description: Id of a loaded transit feed.
+        feed_ids:
+          $ref: '#/components/schemas/TransitFeedIds'
+        feed_set:
+          $ref: '#/components/schemas/TransitFeedSetName'
+        realtime:
+          $ref: '#/components/schemas/TransitRealtimeMode'
+        duplicates:
+          $ref: '#/components/schemas/TransitDuplicateRuns'
         pedestrian_profile_id:
           type: [string, 'null']
           description: Foot profile for walk legs. The default is the first loaded foot profile.
@@ -9350,7 +9868,11 @@ components:
       type: object
       required: [feed_id, service_start_date, service_days, agency_timezone, time_origin_unix_s, route_engine, walking_geometry]
       properties:
-        feed_id: {type: string}
+        feed_id: {type: string, description: 'The feed, or the ids of several feeds separated by commas.'}
+        feed_ids:
+          type: array
+          description: The feeds of a request with several feeds.
+          items: {type: string}
         service_start_date: {type: string, format: date}
         service_days: {type: integer}
         agency_timezone: {type: string}
@@ -9434,6 +9956,13 @@ components:
         route_id: {type: string}
         route_short_name: {type: string}
         trip_id: {type: string}
+        feed_id: {type: string, description: Feed of the ride. Present with several feeds.}
+        from_feed_id: {type: string, description: Feed of the stop `from_id`. Present with several feeds.}
+        to_feed_id: {type: string, description: Feed of the stop `to_id`. Present with several feeds.}
+        link:
+          $ref: '#/components/schemas/TransitLinkReason'
+        realtime:
+          $ref: '#/components/schemas/TransitLegRealtime'
         run_index:
           type: integer
           description: Identifies the vehicle run in the imported timetable.
@@ -9465,6 +9994,9 @@ components:
         route_short_name: {type: string}
         trip_id: {type: string}
         headsign: {type: string}
+        feed_id: {type: string, description: Feed of the stop. Present with several feeds.}
+        scheduled_arrival_s: {type: integer, description: Arrival in the schedule. Present with live data.}
+        scheduled_departure_s: {type: integer, description: Departure in the schedule. Present with live data.}
     TransitRouteStopSegment:
       type: object
       required: [segment_index, from_stop_id, to_stop_id, from_stop_name, to_stop_name, departure_s, arrival_s, duration_s]
@@ -9483,6 +10015,7 @@ components:
         route_short_name: {type: string}
         trip_id: {type: string}
         headsign: {type: string}
+        feed_id: {type: string, description: Feed of the ride. Present with several feeds.}
         geometry:
           type: array
           items:
@@ -9514,6 +10047,13 @@ components:
         diagnostics:
           type: array
           items: {type: string}
+        feeds:
+          type: array
+          description: The feeds of a request with several feeds.
+          items:
+            $ref: '#/components/schemas/TransitFeedUse'
+        realtime:
+          $ref: '#/components/schemas/TransitRealtimeReport'
         alternatives:
           type: array
           items:
@@ -9578,6 +10118,9 @@ components:
         street_mode:
           $ref: '#/components/schemas/AccessMode'
         platform: {type: string}
+        feed_id: {type: string, description: Feed of the ride. Present with several feeds.}
+        realtime:
+          $ref: '#/components/schemas/TransitLegRealtime'
         location:
           $ref: '#/components/schemas/Coordinate3'
         walking_maneuvers:
@@ -9631,9 +10174,18 @@ components:
             max_geometry_points: {type: integer, default: 1000000}
     TransitServiceAreaExecutionRequest:
       type: object
-      required: [feed_id, request]
+      required: [request]
+      description: Give one of `feed_id`, `feed_ids` and `feed_set`.
       properties:
         feed_id: {type: string}
+        feed_ids:
+          $ref: '#/components/schemas/TransitFeedIds'
+        feed_set:
+          $ref: '#/components/schemas/TransitFeedSetName'
+        realtime:
+          $ref: '#/components/schemas/TransitRealtimeMode'
+        duplicates:
+          $ref: '#/components/schemas/TransitDuplicateRuns'
         pedestrian_profile_id: {type: [string, 'null']}
         access_profile_id: {type: [string, 'null']}
         egress_profile_id: {type: [string, 'null']}
@@ -9669,6 +10221,7 @@ components:
               arrival_s: {type: integer}
               travel_time_s: {type: integer}
               boarding_count: {type: integer}
+              feed_id: {type: string, description: Feed of the stop. Present with several feeds.}
               access_mode:
                 $ref: '#/components/schemas/AccessMode'
         stop_segments:
@@ -9692,6 +10245,8 @@ components:
               route_id: {type: string}
               route_short_name: {type: string}
               trip_id: {type: string}
+              feed_id: {type: string, description: Feed of the ride. Present with several feeds.}
+              realtime: {type: string, enum: [no_data, live, added, replaced], description: As `status` of a leg. Present with live data.}
               geometry:
                 type: array
                 items:
@@ -9717,6 +10272,13 @@ components:
         diagnostics:
           type: array
           items: {type: string}
+        feeds:
+          type: array
+          description: The feeds of a request with several feeds.
+          items:
+            $ref: '#/components/schemas/TransitFeedUse'
+        realtime:
+          $ref: '#/components/schemas/TransitRealtimeReport'
     TransitServiceAreaResponse:
       type: object
       required: [service, result]
@@ -11778,6 +12340,13 @@ components:
             rest of the calendar with `timetable: patterns`.
         timetable:
           $ref: '#/components/schemas/TransitTimetableLayout'
+        realtime_details:
+          type: boolean
+          default: false
+          description: |
+            Keep the service dates and `stop_sequence` values of each trip and
+            the station ids of each stop. Live data needs them, and they
+            improve the links between feeds. Not for `timetable: patterns`.
         clip:
           $ref: '#/components/schemas/TransitClipRequest'
     TransitClipRequest:
