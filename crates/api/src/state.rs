@@ -150,11 +150,23 @@ impl ServiceRuntime {
             .clone()
     }
 
+    /// A loaded feed by its id, or by `catalog:<region>/<name>`.
     pub(crate) fn transit_feed(&self, feed_id: &str) -> Option<Arc<LoadedTransitFeed>> {
-        self.transit_feeds
-            .read()
-            .unwrap_or_else(|e| e.into_inner())
-            .get(feed_id)
+        let feeds = self.transit_feeds.read().unwrap_or_else(|e| e.into_inner());
+        if let Some(feed) = feeds.get(feed_id) {
+            return Some(Arc::clone(feed));
+        }
+        let catalog_id = feed_id.strip_prefix("catalog:")?;
+        let of_catalog = feeds.values().filter(|feed| {
+            let origin = feed.manifest.origin.as_ref();
+            origin.is_some_and(|origin| origin.catalog_id == catalog_id)
+        });
+        // A whole feed wins over a clipped one.
+        of_catalog
+            .min_by_key(|feed| {
+                let origin = feed.manifest.origin.as_ref();
+                origin.is_some_and(|origin| origin.clip.is_some())
+            })
             .cloned()
     }
 

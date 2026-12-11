@@ -778,6 +778,7 @@ fn build_transit_feed_infos(service: &ServiceRuntime) -> Vec<TransitFeedInfo> {
                 .into_iter()
                 .map(str::to_string)
                 .collect(),
+            credit: feed.manifest.origin.as_ref().map(|origin| origin.credit()),
         })
         .collect()
 }

@@ -114,6 +114,9 @@ pub(crate) struct TransitFeedSummary {
     pub(crate) loaded: bool,
     /// Set when the feed was built by the GTFS editor from a scenario.
     pub(crate) scenario_id: Option<String>,
+    /// Download, licence and import options of a feed of the feed catalogue.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) origin: Option<netweevil_transit::TransitFeedOrigin>,
 }
 
 #[derive(Debug, Serialize)]
@@ -217,6 +220,7 @@ fn build_workspace_info(workspace: &Workspace) -> Result<WorkspaceInfo> {
             trip_count: manifest.trip_count,
             timetable: manifest.timetable,
             bundle_path: manifest.bundle_path,
+            origin: manifest.origin,
         })
         .collect();
 

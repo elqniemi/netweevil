@@ -31,6 +31,7 @@ use crate::geojson::{geojson_response, transit_service_area_result_geojson, want
 use crate::state::{
     ApiState, LoadedProfile, ServiceRuntime, execute_on_routing_worker, resolve_profile,
 };
+use crate::transit_catalog::unknown_feed;
 
 #[derive(Debug, serde::Deserialize)]
 pub(crate) struct TransitBindingsQuery {
@@ -56,7 +57,7 @@ pub(crate) async fn transit_bindings_handler(
     let runtime = state.runtime()?;
     let feed = runtime
         .transit_feed(&feed_id)
-        .ok_or_else(|| ApiError::not_found(format!("unknown transit feed '{feed_id}'")))?;
+        .ok_or_else(|| unknown_feed(&feed_id))?;
     let profile =
         resolve_transit_pedestrian_profile(&runtime, query.pedestrian_profile_id.as_deref())?;
     let profile_id = profile.document.profile.id.clone();
@@ -126,9 +127,9 @@ pub(crate) async fn transit_route_handler(
     Json(payload): Json<TransitRouteExecutionRequest>,
 ) -> Result<Json<TransitRouteExecutionResponse>, ApiError> {
     let runtime = state.runtime()?;
-    let feed = runtime.transit_feed(&payload.feed_id).ok_or_else(|| {
-        ApiError::not_found(format!("unknown transit feed '{}'", payload.feed_id))
-    })?;
+    let feed = runtime
+        .transit_feed(&payload.feed_id)
+        .ok_or_else(|| unknown_feed(&payload.feed_id))?;
     info!(
         endpoint = "transit_route",
         feed_id = %payload.feed_id,
@@ -233,6 +234,7 @@ pub(crate) async fn transit_route_handler(
             pedestrian_profile_id,
             access_profile_id,
             egress_profile_id,
+            credit: manifest.origin.as_ref().map(|origin| origin.credit()),
         },
         result,
     }))
@@ -244,9 +246,9 @@ pub(crate) async fn transit_service_area_handler(
     Json(payload): Json<TransitServiceAreaExecutionRequest>,
 ) -> Result<Response, ApiError> {
     let runtime = state.runtime()?;
-    let feed = runtime.transit_feed(&payload.feed_id).ok_or_else(|| {
-        ApiError::not_found(format!("unknown transit feed '{}'", payload.feed_id))
-    })?;
+    let feed = runtime
+        .transit_feed(&payload.feed_id)
+        .ok_or_else(|| unknown_feed(&payload.feed_id))?;
     info!(
         endpoint = "transit_service_area",
         feed_id = %payload.feed_id,
@@ -320,6 +322,7 @@ pub(crate) async fn transit_service_area_handler(
         pedestrian_profile_id,
         access_profile_id,
         egress_profile_id,
+        credit: manifest.origin.as_ref().map(|origin| origin.credit()),
     };
     info!(
         endpoint = "transit_service_area",

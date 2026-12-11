@@ -221,10 +221,12 @@ impl SitingHost for RuntimeHost {
     }
 
     fn transit_router(&self, feed_id: &str) -> anyhow::Result<Arc<PreparedTransitRouter>> {
-        let feed = self
-            .runtime
-            .transit_feed(feed_id)
-            .ok_or_else(|| anyhow!("transit feed '{feed_id}' is not loaded"))?;
+        let feed = self.runtime.transit_feed(feed_id).ok_or_else(|| {
+            match feed_id.starts_with("catalog:") {
+                true => anyhow!(crate::transit_catalog::unknown_feed_message(feed_id)),
+                false => anyhow!("transit feed '{feed_id}' is not loaded"),
+            }
+        })?;
         feed.router
             .connections("location-allocation with a transit mode")
             .cloned()

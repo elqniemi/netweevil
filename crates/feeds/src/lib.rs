@@ -33,5 +33,8 @@ pub use resolve::{SourceFiles, build_catalog};
 pub use search::{CatalogReference, FeedFilter, FeedSelection};
 pub use snapshot::{decode_catalog, embedded_catalog, encode_catalog};
 
+/// Where the catalogue comes from, for every place that shows it.
+pub const CATALOG_CREDITS: &str = "NetWeevil uses the Transitous feed list, the Transitland Atlas and the Mobility Database. These projects do not endorse NetWeevil.";
+
 #[cfg(test)]
 mod tests;

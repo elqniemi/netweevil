@@ -79,6 +79,8 @@ tags:
     description: Edge betweenness and scenario batches that compare network changes.
   - name: Transit
     description: GTFS transit routes, transit directions, transit service areas and feed data.
+  - name: Transit catalogue
+    description: Search of the public feed catalogue, and jobs that download and import feeds.
   - name: Traffic
     description: Historical traffic status and live traffic updates.
   - name: Network and tiles
@@ -1475,6 +1477,11 @@ paths:
         Calculates a journey on a loaded GTFS feed. The journey has access,
         transit, transfer and egress legs. Times in the result are seconds
         from `result.time_context.time_origin_unix_s`.
+
+        `feed_id` can also be `catalog:<region>/<name>` for a loaded feed of
+        the feed catalogue. This request never downloads a feed: for one that
+        is not loaded the answer is `404` and names
+        `POST /v1/transit-catalog/import`.
 
         The origin and the destination can be inside an indoor site (see
         `TransitPoint`). The service then prices the way to each stop as the
@@ -3523,6 +3530,171 @@ paths:
         '422':
           $ref: '#/components/responses/UnprocessableBody'
 
+  /v1/transit-catalog:
+    get:
+      tags: [Transit catalogue]
+      operationId: searchTransitCatalog
+      summary: Search the feed catalogue
+      description: |
+        Finds public transit feeds in the feed catalogue. The catalogue is a
+        file in NetWeevil, so the request does not use the network. All filters
+        work together.
+      parameters:
+        - name: q
+          in: query
+          description: Part of the id, the publisher, an operator or the region name.
+          schema: {type: string}
+        - name: country
+          in: query
+          description: ISO 3166-1 code, such as `FI`.
+          schema: {type: string}
+        - name: region
+          in: query
+          description: Region of the catalogue, such as `fi` or `us-ca`.
+          schema: {type: string}
+        - name: bbox
+          in: query
+          description: |
+            `west,south,east,north`. Only feeds with a known extent match.
+            `unknown_extent` counts the others.
+          schema: {type: string}
+        - name: realtime
+          in: query
+          description: Only feeds with live data sources.
+          schema: {type: boolean, default: false}
+        - name: kind
+          in: query
+          schema:
+            $ref: '#/components/schemas/TransitCatalogKind'
+        - name: usable
+          in: query
+          description: Only timetables that can be downloaded and imported.
+          schema: {type: boolean, default: false}
+        - name: limit
+          in: query
+          schema: {type: integer, minimum: 1, maximum: 1000, default: 100}
+        - name: offset
+          in: query
+          schema: {type: integer, minimum: 0, default: 0}
+      responses:
+        '200':
+          description: The feeds that match.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [revision, total, offset, unknown_extent, feeds, credits]
+                properties:
+                  revision:
+                    $ref: '#/components/schemas/TransitCatalogRevision'
+                  total:
+                    type: integer
+                    description: Number of matches before `limit` and `offset`.
+                  offset: {type: integer}
+                  unknown_extent:
+                    type: integer
+                    description: Feeds that pass the other filters and have no known extent. 0 without `bbox`.
+                  feeds:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/TransitCatalogFeed'
+                  credits:
+                    type: string
+                    description: The projects that the catalogue comes from.
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '503':
+          description: This build has no catalogue.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+
+  /v1/transit-catalog/feeds/{region}/{name}:
+    get:
+      tags: [Transit catalogue]
+      operationId: getTransitCatalogFeed
+      summary: Show one feed of the catalogue
+      description: |
+        The address, the licence, the import options, the live data sources
+        and the last download of a feed. The answer names the variable for a
+        key that the feed needs. It never has a key.
+      parameters:
+        - name: region
+          in: path
+          required: true
+          schema: {type: string}
+          example: fi
+        - name: name
+          in: path
+          required: true
+          schema: {type: string}
+          example: hsl
+      responses:
+        '200':
+          description: The feed.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TransitCatalogFeedDetail'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+  /v1/transit-catalog/import:
+    post:
+      tags: [Transit catalogue]
+      operationId: importTransitCatalogFeeds
+      summary: Download and import catalogue feeds
+      description: |
+        Starts a background job that downloads feeds of the catalogue,
+        imports them and loads them. Poll `GET /v1/workspace/jobs/{job_id}`.
+
+        The request names feeds by catalogue id. It cannot give an address or
+        a key. Keys come from the environment of the service or from its
+        credentials file. A feed that fails does not stop the others. The job
+        fails when no feed works.
+
+        After the job, requests can use the `feed_id` of the result or
+        `catalog:<region>/<name>`.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/TransitCatalogImportRequest'
+            example:
+              feeds: [fi/hsl]
+              service_start: '2026-12-14'
+              service_days: 7
+      responses:
+        '200':
+          description: |
+            The job started. The job `result` has `feeds` and `failed`. An entry
+            of `feeds` has `feed_id`, the counts, `origin`, `notes` (with the
+            import options that were not applied) and `rebuild` (what referred
+            to stops of an older edition). An entry of `failed` has
+            `catalog_id` and `error`.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/JobStarted'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '415':
+          $ref: '#/components/responses/UnsupportedMediaType'
+        '422':
+          $ref: '#/components/responses/UnprocessableBody'
+        '503':
+          description: This build cannot download feeds.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+
   /v1/workspace/transit-feeds/{feed_id}:
     delete:
       tags: [Workspace]
@@ -4779,6 +4951,8 @@ components:
           type: array
           description: Profiles that have a network transfer table for this feed.
           items: {type: string}
+        credit:
+          $ref: '#/components/schemas/TransitFeedCredit'
     ServiceCapabilities:
       type: object
       required: [analyses, geometry, breakdown_metrics, connectivity_policies, failure_modes, directions_languages]
@@ -9363,6 +9537,8 @@ components:
         pedestrian_profile_id: {type: string}
         access_profile_id: {type: string}
         egress_profile_id: {type: string}
+        credit:
+          $ref: '#/components/schemas/TransitFeedCredit'
     TransitTimeContext:
       type: object
       required: [agency_timezone, time_origin_unix_s]
@@ -11571,6 +11747,7 @@ components:
                 $ref: '#/components/schemas/TransitTimetableLayout'
               bundle_path: {type: string}
               loaded: {type: boolean}
+              origin: {type: object, description: 'Only for a feed of the feed catalogue: `catalog_id`, `catalog_revision`, the address without keys, `source`, `downloaded_at`, `sha256`, `license`, `attribution` and the applied options.'}
               scenario_id:
                 type: [string, 'null']
                 description: Set when the GTFS editor built the feed.
@@ -11754,6 +11931,144 @@ components:
         location-allocation, and the GTFS editor; such requests give a 400
         error that names the feature. Feeds in the default layout do not
         have the field in responses.
+    TransitCatalogKind:
+      type: string
+      description: Only `gtfs` feeds can be imported. The others are listed.
+      enum: [gtfs, gtfs-flex, gtfs-rt, gbfs, siri, siri-json, netex, unknown]
+    TransitCatalogRevision:
+      type: object
+      required: [transitous, transitland_atlas, mobility_database, licenses, date]
+      properties:
+        transitous: {type: string, description: Commit of the Transitous feed list.}
+        transitland_atlas: {type: string, description: Commit of the Transitland Atlas.}
+        mobility_database: {type: string, description: Date of the Mobility Database table.}
+        licenses: {type: string, description: Date of the licence list.}
+        date: {type: string, format: date, description: Date of the feed list.}
+    TransitFeedCredit:
+      type: object
+      description: Licence and attribution. Present only for a feed of the feed catalogue.
+      required: [catalog_id, license]
+      properties:
+        catalog_id: {type: string, example: fi/hsl}
+        license:
+          type: string
+          description: '`unknown` when the catalogue does not have it.'
+        attribution:
+          type: string
+          description: The text to show with results.
+    TransitCatalogFeed:
+      type: object
+      required: [id, region, name, kind, usable, needs_key, realtime_sources, license, mirrored, feed_ids]
+      properties:
+        id: {type: string, example: fi/hsl}
+        region: {type: string}
+        name: {type: string}
+        kind:
+          $ref: '#/components/schemas/TransitCatalogKind'
+        country: {type: string}
+        provider: {type: string}
+        usable:
+          type: boolean
+          description: The timetable can be downloaded and imported.
+        reason:
+          type: string
+          description: Why the feed is not usable.
+        needs_key:
+          type: boolean
+          description: The user needs a key of their own.
+        realtime_sources: {type: integer}
+        license:
+          type: string
+          description: '`unknown` when the catalogue does not have it.'
+        attribution: {type: string}
+        bbox:
+          type: array
+          items: {type: number}
+          minItems: 4
+          maxItems: 4
+        mirrored:
+          type: boolean
+          description: The Transitous mirror has a copy.
+        feed_ids:
+          type: array
+          description: Feeds of the workspace that came from this one.
+          items: {type: string}
+    TransitCatalogFeedDetail:
+      allOf:
+        - $ref: '#/components/schemas/TransitCatalogFeed'
+        - type: object
+          properties:
+            url: {type: string, description: Address without a key.}
+            key_help: {type: string, description: Where to get a key.}
+            key_variable: {type: string, description: Environment variable for the key.}
+            operators:
+              type: array
+              items: {type: string}
+            license_details: {type: object}
+            options:
+              type: object
+              description: Import options of the feed list. `not_applied` says what NetWeevil does not do.
+            realtime:
+              type: array
+              items:
+                type: object
+                required: [url, entities, usable, needs_key]
+                properties:
+                  url: {type: [string, 'null']}
+                  entities:
+                    type: array
+                    items: {type: string, enum: [trip-updates, alerts, vehicle-positions]}
+                  usable: {type: boolean}
+                  reason: {type: [string, 'null']}
+                  needs_key: {type: boolean}
+                  license: {type: [object, 'null']}
+            provenance:
+              type: object
+              description: The catalogue and the record that the address comes from.
+            download:
+              type: object
+              description: The last download, with its time, size, SHA-256 and file path.
+            revision:
+              $ref: '#/components/schemas/TransitCatalogRevision'
+    TransitCatalogImportRequest:
+      type: object
+      additionalProperties: false
+      required: [feeds]
+      properties:
+        feeds:
+          type: array
+          minItems: 1
+          maxItems: 25
+          description: Catalogue ids.
+          items: {type: string}
+        name:
+          type: string
+          description: Feed id in the workspace, for one feed. Default `fi_hsl` for `fi/hsl`.
+        service_start:
+          type: string
+          format: date
+          description: First service date. Default is today, or the start of the calendar with `timetable` `patterns`.
+        service_days:
+          type: integer
+          description: Number of service days. Default 7.
+        timetable:
+          $ref: '#/components/schemas/TransitTimetableLayout'
+        clip:
+          $ref: '#/components/schemas/TransitClipRequest'
+        extend_calendar:
+          type: boolean
+          default: false
+          description: Continue the weekly calendar after its last date. The added days are not from the publisher.
+        mirror:
+          type: boolean
+          default: false
+          description: |
+            Allow the copy of the Transitous project when the publisher
+            fails. Read its terms first; commercial use is not allowed.
+        force:
+          type: boolean
+          default: false
+          description: Download again, also when the file is current.
     TransitImportRequest:
       type: object
       required: [source, name]

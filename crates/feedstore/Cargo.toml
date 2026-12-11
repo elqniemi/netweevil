@@ -13,6 +13,7 @@ categories.workspace = true
 anyhow.workspace = true
 flate2.workspace = true
 hex.workspace = true
+httpdate.workspace = true
 netweevil-core = { path = "../core" }
 netweevil-feeds = { path = "../feeds" }
 netweevil-fetch = { path = "../fetch" }

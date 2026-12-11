@@ -87,6 +87,9 @@ pub(crate) struct TransitFeedInfo {
     #[serde(skip_serializing_if = "netweevil_transit::TransitTimetableLayout::is_default")]
     pub(crate) timetable: netweevil_transit::TransitTimetableLayout,
     pub(crate) transfer_profile_ids: Vec<String>,
+    /// Licence and attribution; only for a feed of the feed catalogue.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) credit: Option<netweevil_transit::TransitFeedCredit>,
 }
 
 /// Envelope for endpoints whose caller may pick the routing engine.
@@ -226,6 +229,9 @@ pub(crate) struct TransitExecutionContext {
     pub(crate) access_profile_id: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) egress_profile_id: Option<String>,
+    /// Licence and attribution; only for a feed of the feed catalogue.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) credit: Option<netweevil_transit::TransitFeedCredit>,
 }
 
 #[cfg(test)]

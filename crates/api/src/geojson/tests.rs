@@ -88,6 +88,7 @@ fn transit_geojson_features_keep_the_time_origin_when_exported_alone() {
         pedestrian_profile_id: None,
         access_profile_id: None,
         egress_profile_id: None,
+        credit: None,
     };
     let result = serde_json::from_value(json!({
         "analysis_id": "dst-area", "outcome": "scheduled",

@@ -26,6 +26,37 @@ impl TransitFeedDownloadSource {
     }
 }
 
+/// Who to credit for results from a feed.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TransitFeedCredit {
+    pub catalog_id: String,
+    /// `unknown` when the catalogue does not have it.
+    pub license: String,
+    /// The text to show with results.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub attribution: Option<String>,
+}
+
+impl std::fmt::Display for TransitFeedCredit {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(formatter, "{}", self.catalog_id)?;
+        if let Some(attribution) = &self.attribution {
+            write!(formatter, ", {attribution}")?;
+        }
+        write!(formatter, " (licence: {})", self.license)
+    }
+}
+
+impl TransitFeedOrigin {
+    pub fn credit(&self) -> TransitFeedCredit {
+        TransitFeedCredit {
+            catalog_id: self.catalog_id.clone(),
+            license: self.license.clone(),
+            attribution: self.attribution.clone(),
+        }
+    }
+}
+
 /// The catalogue entry, the download, the licence and the import options of
 /// a feed that came from the feed catalogue. It has no key: `url` is the
 /// address without one.
@@ -63,4 +94,28 @@ pub struct TransitFeedOrigin {
     /// The user asked to continue the calendar after its last date.
     #[serde(default, skip_serializing_if = "is_false")]
     pub extend_calendar: bool,
+    /// The import took every date of the calendar, and not a window that the
+    /// user gave.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub whole_calendar: bool,
+}
+
+#[cfg(test)]
+mod tests {
+    /// A manifest from before the feed catalogue loads, and is written with
+    /// the same fields.
+    #[test]
+    fn a_manifest_without_an_origin_stays_as_it_was() {
+        let old = serde_json::json!({
+            "feed_id": "nl", "label": "nl", "source_path": "nl.zip",
+            "imported_at": "2026-05-01T10:00:00Z", "service_start_date": "2026-05-11",
+            "service_days": 7, "agency_timezone": "Europe/Amsterdam",
+            "time_origin_unix_s": 1_778_450_400, "stop_count": 2, "route_count": 1,
+            "trip_count": 3, "connection_count": 4, "bundle_path": "nl.bin",
+            "bound_stop_count": 0,
+        });
+        let manifest: crate::TransitFeedManifest = serde_json::from_value(old.clone()).unwrap();
+        assert!(manifest.origin.is_none());
+        assert_eq!(serde_json::to_value(&manifest).unwrap(), old);
+    }
 }

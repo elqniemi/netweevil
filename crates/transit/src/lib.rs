@@ -79,7 +79,7 @@ pub use model::{
     load_transit_request,
 };
 pub use model::{TransitCatchmentMode, TransitIsochroneFeature};
-pub use origin::{TransitFeedDownloadSource, TransitFeedOrigin};
+pub use origin::{TransitFeedCredit, TransitFeedDownloadSource, TransitFeedOrigin};
 pub use region::GtfsRegion;
 pub use router::{PreparedTransitRouter, execute_transit_route};
 pub use runtime::StreetTimeEstimator;

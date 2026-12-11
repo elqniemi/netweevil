@@ -77,9 +77,9 @@ pub(crate) async fn transit_directions_handler(
     payload.request.returns.include_stops = true;
     payload.request.returns.include_stop_segments = true;
     let runtime = state.runtime()?;
-    let feed = runtime.transit_feed(&payload.feed_id).ok_or_else(|| {
-        ApiError::not_found(format!("unknown transit feed '{}'", payload.feed_id))
-    })?;
+    let feed = runtime
+        .transit_feed(&payload.feed_id)
+        .ok_or_else(|| crate::transit_catalog::unknown_feed(&payload.feed_id))?;
     let source_path = feed.manifest.source_path.clone();
     let Json(response) = transit_route_handler(State(state), Json(payload)).await?;
     let worker_runtime = runtime.clone();

@@ -56,12 +56,15 @@ mod tiles;
 mod trace_matching;
 mod traffic;
 mod transit;
-pub mod transit_clip;
+mod transit_catalog;
 mod transit_directions;
 mod trip;
 mod vrp;
 mod waypoints;
 mod workspace;
+
+/// The `clip` object of a transit import.
+pub use netweevil_feedstore::clip as transit_clip;
 
 use simulation::SimulationRegistry;
 use state::{ApiState, Workspace, load_service_runtime};
@@ -335,6 +338,15 @@ fn router(state: ApiState, console_dir: Option<&Path>) -> Router {
         .route(
             "/v1/workspace/transit-feeds/{feed_id}",
             axum::routing::delete(workspace::delete_transit_feed),
+        )
+        .route("/v1/transit-catalog", get(transit_catalog::search_catalog))
+        .route(
+            "/v1/transit-catalog/feeds/{region}/{name}",
+            get(transit_catalog::catalog_feed),
+        )
+        .route(
+            "/v1/transit-catalog/import",
+            post(transit_catalog::import_catalog_feeds),
         )
         .route("/v1/workspace/activate", post(workspace::activate))
         .route("/v1/workspace/reload", post(workspace::reload))

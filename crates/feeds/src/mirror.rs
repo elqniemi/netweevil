@@ -8,9 +8,10 @@ use crate::model::{Attribution, CatalogDiagnostic, FeedLicense};
 
 pub const MIRROR_BASE_URL: &str = "https://api.transitous.org/gtfs/";
 
-/// The address of a file of the mirror.
-pub fn mirror_url(file: &str) -> String {
-    let mut url = MIRROR_BASE_URL.to_string();
+/// The address of a file of the mirror at `base`, which is
+/// [`MIRROR_BASE_URL`].
+pub fn mirror_url(base: &str, file: &str) -> String {
+    let mut url = base.to_string();
     for byte in file.bytes() {
         if byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b'-' | b'~') {
             url.push(char::from(byte));
