@@ -23,6 +23,7 @@ pub mod realtime;
 mod router;
 mod selection;
 mod store;
+mod walks;
 
 pub use links::{
     LINK_CORRECTIONS_SCHEMA_VERSION, LinkCorrection, LinkCorrections, LinkStop, PairTable,

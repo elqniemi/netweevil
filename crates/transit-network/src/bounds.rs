@@ -5,64 +5,73 @@
 //! alight from one connection and board another one of the same slice, so the
 //! order of the timetables inside a slice has no effect. The connections of
 //! one run are all in one timetable.
+//!
+//! A pass reads the rows as the feed has them. Most rows fail the first test,
+//! the time at which somebody can be at their stop; only then does it matter
+//! whether the run is hidden and the route allowed. Both hold for a run as a
+//! whole, so the tests are made once, when the run is boarded.
 
 use netweevil_transit::internals::{
     ArrivalEstimate, ReachableStates, ReachedStates, SearchNetwork, StreetCandidate,
 };
 use netweevil_transit::{TransitConnection, TransitModeOptions};
 
-use crate::network::{NetworkConnection, NetworkRuntime, TransitNetwork};
+use crate::network::{NetworkRuntime, TransitNetwork};
+use crate::numbers::ItemNumbers;
 use crate::overlay::RunSet;
 
 /// One array of connections in departure order.
 struct Stream<'a> {
-    feed: usize,
     rows: &'a [TransitConnection],
-    /// Number of the first row in the feed.
-    first: u32,
     hidden: Option<&'a RunSet>,
     shift_s: u32,
+    stops: ItemNumbers,
+    routes: ItemNumbers,
+    /// Where the runs of this stream start among the runs of a pass. A run
+    /// that an overlay replaces has a place in both streams of its feed.
+    first_run: usize,
 }
 
 impl<'a> Stream<'a> {
-    /// Two for each feed: its base, then its overlay.
-    fn all(network: &'a TransitNetwork) -> Vec<Self> {
-        (0..network.feed_count())
-            .flat_map(|feed| {
-                let layer = &network.layers[feed];
-                let base = &network.bundle(feed).connections[..];
-                let added = layer
-                    .overlay
-                    .as_deref()
-                    .map_or(&[][..], |overlay| &overlay.connections);
-                let shift_s = network.shift_s(feed);
-                [
-                    Self {
-                        feed,
-                        rows: base,
-                        first: 0,
-                        hidden: layer.hidden(),
-                        shift_s,
-                    },
-                    Self {
-                        feed,
-                        rows: added,
-                        first: base.len() as u32,
-                        hidden: None,
-                        shift_s,
-                    },
-                ]
-            })
-            .collect()
+    /// Two for each feed: its base, then its overlay. And the number of runs.
+    fn all(network: &'a TransitNetwork) -> (Vec<Self>, usize) {
+        let mut runs = 0;
+        let mut streams = Vec::with_capacity(network.feed_count() * 2);
+        for feed in 0..network.feed_count() {
+            let layer = &network.layers[feed];
+            let base_runs = network.base.routers[feed].timetable_shape().run_count;
+            let overlay = layer.overlay.as_deref();
+            let added = overlay.map_or(&[][..], |overlay| &overlay.connections);
+            for (rows, hidden, run_count) in [
+                (
+                    &network.bundle(feed).connections[..],
+                    layer.hidden(),
+                    base_runs,
+                ),
+                (
+                    added,
+                    None,
+                    overlay
+                        .filter(|_| !added.is_empty())
+                        .map_or(0, |overlay| base_runs + overlay.added_run_count() as usize),
+                ),
+            ] {
+                streams.push(Self {
+                    rows,
+                    hidden,
+                    shift_s: network.shift_s(feed),
+                    stops: network.stop_numbers(feed),
+                    routes: network.route_numbers(feed),
+                    first_run: runs,
+                });
+                runs += run_count;
+            }
+        }
+        (streams, runs)
     }
 
-    fn departure_s(&self, position: usize) -> Option<u32> {
-        Some(
-            self.rows
-                .get(position)?
-                .departure_s
-                .saturating_add(self.shift_s),
-        )
+    fn departure_s(&self, position: usize) -> u32 {
+        self.rows[position].departure_s.saturating_add(self.shift_s)
     }
 
     /// First position that leaves at or after `time_s`.
@@ -71,66 +80,48 @@ impl<'a> Stream<'a> {
             .partition_point(|row| row.departure_s.saturating_add(self.shift_s) < time_s)
     }
 
-    /// The connection at a position, unless its run is hidden or its route
-    /// not allowed.
+    /// Positions that leave from `from_s` to `to_s`.
+    fn window(&self, from_s: u32, to_s: u32) -> (usize, usize) {
+        let start = self.position_at(from_s);
+        (start, self.position_at(to_s.saturating_add(1)).max(start))
+    }
+
+    /// Whether riders can use the run of a row at all.
     #[inline]
-    fn get(&self, runtime: &NetworkRuntime<'_>, position: usize) -> Option<NetworkConnection> {
-        let row = &self.rows[position];
-        if self
-            .hidden
-            .is_some_and(|hidden| hidden.contains(row.run_index))
-        {
-            return None;
-        }
-        let connection = if self.first == 0 {
-            runtime.network.start(self.feed).adopt(row)
-        } else {
-            runtime.network.adopt(self.feed, row)
-        };
-        runtime
-            .route_allowed(connection.route_index)
-            .then_some(connection)
+    fn runs(&self, runtime: &NetworkRuntime<'_>, row: &TransitConnection) -> bool {
+        self.hidden
+            .is_none_or(|hidden| !hidden.contains(row.run_index))
+            && runtime.route_allowed(self.routes.global(row.route_index))
     }
 }
 
 /// The connections of each stream that a pass marked.
 struct Marks<'a> {
     network: &'a TransitNetwork,
-    /// Per stream: number of its first covered row in the feed, and the bits.
+    /// Per stream: its first covered row, and the bits from there on.
     streams: Vec<(u32, Vec<u64>)>,
 }
 
 impl<'a> Marks<'a> {
-    fn new(network: &'a TransitNetwork, streams: &[Stream<'a>], ranges: &[(usize, usize)]) -> Self {
+    fn new(network: &'a TransitNetwork, ranges: &[(usize, usize)]) -> Self {
         Self {
             network,
-            streams: streams
+            streams: ranges
                 .iter()
-                .zip(ranges)
-                .map(|(stream, (start, end))| {
-                    (
-                        stream.first + *start as u32,
-                        vec![0; (end - start).div_ceil(64)],
-                    )
-                })
+                .map(|(start, end)| (*start as u32, vec![0; (end - start).div_ceil(64)]))
                 .collect(),
         }
     }
 
     #[inline]
-    fn set(&mut self, stream: usize, bit: usize) {
-        self.streams[stream].1[bit / 64] |= 1 << (bit % 64);
-    }
-
-    #[inline]
-    fn contains(&self, connection_index: u32) -> bool {
+    fn contains(&self, connection_index: u32, connection: &TransitConnection) -> bool {
         if connection_index == u32::MAX {
             return false;
         }
-        let (feed, local) = self.network.local_connection(connection_index);
-        let added = local >= self.network.base_connection_count(feed);
+        let feed = self.network.stop_feed(connection.from_stop_index);
+        let (added, row) = self.network.feed_row(feed, connection_index);
         let (first, bits) = &self.streams[feed * 2 + usize::from(added)];
-        let Some(bit) = local.checked_sub(*first) else {
+        let Some(bit) = row.checked_sub(*first) else {
             return false;
         };
         bits.get(bit as usize / 64)
@@ -139,78 +130,83 @@ impl<'a> Marks<'a> {
 }
 
 /// Visits the rows of `ranges` in slices of rising departure times.
-/// `visit(stream, position)` returns false to leave the rest of the stream.
+/// `scan(stream, start, end, until_s)` reads the rows from `start` that leave
+/// before `until_s`, a time of the feed, and returns where it stopped, or
+/// `None` to leave the rest of the stream.
 fn in_order(
     streams: &[Stream<'_>],
     ranges: &[(usize, usize)],
     slack_s: u32,
-    mut visit: impl FnMut(usize, usize) -> bool,
+    mut scan: impl FnMut(usize, usize, usize, u32) -> Option<usize>,
 ) {
-    let mut open = (0..streams.len())
-        .filter(|stream| ranges[*stream].0 < ranges[*stream].1)
-        .map(|stream| (stream, ranges[stream].0, ranges[stream].1))
-        .collect::<Vec<_>>();
+    let mut open = open_streams(ranges);
     while let Some(start_s) = open
         .iter()
-        .filter_map(|(stream, position, _)| streams[*stream].departure_s(*position))
+        .map(|(stream, position, _)| streams[*stream].departure_s(*position))
         .min()
     {
         // The last open stream needs no slices.
-        let end_s = if open.len() == 1 {
-            u32::MAX
-        } else {
-            start_s.saturating_add(slack_s)
-        };
+        let alone = open.len() == 1;
         open.retain_mut(|(stream, position, end)| {
-            while *position < *end
-                && (end_s == u32::MAX
-                    || streams[*stream]
-                        .departure_s(*position)
-                        .is_some_and(|departure_s| departure_s < end_s))
-            {
-                if !visit(*stream, *position) {
-                    return false;
+            let until_s = if alone {
+                u32::MAX
+            } else {
+                start_s
+                    .saturating_add(slack_s)
+                    .saturating_sub(streams[*stream].shift_s)
+            };
+            match scan(*stream, *position, *end, until_s) {
+                Some(next) => {
+                    *position = next;
+                    next < *end
                 }
-                *position += 1;
+                None => false,
             }
-            *position < *end
         });
     }
 }
 
-/// The same from the latest departure back.
+/// The same from the latest departure back. `scan(stream, start, end, from_s)`
+/// reads the rows before `end` that leave at or after `from_s` and returns the
+/// end of the rest.
 fn in_reverse(
     streams: &[Stream<'_>],
     ranges: &[(usize, usize)],
     slack_s: u32,
-    mut visit: impl FnMut(usize, usize),
+    mut scan: impl FnMut(usize, usize, usize, u32) -> usize,
 ) {
-    let mut open = (0..streams.len())
-        .filter(|stream| ranges[*stream].0 < ranges[*stream].1)
-        .map(|stream| (stream, ranges[stream].0, ranges[stream].1))
-        .collect::<Vec<_>>();
+    let mut open = open_streams(ranges);
     while let Some(last_s) = open
         .iter()
-        .filter_map(|(stream, _, end)| streams[*stream].departure_s(*end - 1))
+        .map(|(stream, _, end)| streams[*stream].departure_s(*end - 1))
         .max()
     {
         let alone = open.len() == 1;
-        let after_s = last_s.saturating_sub(slack_s);
         open.retain_mut(|(stream, start, end)| {
-            while *start < *end
-                && (alone
-                    || streams[*stream]
-                        .departure_s(*end - 1)
-                        .is_some_and(|departure_s| departure_s > after_s))
-            {
-                *end -= 1;
-                visit(*stream, *end);
-            }
+            let from_s = if alone {
+                0
+            } else {
+                last_s.checked_sub(slack_s).map_or(0, |after_s| {
+                    (after_s + 1).saturating_sub(streams[*stream].shift_s)
+                })
+            };
+            *end = scan(*stream, *start, *end, from_s);
             *start < *end
         });
     }
 }
 
+/// `(stream, start, end)` of the streams that have rows to read.
+fn open_streams(ranges: &[(usize, usize)]) -> Vec<(usize, usize, usize)> {
+    ranges
+        .iter()
+        .enumerate()
+        .filter(|(_, (start, end))| start < end)
+        .map(|(stream, (start, end))| (stream, *start, *end))
+        .collect()
+}
+
+#[inline]
 fn earliest(slot: &mut u32, time_s: u32) {
     *slot = (*slot).min(time_s);
 }
@@ -239,62 +235,61 @@ pub(crate) fn earliest_arrival_estimate(
         egress_s[candidate.stop_index as usize] = candidate.time_s;
     }
     let mut alighted = vec![u32::MAX; stops];
-    let mut aboard = vec![false; runtime.network.run_count()];
+    let (streams, runs) = Stream::all(runtime.network);
+    let mut aboard = vec![false; runs];
     let mut best = u32::MAX;
-    let streams = Stream::all(runtime.network);
     let ranges = streams
         .iter()
-        .map(|stream| {
-            (
-                stream.position_at(departure_s),
-                stream.position_at(search_end_s.saturating_add(1)),
-            )
-        })
+        .map(|stream| stream.window(departure_s, search_end_s))
         .collect::<Vec<_>>();
     in_order(
         &streams,
         &ranges,
         modes.board_slack_s,
-        |stream, position| {
-            if streams[stream]
-                .departure_s(position)
-                .is_none_or(|departure_s| departure_s >= best)
-            {
-                return false;
-            }
-            let Some(connection) = streams[stream].get(runtime, position) else {
-                return true;
-            };
-            let run = connection.run_index as usize;
-            if !aboard[run] {
-                let ready_s = ready[connection.from_stop_index as usize];
-                if !connection.pickup_allowed
-                    || ready_s == u32::MAX
-                    || ready_s.saturating_add(modes.board_slack_s) > connection.departure_s
-                {
-                    return true;
+        |stream, start, end, until_s| {
+            let stream = &streams[stream];
+            for (position, row) in stream.rows[..end].iter().enumerate().skip(start) {
+                if row.departure_s >= until_s {
+                    return Some(position);
                 }
-                aboard[run] = true;
+                let departure_s = row.departure_s.saturating_add(stream.shift_s);
+                if departure_s >= best {
+                    return None;
+                }
+                let run = stream.first_run + row.run_index as usize;
+                if !aboard[run] {
+                    let ready_s = ready[stream.stops.global(row.from_stop_index) as usize];
+                    if ready_s.saturating_add(modes.board_slack_s) > departure_s
+                        || ready_s == u32::MAX
+                        || !row.pickup_allowed
+                        || !stream.runs(runtime, row)
+                    {
+                        continue;
+                    }
+                    aboard[run] = true;
+                }
+                if !row.drop_off_allowed {
+                    continue;
+                }
+                let stop = stream.stops.global(row.to_stop_index);
+                let arrival_s = row.arrival_s.saturating_add(stream.shift_s);
+                let egress_s = egress_s[stop as usize];
+                if egress_s != u32::MAX {
+                    best = best.min(arrival_s.saturating_add(egress_s));
+                }
+                let alighted_s = arrival_s.saturating_add(modes.transfer_slack_s);
+                if alighted_s < alighted[stop as usize] {
+                    alighted[stop as usize] = alighted_s;
+                    earliest(&mut ready[stop as usize], alighted_s);
+                    runtime.walks_from(stop, modes, |to_stop, walk_s| {
+                        earliest(
+                            &mut ready[to_stop as usize],
+                            alighted_s.saturating_add(walk_s),
+                        );
+                    });
+                }
             }
-            if !connection.drop_off_allowed {
-                return true;
-            }
-            let stop = connection.to_stop_index as usize;
-            if egress_s[stop] != u32::MAX {
-                best = best.min(connection.arrival_s.saturating_add(egress_s[stop]));
-            }
-            let alighted_s = connection.arrival_s.saturating_add(modes.transfer_slack_s);
-            if alighted_s < alighted[stop] {
-                alighted[stop] = alighted_s;
-                earliest(&mut ready[stop], alighted_s);
-                runtime.walks_from(connection.to_stop_index, modes, |to_stop, walk_s| {
-                    earliest(
-                        &mut ready[to_stop as usize],
-                        alighted_s.saturating_add(walk_s),
-                    );
-                });
-            }
-            true
+            Some(end)
         },
     );
     if best == u32::MAX {
@@ -315,8 +310,8 @@ pub struct NetworkReach<'a> {
 
 impl ReachableStates for NetworkReach<'_> {
     #[inline]
-    fn connection_useful(&self, connection_index: u32, _connection: &TransitConnection) -> bool {
-        self.useful.contains(connection_index)
+    fn connection_useful(&self, connection_index: u32, connection: &TransitConnection) -> bool {
+        self.useful.contains(connection_index, connection)
     }
 
     fn latest_on_foot(&self, stop_index: u32) -> Option<u32> {
@@ -339,6 +334,7 @@ impl ReachableStates for NetworkReach<'_> {
     }
 }
 
+#[inline]
 fn latest(slot: &mut u32, time_s: u32) {
     *slot = (*slot).max(time_s.saturating_add(1));
 }
@@ -363,50 +359,64 @@ pub(crate) fn reachability<'a>(
     }
     let mut latest_on_foot = vec![0_u32; stops];
     let mut latest_departure = vec![0_u32; stops];
-    let mut run_useful = vec![false; runtime.network.run_count()];
+    let (streams, runs) = Stream::all(runtime.network);
+    let mut run_useful = vec![false; runs];
     let last_departure_s = search_end_s.min(deadline_s);
-    let streams = Stream::all(runtime.network);
-    let ranges = windows(&streams, departure_s, last_departure_s);
-    let mut useful = Marks::new(runtime.network, &streams, &ranges);
+    let ranges = streams
+        .iter()
+        .map(|stream| stream.window(departure_s, last_departure_s))
+        .collect::<Vec<_>>();
+    let mut useful = Marks::new(runtime.network, &ranges);
     in_reverse(
         &streams,
         &ranges,
         modes.board_slack_s,
-        |stream, position| {
-            let Some(connection) = streams[stream].get(runtime, position) else {
-                return;
-            };
-            if connection.arrival_s < min_arrival_s {
-                return;
-            }
-            let run = connection.run_index as usize;
-            if !run_useful[run] {
-                if !connection.drop_off_allowed
-                    || connection.arrival_s >= latest_alight[connection.to_stop_index as usize]
-                {
-                    return;
+        |index, start, end, from_s| {
+            let stream = &streams[index];
+            let (first, bits) = &mut useful.streams[index];
+            for position in (start..end).rev() {
+                let row = &stream.rows[position];
+                if row.departure_s < from_s {
+                    return position + 1;
                 }
-                run_useful[run] = true;
-            }
-            useful.set(stream, position - ranges[stream].0);
-            let from = connection.from_stop_index as usize;
-            latest(&mut latest_departure[from], connection.departure_s);
-            // Inside one slice of time a later departure can come second.
-            if connection.pickup_allowed
-                && let Some(on_foot_s) = connection.departure_s.checked_sub(modes.board_slack_s)
-                && on_foot_s >= latest_on_foot[from]
-            {
-                latest(&mut latest_on_foot[from], on_foot_s);
-                let Some(alight_s) = on_foot_s.checked_sub(modes.transfer_slack_s) else {
-                    return;
-                };
-                latest(&mut latest_alight[from], alight_s);
-                runtime.walks_to(connection.from_stop_index, modes, |from_stop, walk_s| {
-                    if let Some(alight_s) = alight_s.checked_sub(walk_s) {
-                        latest(&mut latest_alight[from_stop as usize], alight_s);
+                let arrival_s = row.arrival_s.saturating_add(stream.shift_s);
+                if arrival_s < min_arrival_s {
+                    continue;
+                }
+                let run = stream.first_run + row.run_index as usize;
+                if !run_useful[run] {
+                    if arrival_s >= latest_alight[stream.stops.global(row.to_stop_index) as usize]
+                        || !row.drop_off_allowed
+                        || !stream.runs(runtime, row)
+                    {
+                        continue;
                     }
-                });
+                    run_useful[run] = true;
+                }
+                let bit = position - *first as usize;
+                bits[bit / 64] |= 1 << (bit % 64);
+                let from_stop = stream.stops.global(row.from_stop_index);
+                let from = from_stop as usize;
+                let departure_s = row.departure_s.saturating_add(stream.shift_s);
+                latest(&mut latest_departure[from], departure_s);
+                // Inside one slice of time a later departure can come second.
+                if row.pickup_allowed
+                    && let Some(on_foot_s) = departure_s.checked_sub(modes.board_slack_s)
+                    && on_foot_s >= latest_on_foot[from]
+                {
+                    latest(&mut latest_on_foot[from], on_foot_s);
+                    let Some(alight_s) = on_foot_s.checked_sub(modes.transfer_slack_s) else {
+                        continue;
+                    };
+                    latest(&mut latest_alight[from], alight_s);
+                    runtime.walks_to(from_stop, modes, |from_stop, walk_s| {
+                        if let Some(alight_s) = alight_s.checked_sub(walk_s) {
+                            latest(&mut latest_alight[from_stop as usize], alight_s);
+                        }
+                    });
+                }
             }
+            start
         },
     );
     Some(NetworkReach {
@@ -415,16 +425,6 @@ pub(crate) fn reachability<'a>(
         latest_departure,
         latest_alight,
     })
-}
-
-fn windows(streams: &[Stream<'_>], from_s: u32, to_s: u32) -> Vec<(usize, usize)> {
-    streams
-        .iter()
-        .map(|stream| {
-            let start = stream.position_at(from_s);
-            (start, stream.position_at(to_s.saturating_add(1)).max(start))
-        })
-        .collect()
 }
 
 /// States a rider who leaves the origin at a given time can be in.
@@ -436,8 +436,8 @@ pub struct NetworkReached<'a> {
 
 impl ReachedStates for NetworkReached<'_> {
     #[inline]
-    fn connection_useful(&self, connection_index: u32, _connection: &TransitConnection) -> bool {
-        self.useful.contains(connection_index)
+    fn connection_useful(&self, connection_index: u32, connection: &TransitConnection) -> bool {
+        self.useful.contains(connection_index, connection)
     }
 
     #[inline]
@@ -471,49 +471,61 @@ pub(crate) fn forward_reach<'a>(
         );
     }
     let mut earliest_alight = vec![u32::MAX; stops];
-    let mut aboard = vec![false; runtime.network.run_count()];
-    let streams = Stream::all(runtime.network);
-    let ranges = windows(&streams, earliest_departure_s, deadline_s);
-    let mut useful = Marks::new(runtime.network, &streams, &ranges);
+    let (streams, runs) = Stream::all(runtime.network);
+    let mut aboard = vec![false; runs];
+    let ranges = streams
+        .iter()
+        .map(|stream| stream.window(earliest_departure_s, deadline_s))
+        .collect::<Vec<_>>();
+    let mut useful = Marks::new(runtime.network, &ranges);
     in_order(
         &streams,
         &ranges,
         modes.board_slack_s,
-        |stream, position| {
-            let Some(connection) = streams[stream].get(runtime, position) else {
-                return true;
-            };
-            if connection.arrival_s < min_arrival_s {
-                return true;
-            }
-            let run = connection.run_index as usize;
-            if !aboard[run] {
-                let on_foot_s = earliest_on_foot[connection.from_stop_index as usize];
-                if !connection.pickup_allowed
-                    || on_foot_s == u32::MAX
-                    || on_foot_s.saturating_add(modes.board_slack_s) > connection.departure_s
-                {
-                    return true;
+        |index, start, end, until_s| {
+            let stream = &streams[index];
+            let (first, bits) = &mut useful.streams[index];
+            for (position, row) in stream.rows[..end].iter().enumerate().skip(start) {
+                if row.departure_s >= until_s {
+                    return Some(position);
                 }
-                aboard[run] = true;
+                let arrival_s = row.arrival_s.saturating_add(stream.shift_s);
+                if arrival_s < min_arrival_s {
+                    continue;
+                }
+                let run = stream.first_run + row.run_index as usize;
+                if !aboard[run] {
+                    let on_foot_s =
+                        earliest_on_foot[stream.stops.global(row.from_stop_index) as usize];
+                    if on_foot_s.saturating_add(modes.board_slack_s)
+                        > row.departure_s.saturating_add(stream.shift_s)
+                        || on_foot_s == u32::MAX
+                        || !row.pickup_allowed
+                        || !stream.runs(runtime, row)
+                    {
+                        continue;
+                    }
+                    aboard[run] = true;
+                }
+                let bit = position - *first as usize;
+                bits[bit / 64] |= 1 << (bit % 64);
+                if !row.drop_off_allowed {
+                    continue;
+                }
+                let stop = stream.stops.global(row.to_stop_index);
+                if arrival_s < earliest_alight[stop as usize] {
+                    earliest_alight[stop as usize] = arrival_s;
+                    let ready_s = arrival_s.saturating_add(modes.transfer_slack_s);
+                    earliest(&mut earliest_on_foot[stop as usize], ready_s);
+                    runtime.walks_from(stop, modes, |to_stop, walk_s| {
+                        earliest(
+                            &mut earliest_on_foot[to_stop as usize],
+                            ready_s.saturating_add(walk_s),
+                        );
+                    });
+                }
             }
-            useful.set(stream, position - ranges[stream].0);
-            if !connection.drop_off_allowed {
-                return true;
-            }
-            let stop = connection.to_stop_index as usize;
-            if connection.arrival_s < earliest_alight[stop] {
-                earliest_alight[stop] = connection.arrival_s;
-                let ready_s = connection.arrival_s.saturating_add(modes.transfer_slack_s);
-                earliest(&mut earliest_on_foot[stop], ready_s);
-                runtime.walks_from(connection.to_stop_index, modes, |to_stop, walk_s| {
-                    earliest(
-                        &mut earliest_on_foot[to_stop as usize],
-                        ready_s.saturating_add(walk_s),
-                    );
-                });
-            }
-            true
+            Some(end)
         },
     );
     Some(NetworkReached {

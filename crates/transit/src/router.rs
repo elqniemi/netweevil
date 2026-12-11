@@ -149,10 +149,19 @@ pub struct PreparedTransitRouter {
     backward_timetable: OnceLock<Arc<BackwardTimetable>>,
     /// Built on the first route request.
     timetable_shape: OnceLock<TimetableShape>,
+    /// Built on the first request on joined feeds.
+    arrival_stops: OnceLock<Vec<bool>>,
     /// Built on the first request with fares.
     fare_index: OnceLock<FareIndex>,
     /// Fare rules compiled for the latest fare options seen.
     fare_engine: Mutex<Option<(String, Arc<FareEngine>)>>,
+}
+
+impl SearchParts {
+    /// The walks between the stops of the feed.
+    pub fn walks(&self) -> &Csr<StopCandidate> {
+        self.transfers.candidates()
+    }
 }
 
 impl PreparedTransitRouter {
@@ -169,6 +178,7 @@ impl PreparedTransitRouter {
             network_backward_indexes: Mutex::new(HashMap::new()),
             backward_timetable: OnceLock::new(),
             timetable_shape: OnceLock::new(),
+            arrival_stops: OnceLock::new(),
             fare_index: OnceLock::new(),
             fare_engine: Mutex::new(None),
         }
@@ -224,6 +234,7 @@ impl PreparedTransitRouter {
             network_backward_indexes: Mutex::new(HashMap::new()),
             backward_timetable: OnceLock::new(),
             timetable_shape: OnceLock::new(),
+            arrival_stops: OnceLock::new(),
             fare_index: OnceLock::new(),
             fare_engine: Mutex::new(None),
         })
@@ -435,6 +446,20 @@ impl PreparedTransitRouter {
     pub fn timetable_shape(&self) -> &TimetableShape {
         self.timetable_shape
             .get_or_init(|| TimetableShape::build(self.bundle.as_ref()))
+    }
+
+    /// Per stop, whether a vehicle arrives there.
+    #[doc(hidden)]
+    pub fn arrival_stops(&self) -> &[bool] {
+        self.arrival_stops.get_or_init(|| {
+            let mut stops = vec![false; self.bundle.stops.len()];
+            for connection in &self.bundle.connections {
+                if let Some(stop) = stops.get_mut(connection.to_stop_index as usize) {
+                    *stop = true;
+                }
+            }
+            stops
+        })
     }
 
     #[doc(hidden)]

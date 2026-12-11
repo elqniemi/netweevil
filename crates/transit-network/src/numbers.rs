@@ -4,6 +4,26 @@
 //! Base numbers do not depend on the overlays, so links between feeds stay
 //! valid when live data or edits change.
 
+/// The numbers of one kind of item of one feed.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct ItemNumbers {
+    size: u32,
+    base: u32,
+    /// What to add to the number of an added item; it can wrap.
+    added: u32,
+}
+
+impl ItemNumbers {
+    #[inline]
+    pub(crate) fn global(&self, local: u32) -> u32 {
+        local.wrapping_add(if local < self.size {
+            self.base
+        } else {
+            self.added
+        })
+    }
+}
+
 /// The numbers of one kind of item.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct Numbering {
@@ -44,6 +64,15 @@ impl Numbering {
         self.base[feed]
     }
 
+    pub(crate) fn of_feed(&self, feed: usize) -> ItemNumbers {
+        let size = self.base[feed + 1] - self.base[feed];
+        ItemNumbers {
+            size,
+            base: self.base[feed],
+            added: self.added[feed].wrapping_sub(size),
+        }
+    }
+
     #[inline]
     pub(crate) fn global(&self, feed: usize, local: u32) -> u32 {
         let start = self.base[feed];
@@ -51,6 +80,17 @@ impl Numbering {
         match local.checked_sub(size) {
             None => start + local,
             Some(added) => self.added[feed] + added,
+        }
+    }
+
+    /// For an item of a feed: whether the overlay added it, and its position
+    /// among the items of the base or the added ones.
+    #[inline]
+    pub(crate) fn row(&self, feed: usize, global: u32) -> (bool, u32) {
+        if global < self.base_len() {
+            (false, global - self.base[feed])
+        } else {
+            (true, global - self.added[feed])
         }
     }
 
@@ -101,6 +141,7 @@ mod tests {
         for (global, (feed, local)) in items.into_iter().enumerate() {
             assert_eq!(numbers.local(global as u32), (feed, local));
             assert_eq!(numbers.global(feed, local), global as u32);
+            assert_eq!(numbers.of_feed(feed).global(local), global as u32);
         }
         assert!(Numbering::new([(u32::MAX, 0)].into_iter()).is_none());
     }

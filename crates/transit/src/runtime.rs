@@ -424,6 +424,16 @@ impl<'a> TransitRuntime<'a> {
             .expect("arrive-by searches have a reverse index")
     }
 
+    /// Connections that end at a stop no later than `limit_s`, in time order.
+    #[inline]
+    pub fn arrival_row(&self, stop_index: u32, limit_s: u32) -> &'a [u32] {
+        let connections = &self.bundle.connections;
+        let arrivals = self.backward().arrivals(stop_index);
+        let end =
+            arrivals.partition_point(|index| connections[*index as usize].arrival_s <= limit_s);
+        &arrivals[..end]
+    }
+
     pub(crate) fn with_transfer_paths(mut self, paths: &'a PackedTransitTransferTable) -> Self {
         self.transfer_paths = Some(paths);
         self
@@ -494,7 +504,7 @@ impl<'a> TransitRuntime<'a> {
 
     /// Whole transfer table, used to build and read the reverse adjacency an
     /// arrive-by scan walks.
-    pub(crate) fn all_transfer_candidates(&self) -> &'a Csr<StopCandidate> {
+    pub fn all_transfer_candidates(&self) -> &'a Csr<StopCandidate> {
         self.transfer_candidates
     }
 }
