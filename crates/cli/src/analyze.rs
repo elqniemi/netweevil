@@ -34,9 +34,7 @@ use netweevil_transit::{
 };
 use serde::{Deserialize, Serialize};
 
-use crate::transit::{
-    prepare_cli_transit_street_estimator, prepare_registered_transit_router, read_transit_manifest,
-};
+use crate::transit::prepare_cli_transit_street_estimator;
 use crate::{algorithm_info, software_info};
 
 #[derive(Debug)]
@@ -571,9 +569,8 @@ pub(crate) struct ScenarioBatchArgs {
 
 #[derive(Args, Debug)]
 pub(crate) struct TransitRouteArgs {
-    /// Id of an imported transit feed.
-    #[arg(long)]
-    feed: String,
+    #[command(flatten)]
+    feeds: crate::transit_network::TransitFeedArgs,
     /// Transit route request (JSON).
     #[arg(long)]
     request: PathBuf,
@@ -596,9 +593,8 @@ pub(crate) struct TransitRouteArgs {
 
 #[derive(Args, Debug)]
 pub(crate) struct TransitBatchArgs {
-    /// Id of an imported transit feed.
-    #[arg(long)]
-    feed: String,
+    #[command(flatten)]
+    feeds: crate::transit_network::TransitFeedArgs,
     /// Transit batch file (JSON) with a `requests` list.
     #[arg(long)]
     requests: PathBuf,
@@ -1101,8 +1097,7 @@ pub(crate) fn analyze_scenario_batch(
 }
 
 pub(crate) fn analyze_transit_route(paths: &WorkspacePaths, args: TransitRouteArgs) -> Result<()> {
-    let manifest = read_transit_manifest(paths, &args.feed)?;
-    let router = prepare_registered_transit_router(&manifest)?;
+    let router = args.feeds.open(paths)?;
     let mut request = load_transit_request(&args.request)?;
     args.fares.apply(&mut request)?;
     let street_estimator = if validate_network_street_access_modes(&request)? {
@@ -1119,7 +1114,7 @@ pub(crate) fn analyze_transit_route(paths: &WorkspacePaths, args: TransitRouteAr
             paths,
             dataset_id,
             profile_path,
-            &router.stops(),
+            &*router.stops(),
         )?)
     } else {
         None
@@ -1140,7 +1135,7 @@ pub(crate) fn analyze_transit_route(paths: &WorkspacePaths, args: TransitRouteAr
             .map(|estimator| estimator as &dyn netweevil_transit::StreetTimeEstimator),
     };
     let result = router
-        .execute_route_with_street_estimator(&request, street)
+        .execute_route(&request, street)
         .with_context(|| format!("executing transit route '{}'", request.route_id))?;
     let result_path = args.out.unwrap_or_else(|| {
         paths
@@ -1153,8 +1148,7 @@ pub(crate) fn analyze_transit_route(paths: &WorkspacePaths, args: TransitRouteAr
 }
 
 pub(crate) fn analyze_transit_batch(paths: &WorkspacePaths, args: TransitBatchArgs) -> Result<()> {
-    let manifest = read_transit_manifest(paths, &args.feed)?;
-    let router = prepare_registered_transit_router(&manifest)?;
+    let router = args.feeds.open(paths)?;
     let mut document = load_transit_batch(&args.requests)?;
     for request in &mut document.requests {
         args.fares.apply(request)?;
@@ -1187,7 +1181,7 @@ pub(crate) fn analyze_transit_batch(paths: &WorkspacePaths, args: TransitBatchAr
             paths,
             dataset_id,
             profile_path,
-            &router.stops(),
+            &*router.stops(),
         )?)
     } else {
         None
@@ -1198,7 +1192,7 @@ pub(crate) fn analyze_transit_batch(paths: &WorkspacePaths, args: TransitBatchAr
     let mut unreachable_count = 0_usize;
 
     for (index, request) in document.requests.iter().enumerate() {
-        match router.execute_route_with_street_estimator(
+        match router.execute_route(
             request,
             street_estimator
                 .as_ref()
@@ -1234,7 +1228,7 @@ pub(crate) fn analyze_transit_batch(paths: &WorkspacePaths, args: TransitBatchAr
     let result_path = args.out.unwrap_or_else(|| {
         paths
             .runs_dir
-            .join(format!("transit-batch-{}.json", args.feed))
+            .join(format!("transit-batch-{}.json", args.feeds.label()))
     });
     write_json(&result_path, &result)?;
     println!("transit batch result written to {}", result_path.display());

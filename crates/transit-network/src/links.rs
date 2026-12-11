@@ -6,8 +6,8 @@ use std::sync::{Arc, OnceLock};
 
 use anyhow::{Context, Result, ensure};
 use netweevil_transit::internals::{
-    Csr, StopCandidate, build_packed_transfer_table_where, haversine_m,
-    index_transit_transfer_table,
+    Csr, StopCandidate, StopSpatialIndex, build_packed_transfer_table_where, haversine_m,
+    index_transit_transfers,
 };
 use netweevil_transit::{
     DETAIL_NONE, PackedTransitTransferTable, PreparedTransitRouter, StreetTimeEstimator,
@@ -269,19 +269,47 @@ fn qualified(feed_id: &str, stop_id: &str) -> String {
     format!("{feed_id}{FEED_SEPARATOR}{stop_id}")
 }
 
-/// A bundle with the stops of both feeds and nothing else.
-fn joined_stops(a: &TransitBundle, b: &TransitBundle) -> TransitBundle {
-    let stops = [a, b]
+/// The stops of `a`, then those of `b`, under the ids of a link table.
+fn stops_by_qualified_id(a: &TransitBundle, b: &TransitBundle) -> HashMap<String, u32> {
+    [a, b]
         .into_iter()
         .flat_map(|bundle| {
-            bundle.stops.iter().map(|stop| {
+            bundle
+                .stops
+                .iter()
+                .map(|stop| qualified(&bundle.feed_id, &stop.stop_id))
+        })
+        .zip(0..)
+        .collect()
+}
+
+/// A bundle with the stops of both feeds that have a stop of the other feed
+/// within `max_distance_m`, and nothing else. Also the number of stops of `a`.
+fn joined_stops(
+    a: &TransitBundle,
+    b: &TransitBundle,
+    max_distance_m: f64,
+) -> (TransitBundle, usize) {
+    let near = |bundle: &TransitBundle, other: &TransitBundle| {
+        let index = StopSpatialIndex::new(&other.stops);
+        bundle
+            .stops
+            .iter()
+            .filter(|stop| {
+                let found = index.nearby_stops(other, stop.lon, stop.lat, max_distance_m);
+                !found.is_empty()
+            })
+            .map(|stop| {
                 let mut stop = stop.clone();
                 stop.stop_id = qualified(&bundle.feed_id, &stop.stop_id);
                 stop
             })
-        })
-        .collect();
-    TransitBundle {
+            .collect::<Vec<_>>()
+    };
+    let mut stops = near(a, b);
+    let first = stops.len();
+    stops.extend(near(b, a));
+    let bundle = TransitBundle {
         schema_version: a.schema_version,
         feed_id: qualified(&a.feed_id, &b.feed_id),
         source_label: String::new(),
@@ -297,17 +325,19 @@ fn joined_stops(a: &TransitBundle, b: &TransitBundle) -> TransitBundle {
         import_diagnostics: Vec::new(),
         fares: None,
         details: None,
-    }
+    };
+    (bundle, first)
 }
 
 impl PairTable {
     /// Routes the walks between two feeds with the router, limits and minimum
-    /// times of the tables inside a feed.
-    pub fn build(
+    /// times of the tables inside a feed. `estimator` gets the stops that are
+    /// close to the other feed, under the ids that it is asked for later.
+    pub fn build<E: StreetTimeEstimator>(
         a: &TransitBundle,
         b: &TransitBundle,
         options: &TransitTransferBuildOptions,
-        estimator: &dyn StreetTimeEstimator,
+        estimator: impl FnOnce(&TransitBundle) -> Result<E>,
     ) -> Result<Self> {
         ensure!(a.feed_id != b.feed_id, "a link table joins two feeds");
         let (a, b) = if a.feed_id < b.feed_id {
@@ -315,13 +345,11 @@ impl PairTable {
         } else {
             (b, a)
         };
-        let first = a.stops.len();
-        let table = build_packed_transfer_table_where(
-            &joined_stops(a, b),
-            options,
-            estimator,
-            |from, to| (from < first) != (to < first),
-        )?;
+        let (stops, first) = joined_stops(a, b, options.max_transfer_distance_m);
+        let table =
+            build_packed_transfer_table_where(&stops, options, &estimator(&stops)?, |from, to| {
+                (from < first) != (to < first)
+            })?;
         Ok(Self {
             feeds: [a.feed_id.clone(), b.feed_id.clone()],
             table,
@@ -400,13 +428,18 @@ impl LinkRows {
                     }
                 }
                 PairSource::Routed(pair) => {
-                    let joined = joined_stops(bundles[*a], bundles[*b]);
                     let first_of_b = bundles[*a].stops.len() as u32;
+                    let ids = stops_by_qualified_id(bundles[*a], bundles[*b]);
                     let global = |stop: u32| match stop.checked_sub(first_of_b) {
                         None => stops.global(*a, stop),
                         Some(stop) => stops.global(*b, stop),
                     };
-                    let rows = index_transit_transfer_table(&joined, &pair.table)?;
+                    let rows = index_transit_transfers(
+                        &qualified(&bundles[*a].feed_id, &bundles[*b].feed_id),
+                        ids.len(),
+                        |stop_id| ids.get(stop_id).copied(),
+                        &pair.table,
+                    )?;
                     for (from, _, walk) in rows.entries() {
                         let Some(transfer) = walk.network_transfer() else {
                             continue;

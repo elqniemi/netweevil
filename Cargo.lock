@@ -1459,6 +1459,7 @@ dependencies = [
  "netweevil-site",
  "netweevil-siting",
  "netweevil-transit",
+ "netweevil-transit-network",
  "netweevil-transit-patterns",
  "serde",
  "serde_json",

@@ -14,10 +14,13 @@ use netweevil_persist::{WorkspacePaths, write_json, write_run_manifest};
 use netweevil_profile::{ProfileDocument, load_profile};
 use netweevil_query::{PreparedRoutingEngine, read_request_document};
 use netweevil_siting::{
-    PointColumns, SitingHost, SitingOutcome, SitingRequest, StreetEngine, Table, demand_from_rows,
-    points_from_file, sites_from_rows,
+    PointColumns, SitingHost, SitingOutcome, SitingRequest, StopNetwork, StreetEngine, Table,
+    demand_from_rows, points_from_file, sites_from_rows,
 };
 use netweevil_transit::PreparedTransitRouter;
+use netweevil_transit_network::{FeedSelection, NetworkStore};
+
+use crate::transit_network::RealtimeArg;
 use serde_json::{Value, json};
 
 use super::{StoredRun, inline_cost_model_layers, load_route_execution_inputs};
@@ -76,9 +79,13 @@ pub(crate) struct LocationAllocationArgs {
     candidates_h3: Option<u8>,
     /// Travel mode as `NAME[:CUTOFF_S]`, where NAME is the id of a
     /// `--profile` (a street mode) or of a `--feed` (a transit mode, which
-    /// needs `--datetime`). Repeat it; replaces the modes of the request.
+    /// needs `--datetime`). `FEED+FEED` is one transit mode over several
+    /// feeds. Repeat it; replaces the modes of the request.
     #[arg(long, value_name = "NAME[:CUTOFF_S]")]
     mode: Vec<String>,
+    /// Live data in the transit modes given by `--mode` [default: off].
+    #[arg(long, value_enum, requires = "mode", value_name = "MODE")]
+    realtime: Option<RealtimeArg>,
     /// Deadline (demand travels to the facility) or departure of transit
     /// modes given by `--mode`, as local `YYYY-MM-DDTHH:MM:SS`.
     #[arg(long)]
@@ -263,6 +270,7 @@ struct LoadedProfile {
 struct CliHost {
     default_profile: String,
     profiles: BTreeMap<String, LoadedProfile>,
+    paths: WorkspacePaths,
     feeds: BTreeMap<String, Arc<PreparedTransitRouter>>,
     layers_dir: PathBuf,
 }
@@ -279,11 +287,22 @@ impl SitingHost for CliHost {
         })
     }
 
-    fn transit_router(&self, feed_id: &str) -> Result<Arc<PreparedTransitRouter>> {
-        self.feeds
-            .get(feed_id)
-            .cloned()
-            .ok_or_else(|| anyhow!("transit feed '{feed_id}' is not among the --feed ids"))
+    fn stop_network(&self, feeds: &FeedSelection) -> Result<Arc<dyn StopNetwork>> {
+        let store = NetworkStore::new(self.paths.transit_networks_dir());
+        let ids = feeds.resolve(|set| store.feeds_of_set(set))?;
+        let routers =
+            ids.iter()
+                .map(|feed_id| {
+                    self.feeds.get(feed_id).cloned().ok_or_else(|| {
+                        anyhow!("transit feed '{feed_id}' is not among the --feed ids")
+                    })
+                })
+                .collect::<Result<Vec<_>>>()?;
+        if feeds.is_plain(&ids) {
+            return Ok(routers[0].clone());
+        }
+        let view = crate::transit_network::join(&self.paths, &store, routers, feeds)?;
+        Ok(Arc::new(view))
     }
 
     fn cell_layer(&self, layer_id: &str) -> Result<CellLayer> {
@@ -345,12 +364,23 @@ fn effective_request(
                 };
                 let mut mode = if profile_ids.iter().any(|id| id == name) {
                     json!({"type": "street", "name": name, "profile_id": name})
-                } else if args.feed.iter().any(|id| id == name) {
+                } else if name
+                    .split('+')
+                    .all(|feed| args.feed.iter().any(|id| id == feed))
+                {
                     let datetime = args
                         .datetime
                         .as_deref()
                         .context("a transit --mode needs --datetime")?;
-                    json!({"type": "transit", "name": name, "feed_id": name, "datetime": datetime})
+                    let mut mode = json!({"type": "transit", "name": name, "datetime": datetime});
+                    match name.split('+').collect::<Vec<_>>().as_slice() {
+                        [feed_id] => mode["feed_id"] = json!(feed_id),
+                        feed_ids => mode["feed_ids"] = json!(feed_ids),
+                    }
+                    if let Some(realtime) = args.realtime {
+                        mode["realtime"] = serde_json::to_value(realtime.mode())?;
+                    }
+                    mode
                 } else {
                     bail!(
                         "--mode {spec}: '{name}' is neither a --profile id ({}) nor a --feed id",
@@ -459,6 +489,7 @@ pub(super) fn run_location_allocation_analysis(
     let host = CliHost {
         default_profile: profile_ids[0].clone(),
         profiles,
+        paths: paths.clone(),
         feeds,
         layers_dir: paths.cell_layers_dir.clone(),
     };

@@ -370,7 +370,7 @@ fn routed_links_come_from_a_table_for_the_pair() {
         let table = build_transit_transfer_table(&bundle, &options, &Seconds100).unwrap();
         Arc::new(PreparedTransitRouter::new_with_transfer_tables(bundle, vec![table]).unwrap())
     });
-    let pair = PairTable::build(&files[1], &files[0], &options, &Seconds100).unwrap();
+    let pair = PairTable::build(&files[1], &files[0], &options, |_| Ok(Seconds100)).unwrap();
     assert_eq!(pair.feed_ids(), ["east", "west"]);
     assert_eq!(pair.table().len(), 1);
     let mut request = depart_at(hm(8, 0));
