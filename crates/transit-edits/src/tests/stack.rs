@@ -343,9 +343,14 @@ fn new_stops_have_routed_walks_or_a_note() {
 
     let mut feed = NetworkFeed::scheduled(Arc::clone(&router));
     feed.edits = edits.feeds[0].overlay.clone();
-    let view = TransitNetworks::new()
-        .view_with_walks(vec![feed], &NetworkOptions::new(0), walks)
-        .unwrap();
+    // The requests share a network, and each has the walks that it was given.
+    let networks = TransitNetworks::new();
+    let view = |walks| {
+        networks
+            .view_with_walks(vec![feed.clone()], &NetworkOptions::new(0), walks)
+            .unwrap()
+    };
+    let (without, view) = (view(None), view(walks));
     for (arrive_by, time) in [(false, "06:50"), (true, "07:50")] {
         let request = json!({
             "route_id": "r",
@@ -355,6 +360,8 @@ fn new_stops_have_routed_walks_or_a_note() {
             "modes": {"transfer_profile_id": "walk"}
         });
         let request = serde_json::from_value(request).unwrap();
+        let no_walks = without.execute_route(&request, None).unwrap();
+        assert!(no_walks.legs.iter().all(|leg| leg.to_id != "X"));
         let result = view.execute_route(&request, None).unwrap();
         let walk = (result.legs.iter())
             .find(|leg| leg.to_id == "X")

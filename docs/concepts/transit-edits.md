@@ -257,6 +257,19 @@ before, "again" the same request after it. The same journey without an edit take
 "Departures" are those that change, are added or go, over all days. The first edit on a loaded feed also
 makes the index of the feed: about 80 ms for the national feed.
 
+These times are from before the [faster search over overlays](transit-feeds.md). A request with an edit
+now uses the same search structures. The times below are those of the search alone, on the regional feed,
+with an edit that was used before: the mean of 100 journeys, and the median in brackets. Both builds gave
+the same results.
+
+| Edit | Depart-at, before | Depart-at | Arrive-by, before | Arrive-by |
+|---|---|---|---|---|
+| None | 0.91 ms (0.68) | 0.77 ms (0.58) | 0.52 ms (0.51) | 0.44 ms (0.42) |
+| A new bus line | 1.76 ms (1.30) | 0.89 ms (0.69) | 0.97 ms (0.99) | 0.57 ms (0.55) |
+| One stop closed | 2.47 ms (1.48) | 1.07 ms (0.73) | 0.99 ms (1.01) | 0.52 ms (0.51) |
+| All buses in the city every 10 minutes | 2.40 ms (1.56) | 1.04 ms (0.71) | 1.29 ms (1.31) | 0.66 ms (0.62) |
+| These three together | 3.52 ms (1.90) | 1.32 ms (0.86) | 1.42 ms (1.43) | 0.73 ms (0.69) |
+
 ## Reports
 
 **Check.** Each change reports the departures that it changed, added and removed, and its routes. A
