@@ -59,6 +59,17 @@ fn connection(head: &RunHead, step: &RunStep) -> TransitConnection {
     }
 }
 
+/// A zeroed array. Memory that runs out ends the program as any other failed
+/// allocation does; the browser app tells the user about memory by that message.
+fn zeroed_connections(count: usize) -> Vec<TransitConnection> {
+    bytemuck::allocation::try_zeroed_vec(count).unwrap_or_else(
+        |()| match std::alloc::Layout::array::<TransitConnection>(count) {
+            Ok(layout) => std::alloc::handle_alloc_error(layout),
+            Err(_) => panic!("capacity overflow"),
+        },
+    )
+}
+
 /// The connections of all runs, in bundle order. `connection_count` is the
 /// number of steps of all runs together.
 pub(crate) fn expand_runs(
@@ -98,8 +109,7 @@ pub(crate) fn expand_runs(
         .min(connection_count.div_ceil(1 << 14))
         .max(1);
     let target = connection_count.div_ceil(span_count);
-    let mut connections: Vec<TransitConnection> =
-        bytemuck::allocation::zeroed_vec(connection_count);
+    let mut connections: Vec<TransitConnection> = zeroed_connections(connection_count);
     let mut spans = Vec::with_capacity(span_count + 1);
     {
         let (mut places_left, mut output_left) =
