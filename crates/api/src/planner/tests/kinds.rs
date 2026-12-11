@@ -399,3 +399,93 @@ async fn a_closed_lift_changes_indoor_routes() {
     );
     assert_eq!(before, result(&state, path, &wheelchair).await);
 }
+
+/// A result without the fields that tell how long the work took.
+fn untimed(mut body: Value) -> Value {
+    fn strip(value: &mut Value) {
+        match value {
+            Value::Array(items) => items.iter_mut().for_each(strip),
+            Value::Object(object) => {
+                object.retain(|name, _| {
+                    !name.ends_with("_ms")
+                        && !["elapsed_s", "best_found_at_s"].contains(&name.as_str())
+                });
+                object.values_mut().for_each(strip);
+            }
+            _ => {}
+        }
+    }
+    strip(&mut body);
+    body
+}
+
+/// Streets, traffic, demand and places in one scenario, in a plan whose
+/// baseline is the plain response.
+#[tokio::test]
+async fn one_scenario_combines_the_kinds_and_the_baseline_stays_plain() {
+    let state = with_traffic();
+    let all = requests();
+    let request = |path: &str| {
+        let found = all.iter().find(|(other, _)| *other == path);
+        found.unwrap().1.clone()
+    };
+    let mut access = request("/v1/accessibility");
+    access["request"]["max_travel_time_s"] = 300.0.into();
+    for (index, weight) in [(0, 10.0), (1, 5.0)] {
+        access["request"]["origins"]["points"][index]["weight"] = weight.into();
+    }
+    let combined = json!({"id": "combined", "at": "2026-12-14T08:00:00+01:00", "changes": [
+        {"kind": "close", "where": {"features": [102]}},
+        {"kind": "traffic", "factor": [{"hours": ["07:00-09:00"], "value": 0.5}]},
+        {"kind": "demand", "where": {"ids": ["o0"]}, "factor": 2},
+        {"kind": "places", "remove": ["d0"]}
+    ]});
+    let plan = json!({"id": "p", "scenarios": [combined]});
+    let path = "/v1/accessibility";
+    let compared = result(&state, path, &with(&access, "plan", plan.clone())).await;
+    let scenario = &compared["scenarios"][0];
+    assert_eq!(scenario["scenario"]["changes"].as_array().unwrap().len(), 4);
+    assert_eq!(scenario["scenario"].get("not_applicable"), None);
+    let indicator = |name: &str| {
+        let found = compared["indicators"].as_array().unwrap().iter();
+        let mut found = found.filter(|found| found["name"] == name);
+        found
+            .next()
+            .unwrap_or_else(|| panic!("{name}: {compared}"))
+            .clone()
+    };
+    let time = indicator("people_mean_travel_time_s");
+    assert!(
+        time["values"][0]["change"].as_f64().unwrap() > 0.0,
+        "{time}"
+    );
+
+    let place = |id: &str, column: f64, row: f64| json!({"id": id, "lon": 6.5 + column * 0.001, "lat": 53.2 + row * 0.001});
+    let stops = [(0.2, 2.0), (3.0, 3.6), (4.7, 2.0), (2.0, 4.0)];
+    let stops = stops.iter().enumerate();
+    let stops = stops.map(|(index, (column, row))| place(&format!("s{index}"), *column, *row));
+    let stops = stops.collect::<Vec<_>>();
+    let visits = stops.iter().map(|stop| json!({"point": stop}));
+    let trip = json!({"request": {"trip_id": "t", "stops": visits.collect::<Vec<_>>()}});
+    let vrp = json!({"request": {
+        "fleet": {
+            "depots": [place("depot", 0.0, 0.0)],
+            "vehicle_types": [{"type_id": "van", "depot": "depot", "count": 2}]
+        },
+        "jobs": stops
+    }});
+    for (path, request) in [
+        (path, &access),
+        ("/v1/trip", &trip),
+        ("/v1/vrp", &vrp),
+        ("/v1/location-allocation", &siting()),
+    ] {
+        let plain = untimed(result(&state, path, request).await);
+        let compared = result(&state, path, &with(request, "plan", plan.clone())).await;
+        assert_eq!(
+            untimed(compared["baseline"]["response"].clone()),
+            plain,
+            "{path}"
+        );
+    }
+}
