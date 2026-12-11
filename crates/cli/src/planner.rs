@@ -912,6 +912,10 @@ pub(crate) struct PlanRunArgs {
     /// Id of an imported traffic set.
     #[arg(long)]
     traffic: Option<String>,
+    /// Imported transit feed that the transit analyses of the plan use.
+    /// Repeat it for more.
+    #[arg(long = "transit-feed", value_name = "FEED")]
+    transit_feeds: Vec<String>,
     /// Run this analysis in place of those of the plan: the path of an
     /// endpoint without `/v1/`, such as `matrix`.
     #[arg(long, requires = "request")]
@@ -968,7 +972,16 @@ fn run_plan(paths: &WorkspacePaths, args: PlanRunArgs) -> Result<()> {
         body["analysis"] = analysis.as_str().into();
         body["request"] = read_file(request)?;
     }
-    let service = open(paths, &dataset.dataset, &dataset.profile, args.traffic)?;
+    let (default, others) = dataset.profile.split_first().context("give --profile")?;
+    let service = Service::open(&ServiceOptions {
+        root: paths.root.clone(),
+        dataset_id: Some(dataset.dataset.clone()),
+        default_profile: Some(default.clone()),
+        profiles: others.to_vec(),
+        traffic: args.traffic,
+        transit_feeds: args.transit_feeds,
+        ..Default::default()
+    })?;
     let (_, results) = run_job(&service, &body)?;
     let mut documents = Vec::new();
     for (id, path, result) in results {
