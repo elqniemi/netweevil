@@ -362,6 +362,23 @@ Other uses of `signals`:
       - {green_s: 20, clearance_s: 4}
 ```
 
+Signals also work at a junction that the scenario builds. Give the operation
+an `id`, and name it in the `signals` change:
+
+```yaml
+- kind: network_edit
+  operations:
+    - {id: cut, op: split_edge, edge: {lon: 6.5820, lat: 53.2160}, share: 0.5}
+    - {id: road, op: add_edge, points: [{ref: cut}, [6.5835, 53.2150]], set: {highway: residential}}
+- kind: signals
+  where: {nodes: [cut]}
+  control: signals
+```
+
+A simulation of this scenario uses the new street and stops at the signal. A
+street that the scenario removes has no traffic. In `edges`, the links of new
+streets are `gained` and those of removed streets are `lost`.
+
 [Scenarios and plans](../concepts/scenarios.md#signals-and-junction-control)
 describes the members and how routing and the simulation use them. To run one
 simulation document on a scenario or a plan, see

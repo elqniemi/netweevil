@@ -44,6 +44,11 @@ All notable changes to NetWeevil are in this file.
   spread and a paired test. The change `simulation` sets fleets, zones,
   demand and settings. Runs without a scenario have the same results as
   before.
+- Scenario planner: network edits and signals work together. A `signals`
+  change can name a junction that an edit made (`"nodes": ["cut"]`), and the
+  control of a junction follows later edits of its streets. Simulations with
+  both engines use new streets and leave removed ones. `scenario check
+  --migrate` also moves the node ids of `signals` changes.
 - `POST /v1/plans/run` takes `resume` and returns the `run_id`. `GET
   /v1/plans/runs/{run_id}` lists the finished simulations of a run, and
   `netweevil plan run --resume` continues one.
