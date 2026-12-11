@@ -8,11 +8,8 @@ order of priority and no dates. To work on an item, open an issue first.
 - **Router-level HTTP tests.** Add a test for each API route with
   `tower::ServiceExt::oneshot`. Each test checks the status codes,
   `?format=geojson`, the error shape and the HTTP 503 response in setup mode.
-- **One check script.** Add a script that runs all checks in one step:
-    - the Rust format, clippy and tests,
-    - the web console typecheck and tests,
-    - the QGIS plugin package, `py_compile` and `ruff`,
-    - the `unittest` suite of the scripts.
+- **Lint the Python code.** Add `ruff` to `scripts/check.sh` for the QGIS
+  plugin and the scripts.
 - **Fixture validation.** Add a test that parses each
   `examples/**/*.json` request into its request type. Add a test that
   validates each profile in `examples/profiles/*.yml`.
