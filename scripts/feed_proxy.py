@@ -44,17 +44,66 @@ PASSED = ["etag", "last-modified", "retry-after", "content-range", "location", "
 REFUSED_HEADERS = {"host", "connection", "content-length", "transfer-encoding", "user-agent", "cookie", "proxy-authorization"}
 
 
-def is_public(host: str, port: int) -> bool:
-    """Every address of the host is public."""
+def public_addresses(host: str, port: int) -> list[str]:
+    """The addresses of the host, resolved once; empty unless every one is public.
+
+    The proxy connects to one of these addresses and does not resolve the
+    host again, so a DNS answer that changes after the check cannot lead it
+    to a local address.
+    """
     try:
         infos = socket.getaddrinfo(host, port, proto=socket.IPPROTO_TCP)
-    except socket.gaierror:
-        return False
+    except (socket.gaierror, UnicodeError):
+        return []
+    addresses: list[str] = []
     for info in infos:
-        address = ipaddress.ip_address(info[4][0])
+        address = ipaddress.ip_address(info[4][0].split("%")[0])
         if not address.is_global:
-            return False
-    return bool(infos)
+            return []
+        if str(address) not in addresses:
+            addresses.append(str(address))
+    return addresses
+
+
+def is_public(host: str, port: int) -> bool:
+    """Every address of the host is public."""
+    return bool(public_addresses(host, port))
+
+
+def connect_to(addresses: list[str], port: int, timeout: float) -> socket.socket:
+    """A connection to the first of the checked addresses that answers."""
+    last: OSError | None = None
+    for address in addresses:
+        try:
+            return socket.create_connection((address, port), timeout)
+        except OSError as error:
+            last = error
+    raise last or OSError("no address")
+
+
+class PinnedHTTPConnection(http.client.HTTPConnection):
+    """Connects to checked addresses; the host name stays in the Host header."""
+
+    def __init__(self, host: str, port: int, addresses: list[str], timeout: float) -> None:
+        super().__init__(host, port, timeout=timeout)
+        self.addresses = addresses
+
+    def connect(self) -> None:
+        self.sock = connect_to(self.addresses, self.port, self.timeout)
+
+
+class PinnedHTTPSConnection(http.client.HTTPSConnection):
+    """As `PinnedHTTPConnection`; TLS checks the certificate for the host name."""
+
+    def __init__(self, host: str, port: int, addresses: list[str], timeout: float) -> None:
+        context = ssl.create_default_context()
+        super().__init__(host, port, timeout=timeout, context=context)
+        self.addresses = addresses
+        self.tls = context
+
+    def connect(self) -> None:
+        sock = connect_to(self.addresses, self.port, self.timeout)
+        self.sock = self.tls.wrap_socket(sock, server_hostname=self.host)
 
 
 def local_origin(origin: str) -> bool:
@@ -119,7 +168,8 @@ class Handler(BaseHTTPRequestHandler):
             self.refuse(400, "not an http(s) address", origin)
             return
         port = parts.port or (443 if parts.scheme == "https" else 80)
-        if not is_public(parts.hostname, port):
+        addresses = public_addresses(parts.hostname, port)
+        if not addresses:
             self.refuse(403, f"{parts.hostname} is not a public address", origin)
             return
         try:
@@ -134,10 +184,8 @@ class Handler(BaseHTTPRequestHandler):
         target = parts.path or "/"
         if parts.query:
             target += "?" + parts.query
-        if parts.scheme == "https":
-            connection = http.client.HTTPSConnection(parts.hostname, port, timeout=TIMEOUT_S, context=ssl.create_default_context())
-        else:
-            connection = http.client.HTTPConnection(parts.hostname, port, timeout=TIMEOUT_S)
+        pinned = PinnedHTTPSConnection if parts.scheme == "https" else PinnedHTTPConnection
+        connection = pinned(parts.hostname, port, addresses, TIMEOUT_S)
         try:
             connection.request(method, target, headers=headers)
             answer = connection.getresponse()
