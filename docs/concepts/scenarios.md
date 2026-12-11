@@ -88,7 +88,11 @@ gives parameter values, and can replace the change list with `changes`.
   `parameters` and `enabled`.
 - A reference is `id` (the latest version) or `id@version`.
 - `at` fixes the moment for which time limits are evaluated.
-- `parameters` of a scenario are passed to all its parts and own changes.
+- `parameters` of a scenario are passed to all its parts and own changes. The
+  value that is given furthest outside wins: the request or the plan, then the
+  scenario, then the part entry, the variant, and the default.
+- A given parameter that no change uses is an error.
+- `holidays` lists dates for the day name `holidays`.
 
 ### Plan
 
@@ -159,11 +163,18 @@ Every change has these members:
 | Kind | Members | Status |
 | --- | --- | --- |
 | `close` | `where`, `modes` (default: all), `except_modes` | Works |
-| `set_edges` | `where`, `set`: `max_speed_kph`, `highway`, `surface`, `smoothness`, `lanes`, `toll`, `access` by mode (`yes`, `no`, `destination`), `direction` (`forward`, `backward`, `both`) | Works |
+| `set_edges` | `where`, `set`: `max_speed_kph`, `highway`, `surface`, `smoothness`, `lanes`, `toll`, `access` by mode (`yes`, `no`, `destination`), `direction` (`forward`, `backward`, `both`) with `direction_modes` (default: vehicles) | Works |
 | `adjust` | `where`, `modes`, `speed_factor`, `cost_factor`, `add_time_s`, `add_cost` | Works |
-| `turns` | `action` (`ban`, `allow`), `from`, `to`, `via`, `modes`, `relations` | Works |
-| `schedule` | `where`, `rules`, `replace`: raw temporal rules on edges | Works |
+| `turns` | `action` (`ban`, `allow`), `from`, `to`, `via` (`lon`, `lat`, `radius_m`), `modes`, `relations` | Works |
+| `schedule` | `where`, `rules`, `replace`, `open`: raw temporal rules on edges | Works |
 | `profile` | `profile_id` (default: all), `overrides` | Works |
+
+`direction: both` needs an edge in the other direction in the dataset. When
+the import made none, the change is an error. A `network_edit` change will add
+such an edge.
+
+The result of a `speed_factor` can differ in its last digits from a dataset
+that has the new speed as an attribute.
 
 ### Kinds for later work
 
@@ -205,8 +216,8 @@ A selector chooses directed street edges. Its members are combined with
 | `direction` | `forward`, `backward` relative to the source geometry |
 | `except` | A selector of edges to leave out |
 
-A selector needs `edges`, `features`, `area`, `within`, `near`, `names`, or
-`all: true`. A selector that matches no edge is a warning in the report of
+A selector needs `edges`, `features`, `area`, `within`, `near`, `names`,
+`attributes`, or `all: true`. The other members only filter. A selector that matches no edge is a warning in the report of
 the scenario. It is an error when `required` is true.
 
 ### Order and conflicts
@@ -224,7 +235,8 @@ A closed edge stays closed, also when a later change sets its speed. A later
 A conflict is two changes that set the same property of the same edge for
 the same modes to different values. The report lists for each pair of changes
 the property, the number of edges, and the change that wins. With
-`"conflicts": "error"` a conflict stops the analysis.
+`"conflicts": "error"` a conflict stops the analysis. Changes with time
+limits that go to the time-dependent engine are not checked for conflicts.
 
 ### Time
 
@@ -252,8 +264,8 @@ A prepared street engine has three layers: the topology, the metric of a
 profile, and the hierarchy with its weights. A scenario changes few values in
 each. The engine of a scenario is therefore made from the engine of the base:
 
-1. The selectors choose edges. Feature ids use a sorted index, areas use the
-   snapping tree.
+1. The selectors choose edges. Edge ids are direct. All other
+   selectors read the edge columns once, in parallel.
 2. The attributes of these edges change in a patched topology.
 3. The profile is compiled again for these edges only, with the same code
    that compiles a whole dataset. Factors apply to the result.
@@ -312,9 +324,11 @@ The API keeps the prepared state of recent scenarios.
 ### Traffic
 
 Historical and live speeds apply on the engine of the scenario. A closed edge
-stays closed. Measured speeds replace the speed of an edge, so a lower speed
-limit has an effect only where the traffic set has no value, or where the
-limit is below the measured speed.
+stays closed. A measured speed replaces the profile speed of cars, taxis and
+motorcycles. For these modes a lower speed limit has an effect only on edges
+without a measured speed. Send `"traffic": "off"` to study a speed limit
+alone. A scenario whose time limits stay in the rules of the edges uses the
+exact time-dependent search.
 
 ### Other engines
 
@@ -322,6 +336,7 @@ limit is below the measured speed.
 | --- | --- | --- |
 | Transit | Street changes through the engines of access and egress, with new transfer tables for changed areas; timetable changes as a patched feed, shared by line | Not supported yet |
 | Door to door, indoor | The street, transit and indoor shares of the scenario | Not supported yet |
+| Location-allocation with a transit mode | Needs the transit share | Not supported yet |
 | Simulation | The patched topology and engines as the network of the run; signals, demand and traffic from their own changes | Not supported yet |
 
 ## Requests
@@ -335,9 +350,11 @@ request body, next to `request` and `profile_id`:
 | `plan` | A reference, or an inline plan document |
 | `plan_options` | `responses` (default true), `max_differences` (default 1000 for each scenario), `conflicts` |
 
-A request gives one of the two. For `GET` endpoints they are query
-parameters that hold a reference. In the CLI they are `--scenario` and
-`--plan`, with a reference or a file.
+A request gives one of the two. `GET` endpoints and Arrow endpoints take
+references in the query: `?scenario=` and `?plan=`. In the CLI they are
+`--scenario` and `--plan`, with a reference or a file. `analyze
+location-allocation` uses `--network-scenario`, because its `--scenario`
+names a demand scenario.
 
 `request.scenario` inside a request is the older overlay member. It keeps its
 meaning: an overlay for the time-dependent engine.
@@ -346,8 +363,13 @@ meaning: an overlay for the time-dependent engine.
 
 The response is the response of the endpoint with one more member,
 `scenario`: the id and version, the key, the number of changed edges, the
-conflicts, and the lists `inactive`, `not_applicable` and `warnings`. Arrow
-responses carry the same object in the header `x-netweevil-scenario`.
+conflicts, and the lists `inactive`, `not_applicable` and `warnings`. The
+header `x-netweevil-scenario` of each response has `id`, `version`, `key`,
+`changed_edges`, `cached` and `prepare_ms`. Responses that are not JSON have
+only the header.
+
+A point on a closed street snaps to the nearest open street, as it does on a
+dataset with this street closed.
 
 ### One plan
 
@@ -379,15 +401,24 @@ Every analysis returns the same shape:
 }
 ```
 
-- `response` holds the bytes that the endpoint returns without a plan.
+- `response` holds the bytes that the endpoint returns without a plan. It is
+  absent with `"responses": false`.
 - Items are matched by identity: route id, origin and destination, origin and
   threshold, edge, facility, job. The order in a response has no meaning.
 - `gained` counts items that only the scenario reaches, `lost` counts items
-  that only the baseline reaches.
-- Means compare only the items that both reach. Thus a lost destination does
-  not look like a faster network.
-- A scenario that fails has a `status` and an `error`. The other scenarios
-  still have their result.
+  that only the baseline reaches. A failed route counts as not reached.
+- `items` lists lost items first, then gained items, then the largest
+  changes. `max_differences` limits the list.
+- `baseline` and `value` of an indicator summarize all items that each side
+  reaches. `change` compares only the items that both reach. Thus a lost
+  destination does not look like a faster network.
+- A scenario that fails has a `status` and an `error`, the error body of the
+  endpoint. The other scenarios still have their result.
+- A mistake in the request itself, such as a missing member, returns the
+  error of the endpoint and no plan.
+
+A plan needs the JSON response of an endpoint. Other values of `format`,
+`async` and `store_layer` are errors.
 
 An Arrow endpoint returns one stream for a plan. The rows of the baseline come
 first, then the rows of each scenario, with the scenario id in a first column
@@ -396,8 +427,10 @@ first, then the rows of each scenario, with the scenario id in a first column
 ### Jobs
 
 `POST /v1/plans/run` runs one analysis of a plan as a job, for plans that take
-long. The job reports progress per scenario. `DELETE /v1/workspace/jobs/{id}`
-cancels it; scenarios that have not started do not start.
+long. Without `analysis`, it runs all analyses of the plan. The job reports
+progress per scenario. `DELETE /v1/workspace/jobs/{id}` cancels it; scenarios
+that have not started do not start. The results are in `.netweevil/runs/`, and
+`GET /v1/plans/runs/{run_id}/{analysis_id}` returns them.
 
 ## Base updates
 
@@ -425,15 +458,36 @@ document as a planner document.
 
 ## Adding a kind of change or an engine
 
-1. Add an arm to `ChangeKind` in `crates/scenario/src/model.rs`, with the
-   engines it affects in `ChangeKind::affects`.
-2. Evaluate it in the evaluator of the engine. Street changes are in
-   `crates/scenario/src/street.rs` and write to a `NetworkPatchBuilder`.
-   An evaluator returns `NotSupportedYet` for the arms that it cannot apply.
-3. For a new engine, mark its endpoints with `planned(...)` in the API router
-   and give the prepared state of the engine a place in `ScenarioRuntime`.
-4. Add the identity and the value fields of the result to
-   `crates/scenario/src/compare.rs`.
+The code has these parts:
+
+| Place | Contents |
+| --- | --- |
+| `crates/scenario/src/model.rs` | Documents, `ChangeKind` and its `affects` |
+| `crates/scenario/src/resolve.rs` | References, parameters, sweeps and phases to a flat list: `ResolvedScenario`, `ResolvedPlan` |
+| `crates/scenario/src/street.rs` | The street share: `StreetChanges` (what applies, and the key) and `StreetState` (the network patch) |
+| `crates/scenario/src/store.rs` | `PlannerStore`, with the stores `FileStore`, `MemoryStore` and `EmptyStore` |
+| `crates/scenario/src/compare.rs` | `Analysis`, result tables, differences and indicators |
+| `crates/query/src/engine/network_patch.rs` | `NetworkPatchBuilder` and `PreparedRoutingEngine::with_network_patch` |
+| `crates/api/src/planner/network.rs` | `ScenarioNetwork`, the prepared state, and `ScenarioCache` |
+| `crates/api/src/planner/mod.rs` | `planned`, `not_planned`, and the choice of the profiles to prepare |
+| `crates/api/src/planner/plan.rs` | The run of a plan |
+
+To add a street change:
+
+1. Give the arm of `ChangeKind` its members. The arms of the later kinds exist.
+2. Add it to `is_street_kind` and to `Evaluator::apply` in `street.rs`. It
+   writes to the `NetworkPatchBuilder`. An arm that an evaluator cannot apply
+   returns `ScenarioError::not_supported`.
+
+To add an engine:
+
+1. Write the share of the engine next to `street.rs`: a type that sorts the
+   changes and gives a key, and a type with the prepared state.
+2. Add the state to `ScenarioNetwork`, and the key to the key of the cache.
+3. Add the analysis to `Analysis`, with its `engines`, its path and its rows
+   in `compare.rs`, and to `endpoint` in `planner/mod.rs`.
+4. Replace `not_planned(...)` by `planned(...)` for the route in
+   `crates/api/src/lib.rs`.
 
 ## Related pages
 

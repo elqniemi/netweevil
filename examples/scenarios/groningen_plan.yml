@@ -1,0 +1,38 @@
+# Compares a closed bridge, a city speed limit, both together, and two other
+# limits. Store `herebrug_closed.yml` and `city_speed_part.yml` first.
+schema: netweevil.plan/1
+id: groningen_works
+label: Works at the Herebrug and a lower city speed
+scenarios:
+  - herebrug_closed
+  - {id: speed_30, label: City at 30 km/h, parts: [city_speed]}
+  - {id: both, label: Closed bridge and 30 km/h, based_on: herebrug_closed, parts: [city_speed]}
+sweeps:
+  - id: limit
+    scenario: {id: speed, parts: [city_speed]}
+    parameters: {limit: [20, 40]}
+analyses:
+  - id: travel_times
+    label: Travel times between six places
+    analysis: matrix
+    request:
+      request:
+        origins: &places
+          points:
+            - {id: station, lon: 6.5646, lat: 53.2107}
+            - {id: umcg, lon: 6.5741, lat: 53.2213}
+            - {id: helpman, lon: 6.5800, lat: 53.1975}
+            - {id: rivierenbuurt, lon: 6.5668, lat: 53.2075}
+            - {id: binnenstad_oost, lon: 6.5722, lat: 53.2160}
+            - {id: zernike, lon: 6.5363, lat: 53.2403}
+          snap: {max_distance_m: 500}
+        destinations: *places
+  - id: ten_minutes
+    label: Area within ten minutes of the hospital
+    analysis: service-area
+    request:
+      request:
+        analysis_id: umcg
+        origins: [{id: umcg, lon: 6.5741, lat: 53.2213}]
+        thresholds: [{id: ten_minutes, limit: 600, metric: travel_time_s}]
+        snap: {max_distance_m: 500}

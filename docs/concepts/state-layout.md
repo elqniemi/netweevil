@@ -28,6 +28,10 @@ The crate `netweevil-persist` defines the layout. The type
     ├── gtfs_scenarios/
     │   ├── <scenario_id>.json         # GTFS editor scenario
     │   └── <scenario_id>.gtfs.zip     # Exported scenario
+    ├── planner/                       # Scenario planner, one file per version
+    │   ├── parts/<id>/<version>.json
+    │   ├── scenarios/<id>/<version>.json
+    │   └── plans/<id>/<version>.json
     ├── traffic/
     │   └── <traffic_id>.json          # Historical traffic manifest
     ├── cell_layers/
@@ -37,7 +41,8 @@ The crate `netweevil-persist` defines the layout. The type
     ├── terrain/                       # Prepared DEM tiles that the API serves
     ├── runs/
     │   ├── <run_id>.json              # Run manifest
-    │   └── <run_id>-result.json       # Result when --out is not given
+    │   ├── <run_id>-result.json       # Result when --out is not given
+    │   └── plan-<plan_id>-<time>/     # Results of a plan job, one file per analysis
     ├── reports/                       # Rendered reports
     └── bundles/
         ├── topology/      topology-<dataset_id>-<build>.bin

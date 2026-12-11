@@ -6,6 +6,23 @@ All notable changes to NetWeevil are in this file.
 
 ### Added
 
+- Scenario planner for the street analyses. Parts, scenarios and plans are
+  versioned documents under `.netweevil/planner/`. A change closes streets,
+  sets attributes (speed limit, class, surface, access by mode, direction),
+  adds factors or costs, bans or allows turns, or changes a profile. Streets
+  are chosen by edge, source feature, area, name, class or attribute, with
+  time limits and modes. Each street analysis takes `scenario` or `plan` in
+  the request (`--scenario`, `--plan` on the command line), also the Arrow
+  endpoints. A plan returns the baseline, each scenario, the differences by
+  identity and indicators. See the guide "Scenario planner".
+- `netweevil scenario` (list, show, save, delete, export, import, check,
+  resolve, convert) and `netweevil plan run`. The API has the same under
+  `/v1/planner`, and `POST /v1/plans/run` runs a plan as a job.
+- `DELETE /v1/workspace/jobs/{job_id}` cancels the job of a plan. Jobs have
+  the new state `cancelled`.
+- Overlay files, `scenario-batch` requests and `experiment` studies convert
+  to planner documents. The older endpoints and commands give the same
+  results as before.
 - Transit: a second timetable layout for very large feeds and long
   calendars. `transit import --timetable patterns`, or `timetable:
   patterns` in `POST /v1/workspace/transit/import` and the console, stores

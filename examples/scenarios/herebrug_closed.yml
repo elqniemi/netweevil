@@ -1,0 +1,9 @@
+# The Herebrug in Groningen is closed for all vehicles; people on foot pass.
+schema: netweevil.scenario/1
+id: herebrug_closed
+label: Herebrug closed
+changes:
+  - id: bridge
+    kind: close
+    where: {names: [Herebrug], required: true}
+    except_modes: [foot]
