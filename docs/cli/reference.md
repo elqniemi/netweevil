@@ -2700,6 +2700,12 @@ Options:
       --offline
           Never use the network: a `catalog:` feed must be in the workspace, or its file must be downloaded already
 
+      --scenario <ID_OR_FILE>
+          Run on the network of a scenario: the id (`id` or `id@version`) of a stored one, or a scenario file (JSON/YAML)
+
+      --plan <ID_OR_FILE>
+          Run the baseline and each scenario of a plan and compare them: the id of a stored plan, or a plan file (JSON/YAML). Writes JSON
+
       --request <REQUEST>
           Transit route request (JSON)
 
@@ -2790,6 +2796,12 @@ Options:
 
       --offline
           Never use the network: a `catalog:` feed must be in the workspace, or its file must be downloaded already
+
+      --scenario <ID_OR_FILE>
+          Run on the network of a scenario: the id (`id` or `id@version`) of a stored one, or a scenario file (JSON/YAML)
+
+      --plan <ID_OR_FILE>
+          Run the baseline and each scenario of a plan and compare them: the id of a stored plan, or a plan file (JSON/YAML). Writes JSON
 
       --requests <REQUESTS>
           Transit batch file (JSON) with a `requests` list
@@ -3134,7 +3146,7 @@ Commands:
   import   Store the documents of an exported file
   check    Compare a document with a dataset, for example after an update
   resolve  Show which edges a scenario, or each scenario of a plan, changes
-  convert  Make a planner document from an overlay, a scenario batch, a study or a simulation scenario
+  convert  Make a planner document from an overlay, a scenario batch, a study, a simulation scenario or a GTFS editor scenario
   help     Print this message or the help of the given subcommand(s)
 
 Options:
@@ -3289,12 +3301,12 @@ Options:
 #### `netweevil scenario convert` { #netweevil-scenario-convert }
 
 ```text
-Make a planner document from an overlay, a scenario batch, a study or a simulation scenario
+Make a planner document from an overlay, a scenario batch, a study, a simulation scenario or a GTFS editor scenario
 
 Usage: netweevil scenario convert [OPTIONS] --out <OUT> <FILE>
 
 Arguments:
-  <FILE>  Overlay file, `scenario-batch` request, `experiment` study or simulation scenario
+  <FILE>  Overlay file, `scenario-batch` request, `experiment` study, simulation scenario or GTFS editor scenario
 
 Options:
       --output <OUTPUT>          Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
@@ -3343,6 +3355,8 @@ Options:
           Routing profile file (YAML or TOML). Repeat it for more profiles; the first is the default
       --traffic <TRAFFIC>
           Id of an imported traffic set
+      --transit-feed <FEED>
+          Imported transit feed that the transit analyses of the plan use. Repeat it for more
       --analysis <ANALYSIS>
           Run this analysis in place of those of the plan: the path of an endpoint without `/v1/`, such as `matrix`
       --request <REQUEST>
