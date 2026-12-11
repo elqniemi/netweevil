@@ -517,12 +517,15 @@ pub(crate) fn flat(store: &dyn PlannerStore, value: &Value) -> Result<Value> {
 }
 
 /// Replaces the reference of a network edit with the operations of the log.
-pub(crate) fn expand(store: &dyn PlannerStore, change: &mut NetworkEditChange) -> Result<()> {
+pub(crate) fn expand(
+    store: &dyn PlannerStore,
+    change: &mut NetworkEditChange,
+) -> Result<Option<crate::resolve::MadeOn>> {
     let state = change.state.take();
     let Some(raw) = change.edits.take() else {
         return match state {
             Some(_) => Err(ScenarioError::invalid("'state' needs 'edits'")),
-            None => Ok(()),
+            None => Ok(None),
         };
     };
     let reference = Reference::parse(&raw)?;
@@ -539,8 +542,15 @@ pub(crate) fn expand(store: &dyn PlannerStore, change: &mut NetworkEditChange) -
         .version
         .map(|version| version.to_string())
         .or(state);
-    let mut operations = log.state(&log.find(wanted.as_deref())?)?.operations;
+    let found = log.state(&log.find(wanted.as_deref())?)?;
+    let made_on = found.topology.map(|topology| crate::resolve::MadeOn {
+        document: format!("edits '{}@{}'", reference.id, found.version),
+        topology,
+        // Its operations name edges and nodes of that build.
+        names_ids: !found.operations.is_empty(),
+    });
+    let mut operations = found.operations;
     operations.append(&mut change.operations);
     change.operations = operations;
-    Ok(())
+    Ok(made_on)
 }

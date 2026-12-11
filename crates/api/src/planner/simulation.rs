@@ -23,7 +23,7 @@ use netweevil_scenario::simulation::{
 };
 use netweevil_scenario::{
     AppliedChange, ChangeKind, ConflictPolicy, PLAN_SCHEMA, PlannedAnalysis, ResolvedScenario,
-    ScenarioError, StreetChanges, convert, key_hash, resolve_plan, resolve_scenario,
+    ScenarioError, StreetChanges, convert, key_hash,
 };
 use netweevil_simulate::{
     RunRecord, SimNetwork, SimulationCommand, SimulationHandle, SimulationReference,
@@ -36,7 +36,10 @@ use serde_json::{Map, Value, json};
 use tokio::sync::Semaphore;
 
 use super::plan::{Answer, Outcome, PlanRun, Unattended, Watch, parallel_scenarios};
-use super::{Input, Members, NetworkFacts, PlanOptions, ScenarioInfo, prepare, store};
+use super::{
+    Input, Members, NetworkFacts, PlanOptions, ScenarioInfo, prepare, resolve_plan_here,
+    resolve_scenario_here,
+};
 use crate::error::ApiError;
 use crate::simulation::{ExportQuery, render_export};
 use crate::state::{ApiState, ServiceRuntime};
@@ -1048,7 +1051,6 @@ pub(crate) async fn ready_simulations(
     state: &ApiState,
     request: PlannedSimulation,
 ) -> Result<Vec<ReadySimulation>, ApiError> {
-    let documents = store(state);
     let mut policy = request.plan_options.conflicts;
     let (scenarios, plan) = match (&request.scenario, &request.plan) {
         (Some(_), Some(_)) => {
@@ -1056,11 +1058,11 @@ pub(crate) async fn ready_simulations(
             return Err(ScenarioError::invalid(error).into());
         }
         (Some(scenario), None) => (
-            vec![unchanged(), resolve_scenario(&documents, scenario)?],
+            vec![unchanged(), resolve_scenario_here(state, scenario)?],
             None,
         ),
         (None, Some(plan)) => {
-            let plan = resolve_plan(&documents, plan)?;
+            let plan = resolve_plan_here(state, plan)?;
             policy = policy.or(Some(plan.conflicts));
             let facts = json!({"id": plan.id, "version": plan.version});
             let scenarios = std::iter::once(plan.baseline).chain(plan.scenarios);

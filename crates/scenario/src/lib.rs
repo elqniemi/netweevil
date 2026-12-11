@@ -43,7 +43,7 @@ pub use junctions::{
 };
 pub use model::*;
 pub use resolve::{
-    ResolvedChange, ResolvedPlan, ResolvedScenario, Source, resolve_plan, resolve_scenario,
+    MadeOn, ResolvedChange, ResolvedPlan, ResolvedScenario, Source, resolve_plan, resolve_scenario,
 };
 pub use simulation::SimulationChange;
 pub use store::{DocumentKind, FileStore, MemoryStore, PlannerStore, Reference};

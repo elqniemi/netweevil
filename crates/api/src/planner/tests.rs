@@ -543,3 +543,46 @@ async fn an_edit_log_serves_a_map_editor() {
     let deleted = call(&state, "DELETE", &path, &Value::Null).await;
     assert_eq!(deleted.status, StatusCode::NO_CONTENT);
 }
+
+/// A document from another build of the dataset: refused where it names
+/// edges by id, applied with a warning where it names none.
+#[tokio::test]
+async fn documents_of_another_build_are_refused_or_named() {
+    let state = api(&grid(), Vec::new());
+    let (path, request) = requests().swap_remove(0);
+    let anchor = json!({"edge": 0, "feature": 100, "direction": 1,
+                        "from": [6.5, 53.2], "to": [6.501, 53.2]});
+    let by_id = json!({"id": "old", "base": {"dataset_id": "test", "topology": "older", "anchors": [anchor]},
+                       "changes": [{"kind": "close", "where": {"edges": [0]}}]});
+    let by_feature = json!({"id": "old", "base": {"dataset_id": "test", "topology": "older"},
+                            "changes": [{"kind": "close", "where": {"features": [102]}}]});
+
+    let refused = call(
+        &state,
+        "POST",
+        path,
+        &with(&request, "scenario", by_id.clone()),
+    )
+    .await;
+    assert_eq!(refused.status, StatusCode::CONFLICT, "{}", refused.json());
+    assert!(
+        refused.json()["error"]
+            .as_str()
+            .unwrap()
+            .contains("another build")
+    );
+    let plan = json!({"id": "p", "scenarios": [by_id]});
+    let refused = call(&state, "POST", path, &with(&request, "plan", plan)).await;
+    assert_eq!(refused.status, StatusCode::CONFLICT, "{}", refused.json());
+
+    let applied = call(
+        &state,
+        "POST",
+        path,
+        &with(&request, "scenario", by_feature),
+    )
+    .await;
+    assert_eq!(applied.status, StatusCode::OK, "{}", applied.json());
+    let warnings = applied.json()["scenario"]["warnings"].to_string();
+    assert!(warnings.contains("another build"), "{warnings}");
+}

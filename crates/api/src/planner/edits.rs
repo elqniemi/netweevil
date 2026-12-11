@@ -174,6 +174,7 @@ fn answer_step(
             return Ok(json!({}));
         }
         let before = log.state(&log.latest()?)?;
+        on_this_build(dataset, log, &before)?;
         let old = networks.evaluate(dataset, log.id, &before.operations)?;
         let new = networks.evaluate(dataset, log.id, &state.operations)?;
         let made = &new.operations[new.operations.len() - own..];
@@ -344,6 +345,27 @@ struct CompareQuery {
     max_items: Option<usize>,
 }
 
+/// Refuses a state of a log whose ids belong to another build of the
+/// dataset: on this one they can name other streets.
+fn on_this_build(
+    dataset: &EditedDataset<'_>,
+    log: &EditLog<'_>,
+    state: &EditState,
+) -> Result<(), ScenarioError> {
+    let present = dataset.manifest.topology_bundle.as_ref();
+    let present = present.map_or("", |bundle| bundle.bundle_id.0.as_str());
+    match state.topology.as_deref() {
+        Some(made_on) if made_on != present && !state.operations.is_empty() => {
+            Err(ScenarioError::Conflict(format!(
+                "the edits '{}' were made on another build of dataset '{}'; move them to this \
+                 one first (check with migrate)",
+                log.id, dataset.manifest.dataset_id.0
+            )))
+        }
+        _ => Ok(()),
+    }
+}
+
 /// The network of a state of a log.
 fn evaluated(
     log: &EditLog<'_>,
@@ -355,6 +377,7 @@ fn evaluated(
         Some("base") => EditState::default(),
         state => log.state(&log.find(state)?)?,
     };
+    on_this_build(dataset, log, &state)?;
     let network = networks.evaluate(dataset, log.id, &state.operations)?;
     Ok((state, network))
 }
@@ -526,6 +549,7 @@ async fn snap(
             Some(wanted) => log.state(&log.find(Some(&wanted))?)?,
             None => log.state(&log.latest()?)?,
         };
+        on_this_build(dataset, &log, &state)?;
         let network = runtime
             .edit_states
             .evaluate(dataset, log.id, &state.operations)?;

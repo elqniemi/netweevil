@@ -17,7 +17,7 @@ use netweevil_scenario::compare::Analysis;
 use netweevil_scenario::store::{SaveOptions, delete, list, save, validate};
 use netweevil_scenario::{
     ConflictPolicy, DocumentKind, PlannedAnalysis, PlannerStore, Reference, ResolvedPlan,
-    ScenarioError, StreetChanges, convert, key_hash, resolve_plan, resolve_scenario,
+    ScenarioError, StreetChanges, convert, key_hash,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -26,7 +26,10 @@ use super::data::unknown_elements;
 use super::plan::Watch;
 use super::results::{ResultQuery, get_plan_result, render_run, run_dir};
 use super::simulation::{RunFiles, finished_runs, plan_of, write_whole};
-use super::{Input, PlanOptions, Planned, is_get, plan, prepare, store};
+use super::{
+    Input, PlanOptions, Planned, is_get, plan, prepare, resolve_plan_here, resolve_scenario_here,
+    store,
+};
 use crate::error::ApiError;
 use crate::jobs::{JobHandle, spawn_async_job};
 use crate::state::{ApiState, ServiceRuntime, load_edge_names};
@@ -324,11 +327,10 @@ async fn resolve_document(
     State(state): State<ApiState>,
     Json(request): Json<ResolveRequest>,
 ) -> Result<Response, ApiError> {
-    let store = store(&state);
     let scenarios = match (request.scenario, request.plan) {
-        (Some(scenario), None) => vec![resolve_scenario(&store, &scenario)?],
+        (Some(scenario), None) => vec![resolve_scenario_here(&state, &scenario)?],
         (None, Some(plan)) => {
-            let plan = resolve_plan(&store, &plan)?;
+            let plan = resolve_plan_here(&state, &plan)?;
             std::iter::once(plan.baseline)
                 .chain(plan.scenarios)
                 .collect()
@@ -442,7 +444,7 @@ async fn run_plan_job(
         None => (request, None),
     };
     let original = request.clone();
-    let plan = resolve_plan(&store(&state), &request.plan)?;
+    let plan = resolve_plan_here(&state, &request.plan)?;
     let content = RunState::content(&runtime, &plan);
     let analyses = match request.analysis {
         Some(analysis) => vec![PlannedAnalysis {

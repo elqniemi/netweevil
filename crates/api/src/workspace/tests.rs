@@ -364,7 +364,7 @@ async fn pattern_feeds_are_imported_loaded_and_dispatched() {
 
     let mut alternatives = request.clone();
     alternatives["request"]["alternatives"] = json!({"max_routes": 3});
-    let error = route(&alternatives).await.err().expect("a refusal");
+    let error = route(&alternatives).await.expect_err("a refusal");
     let response = error.into_response();
     assert_eq!(response.status(), axum::http::StatusCode::BAD_REQUEST);
     let message = crate::traffic::tests::body(response).await["error"].to_string();
@@ -399,8 +399,7 @@ async fn the_default_timetable_needs_a_first_service_date() {
     let error =
         import_transit_handler(State(state), Json(serde_json::from_value(payload).unwrap()))
             .await
-            .err()
-            .expect("a refusal");
+            .expect_err("a refusal");
     let response = crate::traffic::tests::body(error.into_response()).await;
     assert!(response["error"].to_string().contains("service_start"));
 }

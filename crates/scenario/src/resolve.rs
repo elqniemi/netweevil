@@ -33,6 +33,38 @@ pub struct ResolvedScenario {
     pub holidays: Vec<String>,
     /// The stored documents behind the changes.
     pub sources: Vec<Source>,
+    /// The documents with a `base`: the build of the dataset that their ids
+    /// belong to.
+    pub made_on: Vec<MadeOn>,
+    /// Said about the documents, for the response.
+    pub warnings: Vec<String>,
+}
+
+/// A document of a scenario that was made on a build of a dataset.
+#[derive(Debug, Clone, PartialEq)]
+pub struct MadeOn {
+    /// `part 'p@2'`, `scenario 's'`, `plan 'p'` or `edits 'e@3'`.
+    pub document: String,
+    /// Id of the topology bundle.
+    pub topology: String,
+    /// It names edges or nodes by id.
+    pub names_ids: bool,
+}
+
+impl MadeOn {
+    fn of(kind: &str, info: &DocumentInfo) -> Option<Self> {
+        let base = info.base.as_ref()?;
+        let document = match (info.id.as_str(), info.version) {
+            ("", _) => kind.to_string(),
+            (id, 0) => format!("{kind} '{id}'"),
+            (id, version) => format!("{kind} '{id}@{version}'"),
+        };
+        Some(Self {
+            document,
+            topology: base.topology.clone(),
+            names_ids: !base.anchors.is_empty() || !base.nodes.is_empty(),
+        })
+    }
 }
 
 /// A stored document that a scenario uses.
@@ -146,8 +178,14 @@ fn resolve_use(store: &dyn PlannerStore, given: ScenarioUse) -> Result<ResolvedS
         store,
         used: BTreeSet::new(),
         chain: Vec::new(),
+        made_on: Vec::new(),
     };
     let mut resolved = resolver.scenario(&scenario, &given.parameters)?;
+    for made_on in std::mem::take(&mut resolver.made_on) {
+        if !resolved.made_on.contains(&made_on) {
+            resolved.made_on.push(made_on);
+        }
+    }
     if let Some(unused) = given
         .parameters
         .keys()
@@ -190,6 +228,7 @@ struct Resolver<'a> {
     used: BTreeSet<String>,
     /// The scenarios being resolved, to find cycles.
     chain: Vec<String>,
+    made_on: Vec<MadeOn>,
 }
 
 impl Resolver<'_> {
@@ -241,6 +280,7 @@ impl Resolver<'_> {
         resolved.id = if id.is_empty() { "scenario".into() } else { id };
         resolved.label = scenario.info.label.clone();
         resolved.add_source(source(DocumentKind::Scenario, &scenario.info));
+        self.made_on.extend(MadeOn::of("scenario", &scenario.info));
         resolved.version = (scenario.info.version > 0).then_some(scenario.info.version);
         if scenario.at.is_some() {
             resolved.at = scenario.at.clone();
@@ -304,6 +344,7 @@ impl Resolver<'_> {
             .and_then(|variant| variant.changes.as_ref())
             .unwrap_or(&part.changes);
         resolved.add_source(source(DocumentKind::Part, &part.info));
+        self.made_on.extend(MadeOn::of("part", &part.info));
         self.changes(list, &values, &name, &mut resolved.changes)
     }
 
@@ -325,8 +366,10 @@ impl Resolver<'_> {
             let change = substitute(raw, values)
                 .and_then(|value| Change::from_value(&value))
                 .and_then(|mut change| {
-                    if let ChangeKind::NetworkEdit(edit) = &mut change.kind {
-                        crate::edits::log::expand(self.store, edit)?;
+                    if let ChangeKind::NetworkEdit(edit) = &mut change.kind
+                        && let Some(log) = crate::edits::log::expand(self.store, edit)?
+                    {
+                        self.made_on.push(log);
                     }
                     Ok(change)
                 })
@@ -350,7 +393,9 @@ pub fn resolve_plan(store: &dyn PlannerStore, value: &Value) -> Result<ResolvedP
             ));
         }
     };
-    let baseline = match plan.baseline.as_ref().filter(|value| !value.is_null()) {
+    // The scenarios written into the plan have the base of the plan.
+    let made_on = MadeOn::of("plan", &plan.info);
+    let mut baseline = match plan.baseline.as_ref().filter(|value| !value.is_null()) {
         Some(value) => resolve_scenario(store, value)?,
         None => ResolvedScenario {
             id: "baseline".into(),
@@ -374,6 +419,9 @@ pub fn resolve_plan(store: &dyn PlannerStore, value: &Value) -> Result<ResolvedP
             "two scenarios of the plan have the id '{}'; give one of them another 'id'",
             twice.id
         )));
+    }
+    for scenario in std::iter::once(&mut baseline).chain(&mut scenarios) {
+        scenario.made_on.extend(made_on.clone());
     }
     Ok(ResolvedPlan {
         id: if plan.info.id.is_empty() {

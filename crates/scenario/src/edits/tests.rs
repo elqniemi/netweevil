@@ -595,11 +595,8 @@ fn control_follows_the_approaches_that_an_edit_changes() {
     let arrives = signal_street();
     let node = topology.routing_edge(arrives as usize).to.0;
     let car = |edge: u32| topology.edge_profile(edge as usize).access_mask.0 & AccessMask::CAR != 0;
-    let removed = topology.edges_into(node).iter().copied();
-    let removed = removed
-        .filter(|&edge| edge != arrives && car(edge))
-        .next_back()
-        .unwrap();
+    let mut removed = topology.edges_into(node).iter().copied();
+    let removed = removed.rfind(|&edge| edge != arrives && car(edge)).unwrap();
     let far = topology.routing_edge(street(60.0) as usize).from.0;
     let edits = edit(json!([
         {"op": "split_edge", "edge": arrives, "share": 0.5},

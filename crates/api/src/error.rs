@@ -37,7 +37,8 @@ pub(crate) struct ApiError {
     status: StatusCode,
     message: String,
     diagnostics: Vec<AnalysisDiagnostic>,
-    detail: Option<ErrorDetail>,
+    /// Boxed, so that the error stays small in every `Result` of a handler.
+    detail: Option<Box<ErrorDetail>>,
 }
 
 impl From<ScenarioError> for ApiError {
@@ -68,14 +69,14 @@ impl From<ScenarioError> for ApiError {
             status,
             message: error.to_string(),
             diagnostics: Vec::new(),
-            detail: Some(ErrorDetail {
+            detail: Some(Box::new(ErrorDetail {
                 code: error.code(),
                 engine,
                 change_kind,
                 change_id,
                 operation,
                 operation_id,
-            }),
+            })),
         }
     }
 }
@@ -153,7 +154,7 @@ impl IntoResponse for ApiError {
             Json(ErrorResponse {
                 error: self.message,
                 diagnostics: self.diagnostics,
-                detail: self.detail,
+                detail: self.detail.map(|detail| *detail),
             }),
         )
             .into_response()

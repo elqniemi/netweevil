@@ -385,6 +385,62 @@ fn store(state: &ApiState) -> FileStore {
     FileStore::new(state.workspace.paths.state_dir.join("planner"))
 }
 
+/// [`resolve_scenario`] for the loaded build of the dataset.
+pub(super) fn resolve_scenario_here(
+    state: &ApiState,
+    value: &Value,
+) -> Result<ResolvedScenario, ApiError> {
+    let mut resolved = resolve_scenario(&store(state), value)?;
+    on_this_build(state, &mut resolved)?;
+    Ok(resolved)
+}
+
+/// [`resolve_plan`] for the loaded build of the dataset.
+pub(super) fn resolve_plan_here(
+    state: &ApiState,
+    value: &Value,
+) -> Result<netweevil_scenario::ResolvedPlan, ApiError> {
+    let mut resolved = resolve_plan(&store(state), value)?;
+    on_this_build(state, &mut resolved.baseline)?;
+    for scenario in &mut resolved.scenarios {
+        on_this_build(state, scenario)?;
+    }
+    Ok(resolved)
+}
+
+/// Documents made on another build of the loaded dataset. One that names
+/// edges or nodes by id is refused: the ids can stand for other streets now.
+/// One that names none applies with a warning.
+fn on_this_build(state: &ApiState, scenario: &mut ResolvedScenario) -> Result<(), ApiError> {
+    let Ok(runtime) = state.runtime() else {
+        return Ok(());
+    };
+    let loaded = runtime.dataset_manifest.topology_bundle.as_ref();
+    let loaded = loaded.map_or("", |bundle| bundle.bundle_id.0.as_str());
+    let dataset = &runtime.dataset_manifest.dataset_id.0;
+    for made_on in &scenario.made_on {
+        if made_on.topology == loaded {
+            continue;
+        }
+        if made_on.names_ids {
+            return Err(ScenarioError::Conflict(format!(
+                "{} was made on another build of dataset '{dataset}' (topology '{}', loaded \
+                 '{loaded}') and names edges or nodes by id; move it to this build first: \
+                 POST /v1/planner/check with migrate and save, or `netweevil scenario check \
+                 <id> --migrate`",
+                made_on.document, made_on.topology
+            ))
+            .into());
+        }
+        scenario.warnings.push(format!(
+            "{} was made on another build of dataset '{dataset}' (topology '{}'); it names no \
+             edge or node ids and applies as it is",
+            made_on.document, made_on.topology
+        ));
+    }
+    Ok(())
+}
+
 async fn run_scenario(
     planned: &Planned,
     parts: &Parts,
@@ -393,7 +449,7 @@ async fn run_scenario(
     options: &PlanOptions,
 ) -> Result<Response, ApiError> {
     let runtime = planned.state.runtime()?;
-    let resolved = resolve_scenario(&store(&planned.state), scenario)?;
+    let resolved = resolve_scenario_here(&planned.state, scenario)?;
     if planned.analysis == Analysis::Simulation {
         return simulation::run_on_scenario(&planned.state, &body, resolved, options).await;
     }
@@ -433,7 +489,7 @@ pub(crate) async fn engine_on(
     profile_id: &str,
 ) -> Result<EngineOnScenario, ApiError> {
     let runtime = state.runtime()?;
-    let scenario = resolve_scenario(&store(state), scenario)?;
+    let scenario = resolve_scenario_here(state, scenario)?;
     let input = Input {
         text: Bytes::from(profile_id.to_string()),
         ..Input::street()
@@ -636,7 +692,7 @@ impl ScenarioInfo {
             conflicts: Vec::new(),
             inactive: Vec::new(),
             not_applicable: Vec::new(),
-            warnings: Vec::new(),
+            warnings: scenario.warnings.clone(),
             prepare_ms: 0.0,
             cached: true,
         };
@@ -802,7 +858,7 @@ async fn run_plan(
     plan: &Value,
     options: &PlanOptions,
 ) -> Result<Response, ApiError> {
-    let resolved = resolve_plan(&store(&planned.state), plan)?;
+    let resolved = resolve_plan_here(&planned.state, plan)?;
     plan::run(planned, parts, body, &resolved, options, &plan::Unattended)
         .await?
         .into_response(&resolved, planned.analysis, options)
