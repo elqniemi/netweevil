@@ -6,6 +6,7 @@ use anyhow::{Context, Result, anyhow, bail};
 use rayon::prelude::*;
 use serde::Deserialize;
 
+use crate::csr::Csr;
 use crate::model::{
     AccessMode, TRANSIT_STOP_BINDING_SCHEMA_VERSION, TRANSIT_TRANSFER_TABLE_SCHEMA_VERSION,
     TransitBundle, TransitNetworkTransfer, TransitStopBinding, TransitStopBindingSummary,
@@ -413,7 +414,7 @@ fn validate_transfer_table_header(table: &PackedTransitTransferTable) -> Result<
 pub(crate) fn index_transit_transfer_table(
     bundle: &TransitBundle,
     table: &PackedTransitTransferTable,
-) -> Result<Vec<Vec<StopCandidate>>> {
+) -> Result<Csr<StopCandidate>> {
     validate_transfer_table_header(table)?;
     if table.feed_id != bundle.feed_id {
         bail!(
@@ -428,7 +429,7 @@ pub(crate) fn index_transit_transfer_table(
         .enumerate()
         .map(|(index, stop)| (stop.stop_id.as_str(), index as u32))
         .collect::<HashMap<_, _>>();
-    let mut indexed = vec![Vec::<StopCandidate>::new(); bundle.stops.len()];
+    let mut transfers = Vec::with_capacity(table.len());
     let mut seen = HashSet::with_capacity(table.len());
     for entry in table.entries() {
         let from_index = *stop_by_id.get(entry.from_stop_id).ok_or_else(|| {
@@ -463,20 +464,25 @@ pub(crate) fn index_transit_transfer_table(
                 entry.to_stop_id
             );
         }
-        indexed[from_index as usize].push(StopCandidate {
-            stop_index: to_index,
-            distance_m: entry.straight_line_distance_m,
-            transfer_time_s: Some(entry.travel_time_s),
-            network_transfer: Some(entry.transfer),
-        });
+        transfers.push((
+            from_index,
+            StopCandidate::network(
+                to_index,
+                entry.straight_line_distance_m,
+                entry.transfer,
+                entry.travel_time_s,
+            ),
+        ));
     }
-    for candidates in &mut indexed {
+    drop(seen);
+    let mut indexed = Csr::group(bundle.stops.len(), transfers.iter().copied());
+    indexed.for_each_row_mut(|candidates| {
         candidates.sort_by(|left, right| {
             left.distance_m
                 .total_cmp(&right.distance_m)
                 .then_with(|| left.stop_index.cmp(&right.stop_index))
         });
-    }
+    });
     Ok(indexed)
 }
 

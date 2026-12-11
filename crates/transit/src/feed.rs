@@ -52,11 +52,6 @@ impl GtfsFiles {
     pub(crate) fn insert(&mut self, name: &'static str, text: String) {
         self.inner.insert(name, text);
     }
-
-    #[cfg(test)]
-    pub(crate) fn get(&self, name: &'static str) -> Option<&str> {
-        self.inner.get(name).map(String::as_str)
-    }
 }
 
 /// Where the tables of a feed come from.

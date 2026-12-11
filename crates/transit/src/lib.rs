@@ -8,6 +8,7 @@
 mod backward;
 mod bounds;
 mod clip;
+mod csr;
 pub mod editor;
 mod expand;
 mod fare_engine;

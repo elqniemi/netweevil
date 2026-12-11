@@ -250,8 +250,11 @@ pub(crate) fn stop_costs(
         let index = match runtime.backward_index {
             Some(index) => index,
             None => {
-                owned_index =
-                    BackwardIndex::build(runtime.bundle, runtime.all_transfer_candidates());
+                owned_index = BackwardIndex::build(
+                    runtime.bundle,
+                    runtime.departures_by_stop,
+                    runtime.all_transfer_candidates(),
+                );
                 &owned_index
             }
         };

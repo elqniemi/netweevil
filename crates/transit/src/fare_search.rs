@@ -10,19 +10,19 @@
 
 use std::cmp::Reverse;
 use std::collections::{BinaryHeap, HashMap, HashSet};
-use std::sync::OnceLock;
+use std::hash::{Hash, Hasher};
 
 use anyhow::{Result, bail};
 
 use crate::bounds::{Reachability, reachability};
+use crate::csr::Csr;
 use crate::fare_engine::{FareEngine, FareScratch, FareState, FareStep, Money, Ride};
 use crate::fare_model::{
     TransitFareObjective, TransitFareOptimization, TransitJourneyFare, to_milli,
 };
 use crate::legs::{
     build_transit_route_stop_segments, build_transit_route_stops, coalesce_transit_legs,
-    haversine_m, reconstruct_legs, seconds_for_distance, summarize_legs,
-    transit_leg_minimums_enabled,
+    haversine_m, reconstruct_legs, summarize_legs, transit_leg_minimums_enabled,
 };
 use crate::model::{
     AccessMode, TransitBundle, TransitLeg, TransitLegType, TransitModeOptions, TransitOutcome,
@@ -30,7 +30,7 @@ use crate::model::{
     TransitRouteSummary,
 };
 use crate::runtime::{
-    DepartureIndex, PrevStep, StateKey, StateMap, StreetCandidate, TransitRuntime,
+    DepartureIndex, PrevStep, StateHasher, StateKey, StateMap, StreetCandidate, TransitRuntime,
     best_street_candidates,
 };
 
@@ -49,19 +49,19 @@ pub(crate) struct FareContext<'a> {
 pub(crate) struct FareIndex {
     stop_by_id: HashMap<String, u32>,
     /// Per connection, an id shared by the connections at the same position
-    /// of runs with the same route and stop sequence, when a later run of
-    /// that sequence never overtakes an earlier one. `u32::MAX` otherwise.
+    /// of runs with the same route and stop sequence. The ids of one run
+    /// follow each other. They are below `slot_count` when a later run of
+    /// that sequence never overtakes an earlier one.
     slot: Vec<u32>,
     slot_count: usize,
+    /// Straight-line length of the connections with each id.
+    slot_m: Vec<f64>,
     /// Per stop, the number of different slots among its boardable
     /// departures; `u32::MAX` when one of them has no slot.
     stop_slots: Vec<u32>,
     /// Stops with a `transfers.txt` rule that names the arriving route or
     /// trip.
     specific_origins: HashSet<u32>,
-    /// Straight-line length of every connection, computed when the first
-    /// request prices by distance.
-    connection_m: OnceLock<Vec<f64>>,
 }
 
 impl FareIndex {
@@ -80,65 +80,100 @@ impl FareIndex {
                 *flag = true;
             }
         }
-        let mut patterns = HashMap::<Vec<u32>, Vec<u32>>::new();
-        for head in 0..connections.len() {
-            if has_previous[head] {
+        let chain = |head: u32| {
+            std::iter::successors(Some(head), |index| {
+                Some(next[*index as usize]).filter(|next| *next != u32::MAX)
+            })
+        };
+        // What the connections at one position of a stop sequence share.
+        let shared = |index: u32| {
+            let connection = &connections[index as usize];
+            (
+                connection.route_index,
+                connection.from_stop_index,
+                connection.to_stop_index,
+                connection.pickup_allowed,
+                connection.drop_off_allowed,
+            )
+        };
+        // Sequences are found by hash; equal hashes are confirmed by walking
+        // both runs. `same_hash` links the sequences that share a hash.
+        let mut by_hash = StateMap::<u64, u32>::default();
+        let mut same_hash = Vec::<Option<u32>>::new();
+        let mut sequences = Vec::<u32>::new();
+        let mut members = Vec::<(u32, u32)>::new();
+        for head in 0..connections.len() as u32 {
+            if has_previous[head as usize] {
                 continue;
             }
-            let mut key = vec![connections[head].route_index];
-            let mut cursor = head as u32;
-            while let Some(connection) = connections.get(cursor as usize) {
-                key.extend([
-                    connection.from_stop_index,
-                    connection.to_stop_index,
-                    u32::from(connection.pickup_allowed)
-                        | u32::from(connection.drop_off_allowed) << 1,
-                ]);
-                cursor = next[cursor as usize];
+            let mut hasher = StateHasher::default();
+            for index in chain(head) {
+                shared(index).hash(&mut hasher);
             }
-            patterns.entry(key).or_default().push(head as u32);
-        }
-        let mut slot = vec![u32::MAX; connections.len()];
-        let mut slot_count = 0_usize;
-        let mut chains = Vec::<Vec<u32>>::new();
-        for (key, mut heads) in patterns {
-            if key[1..]
-                .chunks(3)
-                .any(|stops| specific_origins.contains(&stops[1]))
+            let hash = hasher.finish();
+            let mut candidate = by_hash.get(&hash).copied();
+            while let Some(id) = candidate
+                && !chain(sequences[id as usize])
+                    .map(shared)
+                    .eq(chain(head).map(shared))
             {
-                continue;
+                candidate = same_hash[id as usize];
             }
-            heads.sort_by_key(|head| (connections[*head as usize].departure_s, *head));
-            chains.clear();
-            for &head in &heads {
-                let mut chain = Vec::with_capacity(key.len() / 3);
-                let mut cursor = head;
-                while cursor != u32::MAX {
-                    chain.push(cursor);
-                    cursor = next[cursor as usize];
-                }
-                chains.push(chain);
-            }
-            let in_order = chains.windows(2).all(|pair| {
-                pair[0].iter().zip(&pair[1]).all(|(earlier, later)| {
-                    let earlier = &connections[*earlier as usize];
-                    let later = &connections[*later as usize];
-                    earlier.departure_s <= later.departure_s && earlier.arrival_s <= later.arrival_s
-                })
+            let sequence = candidate.unwrap_or_else(|| {
+                let id = sequences.len() as u32;
+                sequences.push(head);
+                same_hash.push(by_hash.insert(hash, id));
+                id
             });
-            if !in_order {
-                continue;
+            members.push((sequence, head));
+        }
+        drop((has_previous, by_hash, same_hash));
+        let mut heads = Csr::group(sequences.len(), members.iter().copied());
+        drop(members);
+        heads.for_each_row_mut(|heads| {
+            heads.sort_by_key(|head| (connections[*head as usize].departure_s, *head));
+        });
+        let in_order = |heads: &[u32]| {
+            !chain(heads[0])
+                .any(|index| specific_origins.contains(&connections[index as usize].to_stop_index))
+                && heads.windows(2).all(|pair| {
+                    chain(pair[0]).zip(chain(pair[1])).all(|(earlier, later)| {
+                        let earlier = &connections[earlier as usize];
+                        let later = &connections[later as usize];
+                        earlier.departure_s <= later.departure_s
+                            && earlier.arrival_s <= later.arrival_s
+                    })
+                })
+        };
+        let (ordered, overtaking) = heads.rows().partition::<Vec<_>, _>(|heads| in_order(heads));
+        let mut slot = vec![u32::MAX; connections.len()];
+        let mut slot_m = Vec::new();
+        let mut slot_count = 0;
+        for (position, heads) in ordered.iter().chain(&overtaking).enumerate() {
+            if position == ordered.len() {
+                slot_count = slot_m.len();
             }
-            for chain in &chains {
-                for (position, index) in chain.iter().enumerate() {
-                    slot[*index as usize] = (slot_count + position) as u32;
+            let first = slot_m.len() as u32;
+            for head in *heads {
+                for (id, index) in (first..).zip(chain(*head)) {
+                    slot[index as usize] = id;
                 }
             }
-            slot_count += key.len() / 3;
+            slot_m.extend(chain(heads[0]).map(|index| {
+                let connection = &connections[index as usize];
+                let (a, b) = (
+                    &bundle.stops[connection.from_stop_index as usize],
+                    &bundle.stops[connection.to_stop_index as usize],
+                );
+                haversine_m(a.lon, a.lat, b.lon, b.lat)
+            }));
+        }
+        if overtaking.is_empty() {
+            slot_count = slot_m.len();
         }
         let stop_slots = departures
             .by_stop
-            .iter()
+            .rows()
             .map(|departures| {
                 let mut slots = departures
                     .iter()
@@ -148,7 +183,7 @@ impl FareIndex {
                 slots.sort_unstable();
                 slots.dedup();
                 match slots.last() {
-                    Some(&u32::MAX) => u32::MAX,
+                    Some(&last) if last as usize >= slot_count => u32::MAX,
                     _ => slots.len() as u32,
                 }
             })
@@ -163,26 +198,9 @@ impl FareIndex {
                 .collect(),
             slot,
             slot_count,
+            slot_m,
             specific_origins,
-            connection_m: OnceLock::new(),
         }
-    }
-
-    /// Straight-line length of each connection, stop to stop.
-    fn connection_m(&self, bundle: &TransitBundle) -> &[f64] {
-        self.connection_m.get_or_init(|| {
-            bundle
-                .connections
-                .iter()
-                .map(|connection| {
-                    let (a, b) = (
-                        &bundle.stops[connection.from_stop_index as usize],
-                        &bundle.stops[connection.to_stop_index as usize],
-                    );
-                    haversine_m(a.lon, a.lat, b.lon, b.lat)
-                })
-                .collect()
-        })
     }
 }
 
@@ -871,11 +889,6 @@ pub(crate) fn optimize_route(
     let mut scratch = FareScratch::default();
     let mut steps = Vec::<FareStep>::new();
     let needs_distance = engine.needs_distance;
-    let connection_m = if needs_distance {
-        fares.index.connection_m(bundle)
-    } else {
-        &[]
-    };
     let needs_zones = engine.needs_zones();
 
     while let Some(Reverse((_, _, id))) = search.heap.pop() {
@@ -922,9 +935,7 @@ pub(crate) fn optimize_route(
                 if transfer.stop_index == label.stop {
                     continue;
                 }
-                let walk_s = transfer.transfer_time_s.unwrap_or_else(|| {
-                    seconds_for_distance(transfer.distance_m, modes.walk_speed_kph)
-                });
+                let walk_s = transfer.walk_s(modes.walk_speed_kph);
                 let time_s = walk_departure_s.saturating_add(walk_s);
                 if time_s > search.deadline_s
                     || reach
@@ -942,7 +953,7 @@ pub(crate) fn optimize_route(
                     via: Via::Walk {
                         departure_s: walk_departure_s,
                         walk_s,
-                        network_transfer: transfer.network_transfer,
+                        network_transfer: transfer.network_transfer(),
                     },
                     ..label
                 });
@@ -1022,6 +1033,7 @@ pub(crate) fn optimize_route(
             let mut distance_m = 0.0;
             let mut time_free = true;
             let mut cursor = first;
+            let mut hop = slot;
             loop {
                 let connection = &connections[cursor as usize];
                 if connection.departure_s > search_end_s || connection.arrival_s > search.deadline_s
@@ -1033,7 +1045,7 @@ pub(crate) fn optimize_route(
                     zones |= engine.stop_zone_bit(to);
                 }
                 if needs_distance {
-                    distance_m += connection_m[cursor as usize];
+                    distance_m += fares.index.slot_m[hop];
                 }
                 if connection.drop_off_allowed
                     && reach.is_none_or(|reach| reach.alight_in_time(to, connection.arrival_s))
@@ -1088,6 +1100,7 @@ pub(crate) fn optimize_route(
                     }
                 }
                 cursor = next_connection[cursor as usize];
+                hop += 1;
                 if cursor == u32::MAX || reach.is_some_and(|reach| !reach.connection_useful(cursor))
                 {
                     break;
