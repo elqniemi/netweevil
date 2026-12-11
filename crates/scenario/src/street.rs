@@ -106,6 +106,10 @@ impl StreetChanges {
                 result.not_applicable.push(origin.clone());
                 continue;
             };
+            if matches!(change.kind, ChangeKind::Transit(_) | ChangeKind::Feeds(_)) {
+                // `TransitChanges` takes them.
+                continue;
+            }
             let of_simulation = matches!(change.kind, ChangeKind::Simulation(_));
             if !of_simulation && !is_street_kind(&change.kind) {
                 let error = ScenarioError::not_supported(engine, Some(change.kind.name()), "");

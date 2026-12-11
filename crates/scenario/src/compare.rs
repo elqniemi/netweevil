@@ -50,10 +50,14 @@ pub enum Analysis {
     ArrowServiceArea,
     ArrowAccessibility,
     ArrowSnap,
+    TransitRoute,
+    TransitDirections,
+    TransitServiceArea,
+    TransitBatch,
 }
 
 impl Analysis {
-    pub const ALL: [Self; 31] = [
+    pub const ALL: [Self; 35] = [
         Self::Route,
         Self::Directions,
         Self::BarebonesRoute,
@@ -85,6 +89,10 @@ impl Analysis {
         Self::ArrowServiceArea,
         Self::ArrowAccessibility,
         Self::ArrowSnap,
+        Self::TransitRoute,
+        Self::TransitDirections,
+        Self::TransitServiceArea,
+        Self::TransitBatch,
     ];
 
     /// The endpoint. `analysis` of a plan takes this path without `/v1/`.
@@ -121,6 +129,10 @@ impl Analysis {
             Self::ArrowServiceArea => "/v1/arrow/service-area",
             Self::ArrowAccessibility => "/v1/arrow/accessibility",
             Self::ArrowSnap => "/v1/arrow/snap",
+            Self::TransitRoute => "/v1/transit-route",
+            Self::TransitDirections => "/v1/transit-directions",
+            Self::TransitServiceArea => "/v1/transit-service-area",
+            Self::TransitBatch => "/v1/transit-batch",
         }
     }
 
@@ -150,6 +162,12 @@ impl Analysis {
             Self::Simulation => &[Engine::Street, Engine::Simulation],
             Self::DoorToDoor => &[Engine::Street, Engine::DoorToDoor],
             Self::IndoorRoute => &[Engine::Indoor],
+            // Street changes count for the walks, rides and drives to, from
+            // and between the stops.
+            Self::TransitRoute
+            | Self::TransitDirections
+            | Self::TransitServiceArea
+            | Self::TransitBatch => &[Engine::Street, Engine::Transit],
             // It needs no network.
             Self::Surge => &[],
             _ => &[Engine::Street],
@@ -158,6 +176,16 @@ impl Analysis {
 
     pub fn is_arrow(self) -> bool {
         self.path().starts_with("/v1/arrow/")
+    }
+
+    pub fn is_transit(self) -> bool {
+        matches!(
+            self,
+            Self::TransitRoute
+                | Self::TransitDirections
+                | Self::TransitServiceArea
+                | Self::TransitBatch
+        )
     }
 
     /// Whether a plan can run the analysis. A map tile is one picture.
@@ -269,6 +297,9 @@ pub struct Table {
     /// Values whose names depend on the request, such as destinations
     /// within a threshold. More is better.
     pub counts: Vec<String>,
+    /// Fares by currency, after the counts: `fare_<currency>`. Less is
+    /// better, and currencies are never added up.
+    pub fares: Vec<String>,
     pub rows: Vec<Row>,
     /// Figures of the whole result. [`crate::weighted::reserved`] lists the
     /// names of the simulation and of transit.
@@ -290,6 +321,7 @@ impl Table {
             key: like.key,
             measures: like.measures,
             counts: like.counts.clone(),
+            fares: like.fares.clone(),
             rows: like
                 .rows
                 .iter()
@@ -307,6 +339,7 @@ impl Table {
             .iter()
             .map(|measure| measure.name)
             .chain(self.counts.iter().map(String::as_str))
+            .chain(self.fares.iter().map(String::as_str))
     }
 
     fn total(&mut self, name: &'static str, unit: &'static str, better: &'static str, value: f64) {
@@ -629,6 +662,111 @@ struct LocatedPoint {
     candidates: Vec<SnapView>,
 }
 
+#[derive(Deserialize, Default)]
+struct TransitView {
+    #[serde(default)]
+    route_id: String,
+    #[serde(default)]
+    outcome: Option<String>,
+    #[serde(default)]
+    summary: TransitSummary,
+}
+
+#[derive(Deserialize, Default)]
+struct TransitSummary {
+    #[serde(default)]
+    total_travel_time_s: Option<f64>,
+    #[serde(default)]
+    boarding_count: Option<f64>,
+    #[serde(default)]
+    wait_time_s: Option<f64>,
+    #[serde(default)]
+    access_egress_time_s: Option<f64>,
+    #[serde(default)]
+    fare: Option<TransitFareView>,
+}
+
+#[derive(Deserialize)]
+struct TransitFareView {
+    #[serde(default)]
+    currency: String,
+    #[serde(default)]
+    fare: Option<f64>,
+    #[serde(default)]
+    by_currency: Vec<CurrencyFare>,
+}
+
+#[derive(Deserialize)]
+struct CurrencyFare {
+    currency: String,
+    fare: f64,
+}
+
+impl TransitFareView {
+    /// The fare in each currency; one amount for a journey in one currency.
+    fn amounts(&self) -> Vec<(String, f64)> {
+        if !self.by_currency.is_empty() {
+            return self
+                .by_currency
+                .iter()
+                .map(|fare| (fare.currency.clone(), fare.fare))
+                .collect();
+        }
+        self.fare
+            .map(|fare| vec![(self.currency.clone(), fare)])
+            .unwrap_or_default()
+    }
+}
+
+#[derive(Deserialize)]
+struct TransitBatchView {
+    #[serde(default)]
+    items: Vec<TransitBatchItem>,
+    #[serde(default)]
+    failures: Vec<TransitBatchFailure>,
+}
+
+#[derive(Deserialize)]
+struct TransitBatchItem {
+    result: TransitView,
+}
+
+#[derive(Deserialize)]
+struct TransitBatchFailure {
+    route_id: String,
+}
+
+#[derive(Deserialize)]
+struct TransitAreaView {
+    #[serde(default)]
+    stops: Vec<TransitAreaStop>,
+    #[serde(default)]
+    features: Vec<TransitAreaFeature>,
+}
+
+#[derive(Deserialize)]
+struct TransitAreaStop {
+    origin_id: String,
+    stop_id: String,
+    #[serde(default)]
+    feed_id: Option<String>,
+    travel_time_s: f64,
+    boarding_count: f64,
+}
+
+#[derive(Deserialize)]
+struct TransitAreaFeature {
+    reachable_network_length_m: f64,
+}
+
+/// Values of a transit journey: times, transfers and walks.
+const TRANSIT: &[Measure] = &[
+    mean("travel_time_s", "s", "mean_travel_time_s"),
+    mean("transfers", "", "mean_transfers"),
+    mean("wait_time_s", "s", "mean_wait_time_s"),
+    mean("access_egress_time_s", "s", "mean_access_egress_time_s"),
+];
+
 struct ResultTable;
 
 const AREA: &[Measure] = &[
@@ -652,6 +790,63 @@ impl ResultTable {
             None => body,
         };
         Ok(match analysis {
+            Analysis::TransitRoute => Self::transit(vec![serde_json::from_slice(text)?], &[]),
+            Analysis::TransitDirections => {
+                // The journey is `result`; the steps are beside it.
+                Self::transit(vec![serde_json::from_slice(text)?], &[])
+            }
+            Analysis::TransitBatch => {
+                let view = serde_json::from_slice::<TransitBatchView>(text)?;
+                let failed = view
+                    .failures
+                    .into_iter()
+                    .map(|failure| failure.route_id)
+                    .collect::<Vec<_>>();
+                Self::transit(
+                    view.items.into_iter().map(|item| item.result).collect(),
+                    &failed,
+                )
+            }
+            Analysis::TransitServiceArea => {
+                let view = serde_json::from_slice::<TransitAreaView>(text)?;
+                let mut table = Table {
+                    key: &["origin_id", "stop_id"],
+                    measures: const {
+                        &[
+                            mean("travel_time_s", "s", "mean_travel_time_s"),
+                            mean("transfers", "", "mean_transfers"),
+                        ]
+                    },
+                    rows: view
+                        .stops
+                        .into_iter()
+                        .map(|stop| {
+                            let stop_id = match stop.feed_id {
+                                Some(feed_id) => format!("{feed_id}:{}", stop.stop_id),
+                                None => stop.stop_id,
+                            };
+                            Row {
+                                key: vec![stop.origin_id.into(), stop_id.into()],
+                                reached: true,
+                                values: vec![
+                                    Some(stop.travel_time_s),
+                                    Some((stop.boarding_count - 1.0).max(0.0)),
+                                ],
+                            }
+                        })
+                        .collect(),
+                    ..Default::default()
+                };
+                if !view.features.is_empty() {
+                    let length = view
+                        .features
+                        .iter()
+                        .map(|feature| feature.reachable_network_length_m)
+                        .sum::<f64>();
+                    table.total("reachable_network_length_m", "m", "higher", length);
+                }
+                table
+            }
             Analysis::Route => Self::route(serde_json::from_slice(text)?),
             Analysis::Directions => {
                 #[derive(Deserialize)]
@@ -827,6 +1022,7 @@ impl ResultTable {
                             "mean_nearest_travel_time_s",
                         )]
                     },
+                    fares: Vec::new(),
                     counts: thresholds
                         .iter()
                         .map(|threshold| format!("destinations_within_{threshold}_s"))
@@ -1106,6 +1302,60 @@ impl ResultTable {
             },
             other => unreachable!("{} has no table", other.name()),
         })
+    }
+
+    /// Journeys by route id. `failed` are requests without a result.
+    fn transit(journeys: Vec<TransitView>, failed: &[String]) -> Table {
+        let mut currencies = journeys
+            .iter()
+            .filter_map(|journey| journey.summary.fare.as_ref())
+            .flat_map(|fare| fare.amounts().into_iter().map(|(currency, _)| currency))
+            .collect::<Vec<_>>();
+        currencies.sort();
+        currencies.dedup();
+        let mut rows = journeys
+            .into_iter()
+            .map(|journey| {
+                let summary = &journey.summary;
+                let amounts = summary
+                    .fare
+                    .as_ref()
+                    .map(TransitFareView::amounts)
+                    .unwrap_or_default();
+                let mut values = vec![
+                    summary.total_travel_time_s,
+                    summary.boarding_count.map(|count| (count - 1.0).max(0.0)),
+                    summary.wait_time_s,
+                    summary.access_egress_time_s,
+                ];
+                values.extend(currencies.iter().map(|currency| {
+                    amounts
+                        .iter()
+                        .find(|(found, _)| found == currency)
+                        .map(|(_, fare)| *fare)
+                }));
+                Row {
+                    key: vec![journey.route_id.into()],
+                    reached: journey.outcome.as_deref() == Some("scheduled")
+                        && summary.total_travel_time_s.is_some(),
+                    values,
+                }
+            })
+            .collect::<Vec<_>>();
+        rows.extend(failed.iter().map(|route_id| Row {
+            key: vec![route_id.clone().into()],
+            ..Default::default()
+        }));
+        Table {
+            key: &["route_id"],
+            measures: TRANSIT,
+            fares: currencies
+                .into_iter()
+                .map(|currency| format!("fare_{currency}"))
+                .collect(),
+            rows,
+            ..Default::default()
+        }
     }
 
     fn route(view: RouteView) -> Table {
@@ -1423,17 +1673,36 @@ pub fn indicators(baseline: &Table, scenarios: &[(&str, Option<&Table>)]) -> Vec
         sum: false,
         better: "higher",
     };
+    let fare_measure = Measure {
+        name: "",
+        unit: "",
+        indicator: "",
+        sum: false,
+        better: "lower",
+    };
     let columns = baseline
         .measures
         .iter()
-        .map(|measure| (*measure, measure.indicator.to_string()))
+        .map(|measure| {
+            let unit = measure.unit.to_string();
+            (*measure, measure.indicator.to_string(), unit, None)
+        })
         .chain(
             baseline
                 .counts
                 .iter()
-                .map(|name| (count_measure, format!("mean_{name}"))),
-        );
-    for (column, (measure, name)) in columns.enumerate() {
+                .map(|name| (count_measure, format!("mean_{name}"), String::new(), None)),
+        )
+        .chain(baseline.fares.iter().map(|name| {
+            let currency = name.strip_prefix("fare_").unwrap_or(name).to_string();
+            (
+                fare_measure,
+                "mean_fare".to_string(),
+                currency.clone(),
+                Some(currency),
+            )
+        }));
+    for (column, (measure, name, unit, category)) in columns.enumerate() {
         if name.is_empty() {
             continue;
         }
@@ -1467,9 +1736,9 @@ pub fn indicators(baseline: &Table, scenarios: &[(&str, Option<&Table>)]) -> Vec
         };
         result.push(Indicator {
             name,
-            category: None,
+            category,
             group: None,
-            unit: measure.unit.into(),
+            unit,
             better: measure.better.into(),
             baseline: whole(baseline),
             values: scenarios

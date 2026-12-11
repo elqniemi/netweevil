@@ -39,6 +39,80 @@ pub struct PlannerBundle {
     /// The documents, each after the ones it refers to. The last one is the
     /// document that was exported.
     pub documents: Vec<Value>,
+    /// The stored timetable edits that `transit` changes of the documents
+    /// name, as `GET /v1/transit-edits/{id}` gives them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub timetable_edits: Vec<Value>,
+}
+
+/// The stored timetable edits that `transit` changes in `document` name:
+/// the id, and the version when the reference has one.
+pub fn timetable_edit_references(document: &Value, found: &mut Vec<(String, Option<u32>)>) {
+    visit_timetable_edits(&mut document.clone(), &mut |edit_id, version| {
+        found.push((edit_id.to_string(), version));
+        None
+    });
+}
+
+/// Calls `visit` with each stored timetable edit that a `transit` change in
+/// `document` names. A version that it gives replaces the one of the
+/// reference.
+pub fn visit_timetable_edits(
+    document: &mut Value,
+    visit: &mut dyn FnMut(&str, Option<u32>) -> Option<u32>,
+) {
+    match document {
+        Value::Object(members) => {
+            if members.get("kind").and_then(Value::as_str) == Some("transit")
+                && let Some(Value::Array(edits)) = members.get_mut("edits")
+            {
+                edits.iter_mut().for_each(|entry| visit_entry(entry, visit));
+            }
+            members
+                .values_mut()
+                .for_each(|value| visit_timetable_edits(value, visit));
+        }
+        Value::Array(items) => items
+            .iter_mut()
+            .for_each(|item| visit_timetable_edits(item, visit)),
+        _ => {}
+    }
+}
+
+fn visit_entry(entry: &mut Value, visit: &mut dyn FnMut(&str, Option<u32>) -> Option<u32>) {
+    match entry {
+        Value::String(text) => {
+            let (name, variant) = match text.split_once(':') {
+                Some((name, variant)) => (name.to_string(), Some(variant.to_string())),
+                None => (text.clone(), None),
+            };
+            let (edit_id, version) = match name.split_once('@') {
+                Some((edit_id, version)) => (edit_id.to_string(), version.trim().parse().ok()),
+                None => (name.clone(), None),
+            };
+            if let Some(new) = visit(edit_id.trim(), version) {
+                let mut rewritten = format!("{}@{new}", edit_id.trim());
+                if let Some(variant) = variant {
+                    rewritten = format!("{rewritten}:{variant}");
+                }
+                *text = rewritten;
+            }
+        }
+        Value::Object(fields) => {
+            let Some(edit_id) = fields.get("edit_id").and_then(Value::as_str) else {
+                return;
+            };
+            let edit_id = edit_id.to_string();
+            let version = fields
+                .get("version")
+                .and_then(Value::as_u64)
+                .map(|v| v as u32);
+            if let Some(new) = visit(&edit_id, version) {
+                fields.insert("version".into(), new.into());
+            }
+        }
+        _ => {}
+    }
 }
 
 /// The document and every document it refers to, each after its references.
@@ -113,6 +187,7 @@ pub fn export(
             .into_iter()
             .map(|document| document.value)
             .collect(),
+        timetable_edits: Vec::new(),
     })
 }
 
@@ -225,4 +300,38 @@ fn content(value: &Value) -> Value {
         }
     }
     value
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+
+    #[test]
+    fn references_to_timetable_edits_follow_new_versions() {
+        let mut plan = json!({"scenarios": [{"id": "a", "changes": [
+            {"kind": "transit", "edits": ["line@2:b", "other", {"edit_id": "line", "version": 2}, {"edit": {}}]},
+            {"kind": "close", "edits": ["not-an-edit@2"]}
+        ]}]});
+        let mut found = Vec::new();
+        timetable_edit_references(&plan, &mut found);
+        assert_eq!(
+            found,
+            [
+                ("line".to_string(), Some(2)),
+                ("other".to_string(), None),
+                ("line".to_string(), Some(2))
+            ]
+        );
+        visit_timetable_edits(&mut plan, &mut |edit_id, version| {
+            (edit_id == "line" && version == Some(2)).then_some(5)
+        });
+        let changes = &plan["scenarios"][0]["changes"];
+        assert_eq!(
+            changes[0]["edits"],
+            json!(["line@5:b", "other", {"edit_id": "line", "version": 5}, {"edit": {}}])
+        );
+        assert_eq!(changes[1]["edits"][0], "not-an-edit@2");
+    }
 }

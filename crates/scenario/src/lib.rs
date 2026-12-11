@@ -9,6 +9,7 @@
 //! - [`StreetChanges`] and [`StreetState`] apply the street and the traffic
 //!   share.
 //! - [`DataChanges`] applies the demand and places share.
+//! - [`TransitChanges`] applies the timetable, feeds and fares share.
 //! - [`compare`] matches results by identity and calculates indicators.
 //!
 //! The crate does not know the API or the CLI. `docs/concepts/scenarios.md`
@@ -33,6 +34,7 @@ mod supply;
 #[cfg(test)]
 mod tests;
 mod time;
+mod transit;
 pub mod weighted;
 
 pub use data::{DataChanges, DataShare};
@@ -52,3 +54,4 @@ pub use street::{
     key_hash, select,
 };
 pub use supply::*;
+pub use transit::{NoTransit, TransitChanges, TransitLookup, TransitShare};

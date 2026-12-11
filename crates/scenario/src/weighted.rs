@@ -27,12 +27,15 @@ pub mod reserved {
     /// `(name, unit, better)` of a traffic simulation, which computes them;
     /// see [`crate::simulation::INDICATORS`].
     pub const SIMULATION_INDICATORS: &[(&str, &str, &str)] = crate::simulation::INDICATORS;
-    /// `(name, unit, better)` of transit analyses. Nothing computes them
-    /// yet.
+    /// `(name, unit, better)` of transit analyses beside those of their
+    /// rows: the fare by currency (the unit is the currency), and the
+    /// vehicles and vehicle kilometres of the routes that the timetable
+    /// edits of a plan change.
     pub const TRANSIT_INDICATORS: &[(&str, &str, &str)] = &[
         ("mean_fare", "", "lower"),
         ("vehicles_needed", "", "lower"),
         ("service_km", "km", ""),
+        ("vehicle_hours", "h", ""),
     ];
 }
 
@@ -149,7 +152,7 @@ impl Weights {
                     weights.destinations.insert(item.id, item.weight.whole());
                 }
             }
-            Analysis::ServiceArea => {
+            Analysis::ServiceArea | Analysis::TransitServiceArea => {
                 let body = serde_json::from_slice::<Value>(request).map_err(wrong)?;
                 weights.catch(&population(&body["population"], load)?, response)?;
             }
@@ -411,7 +414,7 @@ fn figures(
             opportunities(baseline, side, thresholds, &mut figures);
         }
         Analysis::Od if side.weights.is_set => trips(baseline, side, &mut figures),
-        Analysis::ServiceArea => {
+        Analysis::ServiceArea | Analysis::TransitServiceArea => {
             for (threshold, people) in &side.weights.catchments {
                 let groups = people.groups.keys().map(|group| Some(group.as_str()));
                 for group in std::iter::once(None).chain(groups) {

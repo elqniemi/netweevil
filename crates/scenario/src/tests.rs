@@ -120,6 +120,7 @@ fn edge_ids_follow_an_update_of_the_dataset() {
         topology,
         names: None,
         unknown_elements: None,
+        transit: None,
     };
     let store = MemoryStore::default();
     let mut scenario = json!({"schema": SCENARIO_SCHEMA, "id": "s", "changes": [
@@ -187,6 +188,7 @@ fn an_update_checks_every_kind_and_moves_references() {
         topology,
         names: None,
         unknown_elements: Some(&unknown),
+        transit: None,
     };
     let store = MemoryStore::default();
     let mut part = json!({"schema": PART_SCHEMA, "id": "p", "changes": [
@@ -246,6 +248,7 @@ fn an_update_moves_edits_logs_and_signal_nodes() {
         topology,
         names: None,
         unknown_elements: None,
+        transit: None,
     };
     let store = MemoryStore::default();
     let mut log = json!({"schema": EDITS_SCHEMA, "id": "l", "operations": [

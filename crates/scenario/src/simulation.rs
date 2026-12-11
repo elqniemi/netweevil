@@ -419,6 +419,7 @@ impl SimulationView {
             key: &["seed", "fleet_id", "agent_id"],
             measures: AGENTS,
             counts: Vec::new(),
+            fares: Vec::new(),
             rows: rows.collect(),
             totals,
         }

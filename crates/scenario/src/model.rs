@@ -75,6 +75,37 @@ pub struct BaseInfo {
     /// Nodes that operations of network edits name.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub nodes: Vec<NodeAnchor>,
+    /// The feeds and timetable edits that the transit changes were made for.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub transit: Option<TransitBase>,
+}
+
+/// The transit base of a document: the feeds as they were imported and the
+/// versions of the stored timetable edits.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TransitBase {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub feeds: Vec<FeedStamp>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub edits: Vec<EditStamp>,
+}
+
+/// A feed as a document saw it.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FeedStamp {
+    pub feed_id: String,
+    /// `imported_at` of the feed manifest.
+    pub imported_at: String,
+}
+
+/// A stored timetable edit as a document saw it.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct EditStamp {
+    pub edit_id: String,
+    pub version: u32,
 }
 
 /// Where a node was, to find it again in another build of the dataset.
@@ -482,7 +513,8 @@ impl ChangeKind {
             | Self::NetworkEdit(_) => &[Street, Transit, DoorToDoor, Simulation, Siting, Fleet],
             Self::Signals(_) | Self::Traffic(_) => &[Street, DoorToDoor, Simulation, Siting, Fleet],
             Self::Demand(_) | Self::Places(_) => &[Street, Siting, Fleet, Simulation],
-            Self::Transit(_) | Self::Feeds(_) => &[Transit, DoorToDoor],
+            // Location-allocation with a transit mode asks for `Transit` too.
+            Self::Transit(_) | Self::Feeds(_) => &[Transit],
             Self::Indoor(_) => &[Indoor, DoorToDoor],
             Self::Simulation(_) => &[Simulation],
         }
@@ -632,21 +664,38 @@ pub struct NetworkEditChange {
     pub operations: Vec<Value>,
 }
 
-/// Timetable changes of one feed.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+/// Timetable changes: stored or inline timetable edits, the variant to use,
+/// and the fare model. See `docs/concepts/scenarios.md`, "Transit".
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct TransitChange {
+    /// Timetable edits, the first one lowest: `<edit>[@<version>][:<variant>]`,
+    /// `{"edit_id", "version", "variant"}`, or `{"edit": <document>,
+    /// "variant"}`. They go on top of the edits of the request.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub edits: Vec<Value>,
+    /// The variant of the edits that do not name one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub variant: Option<String>,
+    /// Members of the fare model of a transit request (`fares`), which
+    /// replace those of the request.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fares: Option<Map<String, Value>>,
+    /// The feed of `operations`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub feed_id: Option<String>,
+    /// Changes of a timetable edit (its `changes`) on `feed_id`, as an edit
+    /// of their own.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub operations: Vec<Value>,
-    /// Id of a GTFS editor document, or the document.
+    /// A GTFS editor scenario, or its id. It applies as the timetable edit
+    /// that `POST /v1/transit-edits/convert/scenario` makes of it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub document: Option<Value>,
 }
 
 /// The set of feeds in use.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct FeedsChange {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -655,6 +704,9 @@ pub struct FeedsChange {
     pub remove: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub replace: Option<Vec<String>>,
+    /// A saved feed set in place of the feeds of the request.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub feed_set: Option<String>,
 }
 
 /// One mode or a group of modes.

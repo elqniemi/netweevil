@@ -18,6 +18,7 @@ netweevil-h3 = { path = "../h3" }
 netweevil-ingest = { path = "../ingest" }
 netweevil-persist = { path = "../persist" }
 netweevil-query = { path = "../query" }
+netweevil-transit-network = { path = "../transit-network" }
 rustc-hash.workspace = true
 serde.workspace = true
 serde_json = { workspace = true, features = ["raw_value"] }

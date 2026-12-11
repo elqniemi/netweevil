@@ -16,8 +16,8 @@ use crate::params::{parameter_values, substitute, used_parameters};
 use crate::store::{DocumentKind, PlannerStore, Reference, SaveOptions, save, visit_references};
 use crate::street::select;
 use crate::{
-    BaseInfo, Change, ChangeKind, EdgeAnchor, IndoorOperation, JunctionNode, NodeAnchor,
-    ParameterValues, Part, Result, Scenario, ScenarioError, Selector,
+    BaseInfo, Change, ChangeKind, EdgeAnchor, EditStamp, FeedStamp, IndoorOperation, JunctionNode,
+    NodeAnchor, ParameterValues, Part, Result, Scenario, ScenarioError, Selector, TransitBase,
 };
 
 /// An end of an edge may move this far between two builds.
@@ -36,6 +36,25 @@ pub struct Base<'a> {
     pub names: Option<&'a [String]>,
     /// Without it, `indoor` changes stay unchecked.
     pub unknown_elements: Option<&'a UnknownElements<'a>>,
+    /// The loaded feeds and stored timetable edits. Without it, `transit`
+    /// and `feeds` changes stay unchecked and keep their stamp.
+    pub transit: Option<&'a dyn TransitBaseLookup>,
+}
+
+/// The feeds and timetable edits of a host, for stamps and checks of
+/// `transit` and `feeds` changes. Edits are in the forms of `edits`.
+pub trait TransitBaseLookup {
+    /// `imported_at` of a loaded feed; `None` when it is not loaded.
+    fn feed_imported_at(&self, feed_id: &str) -> Option<String>;
+    /// The feeds of a saved feed set; `None` when there is no such set.
+    fn feeds_of_set(&self, set: &str) -> Option<Vec<String>>;
+    /// The newest version of a stored edit; `None` when it is not stored.
+    fn edit_version(&self, edit_id: &str) -> Option<u32>;
+    /// The feeds that an edit was made for.
+    fn edit_feeds(&self, edit: &Value) -> Vec<String>;
+    /// What does not fit when the edit is applied to the loaded feeds:
+    /// errors of its report, and a changed base.
+    fn edit_problems(&self, edit: &Value) -> Vec<String>;
 }
 
 /// A place in a document that holds ids of the dataset.
@@ -149,7 +168,16 @@ pub fn stamp(document: &mut Value, base: Base<'_>) -> Result<()> {
             "edge {unknown} is not in the dataset"
         )));
     }
+    let transit = match base.transit {
+        Some(lookup) => transit_stamp(document, lookup),
+        // Without the feeds, the stamp that the document has stays.
+        None => document
+            .get("base")
+            .and_then(|base| base.get("transit"))
+            .and_then(|transit| serde_json::from_value(transit.clone()).ok()),
+    };
     let info = BaseInfo {
+        transit,
         dataset_id: base.dataset_id.to_string(),
         topology: base.topology_id.to_string(),
         anchors: edges
@@ -171,6 +199,96 @@ pub fn stamp(document: &mut Value, base: Base<'_>) -> Result<()> {
     Ok(())
 }
 
+/// The feeds and edit versions that the transit changes of a document use
+/// now. `None` when it has none.
+fn transit_stamp(document: &Value, lookup: &dyn TransitBaseLookup) -> Option<TransitBase> {
+    let mut changes = Vec::new();
+    transit_changes(document, &mut changes);
+    if changes.is_empty() {
+        return None;
+    }
+    let mut feeds = Vec::new();
+    let mut edits = Vec::new();
+    for kind in &changes {
+        match kind {
+            ChangeKind::Transit(change) => {
+                feeds.extend(change.feed_id.iter().cloned());
+                for entry in &change.edits {
+                    feeds.extend(lookup.edit_feeds(entry));
+                    if let Some((edit_id, version)) = stored_edit(entry) {
+                        let version = version.or_else(|| lookup.edit_version(&edit_id));
+                        if let Some(version) = version {
+                            edits.push(EditStamp { edit_id, version });
+                        }
+                    }
+                }
+            }
+            ChangeKind::Feeds(change) => {
+                feeds.extend(change.add.iter().cloned());
+                feeds.extend(change.replace.iter().flatten().cloned());
+                let set = change.feed_set.as_deref();
+                feeds.extend(
+                    set.and_then(|set| lookup.feeds_of_set(set))
+                        .into_iter()
+                        .flatten(),
+                );
+            }
+            _ => {}
+        }
+    }
+    let mut feeds = feeds
+        .into_iter()
+        .filter_map(|feed_id| {
+            let imported_at = lookup.feed_imported_at(&feed_id)?;
+            Some(FeedStamp {
+                feed_id,
+                imported_at,
+            })
+        })
+        .collect::<Vec<_>>();
+    feeds.sort();
+    feeds.dedup();
+    edits.sort();
+    edits.dedup();
+    Some(TransitBase { feeds, edits })
+}
+
+/// The `transit` and `feeds` changes of a document, with their parameters at
+/// their defaults where they have one.
+fn transit_changes(document: &Value, found: &mut Vec<ChangeKind>) {
+    match document {
+        Value::Array(items) => items.iter().for_each(|item| transit_changes(item, found)),
+        Value::Object(object) => {
+            let kind = object.get("kind").and_then(Value::as_str);
+            if matches!(kind, Some("transit" | "feeds")) {
+                let empty = ParameterValues::new();
+                let change = substitute(document, &empty)
+                    .ok()
+                    .and_then(|value| Change::from_value(&value).ok());
+                found.extend(change.map(|change| change.kind));
+                return;
+            }
+            for (name, item) in object {
+                if !matches!(name.as_str(), "analyses" | "base") {
+                    transit_changes(item, found);
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+/// The id and the version of a stored edit in `edits`.
+fn stored_edit(entry: &Value) -> Option<(String, Option<u32>)> {
+    let entry = serde_json::from_value::<netweevil_transit_network::EditUse>(entry.clone()).ok()?;
+    match entry.source {
+        netweevil_transit_network::EditSource::Stored { edit_id, version } => {
+            Some((edit_id, version))
+        }
+        netweevil_transit_network::EditSource::Inline(_) => None,
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum CheckStatus {
@@ -178,6 +296,10 @@ pub enum CheckStatus {
     Ok,
     /// Edge ids moved; `migrate` corrects them.
     Moved,
+    /// The timetable under a transit change is newer: a feed was imported
+    /// again, or a stored edit has a newer version. The change applies, and
+    /// results can differ from those before. `transit` lists what changed.
+    Changed,
     /// A parameter has no value, so the change was not checked.
     Unchecked,
     /// The change is for an engine that has no check yet.
@@ -211,6 +333,26 @@ pub struct ChangeCheck {
     /// Elements that the indoor site does not have.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub missing_elements: Vec<String>,
+    /// What differs in the feeds and timetable edits of a transit change.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub transit: Vec<TransitIssue>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub message: Option<String>,
+}
+
+/// One difference of the transit base of a change.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct TransitIssue {
+    /// `feed_missing`, `feed_imported_again`, `feed_set_missing`,
+    /// `edit_missing`, `edit_newer` or `edit_problem`.
+    pub issue: &'static str,
+    /// The feed, feed set or edit.
+    pub id: String,
+    /// What the document was made for: an import time or a version.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub was: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub now: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub message: Option<String>,
 }
@@ -427,14 +569,16 @@ fn check_document(
     };
     let made_on = info.base.unwrap_or_default();
     let same_base = made_on.topology == base.topology_id;
-    let found = if same_base {
+    let mut found = if same_base {
         Found::default()
     } else {
         Found {
             edges: find_anchors(base.topology, &made_on.anchors),
             nodes: find_nodes(base.topology, &made_on.nodes),
+            transit: None,
         }
     };
+    found.transit.clone_from(&made_on.transit);
     let checks = changes
         .iter()
         .enumerate()
@@ -516,6 +660,8 @@ fn check_document(
 struct Found {
     edges: FxHashMap<u32, Vec<u32>>,
     nodes: FxHashMap<u32, u32>,
+    /// The transit stamp of the document.
+    transit: Option<TransitBase>,
 }
 
 /// The nearest node to each anchor, when one is near.
@@ -620,6 +766,115 @@ fn selectors(kind: &ChangeKind) -> Option<Vec<&Selector>> {
     })
 }
 
+/// Compares the feeds and edits of a transit change with the stamp of its
+/// document and with what is loaded and stored now.
+fn check_transit(
+    check: &mut ChangeCheck,
+    kind: &ChangeKind,
+    found: &Found,
+    lookup: &dyn TransitBaseLookup,
+) {
+    let stamp = found.transit.clone().unwrap_or_default();
+    let mut issues = Vec::new();
+    let feed = |feed_id: &str, issues: &mut Vec<TransitIssue>| {
+        let was = stamp.feeds.iter().find(|feed| feed.feed_id == feed_id);
+        let was = was.map(|feed| feed.imported_at.clone());
+        match lookup.feed_imported_at(feed_id) {
+            None => issues.push(TransitIssue {
+                issue: "feed_missing",
+                id: feed_id.to_string(),
+                was,
+                now: None,
+                message: Some(format!("feed '{feed_id}' is not loaded")),
+            }),
+            Some(now) if was.as_ref().is_some_and(|was| *was != now) => {
+                issues.push(TransitIssue {
+                    issue: "feed_imported_again",
+                    id: feed_id.to_string(),
+                    was,
+                    now: Some(now),
+                    message: None,
+                });
+            }
+            Some(_) => {}
+        }
+    };
+    match kind {
+        ChangeKind::Transit(change) => {
+            if let Some(feed_id) = &change.feed_id {
+                feed(feed_id, &mut issues);
+            }
+            for entry in &change.edits {
+                for feed_id in lookup.edit_feeds(entry) {
+                    feed(&feed_id, &mut issues);
+                }
+                if let Some((edit_id, version)) = stored_edit(entry) {
+                    let newest = lookup.edit_version(&edit_id);
+                    let Some(newest) = newest else {
+                        issues.push(TransitIssue {
+                            issue: "edit_missing",
+                            id: edit_id.clone(),
+                            was: version.map(|v| v.to_string()),
+                            now: None,
+                            message: Some(format!("timetable edit '{edit_id}' is not stored")),
+                        });
+                        continue;
+                    };
+                    let stamped = stamp.edits.iter().find(|edit| edit.edit_id == edit_id);
+                    let was = version.or(stamped.map(|edit| edit.version));
+                    // A reference with its version keeps it; one without
+                    // takes the newest.
+                    if version.is_none() && was.is_some_and(|was| was != newest) {
+                        issues.push(TransitIssue {
+                            issue: "edit_newer",
+                            id: edit_id.clone(),
+                            was: was.map(|v| v.to_string()),
+                            now: Some(newest.to_string()),
+                            message: None,
+                        });
+                    }
+                }
+                for problem in lookup.edit_problems(entry) {
+                    issues.push(TransitIssue {
+                        issue: "edit_problem",
+                        id: stored_edit(entry).map_or_else(|| "inline edit".into(), |e| e.0),
+                        was: None,
+                        now: None,
+                        message: Some(problem),
+                    });
+                }
+            }
+        }
+        ChangeKind::Feeds(change) => {
+            for feed_id in change.add.iter().chain(change.replace.iter().flatten()) {
+                feed(feed_id, &mut issues);
+            }
+            if let Some(set) = &change.feed_set {
+                match lookup.feeds_of_set(set) {
+                    Some(feeds) => feeds.iter().for_each(|feed_id| feed(feed_id, &mut issues)),
+                    None => issues.push(TransitIssue {
+                        issue: "feed_set_missing",
+                        id: set.clone(),
+                        was: None,
+                        now: None,
+                        message: Some(format!("there is no feed set '{set}'")),
+                    }),
+                }
+            }
+        }
+        _ => {}
+    }
+    check.status = issues
+        .iter()
+        .map(|issue| match issue.issue {
+            "feed_imported_again" | "edit_newer" => CheckStatus::Changed,
+            _ => CheckStatus::Broken,
+        })
+        .max()
+        .unwrap_or(CheckStatus::Ok);
+    check.transit = issues;
+}
+
 /// Checks the ids that the operations of a network edit name.
 fn check_network_edit(
     check: &mut ChangeCheck,
@@ -707,6 +962,7 @@ fn check_change(
         lost_edge: false,
         missing_features: Vec::new(),
         missing_elements: Vec::new(),
+        transit: Vec::new(),
         message: None,
     };
     let mut names = Default::default();
@@ -727,6 +983,13 @@ fn check_change(
     };
     if matches!(change.kind, ChangeKind::NetworkEdit(_)) {
         check_network_edit(&mut check, raw, same_base, found, base);
+        return check;
+    }
+    if matches!(change.kind, ChangeKind::Transit(_) | ChangeKind::Feeds(_)) {
+        match base.transit {
+            Some(lookup) => check_transit(&mut check, &change.kind, found, lookup),
+            None => check.status = CheckStatus::Unchecked,
+        }
         return check;
     }
     if let ChangeKind::Indoor(change) = &change.kind {
