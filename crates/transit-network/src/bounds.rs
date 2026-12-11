@@ -1,10 +1,10 @@
 //! The bounding passes of `netweevil_transit` over several timetables.
 //!
 //! Each feed and each overlay has its connections in departure order. A pass
-//! takes them in slices of time no longer than the boarding slack: nobody can
-//! alight from one connection and board another one of the same slice, so the
-//! order of the timetables inside a slice has no effect. The connections of
-//! one run are all in one timetable.
+//! takes them in slices of time no longer than the slack of a change of
+//! vehicle: nobody can alight from one connection and board another one of the
+//! same slice, so the order of the timetables inside a slice has no effect.
+//! The connections of one run are all in one timetable.
 //!
 //! A pass reads the rows as the feed has them. Most rows fail the first test,
 //! the time at which somebody can be at their stop; only then does it matter
@@ -198,6 +198,11 @@ impl<'a> Marks<'a> {
     }
 }
 
+/// Least time between two departures of one rider in different vehicles.
+fn change_s(modes: &TransitModeOptions) -> u32 {
+    modes.board_slack_s.saturating_add(modes.transfer_slack_s)
+}
+
 /// Visits the rows of `ranges` in slices of rising departure times.
 /// `scan(stream, (start, end), until_s)` reads rows like [`Stream::forward`].
 fn in_order(
@@ -310,7 +315,7 @@ pub(crate) fn earliest_arrival_estimate(
     in_order(
         &streams,
         &ranges,
-        modes.board_slack_s,
+        change_s(modes),
         |stream, rows, until_s| {
             let scan = if streams[stream].visible.is_some() {
                 scan_estimate::<true>
@@ -470,7 +475,7 @@ pub(crate) fn reachability<'a>(
     in_reverse(
         &streams,
         &ranges,
-        modes.board_slack_s,
+        change_s(modes),
         |stream, rows, from_s| {
             let (first, bits) = &mut useful.streams[stream];
             let scan = if streams[stream].visible.is_some() {
@@ -612,7 +617,7 @@ pub(crate) fn forward_reach<'a>(
     in_order(
         &streams,
         &ranges,
-        modes.board_slack_s,
+        change_s(modes),
         |stream, rows, until_s| {
             let (first, bits) = &mut useful.streams[stream];
             let scan = if streams[stream].visible.is_some() {

@@ -1374,6 +1374,20 @@ impl<'a> SearchNetwork for NetworkRuntime<'a> {
     }
 
     #[inline]
+    fn has_departures(&self, stop_index: u32) -> bool {
+        let (feed, local) = self.network.local_stop(stop_index);
+        self.feeds[feed]
+            .departures_by_stop
+            .by_stop
+            .get(local as usize)
+            .is_some_and(|departures| !departures.is_empty())
+            || self
+                .network
+                .overlay(feed)
+                .is_some_and(|overlay| overlay.touches(local))
+    }
+
+    #[inline]
     fn transfers_from(
         &self,
         stop_index: u32,

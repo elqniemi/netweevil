@@ -157,12 +157,20 @@ impl StopSpatialIndex {
         let max_col = ((lon + lon_radius) / self.cell_degrees).floor() as i32;
         let min_row = (((lat - lat_radius).max(-90.0)) / self.cell_degrees).floor() as i32;
         let max_row = (((lat + lat_radius).min(90.0)) / self.cell_degrees).floor() as i32;
+        let (lat_reach, lon_reach) = (lat_radius * 1.000_001, lon_radius * 1.000_001);
         let mut candidates = Vec::new();
         let cell_count = (i64::from(max_col) - i64::from(min_col) + 1)
             .saturating_mul(i64::from(max_row) - i64::from(min_row) + 1);
         let mut visit = |stop_indexes: &[u32]| {
             for &stop_index in stop_indexes {
                 let stop = &bundle.stops[stop_index as usize];
+                // Most stops of the cells are out of reach. The box, a little
+                // wider than the circle, tells so without the trigonometry.
+                if (stop.lat - lat).abs() > lat_reach
+                    || (!wraps_longitude && (stop.lon - lon).abs() > lon_reach)
+                {
+                    continue;
+                }
                 let distance_m = haversine_m(lon, lat, stop.lon, stop.lat);
                 if distance_m <= max_distance_m {
                     candidates.push(StopCandidate::straight_line(stop_index, distance_m));
@@ -603,7 +611,7 @@ pub fn best_street_candidates_of<'a>(
         crate::model::TransitStreetAccessModel::Network
     );
     let network_estimator = use_network.then_some(street_estimator).flatten();
-    let mut best = HashMap::<u32, StreetCandidate>::new();
+    let mut best = StateMap::<u32, StreetCandidate>::default();
     for &mode in street_modes {
         let max_distance_m = if egress {
             mode.max_egress_distance_m(options)

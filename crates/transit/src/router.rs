@@ -837,7 +837,7 @@ fn forward_search<N: SearchNetwork>(
     let egress_by_stop = egress
         .iter()
         .map(|candidate| (candidate.stop_index, candidate))
-        .collect::<HashMap<_, _>>();
+        .collect::<StateMap<_, _>>();
     let mut best_final: Option<FinalCandidate> = None;
     let mut final_candidates = Vec::<FinalCandidate>::new();
     let collect_alternatives = request.alternatives.max_routes > 1;

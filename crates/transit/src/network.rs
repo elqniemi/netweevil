@@ -82,6 +82,9 @@ pub trait SearchNetwork: Sync {
         limit_s: u32,
     ) -> impl Iterator<Item = (u32, Self::Connection<'_>)>;
 
+    /// False when no connection leaves a stop.
+    fn has_departures(&self, stop_index: u32) -> bool;
+
     /// Walks from a stop of at most `max_distance_m`, the stop itself included.
     fn transfers_from(
         &self,
@@ -381,6 +384,14 @@ impl<'a> SearchNetwork for TransitRuntime<'a> {
             .iter()
             .rev()
             .map(move |index| (*index, &connections[*index as usize]))
+    }
+
+    #[inline]
+    fn has_departures(&self, stop_index: u32) -> bool {
+        self.departures_by_stop
+            .by_stop
+            .get(stop_index as usize)
+            .is_some_and(|departures| !departures.is_empty())
     }
 
     #[inline]

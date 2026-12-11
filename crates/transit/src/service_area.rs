@@ -478,12 +478,15 @@ pub(crate) fn search_service_area_origin<N: SearchNetwork>(
                     can_alight: false,
                     transfer_from_connection: todo.walk_context,
                 };
-                relax_state(
-                    heap,
-                    best,
-                    prev,
+                if best
+                    .get(&next_state)
+                    .is_some_and(|known| arrival_s >= *known)
+                {
+                    continue;
+                }
+                best.insert(next_state, arrival_s);
+                prev.insert(
                     next_state,
-                    arrival_s,
                     PrevStep::Transfer {
                         previous: entry.state,
                         departure_s: transfer_departure_s,
@@ -491,6 +494,13 @@ pub(crate) fn search_service_area_origin<N: SearchNetwork>(
                         network_transfer: None,
                     },
                 );
+                // Where nothing leaves, the walk is the end of the journey.
+                if network.has_departures(next_state.stop_index) {
+                    heap.push(QueueEntry {
+                        time_s: arrival_s,
+                        state: next_state,
+                    });
+                }
             }
         }
 
