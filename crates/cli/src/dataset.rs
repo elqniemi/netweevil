@@ -9,7 +9,7 @@ use netweevil_ingest::{
     CompactionOptions, DEFAULT_COMPACTION_TOLERANCE_M, DEFAULT_MAX_FILL_GROWTH,
     DatasetImportOptions, DatasetImportProgress, DatasetImportStage, DatasetUpdateInput,
     DatasetUpdateOptions, DemImportOptions, ReorderPolicy, audit_geopackage_dataset,
-    import_dataset, load_gpkg_mapping, update_dataset,
+    import_dataset, load_gpkg_mapping, return_freed_memory_early, update_dataset,
 };
 use netweevil_persist::{WorkspacePaths, read_dataset_manifests, read_topology_bundle};
 
@@ -200,6 +200,7 @@ impl From<SourceFormatArg> for SourceFormat {
 }
 
 pub(crate) fn dataset_import(paths: &WorkspacePaths, args: DatasetImportArgs) -> Result<()> {
+    return_freed_memory_early();
     let mut progress_line_len = 0_usize;
     let source_label = args
         .sources

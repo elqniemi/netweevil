@@ -15,3 +15,20 @@ pub(crate) fn release_freed() {
         libc::malloc_trim(0);
     }
 }
+
+/// Makes the C library return freed memory early for the rest of the
+/// process.
+///
+/// By default every thread keeps up to 64 MB of freed memory for reuse, and
+/// the size from which blocks are returned at once grows with use. A build
+/// frees large arrays on every thread, so both are fixed here. This is a
+/// process-wide setting: call it from a process that only builds a dataset,
+/// not from one that also answers queries.
+pub fn return_freed_memory_early() {
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    // SAFETY: `mallopt` takes plain integers and the allocator's own locks.
+    unsafe {
+        libc::mallopt(libc::M_MMAP_THRESHOLD, 1 << 20);
+        libc::mallopt(libc::M_TRIM_THRESHOLD, 4 << 20);
+    }
+}

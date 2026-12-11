@@ -45,6 +45,7 @@ pub use compact::{
     CompactionMode, CompactionOptions, DEFAULT_COMPACTION_TOLERANCE_M, MAX_COMPACTION_TOLERANCE_M,
 };
 pub use dem::ElevationSampler;
+pub use heap::return_freed_memory_early;
 pub use import::{
     DatasetImportOptions, DatasetImportProgress, DatasetImportStage, DemImportOptions,
     detect_source_format, import_dataset,
