@@ -29,6 +29,8 @@ pub struct AddedStopWalks {
     stops: Vec<(String, u32)>,
     walks: Csr<StopCandidate>,
     table: PackedTransitTransferTable,
+    /// Added stops with stops around them, but with no way to or from any.
+    cut_off: Vec<String>,
 }
 
 impl AddedStopWalks {
@@ -54,7 +56,10 @@ impl AddedStopWalks {
             return Ok(None);
         }
         let mut near = BTreeSet::new();
+        // The id of each added stop, and whether no stop of the feeds is near.
+        let mut added_ids = Vec::new();
         for (_, _, stop) in &added {
+            let mut alone = true;
             for (feed, (router, _)) in feeds.iter().enumerate() {
                 let found = router.stop_spatial_index().nearby_stops(
                     router.bundle(),
@@ -62,8 +67,10 @@ impl AddedStopWalks {
                     stop.lat,
                     options.max_transfer_distance_m,
                 );
+                alone &= found.is_empty();
                 near.extend(found.iter().map(|found| (feed, found.stop_index)));
             }
+            added_ids.push((stop.stop_id.clone(), alone));
         }
         let added_count = added.len();
         let mut numbers = Vec::new();
@@ -95,10 +102,29 @@ impl AddedStopWalks {
             |id| by_id.get(id).copied(),
             &table,
         )?;
+        // A walk to an added stop is there when one from it is, except on
+        // one-way ways, so both directions count.
+        let mut reached = vec![false; added_count];
+        for (from, row) in walks.rows().enumerate() {
+            for stop in [from]
+                .into_iter()
+                .filter(|_| !row.is_empty())
+                .chain(row.iter().map(|walk| walk.stop_index as usize))
+            {
+                if let Some(reached) = reached.get_mut(stop) {
+                    *reached = true;
+                }
+            }
+        }
+        let cut_off = (added_ids.into_iter().zip(reached))
+            .filter(|((_, alone), reached)| !alone && !reached)
+            .map(|((id, _), _)| id)
+            .collect();
         Ok(Some(Self {
             stops: numbers,
             walks,
             table,
+            cut_off,
         }))
     }
 
@@ -113,6 +139,12 @@ impl AddedStopWalks {
 
     pub fn is_empty(&self) -> bool {
         self.table.is_empty()
+    }
+
+    /// Ids of the added stops that have other stops near them but no walk to
+    /// any: the profile has no connected street at their place.
+    pub fn cut_off(&self) -> &[String] {
+        &self.cut_off
     }
 
     /// Adds the walks to the rows of their stops, nearest first. Gives the

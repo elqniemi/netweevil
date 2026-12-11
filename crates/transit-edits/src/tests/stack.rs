@@ -1,3 +1,8 @@
+use netweevil_transit::{
+    AccessMode, StreetTimeEstimator, TransitTransferBuildOptions, build_transit_transfer_table,
+};
+use netweevil_transit_network::{NetworkFeed, NetworkOptions, TransitNetworks};
+
 use super::*;
 
 fn stack(layers: &[EditLayer<'_>], router: &Arc<PreparedTransitRouter>) -> EditedFeeds {
@@ -267,4 +272,95 @@ fn the_map_shows_the_lines_before_and_after() {
             .iter()
             .all(|line| line["runs_before"] == line["runs_after"])
     );
+}
+
+#[test]
+fn the_examples_can_be_read() {
+    for (raw, variants) in [
+        (
+            include_str!("../../../../examples/transit-edits/lelylijn.json"),
+            2,
+        ),
+        (
+            include_str!("../../../../examples/transit-edits/rantarata.json"),
+            1,
+        ),
+    ] {
+        assert_eq!(TransitEdit::parse(raw).unwrap().variants.len(), variants);
+    }
+}
+
+/// Walks take 100 seconds, and the places north of 53.001 have no streets.
+struct Streets;
+
+impl StreetTimeEstimator for Streets {
+    fn street_time_s(
+        &self,
+        _: AccessMode,
+        _: bool,
+        _: f64,
+        from_lat: f64,
+        _: f64,
+        to_lat: f64,
+    ) -> Option<u32> {
+        (from_lat.max(to_lat) < 53.001).then_some(100)
+    }
+}
+
+#[test]
+fn new_stops_have_routed_walks_or_a_note() {
+    // A bus from next to D, and one from a place without a street.
+    let line = |stop_id: &str, lat: f64| {
+        json!({"op": "add_line", "line_id": stop_id, "short_name": stop_id,
+               "stops": [{"stop_id": stop_id, "lon": 6.031, "lat": lat},
+                         {"stop_id": format!("{stop_id}2"), "lon": 6.2, "lat": 53.1}],
+               "services": [{"windows": [{"start": "07:20", "end": "07:21", "headway_min": 10}]}]})
+    };
+    let edit = edit(json!([line("X", 53.0005), line("Y", 53.002)]));
+    let options = TransitTransferBuildOptions {
+        dataset_id: "streets".into(),
+        profile_id: "walk".into(),
+        max_transfer_distance_m: 400.0,
+        max_candidates_per_stop: 8,
+    };
+    let bundle = feed().shared_bundle();
+    let table = build_transit_transfer_table(&bundle, &options, &Streets).unwrap();
+    let router =
+        Arc::new(PreparedTransitRouter::new_with_transfer_tables(bundle, vec![table]).unwrap());
+    let host = EditHost::new("unused", "unused");
+    let chosen = [ChosenEdit {
+        edit,
+        variant: None,
+    }];
+    let edits = host
+        .prepare(&chosen, std::slice::from_ref(&router), None)
+        .unwrap();
+    let walks = host.walks(&edits, &options, |_| Ok(Streets)).unwrap();
+    let mut brief = edits.brief.clone();
+    brief.report_walks(Ok(walks.as_deref()));
+    assert_eq!(brief.notes().len(), 1, "{:?}", brief.notes());
+    assert_eq!(brief.issues[0].stop_id.as_deref(), Some("Y"));
+
+    let mut feed = NetworkFeed::scheduled(Arc::clone(&router));
+    feed.edits = edits.feeds[0].overlay.clone();
+    let view = TransitNetworks::new()
+        .view_with_walks(vec![feed], &NetworkOptions::new(0), walks)
+        .unwrap();
+    for (arrive_by, time) in [(false, "06:50"), (true, "07:50")] {
+        let request = json!({
+            "route_id": "r",
+            "origin": {"id": "o", "lon": 6.0, "lat": 53.0},
+            "destination": {"id": "d", "lon": 6.2, "lat": 53.1},
+            "time": {"datetime": format!("2026-05-11T{time}:00"), "arrive_by": arrive_by},
+            "modes": {"transfer_profile_id": "walk"}
+        });
+        let request = serde_json::from_value(request).unwrap();
+        let result = view.execute_route(&request, None).unwrap();
+        let walk = (result.legs.iter())
+            .find(|leg| leg.to_id == "X")
+            .unwrap_or_else(|| panic!("{result:?}"));
+        assert_eq!(walk.from_id, "D");
+        assert_eq!(walk.arrival_s - walk.departure_s, 100);
+        assert!(walk.network_path.is_some());
+    }
 }

@@ -22,6 +22,7 @@ Run all commands from the repository root. In a source checkout, use
 | [`temporal/`](temporal/) | A holiday calendar and a time-dependent overlay CSV | [Multilayer temporal routing](../docs/guides/multilayer-temporal-routing.md) |
 | [`traffic/`](traffic/) | Synthetic historical speed sets for Groningen, by road and by H3 cell | [Traffic](../docs/guides/traffic.md) |
 | [`transit/`](transit/) | Stop binding tables for `transit bindings apply` and `--stop-bindings` | [Transit](../docs/guides/transit.md) |
+| [`transit-edits/`](transit-edits/) | Timetable edits: a railway from Lelystad to Groningen in two variants (on a Dutch feed `gtfs_nl`), and the trains between Helsinki and Turku on a new line (on the feed `fi/digitraffic`, imported as `vr`). Alignments, speeds and timetables are assumptions | [Edit a timetable](../docs/guides/transit-edits.md) |
 | [`experiments/`](experiments/) | A study file for `experiment run` | [Reports and experiments](../docs/guides/reports-and-experiments.md) |
 | [`perf/`](perf/) | Route corpora for `netweevil bench` | [`perf/README.md`](perf/README.md) |
 

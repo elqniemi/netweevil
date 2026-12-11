@@ -1,6 +1,7 @@
 //! What applying edits tells: the effect of each change, what did not match
 //! the timetable, and where edits get in each other's way.
 
+use netweevil_transit_network::AddedStopWalks;
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -117,24 +118,59 @@ impl EditBrief {
     /// What a person has to know of the edits, as one line each. Empty when
     /// they were applied as they are.
     pub fn notes(&self) -> Vec<String> {
-        let conflicts = self.conflicts.iter().map(|conflict| {
-            format!(
-                "edit '{}', change '{}': {}",
-                conflict.edit_id, conflict.change, conflict.message
-            )
-        });
+        let conflicts = self
+            .conflicts
+            .iter()
+            .map(|conflict| note(&conflict.edit_id, Some(&conflict.change), &conflict.message));
         let issues = self
             .issues
             .iter()
             .filter(|issue| issue.severity != Severity::Info);
-        let issues = issues.map(|issue| match &issue.change {
-            Some(change) => format!(
-                "edit '{}', change '{change}': {}",
-                issue.edit_id, issue.message
-            ),
-            None => format!("edit '{}': {}", issue.edit_id, issue.message),
-        });
+        let issues =
+            issues.map(|issue| note(&issue.edit_id, issue.change.as_deref(), &issue.message));
         conflicts.chain(issues).collect()
+    }
+
+    /// Reports that added stops have no transfers with a transfer profile:
+    /// all of them for the reason of `walks`, or those without a way.
+    pub fn report_walks(&mut self, walks: Result<Option<&AddedStopWalks>, String>) {
+        let mut warn = |message, stop_id| {
+            self.issues.push(EditIssue {
+                severity: Severity::Warning,
+                code: "no_transfer_walks".into(),
+                message,
+                edit_id: String::new(),
+                change: None,
+                feed_id: None,
+                route_id: None,
+                stop_id,
+            });
+        };
+        match walks {
+            Ok(walks) => {
+                for stop_id in walks.map_or(&[][..], AddedStopWalks::cut_off) {
+                    let message = format!(
+                        "the new stop '{stop_id}' has no transfers: profile '{}' finds no way from its place to the stops around it",
+                        walks.map_or("", AddedStopWalks::profile_id)
+                    );
+                    warn(message, Some(stop_id.clone()));
+                }
+            }
+            Err(reason) => warn(
+                format!("the stops that edits add have no transfers: {reason}"),
+                None,
+            ),
+        }
+    }
+}
+
+/// One line for a person. The edit of a request has no id.
+fn note(edit_id: &str, change: Option<&str>, message: &str) -> String {
+    match (edit_id, change) {
+        ("", None) => message.to_owned(),
+        ("", Some(change)) => format!("change '{change}': {message}"),
+        (edit_id, None) => format!("edit '{edit_id}': {message}"),
+        (edit_id, Some(change)) => format!("edit '{edit_id}', change '{change}': {message}"),
     }
 }
 

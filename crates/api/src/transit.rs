@@ -36,6 +36,17 @@ use crate::transit_feeds::{
     FindStop, RequestFeeds, feeds_not_loaded, network_context, request_feeds, unavailable,
 };
 
+/// The error of a request. With several feeds or edits the message says where
+/// and why.
+fn failed(error: &anyhow::Error, is_network: bool) -> ApiError {
+    unavailable(error).unwrap_or_else(|| {
+        ApiError::bad_request(match is_network {
+            true => format!("{error:#}"),
+            false => error.to_string(),
+        })
+    })
+}
+
 #[derive(Debug, serde::Deserialize)]
 pub(crate) struct TransitBindingsQuery {
     #[serde(default)]
@@ -131,6 +142,7 @@ pub(crate) async fn transit_route_handler(
 ) -> Result<Json<TransitRouteExecutionResponse>, ApiError> {
     let runtime = state.runtime()?;
     let feeds = request_feeds(&state, &runtime, &payload.feeds)?;
+    let is_network = matches!(feeds, RequestFeeds::Network(_));
     let not_loaded = feeds_not_loaded(&state, &runtime, &payload.feeds).await?;
     info!(
         endpoint = "transit_route",
@@ -247,7 +259,7 @@ pub(crate) async fn transit_route_handler(
     .await
     .map_err(|error| {
         warn!(endpoint = "transit_route", route_id = %route_id, %error, "request failed");
-        unavailable(&error).unwrap_or_else(|| ApiError::bad_request(error.to_string()))
+        failed(&error, is_network)
     })?;
     service.walking_geometry = match walking_geometry {
         TransitWalkingGeometry::StraightLine => "straight_line".to_string(),

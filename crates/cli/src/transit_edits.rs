@@ -145,8 +145,7 @@ pub(crate) fn ready_edits(
     streets: Option<&dyn StreetHost>,
 ) -> Result<ReadyEdits> {
     let prepared = host.prepare(edits, routers, streets)?;
-    let brief = prepared.brief.clone();
-    let mut notes = brief.notes();
+    let mut brief = prepared.brief.clone();
     let mut walks = None;
     let transfers = modes.and_then(|modes| Some((modes, modes.transfer_profile_id.as_ref()?)));
     if let Some((modes, profile_id)) = transfers {
@@ -164,17 +163,16 @@ pub(crate) fn ready_edits(
                 walks = host.walks(&prepared, &options, |stops| {
                     BoundStopTransferEstimator::new(engine, stops)
                 })?;
+                brief.report_walks(Ok(walks.as_deref()));
             }
-            Err(error) => notes.push(format!(
-                "the stops that edits add have no transfers: {error:#}"
-            )),
+            Err(error) => brief.report_walks(Err(format!("{error:#}"))),
         }
     }
     Ok(ReadyEdits {
         prepared,
         walks,
+        notes: brief.notes(),
         brief,
-        notes,
     })
 }
 

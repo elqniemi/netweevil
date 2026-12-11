@@ -22,7 +22,7 @@ use netweevil_transit::{
     TransitStop, TransitTransferBuildOptions,
 };
 use netweevil_transit_edits::{
-    ChosenEdit, EditBrief, EditHost, EditIssue, Severity, StreetHost, UnknownEdit, unchosen_feeds,
+    ChosenEdit, EditBrief, EditHost, StreetHost, UnknownEdit, unchosen_feeds,
 };
 use netweevil_transit_network::realtime::{DEFAULT_MAX_AGE_S, LiveData, LiveFeedStatus};
 use netweevil_transit_network::{
@@ -309,7 +309,9 @@ impl NetworkRequest {
         let routers = self.feeds.iter().map(|feed| Arc::clone(&feed.router));
         let edits = transit
             .edits
-            .prepare(&edits, &routers.collect::<Vec<_>>(), Some(&*runtime))?;
+            .prepare(&edits, &routers.collect::<Vec<_>>(), Some(&*runtime))
+            // The place in the document and the cause are in the chain.
+            .map_err(|error| anyhow::anyhow!("{error:#}"))?;
         for (feed, edited) in self.feeds.iter_mut().zip(&edits.feeds) {
             let Some(overlay) = &edited.overlay else {
                 continue;
@@ -320,7 +322,6 @@ impl NetworkRequest {
             }
         }
         let mut brief = edits.brief.clone();
-        let mut notes = brief.notes();
         let mut walks = None;
         if let Some(profile_id) = &modes.transfer_profile_id {
             match runtime.profiles.get(profile_id) {
@@ -335,29 +336,15 @@ impl NetworkRequest {
                     walks = transit.edits.walks(&edits, &options, |_| {
                         Ok(TransferWalkEstimator::new(profile_id, engine))
                     })?;
+                    brief.report_walks(Ok(walks.as_deref()));
                 }
-                None => {
-                    let note = format!(
-                        "the stops that edits add have no transfers: profile '{profile_id}' is not loaded"
-                    );
-                    brief.issues.push(EditIssue {
-                        severity: Severity::Warning,
-                        code: "no_transfer_walks".into(),
-                        message: note.clone(),
-                        edit_id: String::new(),
-                        change: None,
-                        feed_id: None,
-                        route_id: None,
-                        stop_id: None,
-                    });
-                    notes.push(note);
-                }
+                None => brief.report_walks(Err(format!("profile '{profile_id}' is not loaded"))),
             }
         }
         let view = transit
             .networks
             .view_with_walks(self.feeds, &self.options, walks)?;
-        Ok((view.with_notes(notes), Some(brief)))
+        Ok((view.with_notes(brief.notes()), Some(brief)))
     }
 }
 

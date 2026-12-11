@@ -221,7 +221,9 @@ data: its status is `no_data`, and `required` fails for a journey that needs it.
 New stops get transfers by walking distance, as stops of two feeds do. With a routed transfer profile
 (`transfer_profile_id`) the walks to and from new stops are routed when the request is prepared. This
 needs the profile in the API, or `--edit-dataset` and `--edit-profile` on the command line. Without it
-the result says that new stops have no transfers.
+the result says that new stops have no transfers. A new stop can also be at a place that the profile
+cannot reach, such as a street that is not connected to the others. The result then names the stop in
+`issues` with the code `no_transfer_walks`.
 
 ## How it is applied
 
@@ -239,7 +241,21 @@ base timetable. Nothing is imported or built.
 
 ### Cost
 
-@@COST@@
+Milliseconds on a workstation with 16 threads, measured from outside the API with an inline document. The
+feeds are a regional one (Groningen, 7 days, 0.9 million connections) and the national one of the
+Netherlands (2 days, 4.3 million connections). "First" is a journey with an edit that was not used
+before, "again" the same request after it. The same journey without an edit takes 1.2 ms and 2.1 ms.
+
+| Edit | Regional: departures | First | Again | National: departures | First | Again |
+|---|---|---|---|---|---|---|
+| A new bus line | 1,358 | 5 | 1.8 | 388 | 5 | 3.6 |
+| One stop closed | 3,682 | 37 | 1.8 | 300 | 24 | 4.8 |
+| One route 10 % faster | 975 | 23 | 1.7 | 390 | 32 | 4.7 |
+| All buses in the city every 10 minutes | 28,494 | 268 | 2.0 | 12,502 | 141 | 3.4 |
+| All buses 5 % faster | 39,979 | 464 | 1.9 | 206,293 | 2,496 | 6.1 |
+
+"Departures" are those that change, are added or go, over all days. The first edit on a loaded feed also
+makes the index of the feed: about 80 ms for the national feed.
 
 ## Reports
 
