@@ -30,7 +30,7 @@ use netweevil_report::{
 };
 use netweevil_transit::{
     AccessMode, TransitRouteRequest, TransitRouteResult, TransitStreetAccessModel,
-    load_transit_request, read_transit_bundle,
+    load_transit_request,
 };
 use serde::{Deserialize, Serialize};
 
@@ -1102,8 +1102,7 @@ pub(crate) fn analyze_scenario_batch(
 
 pub(crate) fn analyze_transit_route(paths: &WorkspacePaths, args: TransitRouteArgs) -> Result<()> {
     let manifest = read_transit_manifest(paths, &args.feed)?;
-    let bundle = read_transit_bundle(&manifest.bundle_path)
-        .with_context(|| format!("reading transit bundle {}", manifest.bundle_path))?;
+    let router = prepare_registered_transit_router(&manifest)?;
     let mut request = load_transit_request(&args.request)?;
     args.fares.apply(&mut request)?;
     let street_estimator = if validate_network_street_access_modes(&request)? {
@@ -1120,12 +1119,11 @@ pub(crate) fn analyze_transit_route(paths: &WorkspacePaths, args: TransitRouteAr
             paths,
             dataset_id,
             profile_path,
-            &bundle,
+            &router.stops(),
         )?)
     } else {
         None
     };
-    let router = prepare_registered_transit_router(&manifest, bundle)?;
     let catalog = netweevil_site::SiteCatalog::new(paths.clone());
     let composite = crate::indoor::indoor_transit_estimator(
         &catalog,
@@ -1156,8 +1154,7 @@ pub(crate) fn analyze_transit_route(paths: &WorkspacePaths, args: TransitRouteAr
 
 pub(crate) fn analyze_transit_batch(paths: &WorkspacePaths, args: TransitBatchArgs) -> Result<()> {
     let manifest = read_transit_manifest(paths, &args.feed)?;
-    let bundle = read_transit_bundle(&manifest.bundle_path)
-        .with_context(|| format!("reading transit bundle {}", manifest.bundle_path))?;
+    let router = prepare_registered_transit_router(&manifest)?;
     let mut document = load_transit_batch(&args.requests)?;
     for request in &mut document.requests {
         args.fares.apply(request)?;
@@ -1190,12 +1187,11 @@ pub(crate) fn analyze_transit_batch(paths: &WorkspacePaths, args: TransitBatchAr
             paths,
             dataset_id,
             profile_path,
-            &bundle,
+            &router.stops(),
         )?)
     } else {
         None
     };
-    let router = prepare_registered_transit_router(&manifest, bundle)?;
     let mut items = Vec::new();
     let mut failures = Vec::new();
     let mut scheduled_count = 0_usize;

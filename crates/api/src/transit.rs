@@ -17,7 +17,7 @@ use netweevil_transit::{
     AccessMode, StreetTimeEstimator, TransitCatchmentMode, TransitIsochroneFeature, TransitLeg,
     TransitLegType, TransitModeOptions, TransitPoint, TransitRouteResult,
     TransitServiceAreaRequest, TransitStop, TransitStopBindingTarget, TransitStreetAccessModel,
-    TransitStreetPath, TransitWalkingGeometry,
+    TransitStreetPath, TransitTimetableLayout, TransitWalkingGeometry,
 };
 use tracing::{info, warn};
 
@@ -66,7 +66,8 @@ pub(crate) async fn transit_bindings_handler(
         let topology = engine.topology();
         let mut component_sizes = HashMap::<u32, usize>::new();
         for component in &topology.node_component_ids { *component_sizes.entry(*component).or_default() += 1; }
-        let stops = feed.router.bundle().stops.iter().filter(|stop| stop.binding.is_some()
+        let bundle = feed.router.stops();
+        let stops = bundle.stops.iter().filter(|stop| stop.binding.is_some()
             && query.stop_id.as_ref().is_none_or(|id| &stop.stop_id == id)).collect::<Vec<_>>();
         let total = stops.len();
         let mut features = Vec::new();
@@ -156,7 +157,7 @@ pub(crate) async fn transit_route_handler(
         } else {
             None
         };
-    let router = Arc::clone(&feed.router);
+    let router = feed.router.clone();
     let manifest = feed.manifest.clone();
     let route_id = request.route_id.clone();
     let pedestrian_profile_id = street_engines
@@ -200,15 +201,11 @@ pub(crate) async fn transit_route_handler(
             None => estimator.as_ref().map(|e| e as &dyn StreetTimeEstimator),
         };
         let mut result = router.execute_route_with_street_estimator(&request, street)?;
+        let feed = router.result_stops(&result);
         if replace_geometry && let Some(engines) = street_engines.as_ref() {
-            replace_transit_street_leg_geometries(
-                &mut result,
-                engines,
-                &router.bundle().stops,
-                &request,
-            );
+            replace_transit_street_leg_geometries(&mut result, engines, &feed.stops, &request);
         }
-        anchor_transit_platform_geometry(&mut result, router.bundle(), &topology);
+        anchor_transit_platform_geometry(&mut result, &feed, &topology);
         Ok(result)
     })
     .await
@@ -223,7 +220,11 @@ pub(crate) async fn transit_route_handler(
             service_days: manifest.service_days,
             agency_timezone: manifest.agency_timezone,
             time_origin_unix_s: manifest.time_origin_unix_s,
-            route_engine: "scheduled_connection_scan_street_transit".to_string(),
+            route_engine: match manifest.timetable {
+                TransitTimetableLayout::Connections => "scheduled_connection_scan_street_transit",
+                TransitTimetableLayout::Patterns => "trip_pattern_rounds_street_transit",
+            }
+            .to_string(),
             walking_geometry: match walking_geometry {
                 TransitWalkingGeometry::StraightLine => "straight_line".to_string(),
                 TransitWalkingGeometry::Network => "network".to_string(),
@@ -256,7 +257,7 @@ pub(crate) async fn transit_service_area_handler(
         "request"
     );
     let manifest = feed.manifest.clone();
-    let router = Arc::clone(&feed.router);
+    let router = feed.router.clone();
     let request = payload.request;
     let transfer_profile_id = request.modes.transfer_profile_id.clone();
     let isochrone = request.catchment_mode == TransitCatchmentMode::StreetIsochrone;
@@ -304,7 +305,11 @@ pub(crate) async fn transit_service_area_handler(
         service_days: manifest.service_days,
         agency_timezone: manifest.agency_timezone,
         time_origin_unix_s: manifest.time_origin_unix_s,
-        route_engine: "scheduled_connection_scan_transit_service_area".to_string(),
+        route_engine: match manifest.timetable {
+            TransitTimetableLayout::Connections => "scheduled_connection_scan_transit_service_area",
+            TransitTimetableLayout::Patterns => "trip_pattern_rounds_transit_service_area",
+        }
+        .to_string(),
         walking_geometry: if isochrone {
             "network"
         } else {

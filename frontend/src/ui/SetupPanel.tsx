@@ -644,6 +644,7 @@ function TransitStep({ info }: { info: WorkspaceInfo | null }) {
   const [name, setName] = useState("");
   const [start, setStart] = useState(() => new Date().toISOString().slice(0, 10));
   const [days, setDays] = useState(7);
+  const [timetable, setTimetable] = useState<"connections" | "patterns">("connections");
   // The loaded dataset, or the only imported one: its area is the region of the import.
   const clipDataset = info?.active?.dataset_id ?? (info?.datasets.length === 1 ? info.datasets[0].dataset_id : null);
   const [clipToDataset, setClipToDataset] = useState(true);
@@ -660,7 +661,7 @@ function TransitStep({ info }: { info: WorkspaceInfo | null }) {
     setError(null);
     try {
       const clip = clipDataset && clipToDataset ? { dataset: clipDataset, buffer_m: marginM, trips: tripPolicy } : undefined;
-      const started = await call<{ job_id: string }>("/v1/workspace/transit/import", { body: { source, name, service_start: start, service_days: days, clip } });
+      const started = await call<{ job_id: string }>("/v1/workspace/transit/import", { body: { source, name, ...(timetable === "patterns" ? { timetable } : { service_start: start, service_days: days }), clip } });
       setJobId(started.job_id);
     } catch (e) {
       setError((e as Error).message);
@@ -690,14 +691,26 @@ function TransitStep({ info }: { info: WorkspaceInfo | null }) {
           <input type="text" value={name} onChange={(e) => setName(e.target.value.replace(/[^A-Za-z0-9_-]/g, "_"))} placeholder="gtfs_nl_2026" />
         </label>
         <label className="field">
-          <span>First service date</span>
-          <input type="date" value={start} onChange={(e) => setStart(e.target.value)} />
+          <span>Service days</span>
+          <select value={timetable} onChange={(e) => setTimetable(e.target.value as typeof timetable)}>
+            <option value="connections">A window of days, all features</option>
+            <option value="patterns">The whole calendar, for very large feeds</option>
+          </select>
+          {timetable === "patterns" && <small className="muted">Without fares, alternative journeys, location-allocation and the GTFS editor.</small>}
         </label>
-        <label className="field">
-          <span>Days of service to expand</span>
-          <input type="number" min={1} max={31} value={days} onChange={(e) => setDays(Number(e.target.value))} />
-          <small className="muted">Seven days covers a weekly pattern; more days cost memory.</small>
-        </label>
+        {timetable === "connections" && (
+          <>
+            <label className="field">
+              <span>First service date</span>
+              <input type="date" value={start} onChange={(e) => setStart(e.target.value)} />
+            </label>
+            <label className="field">
+              <span>Days of service to expand</span>
+              <input type="number" min={1} max={31} value={days} onChange={(e) => setDays(Number(e.target.value))} />
+              <small className="muted">Seven days covers a weekly pattern; more days cost memory.</small>
+            </label>
+          </>
+        )}
       </div>
       {clipDataset && (
         <>
@@ -729,7 +742,7 @@ function TransitStep({ info }: { info: WorkspaceInfo | null }) {
         </>
       )}
       <div className="run-row">
-        <button type="button" className="btn btn-primary" onClick={() => void begin()} disabled={!source || !name || !start || running}>
+        <button type="button" className="btn btn-primary" onClick={() => void begin()} disabled={!source || !name || (timetable === "connections" && !start) || running}>
           {running ? "Importing…" : "Import GTFS feed"}
         </button>
         {error && <span className="error-text">{error}</span>}
@@ -754,6 +767,7 @@ function TransitStep({ info }: { info: WorkspaceInfo | null }) {
                 <td>
                   <strong>{f.feed_id}</strong>
                   {f.loaded && <span className="muted"> · loaded</span>}
+                  {f.timetable === "patterns" && <div className="muted">Stored as trip patterns</div>}
                   {f.scenario_id && <div className="muted">GTFS editor scenario {f.scenario_id}</div>}
                 </td>
                 <td>

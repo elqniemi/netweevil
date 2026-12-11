@@ -1,3 +1,5 @@
+use axum::response::IntoResponse;
+
 use super::*;
 use netweevil_core::{
     AccessMask, BuildStage, CacheBundleId, DatasetId, DirectedEdge, EdgeBasedTopology, EdgeId,
@@ -257,4 +259,132 @@ fn profile_templates_and_their_examples_compile() {
             "{name} cannot use the street"
         );
     }
+}
+
+fn write_gtfs_dir(dir: &Path) {
+    fs::create_dir_all(dir).unwrap();
+    for (name, text) in [
+        (
+            "agency.txt",
+            "agency_id,agency_name,agency_url,agency_timezone\nA,Fixture,https://example.test,Europe/Amsterdam\n",
+        ),
+        (
+            "stops.txt",
+            "stop_id,stop_name,stop_lat,stop_lon\nA,Alpha,53.0,6.0\nB,Beta,53.0,6.02\n",
+        ),
+        (
+            "routes.txt",
+            "route_id,route_short_name,route_long_name,route_type\nR,1,Line 1,3\n",
+        ),
+        (
+            "trips.txt",
+            "route_id,service_id,trip_id,trip_headsign\nR,WEEK,T1,Beta\n",
+        ),
+        (
+            "calendar.txt",
+            "service_id,monday,tuesday,wednesday,thursday,friday,saturday,sunday,start_date,end_date\nWEEK,1,1,1,1,1,1,1,20260501,20260831\n",
+        ),
+        (
+            "stop_times.txt",
+            "trip_id,arrival_time,departure_time,stop_id,stop_sequence\nT1,08:10:00,08:10:00,A,1\nT1,08:20:00,08:20:00,B,2\n",
+        ),
+    ] {
+        fs::write(dir.join(name), text).unwrap();
+    }
+}
+
+/// A feed imported with `timetable: patterns` covers the whole calendar,
+/// answers routes and service areas, and refuses what only the other layout
+/// has.
+#[tokio::test]
+async fn pattern_feeds_are_imported_loaded_and_dispatched() {
+    use crate::transit::{transit_route_handler, transit_service_area_handler};
+
+    let paths = temp_workspace();
+    let source = paths.uploads_dir.join("feed");
+    write_gtfs_dir(&source);
+    let (manifest, _) = import_pattern_feed(
+        &paths,
+        &source,
+        &PatternImportOptions {
+            name: "wide".into(),
+            ..PatternImportOptions::default()
+        },
+        "feed",
+    )
+    .unwrap();
+    assert_eq!(manifest.service_days, 123);
+    assert!(manifest.bundle_path.ends_with("transit-wide.patterns"));
+    let stored: Value = read_json(paths.transit_feeds_dir.join("wide.json")).unwrap();
+    assert_eq!(stored["timetable"], "patterns");
+
+    let state = crate::traffic::tests::state();
+    let runtime = state.runtime().unwrap_or_else(|_| panic!("a runtime"));
+    runtime.insert_transit_feed(
+        crate::state::load_transit_feed(&paths, "test", &Default::default(), "wide").unwrap(),
+    );
+    let request = json!({"feed_id": "wide", "request": {
+        "route_id": "late",
+        "origin": {"id": "o", "lon": 6.0, "lat": 53.0},
+        "destination": {"id": "d", "lon": 6.02, "lat": 53.0},
+        "time": {"datetime": "2026-08-30T08:00:00"},
+        "modes": {"max_access_distance_m": 100.0, "max_egress_distance_m": 100.0}
+    }});
+    let route = |payload: &Value| {
+        transit_route_handler(
+            State(state.clone()),
+            Json(serde_json::from_value(payload.clone()).unwrap()),
+        )
+    };
+    let Ok(Json(response)) = route(&request).await else {
+        panic!("the route fails");
+    };
+    let response = serde_json::to_value(response).unwrap();
+    assert_eq!(
+        response["service"]["route_engine"],
+        "trip_pattern_rounds_street_transit"
+    );
+    assert_eq!(response["result"]["outcome"], "scheduled");
+
+    let mut alternatives = request.clone();
+    alternatives["request"]["alternatives"] = json!({"max_routes": 3});
+    let error = route(&alternatives).await.err().expect("a refusal");
+    let response = error.into_response();
+    assert_eq!(response.status(), axum::http::StatusCode::BAD_REQUEST);
+    let message = crate::traffic::tests::body(response).await["error"].to_string();
+    assert!(message.contains("alternatives.max_routes"), "{message}");
+    assert!(message.contains("default timetable"), "{message}");
+
+    let area = json!({"feed_id": "wide", "request": {
+        "analysis_id": "area",
+        "origins": [request["request"]["origin"]],
+        "time": request["request"]["time"],
+        "modes": request["request"]["modes"],
+        "max_travel_time_s": 3600,
+        "returns": {"include_stop_segments": false}
+    }});
+    let response = transit_service_area_handler(
+        State(state.clone()),
+        Query(serde_json::from_value(json!({})).unwrap()),
+        Json(serde_json::from_value(area).unwrap()),
+    )
+    .await
+    .unwrap_or_else(|_| panic!("the service area fails"));
+    let response = crate::traffic::tests::body(response).await;
+    assert_eq!(response["result"]["stops"].as_array().unwrap().len(), 2);
+
+    let _ = fs::remove_dir_all(&paths.root);
+}
+
+#[tokio::test]
+async fn the_default_timetable_needs_a_first_service_date() {
+    let state = crate::traffic::tests::state();
+    let payload = json!({"source": "feed.zip", "name": "no_such_feed_yet"});
+    let error =
+        import_transit_handler(State(state), Json(serde_json::from_value(payload).unwrap()))
+            .await
+            .err()
+            .expect("a refusal");
+    let response = crate::traffic::tests::body(error.into_response()).await;
+    assert!(response["error"].to_string().contains("service_start"));
 }

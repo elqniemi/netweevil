@@ -27,7 +27,8 @@ use netweevil_persist::{
 };
 use netweevil_profile::{ProfileDocument, load_profile};
 use netweevil_transit::{
-    TransitBundle, TransitFeedManifest, TransitImportOptions, import_gtfs, import_gtfs_clipped,
+    GtfsClipReport, PatternImportOptions, TransitBundle, TransitFeedManifest, TransitImportOptions,
+    TransitTimetableLayout, import_gtfs, import_gtfs_clipped, import_gtfs_patterns,
     transit_import_summary, write_transit_bundle,
 };
 use serde::{Deserialize, Serialize};
@@ -106,6 +107,8 @@ pub(crate) struct TransitFeedSummary {
     pub(crate) stop_count: u64,
     pub(crate) route_count: u64,
     pub(crate) trip_count: u64,
+    #[serde(skip_serializing_if = "TransitTimetableLayout::is_default")]
+    pub(crate) timetable: TransitTimetableLayout,
     pub(crate) bundle_path: String,
     pub(crate) loaded: bool,
     /// Set when the feed was built by the GTFS editor from a scenario.
@@ -211,6 +214,7 @@ fn build_workspace_info(workspace: &Workspace) -> Result<WorkspaceInfo> {
             stop_count: manifest.stop_count,
             route_count: manifest.route_count,
             trip_count: manifest.trip_count,
+            timetable: manifest.timetable,
             bundle_path: manifest.bundle_path,
         })
         .collect();
@@ -982,18 +986,21 @@ pub(crate) struct TransitImportRequest {
     /// Upload name or path of a GTFS zip (or an unzipped GTFS directory).
     pub(crate) source: String,
     pub(crate) name: String,
-    /// First service date, `YYYY-MM-DD`.
-    pub(crate) service_start: String,
-    #[serde(default = "default_service_days")]
-    pub(crate) service_days: u32,
+    /// First service date, `YYYY-MM-DD`. Required for the default
+    /// timetable layout.
+    #[serde(default)]
+    pub(crate) service_start: Option<String>,
+    /// Default: 7, or the rest of the calendar with `timetable: patterns`.
+    #[serde(default)]
+    pub(crate) service_days: Option<u32>,
+    #[serde(default)]
+    pub(crate) timetable: TransitTimetableLayout,
     /// Region and filters: keep a part of the feed.
     #[serde(default)]
     pub(crate) clip: Option<crate::transit_clip::TransitClipRequest>,
 }
 
-fn default_service_days() -> u32 {
-    7
-}
+const DEFAULT_SERVICE_DAYS: u32 = 7;
 
 pub(crate) async fn import_transit_handler(
     State(state): State<ApiState>,
@@ -1010,6 +1017,11 @@ pub(crate) async fn import_transit_handler(
             "transit feed '{}' already exists; choose another name or delete it first",
             payload.name
         )));
+    }
+    if payload.timetable == TransitTimetableLayout::Connections && payload.service_start.is_none() {
+        return Err(ApiError::bad_request(
+            "service_start is required; only `timetable: patterns` imports the whole calendar without it",
+        ));
     }
     let source = resolve_upload(&paths, &payload.source)
         .map_err(|error| ApiError::bad_request(error.to_string()))?;
@@ -1053,17 +1065,31 @@ pub(crate) async fn import_transit_handler(
         &label,
         move |job| {
             job.progress("Import", &format!("Reading {}", source.display()), None);
+            let clip = clip
+                .map(|clip| clip.resolve(&paths, loaded_topology.as_deref()))
+                .transpose()?;
+            drop(loaded_topology);
+            if payload.timetable == TransitTimetableLayout::Patterns {
+                let options = PatternImportOptions {
+                    name: payload.name.clone(),
+                    source_label: source.display().to_string(),
+                    service_start_date: payload.service_start.clone(),
+                    service_days: payload.service_days,
+                    clip,
+                };
+                let (manifest, report) =
+                    import_pattern_feed(&paths, &source, &options, &source.display().to_string())?;
+                return import_result(&manifest, report);
+            }
             let options = TransitImportOptions {
                 name: payload.name.clone(),
                 source_label: source.display().to_string(),
-                service_start_date: payload.service_start.clone(),
-                service_days: payload.service_days,
+                service_start_date: payload.service_start.clone().unwrap_or_default(),
+                service_days: payload.service_days.unwrap_or(DEFAULT_SERVICE_DAYS),
             };
             let (bundle, report) = match &clip {
                 Some(clip) => {
-                    let clip = clip.resolve(&paths, loaded_topology.as_deref())?;
-                    drop(loaded_topology);
-                    let (bundle, report) = import_gtfs_clipped(&source, options, &clip)
+                    let (bundle, report) = import_gtfs_clipped(&source, options, clip)
                         .with_context(|| format!("importing GTFS feed {}", source.display()))?;
                     (bundle, Some(report))
                 }
@@ -1080,21 +1106,57 @@ pub(crate) async fn import_transit_handler(
                 &format!("GTFS transit feed {}", payload.name),
                 &source.display().to_string(),
             )?;
-            let mut result = json!({
-                "feed_id": manifest.feed_id,
-                "stop_count": manifest.stop_count,
-                "route_count": manifest.route_count,
-                "trip_count": manifest.trip_count,
-                "connection_count": manifest.connection_count,
-                "bundle_path": manifest.bundle_path,
-            });
-            if let Some(report) = report {
-                result["clip"] = serde_json::to_value(report)?;
-            }
-            Ok(result)
+            import_result(&manifest, report)
         },
     );
     Ok(Json(JobStarted { job_id }))
+}
+
+fn import_result(manifest: &TransitFeedManifest, clip: Option<GtfsClipReport>) -> Result<Value> {
+    let mut result = json!({
+        "feed_id": manifest.feed_id,
+        "stop_count": manifest.stop_count,
+        "route_count": manifest.route_count,
+        "trip_count": manifest.trip_count,
+        "connection_count": manifest.connection_count,
+        "bundle_path": manifest.bundle_path,
+    });
+    if !manifest.timetable.is_default() {
+        result["timetable"] = json!(manifest.timetable);
+        result["service_start_date"] = json!(manifest.service_start_date);
+        result["service_days"] = json!(manifest.service_days);
+    }
+    if let Some(report) = clip {
+        result["clip"] = serde_json::to_value(report)?;
+    }
+    Ok(result)
+}
+
+/// Imports a feed in the pattern layout and writes its timetable and
+/// manifest under `.netweevil/`.
+fn import_pattern_feed(
+    paths: &WorkspacePaths,
+    source: &Path,
+    options: &PatternImportOptions,
+    source_path: &str,
+) -> Result<(TransitFeedManifest, Option<GtfsClipReport>)> {
+    let bundle_path = paths
+        .transit_bundles_dir
+        .join(TransitTimetableLayout::Patterns.bundle_file_name(&options.name));
+    let (timetable, report) = import_gtfs_patterns(source, &bundle_path, options)
+        .with_context(|| format!("importing GTFS feed {}", source.display()))?;
+    let manifest =
+        timetable
+            .summary()
+            .manifest(&options.name, source_path, now_rfc3339()?, &bundle_path);
+    timetable.write(&bundle_path)?;
+    write_json(
+        paths
+            .transit_feeds_dir
+            .join(format!("{}.json", manifest.feed_id)),
+        &manifest,
+    )?;
+    Ok((manifest, report))
 }
 
 /// Writes a transit bundle and its manifest under `.netweevil/` the way the
@@ -1123,6 +1185,7 @@ pub(crate) fn write_transit_feed(
         route_count: summary.route_count as u64,
         trip_count: summary.trip_count as u64,
         connection_count: summary.connection_count as u64,
+        timetable: TransitTimetableLayout::Connections,
         bundle_path: bundle_path.display().to_string(),
         stop_binding_source_path: None,
         bound_stop_count: bundle

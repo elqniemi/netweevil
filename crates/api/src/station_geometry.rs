@@ -139,7 +139,7 @@ pub(crate) async fn station_geometry_handler(
         feature["properties"]["kind"] = json!("platform_surface");
         feature["properties"]["reference_only"] = json!(true);
     }
-    for stop in &feed.router.bundle().stops {
+    for stop in &feed.router.stops().stops {
         let Some(binding) = &stop.binding else {
             continue;
         };

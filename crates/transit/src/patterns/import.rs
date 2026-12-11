@@ -24,11 +24,12 @@ use super::{
     STOP_MASK, StoredRule,
 };
 use crate::clip::{GtfsClipOptions, GtfsClipReport, clip_gtfs};
+use crate::feed::TransitTimetableLayout;
 use crate::gtfs::{
     StopTimeRow, interpolate_stop_times, parse_gtfs_date, parse_gtfs_time, parse_iso_date,
     parse_pickup_drop_off,
 };
-use crate::model::TransitMode;
+use crate::model::{TransitFeedManifest, TransitMode};
 
 /// Longest calendar that is imported without an explicit service window.
 pub const MAX_AUTOMATIC_SERVICE_DAYS: u32 = 1100;
@@ -69,6 +70,37 @@ pub struct PatternImportSummary {
     pub transfer_rule_count: u64,
     pub bound_stop_count: usize,
     pub diagnostics: Vec<String>,
+}
+
+impl PatternImportSummary {
+    /// The manifest of the feed, without transfer tables.
+    pub fn manifest(
+        &self,
+        feed_id: &str,
+        source_path: &str,
+        imported_at: String,
+        bundle_path: &Path,
+    ) -> TransitFeedManifest {
+        TransitFeedManifest {
+            feed_id: feed_id.to_string(),
+            label: format!("GTFS transit feed {feed_id}"),
+            source_path: source_path.to_string(),
+            imported_at,
+            service_start_date: self.service_start_date.clone(),
+            service_days: self.service_days,
+            agency_timezone: self.agency_timezone.clone(),
+            time_origin_unix_s: self.time_origin_unix_s,
+            stop_count: self.stop_count as u64,
+            route_count: self.route_count as u64,
+            trip_count: self.trip_count as u64,
+            connection_count: self.connection_count,
+            timetable: TransitTimetableLayout::Patterns,
+            bundle_path: bundle_path.display().to_string(),
+            stop_binding_source_path: None,
+            bound_stop_count: self.bound_stop_count as u64,
+            transfer_tables: Vec::new(),
+        }
+    }
 }
 
 impl PatternTimetable {

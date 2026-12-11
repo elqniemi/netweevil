@@ -47,6 +47,12 @@ pub struct TransitFeedManifest {
     pub route_count: u64,
     pub trip_count: u64,
     pub connection_count: u64,
+    /// Layout of the file at `bundle_path`. Absent: one record per ride.
+    #[serde(
+        default,
+        skip_serializing_if = "crate::feed::TransitTimetableLayout::is_default"
+    )]
+    pub timetable: crate::feed::TransitTimetableLayout,
     pub bundle_path: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stop_binding_source_path: Option<String>,

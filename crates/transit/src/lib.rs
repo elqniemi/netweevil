@@ -13,6 +13,7 @@ mod fare_engine;
 mod fare_import;
 mod fare_model;
 mod fare_search;
+mod feed;
 mod fusion;
 mod gtfs;
 mod legs;
@@ -46,6 +47,7 @@ pub use fare_model::{
     TransitFareTimeframe, TransitFareTransferPolicy, TransitFareTransferRule, TransitFares,
     TransitFaresV1, TransitFaresV2, TransitJourneyFare, TransitStreetCost, TransitZoneFare,
 };
+pub use feed::{TransitFeedRouter, TransitTimetableLayout, remove_other_layout_bundle};
 pub use fusion::{
     apply_transit_stop_bindings, build_packed_transit_transfer_table, build_transit_transfer_table,
     load_transit_stop_bindings, network_transfer, read_packed_transit_transfer_table,

@@ -401,6 +401,23 @@ impl PatternTimetable {
         }
     }
 
+    /// The routes in feed order and the number of imported trips of each.
+    pub fn routes(&self) -> Vec<(TransitRoute, usize)> {
+        let mut counts = vec![0; self.route_ids.len()];
+        let mut counted = vec![false; self.trip_ids.len()];
+        for pattern in self.patterns.iter() {
+            let trips =
+                pattern.first_trip as usize..(pattern.first_trip + pattern.trip_count) as usize;
+            for trip in &self.pattern_trip_gtfs[trips] {
+                // A frequency-based trip has many runs.
+                if !std::mem::replace(&mut counted[*trip as usize], true) {
+                    counts[pattern.route as usize] += 1;
+                }
+            }
+        }
+        (0..).map(|route| self.route(route)).zip(counts).collect()
+    }
+
     fn route_mode(&self, route: u32) -> TransitMode {
         MODES
             .get(self.route_modes[route as usize] as usize)
