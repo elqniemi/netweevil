@@ -115,6 +115,19 @@ const existing: TableSpec = {
 
 const isStreet = (row: Obj) => (row.type ?? "street") === "street";
 const isTransit = (row: Obj) => row.type === "transit";
+const hasFeedIds = (row: Obj) => Array.isArray(row.feed_ids) && row.feed_ids.length > 0;
+const hasFeedSet = (row: Obj) => typeof row.feed_set === "string" && row.feed_set !== "";
+/** How many of `feed_id`, `feed_ids` and `feed_set` a transit mode names; the API takes exactly one. */
+const feedNames = (row: Obj) => [typeof row.feed_id === "string" && row.feed_id !== "", hasFeedIds(row), hasFeedSet(row)].filter(Boolean).length;
+
+function feedIssues(rows: Obj[]): Issue[] {
+  return rows.flatMap((row, index) => {
+    if (!isTransit(row)) return [];
+    const count = feedNames(row);
+    if (count === 1) return [];
+    return [{ path: `${index}.feed_id`, message: count === 0 ? "Choose a timetable, several timetables or a feed set" : "Give one of Timetable, Several timetables and Feed set" }];
+  });
+}
 const IMPEDANCE = [
   { value: "time", label: "travel time" },
   { value: "cost", label: "the profile's cost" },
@@ -134,20 +147,24 @@ const modes: TableSpec = {
     { kind: "text", key: "name", label: "Name", required: true },
     { kind: "select", key: "type", label: "By", default: "street", options: [{ value: "street", label: "street" }, { value: "transit", label: "transit" }] },
     { kind: "select", key: "profile_id", label: "Profile", when: isStreet, emptyLabel: "default", options: (context) => context.profiles.map((value) => ({ value, label: value })) },
-    { kind: "select", key: "feed_id", label: "Timetable", when: isTransit, required: true, options: (context) => context.feeds.map((value) => ({ value, label: value })) },
+    { kind: "select", key: "feed_id", label: "Timetable", when: isTransit, emptyLabel: "none", options: (context) => context.feeds.map((value) => ({ value, label: value })) },
     positive("cutoff_s", "Longest trip", { unit: "s", placeholder: "1800" }),
     { kind: "select", key: "impedance", label: "Measured in", default: "time", options: IMPEDANCE },
   ],
   detail: [
     { kind: "text", key: "datetime", label: "Departure", when: isTransit, required: true, wide: true, placeholder: "2026-05-11T08:00:00+02:00" },
     { kind: "number", key: "search_window_s", label: "Departure window", unit: "s", integer: true, min: 0, when: isTransit, placeholder: "default" },
+    { kind: "strings", key: "feed_ids", label: "Several timetables", when: isTransit, wide: true, hint: "Searched as one network, in place of Timetable.", options: (context) => context.feeds.map((value) => ({ value, label: value })) },
+    { kind: "text", key: "feed_set", label: "Feed set", when: isTransit, placeholder: "none", hint: "A saved feed set, in place of Timetable." },
+    { kind: "select", key: "duplicates", label: "Runs in several feeds", when: (row) => isTransit(row) && (hasFeedIds(row) || hasFeedSet(row)), default: "merge", options: [{ value: "merge", label: "kept once" }, { value: "keep", label: "all kept" }] },
+    { kind: "select", key: "realtime", label: "Live data", when: isTransit, default: "off", options: [{ value: "off", label: "schedule" }, { value: "auto", label: "live where there is" }, { value: "required", label: "live, required" }] },
     { kind: "number", key: "fare.flat", label: "Fare per trip", min: 0, when: isTransit, placeholder: "0" },
     { kind: "number", key: "fare.per_boarding", label: "Fare per boarding", min: 0, when: isTransit, placeholder: "0" },
     positive("max_distance_m", "Longest distance", { unit: "m", placeholder: "unlimited", when: isStreet }),
     positive("value_of_time_per_hour", "Value of time per hour", { placeholder: "from the cost model", when: (row) => row.impedance === "generalized" }),
     { kind: "object", key: "cost_model", label: "Cost model", optional: true, folded: true, when: isStreet, fields: () => costModelSpecs, check: checkCostModel },
   ],
-  check: (rows) => uniqueIssues(rows, "name", "name"),
+  check: (rows) => [...uniqueIssues(rows, "name", "name"), ...feedIssues(rows)],
 };
 
 const combine: Spec = {
