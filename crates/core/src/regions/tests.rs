@@ -24,9 +24,9 @@ fn node_lookups_resolve_interned_values() {
             state_code: Some("NL-GR".to_string()),
             ..AdminArea::default()
         }],
-        node_admin_area: vec![0, NO_ADMIN_AREA],
+        node_admin_area: vec![0, NO_ADMIN_AREA].into(),
         timezones: vec!["Europe/Amsterdam".to_string()],
-        node_timezone: vec![0, NO_TIMEZONE],
+        node_timezone: vec![0, NO_TIMEZONE].into(),
     };
     assert_eq!(regions.node_country(0), Some("NL"));
     assert_eq!(regions.node_country(1), None);

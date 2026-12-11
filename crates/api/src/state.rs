@@ -585,9 +585,7 @@ fn load_or_compile_profile(
     let (manifest, compiled_bundle) = if let Some(cached) = cached {
         cached
     } else {
-        // Stored bundles hold per-edge metrics; the engine below customizes
-        // the CCH exactly as it does for a cached bundle.
-        let compiled_bundle = compile_profile_metrics_with_progress(
+        let mut compiled_bundle = compile_profile_metrics_with_progress(
             &document,
             topology.as_ref(),
             topology_bundle_id,
@@ -604,6 +602,7 @@ fn load_or_compile_profile(
                 document.profile.id, dataset_manifest.dataset_id.0
             )
         })?;
+        netweevil_query::compile_routing_graph(topology.as_ref(), &mut compiled_bundle)?;
         let compile_id = format!("{}-{}", dataset_manifest.dataset_id.0, document.profile.id);
         let bundle_path = paths
             .metric_bundles_dir
@@ -625,6 +624,9 @@ fn load_or_compile_profile(
             },
         };
         write_compiled_profile_manifest(paths, &manifest)?;
+        // Serve from the mapped file instead of the arrays built above.
+        drop(compiled_bundle);
+        let compiled_bundle = read_compiled_profile_bundle(&manifest.bundle.path)?;
         (manifest, compiled_bundle)
     };
 

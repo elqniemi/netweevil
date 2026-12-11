@@ -4,6 +4,7 @@ mod avoid_engine;
 mod cch_query;
 mod cost_engine;
 mod cost_requests;
+mod detached;
 mod exact;
 mod fallback;
 mod graph;
@@ -12,6 +13,7 @@ mod radix_heap;
 mod recustomize;
 mod restricted_astar;
 mod scratch_pool;
+mod search_arrays;
 mod shared_structure;
 mod sparse_matrix;
 mod state_heap;
@@ -24,6 +26,7 @@ pub(crate) use avoid_engine::*;
 pub use cch_query::hierarchy_route_search_count;
 pub(crate) use cch_query::*;
 pub(crate) use cost_engine::*;
+pub(crate) use detached::*;
 pub use exact::with_separate_orientation_searches;
 pub(crate) use exact::*;
 pub(crate) use fallback::*;
@@ -34,6 +37,8 @@ pub(crate) use radix_heap::*;
 pub(crate) use recustomize::*;
 pub(crate) use restricted_astar::*;
 pub(crate) use scratch_pool::*;
+pub use search_arrays::compile_routing_graph;
+pub(crate) use search_arrays::*;
 pub(crate) use shared_structure::*;
 pub use sparse_matrix::{SparseCostMatrix, SparseCostRequest};
 pub(crate) use state_heap::*;
@@ -134,9 +139,6 @@ impl PreparedRoutingEngine {
         {
             acceleration.deferred_metric_weights = Some(Arc::default());
         }
-        // Route finalization and analysis read turn penalties from this
-        // table once it exists; build it before the first request.
-        default_routing_graph.transition_turn_seconds(topology.as_ref(), metrics.as_ref());
         let ignore_multi_edge_restrictions_graph = (with_ignore_mode_graph
             && default_routing_graph.has_restriction_sequences())
         .then(|| default_routing_graph.without_restriction_sequences());
@@ -205,7 +207,6 @@ impl PreparedRoutingEngine {
         {
             acceleration.deferred_metric_weights = Some(Arc::default());
         }
-        default_routing_graph.transition_turn_seconds(self.topology.as_ref(), metrics.as_ref());
         let ignore_multi_edge_restrictions_graph = (with_ignore_mode_graph
             && default_routing_graph.has_restriction_sequences())
         .then(|| default_routing_graph.without_restriction_sequences());

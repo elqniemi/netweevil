@@ -114,9 +114,9 @@ fn street(node_count: u32) -> TopologyBundle {
             (edges[index].from.0, edges[index].to.0)
         }),
         spatial_index: NodeSpatialIndex::build(&nodes),
-        node_component_ids: vec![0; nodes.len()],
-        edge_component_ids: vec![0; edges.len()],
-        nodes,
+        node_component_ids: vec![0; nodes.len()].into(),
+        edge_component_ids: vec![0; edges.len()].into(),
+        nodes: nodes.into(),
         edge_layers: TopologyEdgeLayers::from_directed_edges(&edges),
         turn_restrictions: Vec::new(),
         names: Vec::new(),

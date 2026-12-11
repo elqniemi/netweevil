@@ -87,8 +87,8 @@ searches walk. States are numbered by rank:
 An arc is identified by its position in the upward or the downward rows.
 The customized weights use the same positions. All arrays are raw bundle
 sections: the engine reads them in place from the memory-mapped file.
-Offsets are 64-bit, so the number of arcs has no 32-bit limit. State ids
-are 32-bit.
+Offsets are 32-bit while the number of arcs fits, and 64-bit above that.
+State ids are 32-bit.
 
 The bundle does not contain expanded shortcut paths.
 
@@ -129,7 +129,7 @@ distance.
 
 - Compiled profile bundles store the per-edge metrics and the
   generalized-cost weights, with the fingerprint of the hierarchy they were
-  customized on. The engine loads these weights. It customizes at load only
+  customized on. The engine maps these weights and reads them in place. It customizes at load only
   when the fingerprint does not match the dataset hierarchy, and for
   metrics derived in memory (traffic buckets, avoid sets, request
   vehicles, request profiles).
@@ -164,7 +164,11 @@ be different for edges whose cost is within that bound of the limit.
 
 The engine searches the mapped hierarchy directly, with the weights of the
 compiled profile bundle, also mapped. It keeps no other copy of the
-hierarchy. Metrics derived in memory (traffic buckets, avoid sets) share
+hierarchy. The arrays of the exact searches and the snapping tree are in the
+compiled profile bundle too, and the street network is in the topology
+bundle. Thus a load maps three files and calculates no array that depends on
+the size of the network. See
+[Bundle format](state-layout.md#bundle-format). Metrics derived in memory (traffic buckets, avoid sets) share
 the hierarchy and add only their own weights.
 
 - The forward search reads the upward rows of the states it settles.

@@ -51,7 +51,7 @@ fn grid() -> (TopologyBundle, CompiledProfileBundle) {
     }
     let topology = topology("barebones-grid", &nodes, &edges);
     let mut metrics = metrics(&vec![0.0; edges.len()]);
-    metrics.edge_metrics = edge_metrics;
+    metrics.edge_metrics = edge_metrics.into();
     metrics.turn_costs.cost_time_weight = 1.0;
     metrics.turn_costs.left_penalty_s = 7.3;
     metrics.turn_costs.right_penalty_s = 2.9;

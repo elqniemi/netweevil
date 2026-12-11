@@ -42,7 +42,7 @@ fn engine_in(one_way: bool, country: Option<&str>) -> PreparedRoutingEngine {
             country_code: country.to_string(),
             ..Default::default()
         }];
-        topology.regions.node_admin_area = vec![0; 6];
+        topology.regions.node_admin_area = vec![0; 6].into();
     }
     let mut metrics = metrics(&[10.0; 8]);
     if one_way {
@@ -534,7 +534,7 @@ fn widening_snap_radius_matches_a_full_radius_scan() {
         cell_width_deg: cell_deg,
         cell_height_deg: cell_deg,
         cells,
-        node_ids,
+        node_ids: node_ids.into(),
     });
     topology = with_edge_based_topology(topology);
     let metrics = uniform_metrics(edges.len(), 10.0);

@@ -35,7 +35,7 @@ impl<K: PartialEq> DerivedEngineCache<K> {
     pub(crate) fn get_or_build(
         &self,
         key: K,
-        build: impl FnOnce() -> Result<PreparedRoutingEngine>,
+        build: impl FnOnce() -> Result<PreparedRoutingEngine> + Send,
     ) -> Result<Arc<PreparedRoutingEngine>> {
         let slot = {
             let mut entries = self.entries.lock().expect("engine cache poisoned");
@@ -55,7 +55,7 @@ impl<K: PartialEq> DerivedEngineCache<K> {
         if let Some(engine) = slot.as_ref() {
             return Ok(engine.clone());
         }
-        let engine = Arc::new(build()?);
+        let engine = Arc::new(build_detached(build)?);
         *slot = Some(engine.clone());
         Ok(engine)
     }
@@ -110,7 +110,7 @@ impl PreparedRoutingEngine {
                         .iter()
                         .map(|metric| metric.generalized_cost().unwrap_or(f64::INFINITY))
                         .collect::<Vec<_>>();
-                    EdgeSpatialIndex::build(topology, &costs)
+                    build_detached(|| EdgeSpatialIndex::build(topology, &costs))
                 })
             })
             .as_ref()

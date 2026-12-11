@@ -65,6 +65,7 @@ quick-xml = "0.42.0"
 parquet = { version = "56.2.0", default-features = false, features = ["arrow"] }
 proj4rs = { version = "0.2.0", default-features = false }
 rayon = "1.10.0"
+twox-hash = { version = "2.1.2", default-features = false, features = ["xxhash3_128"] }
 rustc-hash = "2.1.1"
 serde = { version = "1.0.228", features = ["derive", "rc"] }
 serde_json = { version = "1.0.145", features = ["float_roundtrip"] }

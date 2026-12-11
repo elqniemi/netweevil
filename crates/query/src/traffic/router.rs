@@ -9,7 +9,7 @@ use std::time::Instant;
 
 use anyhow::{Result, bail};
 use netweevil_core::{
-    CompiledAcceleration, CompiledProfileBundle, TopologyBundle, TrafficSpeedBundle,
+    Column, CompiledAcceleration, CompiledProfileBundle, TopologyBundle, TrafficSpeedBundle,
 };
 use netweevil_profile::ReturnGeometry;
 use serde::Serialize;
@@ -543,9 +543,11 @@ impl TrafficRouter {
                     time_downward_weight: Default::default(),
                     distance_upward_weight: Default::default(),
                     distance_downward_weight: Default::default(),
+                    cost_weights_overflow: None,
                 }),
-            edge_metrics,
+            edge_metrics: Column::share(edge_metrics),
             vehicle: base.vehicle.clone(),
+            stored_routing_graph: None,
         };
         let excluded = &self.base.metrics().vehicle.edges;
         if !excluded.is_empty() {
@@ -969,7 +971,7 @@ impl EngineCache {
     fn get_or_build(
         &self,
         key: MetricKey,
-        build: impl FnOnce() -> Result<PreparedRoutingEngine>,
+        build: impl FnOnce() -> Result<PreparedRoutingEngine> + Send,
     ) -> Result<(Arc<PreparedRoutingEngine>, bool)> {
         let (slot, evicted) = {
             let mut entries = self.entries.lock().unwrap_or_else(|e| e.into_inner());
@@ -992,7 +994,9 @@ impl EngineCache {
         let mut built = false;
         let result = slot.get_or_init(|| {
             built = true;
-            build().map(Arc::new).map_err(|error| format!("{error:#}"))
+            crate::build_detached(build)
+                .map(Arc::new)
+                .map_err(|error| format!("{error:#}"))
         });
         match result {
             Ok(engine) => Ok((engine.clone(), !built)),

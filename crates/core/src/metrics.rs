@@ -1,13 +1,17 @@
+use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use serde::{Deserialize, Serialize};
 
-use crate::{CacheBundleId, Column, TemporalRuleSet, TravelMode, VehicleParams};
+use crate::{
+    CacheBundleId, Column, CompiledRoutingGraph, RoutingGraphArrays, TemporalRuleSet, TravelMode,
+    VehicleParams,
+};
 
 /// Schema version of [`CompiledProfileBundle`]. Readers accept this value
 /// only, so bumping it also makes cached bundles recompile; bump it when
 /// compilation semantics change.
-pub const COMPILED_PROFILE_BUNDLE_SCHEMA_VERSION: u32 = 13;
+pub const COMPILED_PROFILE_BUNDLE_SCHEMA_VERSION: u32 = 14;
 
 /// Schema version of [`CompiledAcceleration`] customization data.
 pub const COMPILED_ACCELERATION_SCHEMA_VERSION: u32 = 6;
@@ -25,16 +29,39 @@ pub struct CompiledTurnCostConfig {
     pub destination_only_penalty_s: f64,
 }
 
+impl CompiledTurnCostConfig {
+    /// The values as bits, for exact comparison.
+    pub(crate) fn bits(&self) -> [u64; 7] {
+        [
+            self.left_penalty_s,
+            self.right_penalty_s,
+            self.uturn_penalty_s,
+            self.traffic_signal_penalty_s,
+            self.roundabout_entry_penalty_s,
+            self.cost_time_weight,
+            self.destination_only_penalty_s,
+        ]
+        .map(f64::to_bits)
+    }
+}
+
 /// Metrics of one edge, at the edge's index in
 /// [`CompiledProfileBundle::edge_metrics`]: travel time in seconds and
 /// generalized cost, with `NaN` marking an absent value. Both keep full
 /// `f64` precision because searches, reports and CCH customization sum
 /// them exactly.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[repr(C)]
 pub struct CompiledEdgeMetric {
     travel_time_s: f64,
     generalized_cost: f64,
 }
+
+// SAFETY: both fields are `f64`, for which all-zero bytes are valid.
+unsafe impl bytemuck::Zeroable for CompiledEdgeMetric {}
+// SAFETY: two `repr(C)` `f64` fields leave no padding, and every bit
+// pattern is a valid value.
+unsafe impl bytemuck::Pod for CompiledEdgeMetric {}
 
 impl Default for CompiledEdgeMetric {
     fn default() -> Self {
@@ -84,8 +111,7 @@ pub struct CompiledCostComponent {
     /// Contribution of this component to generalized cost.
     pub weight: f64,
     /// Per-edge values aligned with [`CompiledProfileBundle::edge_metrics`].
-    /// Shared, so profiles with equal columns can hold one copy.
-    pub edge_values: std::sync::Arc<[f32]>,
+    pub edge_values: Column<f32>,
     /// Components based on `travel_time` scale with a temporal speed factor
     /// (but not with waiting before an edge opens).
     pub scales_with_travel_time: bool,
@@ -226,6 +252,22 @@ pub struct CompiledAcceleration {
     /// Dijkstra.
     pub distance_upward_weight: Column<u32>,
     pub distance_downward_weight: Column<u32>,
+    /// Whether a cost weight is [`CCH_WEIGHT_OVERFLOW`], which makes the
+    /// weights unusable. `None` when nobody has looked; bundle writers
+    /// record it, so that readers need not scan the weights.
+    #[serde(skip)]
+    pub cost_weights_overflow: Option<bool>,
+}
+
+impl CompiledAcceleration {
+    /// Whether a cost weight overflows, from
+    /// [`Self::cost_weights_overflow`] or else by a scan.
+    pub fn has_cost_weight_overflow(&self) -> bool {
+        self.cost_weights_overflow.unwrap_or_else(|| {
+            self.upward_weight.contains(&CCH_WEIGHT_OVERFLOW)
+                || self.downward_weight.contains(&CCH_WEIGHT_OVERFLOW)
+        })
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -243,12 +285,42 @@ pub struct CompiledProfileBundle {
     pub temporal: CompiledTemporalProfile,
     pub source_topology_bundle_id: CacheBundleId,
     pub acceleration: Option<CompiledAcceleration>,
-    pub edge_metrics: Vec<CompiledEdgeMetric>,
+    pub edge_metrics: Column<CompiledEdgeMetric>,
     /// Edges the profile's vehicle excludes, with the metrics they would
     /// otherwise have, so requests with other vehicle parameters can
     /// re-enable them.
     #[serde(default)]
     pub vehicle: CompiledVehicleExclusions,
+    /// The search arrays of these metrics, when they were built ahead of
+    /// the engine. Read them with [`Self::routing_graph`], which refuses
+    /// them once the metrics have changed.
+    #[serde(skip)]
+    pub stored_routing_graph: Option<Arc<CompiledRoutingGraph>>,
+}
+
+impl CompiledProfileBundle {
+    /// Attaches the search arrays computed from these metrics.
+    pub fn attach_routing_graph(&mut self, arrays: RoutingGraphArrays) {
+        // Changing a shared column moves it, which tells changed metrics
+        // from the ones the arrays belong to.
+        self.edge_metrics = std::mem::take(&mut self.edge_metrics).into_shared();
+        self.stored_routing_graph = Some(Arc::new(CompiledRoutingGraph::new(
+            arrays,
+            self.mode,
+            self.turn_costs,
+            self.edge_metrics.clone(),
+        )));
+    }
+
+    /// The attached search arrays, or `None` when there are none or the
+    /// edge metrics, the turn costs or the mode changed since they were
+    /// attached.
+    pub fn routing_graph(&self) -> Option<&RoutingGraphArrays> {
+        self.stored_routing_graph
+            .as_deref()
+            .filter(|graph| graph.belongs_to(self.mode, &self.turn_costs, &self.edge_metrics))
+            .map(CompiledRoutingGraph::arrays)
+    }
 }
 
 /// A [`CompiledProfileBundle::metric_key`] no other bundle of this process

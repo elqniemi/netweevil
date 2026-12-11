@@ -143,9 +143,7 @@ All notable changes to NetWeevil are in this file.
   473,011 directed edges (504,584 and 1,040,431 without compaction) and
   all bundles with one car profile take 68 MB (106 MB without). `bench
   verify junction` compares a junction dataset with the uncompacted import.
-  The topology bundle of a junction dataset has the tag `topology_v3`;
-  other datasets and existing bundles do not change. See "Junction mode"
-  in the datasets guide.
+  See "Junction mode" in the datasets guide.
 - `netweevil_ingest::build_network_from_pbf_bytes` builds the topology, the
   edge names and the CCH from an OSM PBF extract held in memory, without a
   workspace or files.
@@ -430,6 +428,14 @@ All notable changes to NetWeevil are in this file.
   service days and the clipping. An import that runs out of memory next to a
   loaded dataset starts again with the dataset set aside, and the messages
   name what makes a timetable import smaller.
+- Parallel requests no longer stop for good when they need an engine part
+  that is built on first use. A service-area request with several origins
+  could hang: one worker built the weights of the profile, and while it
+  waited for a part of that work it started another origin that waited for
+  the same weights. The same held for batches that need an engine for
+  avoided edges, a vehicle, a cost model, live traffic, time-dependent
+  bounds or a fallback. These builds now run on threads of their own.
+
 - Web console: Setup, Load did not tick the profiles that `api serve` was
   started with under **Also load these profiles** when their paths were
   written in another way than the console lists them (a relative path on
@@ -510,6 +516,20 @@ All notable changes to NetWeevil are in this file.
   imported again.
 - API: activating a dataset again keeps the transit feeds whose files did
   not change, instead of reading them again.
+- A dataset and its compiled profiles load without decoding. Topology
+  bundles store the street network, and compiled profiles store the edge
+  metrics and the search arrays (adjacency, turns, costs, snapping tree),
+  in the layout of the engine. The engine reads them in place from the
+  mapped files. With a car profile the engine load takes 7 ms instead of
+  1.34 s on the Groningen extract, and 0.03 s instead of 53 s on the
+  Netherlands extract (27.6 million directed edges). A process holds only
+  the pages its requests read. Results do not change. `profile compile`
+  builds the search arrays on all cores. Topology bundles take 79 MB
+  instead of 6 MB on Groningen and metric bundles 106 MB instead of
+  31 MB. The bundle format is `NWSECB09`. **Bundles of earlier builds do
+  not load: import datasets and compile profiles again.** See "Bundle
+  format" in the state layout concept page.
+
 - Topology and acceleration bundles are smaller. The acceleration bundle
   stores the row offsets of the CCH as 32-bit values while the arc count
   allows (new type `CsrOffsets` in `netweevil-core`), and the topology
@@ -519,9 +539,8 @@ All notable changes to NetWeevil are in this file.
   components. On the Groningen extract all bundles of an uncompacted
   dataset with one profile take 106 MB, was 139 MB; compacted at 1 m they
   take 87 MB, was 111 MB. The resident memory of `api serve` after load is
-  260 MB, was 272 MB. Bundles of earlier builds still load. New bundles
-  have the tags `topology_v2` and `acceleration_v2`, which earlier builds
-  do not read. `netweevil_persist::bundle_section_sizes` and the example
+  260 MB, was 272 MB. The entry above replaces the topology part of this
+  layout. `netweevil_persist::bundle_section_sizes` and the example
   `bundle_sizes` report the size of each section. See "Bundle format" in
   the state layout concept page.
 

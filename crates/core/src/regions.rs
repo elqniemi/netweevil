@@ -7,6 +7,8 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::Column;
+
 /// Node has no administrative area (outside every imported boundary).
 pub const NO_ADMIN_AREA: u32 = u32::MAX;
 /// Node has no timezone (no zone covers it).
@@ -88,11 +90,11 @@ pub struct TopologyRegions {
     pub admin_source: Option<AdminBoundarySource>,
     pub admin_areas: Vec<AdminArea>,
     /// Index into `admin_areas`, or [`NO_ADMIN_AREA`].
-    pub node_admin_area: Vec<u32>,
+    pub node_admin_area: Column<u32>,
     /// IANA zone names (`Europe/Amsterdam`).
     pub timezones: Vec<String>,
     /// Index into `timezones`, or [`NO_TIMEZONE`].
-    pub node_timezone: Vec<u32>,
+    pub node_timezone: Column<u32>,
 }
 
 impl TopologyRegions {

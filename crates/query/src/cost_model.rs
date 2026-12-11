@@ -1107,6 +1107,7 @@ pub(crate) fn resolve_cost_model(
             // weights are customized again.
             acceleration.upward_weight = Default::default();
             acceleration.downward_weight = Default::default();
+            acceleration.cost_weights_overflow = None;
         }
     }
     if !min_cost_scale.is_finite() {

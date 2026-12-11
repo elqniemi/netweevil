@@ -18,6 +18,7 @@ pub mod guidance;
 pub mod local_frame;
 pub mod metrics;
 pub mod regions;
+pub mod routing_graph;
 pub mod temporal;
 pub mod traffic;
 pub mod vehicle;
@@ -31,7 +32,7 @@ pub use attributes::{
     FeatureAttributeTable, FeatureAttributeType, FeatureAttributeValueRef, NO_FEATURE_ROW,
     normalize_attribute_name,
 };
-pub use column::Column;
+pub use column::{Column, ColumnMut, WeakColumn};
 pub use dataset::{BuildStage, CacheBundleId, DatasetId, SourceFormat, TravelMode};
 pub use edge_shape::{
     EXACT_SHAPE_REACH_M, EdgePoint, EdgePoints, EdgeShapes, EdgeShapesBuilder,
@@ -65,6 +66,7 @@ pub use regions::{
     AdminArea, AdminBoundarySource, DrivingSide, NO_ADMIN_AREA, NO_TIMEZONE, TopologyRegions,
     country_driving_side,
 };
+pub use routing_graph::{CompiledRoutingGraph, EdgeTreeNode, KeyedColumn, RoutingGraphArrays};
 pub use temporal::{
     ALL_WEEKDAYS, CalendarDate, DateRange, EVERY_DAY, FRIDAY, MONDAY, MinuteInterval,
     PUBLIC_HOLIDAY, SATURDAY, SUNDAY, THURSDAY, TUESDAY, TemporalEffect, TemporalRule,

@@ -22,7 +22,11 @@ rayon.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 time.workspace = true
+twox-hash.workspace = true
 uuid.workspace = true
+
+[dev-dependencies]
+netweevil-query = { path = "../query", features = ["test-fixtures"] }
 
 [lints]
 workspace = true

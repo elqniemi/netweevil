@@ -745,15 +745,20 @@ fn engines_over_one_topology_share_identical_structures() {
     };
     let (fast_graph, slow_graph, closed_graph) = (graph(&fast), graph(&slow), graph(&closed));
 
-    assert!(Arc::ptr_eq(
-        &fast_graph.transition_edges,
-        &slow_graph.transition_edges
-    ));
+    assert!(
+        fast_graph
+            .transition_edges
+            .same_values_in_memory(&slow_graph.transition_edges)
+    );
     assert!(Arc::ptr_eq(
         &fast_graph.edge_spatial_index,
         &slow_graph.edge_spatial_index
     ));
-    assert!(!Arc::ptr_eq(&fast_graph.edge_costs, &slow_graph.edge_costs));
+    assert!(
+        !fast_graph
+            .edge_costs
+            .same_values_in_memory(&slow_graph.edge_costs)
+    );
     assert!(!Arc::ptr_eq(
         &fast_graph.edge_spatial_index,
         &closed_graph.edge_spatial_index
@@ -1519,10 +1524,11 @@ fn graph_without_restriction_sequences_matches_an_ignoring_build() {
     assert!(graph.has_restriction_sequences());
     assert!(!shared.has_restriction_sequences());
     assert!(!ignoring.has_restriction_sequences());
-    assert!(Arc::ptr_eq(
-        &shared.transition_edges,
-        &graph.transition_edges
-    ));
+    assert!(
+        shared
+            .transition_edges
+            .same_values_in_memory(&graph.transition_edges)
+    );
     let transitions = |graph: &RoutingGraph| {
         (0..topology.edge_count())
             .map(|edge| {
@@ -1662,7 +1668,7 @@ fn transition_turn_table_matches_turn_geometry() {
     };
 
     assert_eq!(lookup(&graph), geometry);
-    assert!(graph.transition_turn_seconds(&topology, &metrics).is_some());
+    assert!(graph.transition_turn_seconds().is_some());
     assert_eq!(lookup(&graph), geometry);
 }
 

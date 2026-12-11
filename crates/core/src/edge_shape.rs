@@ -19,7 +19,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::TopologyBundle;
+use crate::{Column, TopologyBundle};
 
 /// Length at each end of an edge over which its polyline is the source
 /// geometry, node for node, in metres along the edge. Junction compaction
@@ -81,14 +81,14 @@ pub struct ShapePoint {
 pub struct EdgeShapes {
     /// Per edge `row << 1 | reversed`, or `u32::MAX` for a straight edge.
     /// Shorter than the edge count when the last edges are straight.
-    edge_rows: Vec<u32>,
+    edge_rows: Column<u32>,
     /// Per row, its first point; one more entry closes the last row.
-    first_point: Vec<u32>,
-    lon_e7: Vec<i32>,
-    lat_e7: Vec<i32>,
-    share: Vec<f32>,
+    first_point: Column<u32>,
+    lon_e7: Column<i32>,
+    lat_e7: Column<i32>,
+    share: Column<f32>,
     /// Elevation per point, or empty when no interior point has one.
-    z: Vec<f32>,
+    z: Column<f32>,
 }
 
 impl EdgeShapes {
@@ -151,15 +151,16 @@ impl EdgeShapes {
         )
     }
 
-    /// Rebuilds the table from stored columns and checks them against the
-    /// edge count.
+    /// The table over stored columns. Their lengths are checked against
+    /// each other and the edge count; the values were checked when they
+    /// were stored ([`Self::validate`]).
     pub fn from_columns(
-        edge_rows: Vec<u32>,
-        first_point: Vec<u32>,
-        lon_e7: Vec<i32>,
-        lat_e7: Vec<i32>,
-        share: Vec<f32>,
-        z: Vec<f32>,
+        edge_rows: Column<u32>,
+        first_point: Column<u32>,
+        lon_e7: Column<i32>,
+        lat_e7: Column<i32>,
+        share: Column<f32>,
+        z: Column<f32>,
         edge_count: usize,
     ) -> Result<Self, String> {
         let shapes = Self {
@@ -170,11 +171,11 @@ impl EdgeShapes {
             share,
             z,
         };
-        shapes.validate(edge_count)?;
+        shapes.validate_lengths(edge_count)?;
         Ok(shapes)
     }
 
-    pub fn validate(&self, edge_count: usize) -> Result<(), String> {
+    fn validate_lengths(&self, edge_count: usize) -> Result<(), String> {
         let points = self.lon_e7.len();
         if self.lat_e7.len() != points || self.share.len() != points {
             return Err("edge shape point columns differ in length".to_string());
@@ -185,16 +186,20 @@ impl EdgeShapes {
         if self.edge_rows.len() > edge_count {
             return Err("edge shapes refer to more edges than the topology has".to_string());
         }
-        if self.first_point.is_empty() {
-            if points != 0 || self.edge_rows.iter().any(|row| *row != NO_SHAPE) {
-                return Err("edge shapes have points without rows".to_string());
-            }
-            return Ok(());
+        let consistent = match (self.first_point.first(), self.first_point.last()) {
+            (Some(first), Some(last)) => *first == 0 && *last as usize == points,
+            _ => points == 0,
+        };
+        if !consistent {
+            return Err("edge shape row offsets are inconsistent".to_string());
         }
-        if self.first_point[0] != 0
-            || *self.first_point.last().expect("not empty") as usize != points
-            || self.first_point.windows(2).any(|pair| pair[0] > pair[1])
-        {
+        Ok(())
+    }
+
+    /// Checks the table against the edge count, reading every column.
+    pub fn validate(&self, edge_count: usize) -> Result<(), String> {
+        self.validate_lengths(edge_count)?;
+        if self.first_point.windows(2).any(|pair| pair[0] > pair[1]) {
             return Err("edge shape row offsets are inconsistent".to_string());
         }
         let rows = self.row_count() as u32;
@@ -247,14 +252,14 @@ impl EdgeShapesBuilder {
     pub fn set_edge(&mut self, edge_index: usize, row: u32, reversed: bool) {
         let rows = &mut self.shapes.edge_rows;
         if rows.len() <= edge_index {
-            rows.resize(edge_index + 1, NO_SHAPE);
+            rows.make_mut().resize(edge_index + 1, NO_SHAPE);
         }
         rows[edge_index] = row << 1 | u32::from(reversed);
     }
 
     pub fn finish(mut self) -> EdgeShapes {
         if !self.any_height {
-            self.shapes.z = Vec::new();
+            self.shapes.z = Column::new();
         }
         self.shapes
     }
@@ -596,14 +601,15 @@ mod tests {
             nodes: vec![
                 TopologyNode::new(6.0, 53.0, f64::NAN),
                 TopologyNode::new(6.003, 53.0, f64::NAN),
-            ],
+            ]
+            .into(),
             edge_layers: layers,
             turn_restrictions: Vec::new(),
             names: Vec::new(),
             edge_based_topology: Default::default(),
             spatial_index: None,
-            node_component_ids: Vec::new(),
-            edge_component_ids: Vec::new(),
+            node_component_ids: Vec::new().into(),
+            edge_component_ids: Vec::new().into(),
             feature_attributes: Default::default(),
             temporal_rule_sets: Vec::new(),
             regions: Default::default(),

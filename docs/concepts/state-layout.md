@@ -96,7 +96,7 @@ flowchart LR
 | `bundles/elevation/` | `dataset import --dem` | The cropped DEM raster for height queries. |
 | `bundles/source/` | `dataset import` (OSM PBF only) | The OSM source objects that `dataset update` applies change files to. |
 | `compiled_profiles/` | `profile compile` | One manifest for each pair of dataset and profile. It contains the full profile document. |
-| `bundles/metrics/` | `profile compile` | The per-edge metrics of a compiled profile. |
+| `bundles/metrics/` | `profile compile` | The per-edge metrics, the CCH weights and the search arrays of a compiled profile. |
 | `transit_feeds/`, `bundles/transit/` | `transit import`, `transit transfers build` | Transit feed manifests, timetables and transfer tables. |
 | `traffic/`, `bundles/traffic/` | `traffic import` | Historical traffic speeds. |
 | `cell_layers/` | `h3 layer import`, `h3 layer paint`, the Cells tool | H3 cell layers: one JSON file for each layer with named columns and one value for each cell. |
@@ -118,12 +118,11 @@ describes a dataset with every source node. See
 
 A dataset imported with `--compact=junction` has `"mode": "junction"` in
 that object, with the number of polyline points and the largest shift along
-an edge. Its topology bundle has the tag `topology_v3` and three more
-sections: for each edge a polyline row and a direction bit, the offsets of
-the rows, and the points. A point is a longitude and a latitude in 1e-7
+an edge. Its topology bundle has for each edge a polyline row and a
+direction bit, the offsets of the rows, and the points. A point is a longitude and a latitude in 1e-7
 degrees, the share of the edge length before it, and a height. Both
-directions of an edge share one row. A dataset without polylines is written
-as `topology_v2`.
+directions of an edge share one row. These sections are empty in a dataset
+without polylines.
 
 ## Transit timetables
 
@@ -171,8 +170,17 @@ contains:
 - The topology bundle id of the dataset at compile time.
 - The path of the metric bundle.
 
-The metric bundle contains only per-edge metrics. It does not contain CCH
-weights. An engine calculates the CCH weights when it loads the profile.
+The metric bundle contains everything that the engine reads for the
+profile:
+
+- The travel time and the cost of each edge, and the cost components.
+- The CCH weights.
+- The search arrays: the edges at each node that the profile can use, the
+  cost of each edge, the allowed turns from edge to edge with their costs
+  and times, the same turns in reverse, and the snapping tree.
+
+An engine reads these arrays in place. It calculates them only for metrics
+made in memory, such as traffic, avoid sets and request vehicles.
 
 `netweevil analyze` finds the compiled profile that has the same dataset id
 and the same profile document as the command. If the profile document
@@ -196,38 +204,49 @@ result again.
 ## Bundle format
 
 All bundles use one sectioned binary format with the magic number
-`NWSECB08`. Most sections use lossless column encodings and deflate
-compression. The arrays that searches read directly (the CCH hierarchy and
-the customized weights) are raw sections: uncompressed, aligned, and read in
-place from the memory-mapped file. These pages are file-backed. Processes
-that load the same bundle share them, and the operating system can drop them
-under memory pressure.
+`NWSECB09`. A bundle has two kinds of sections:
 
-A bundle stores no array that the reader can rebuild from the others, and
-no value wider than it needs:
+- **Raw sections** hold the arrays that queries read, as the engine reads
+  them: uncompressed, little-endian and aligned to 64 bytes. The engine maps
+  the file and uses these arrays in place. A load does not decode, copy or
+  scan them.
+- **Encoded sections** hold small tables and data that queries rarely read:
+  names, turn restrictions, schedules, source attributes and the source
+  snapshot. They use lossless column encodings and deflate compression.
 
-- Node coordinates are deltas of whole 1e-7 degrees when every coordinate
-  is such a value, as in OSM data. This is exact and takes about 2 bytes for
-  each coordinate. Other coordinates are stored as 64-bit values.
-- The topology bundle leaves out the list of edges at each node and the
-  list of edges that follow each edge. Both follow from the two end nodes
-  of each edge. The reader rebuilds them at load and holds them as process
-  memory. A topology whose lists differ from the rebuilt ones stores them.
-- The acceleration bundle stores the three row-offset arrays of the CCH as
-  32-bit values while the arc count is below 2^32, and as 64-bit values
-  above. Customized weights name the hierarchy by a key that does not
-  depend on the width.
-- Ascent and descent of each edge are constant columns in a dataset without
-  heights, and the loaded dataset holds no array for them. The component
-  of an edge is that of its first node, and is stored only when it differs.
+| Bundle | Raw arrays |
+| --- | --- |
+| Topology | Nodes, edges and their attribute columns, the edges at each node, the edges that follow each edge, the grid of nodes, components, areas, time zones, grades, edge polylines |
+| Acceleration | The CCH hierarchy |
+| Metric | Edge metrics, cost components, CCH weights, the search arrays of the profile |
 
-Each bundle starts with a tag that names its layout. The reader accepts the
-tags `topology` and `acceleration` of earlier builds (stored adjacency
-lists, 64-bit offsets) next to the current `topology_v2`, `topology_v3`
-(junction datasets) and `acceleration_v2`, so a dataset that an earlier build imported loads
-without a re-import. A new import writes the current layout. On the
-Groningen extract the current layout takes 106 MB for all bundles of an
-uncompacted dataset with one profile. The earlier layout took 139 MB.
+The mapped pages are file-backed. A process holds in memory only the pages
+that its requests read. Processes that load the same bundle share them, and
+the operating system can drop them under memory pressure.
+
+The files are thus larger than compressed ones, and a load is short. On the
+Groningen extract the bundles of a dataset with one profile take 253 MB, and
+the engine loads them in 7 ms. The earlier format took 106 MB and 1.34 s.
+On the Netherlands extract (27.6 million directed edges) they take 6.79 GB
+and load in 0.03 s. The earlier format took 3.05 GB and 53 s. These times
+are with the files in the page cache. The first requests read pages of the
+files, so they are slower than later ones.
+
+Some columns are left out when they say nothing: the heights of a dataset
+without heights, the source attribute rows of a dataset without source
+attributes, and the component of each edge when it is that of its first
+node. The row offsets of the CCH are 32-bit while the arc count is below
+2^32, and 64-bit above.
+
+The process that writes a bundle checks its arrays: each index refers to an
+existing item, and each offset array ascends. A reader checks the array
+lengths and the ends of the offset arrays. It does not read the arrays to
+check them. Facts that need a scan, such as a CCH weight that overflows, are
+in the header of the bundle.
+
+Two profiles on one dataset often have equal search arrays, for example the
+same usable edges. The header has a fingerprint of each array. An engine
+that loads both profiles uses one copy.
 
 The example `bundle_sizes` of the crate `netweevil-persist` prints the size
 of each section of a bundle and of each array once loaded:

@@ -297,6 +297,7 @@ impl PreparedRoutingEngine {
                 if let Some(acceleration) = derived.acceleration.as_mut() {
                     acceleration.upward_weight = Default::default();
                     acceleration.downward_weight = Default::default();
+                    acceleration.cost_weights_overflow = None;
                 }
                 self.derive_engine(Arc::new(derived), false)
             })

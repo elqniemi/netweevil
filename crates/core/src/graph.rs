@@ -6,7 +6,7 @@ use crate::{
 };
 
 /// Schema version of [`TopologyBundle`]. Readers accept this value only.
-pub const TOPOLOGY_BUNDLE_SCHEMA_VERSION: u32 = 17;
+pub const TOPOLOGY_BUNDLE_SCHEMA_VERSION: u32 = 18;
 
 pub const EDGE_FLAG_ROUNDABOUT: u32 = 1 << 0;
 pub const EDGE_FLAG_TARGET_TRAFFIC_SIGNAL: u32 = 1 << 1;
@@ -20,7 +20,13 @@ pub const EDGE_FLAG_TEMPORAL_MATERIALIZED_DIRECTION: u32 = 1 << 4;
 #[derive(
     Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, Default,
 )]
+#[repr(transparent)]
 pub struct NodeId(pub u32);
+
+// SAFETY: a transparent wrapper of a `u32`.
+unsafe impl bytemuck::Zeroable for NodeId {}
+// SAFETY: as above.
+unsafe impl bytemuck::Pod for NodeId {}
 
 #[derive(
     Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, Default,
@@ -224,6 +230,7 @@ const NO_NAME: u32 = u32::MAX;
 /// in parallel columns of [`TopologyEdgeLayers`]; the edge id is the
 /// position.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[repr(C)]
 pub struct RoutingEdge {
     pub from: NodeId,
     pub to: NodeId,
@@ -234,6 +241,12 @@ pub struct RoutingEdge {
     temporal_rule: u32,
     pub flags: u32,
 }
+
+// SAFETY: every field is a `u32`, for which all-zero bytes are valid.
+unsafe impl bytemuck::Zeroable for RoutingEdge {}
+// SAFETY: five `repr(C)` `u32` fields leave no padding, and every bit
+// pattern is a valid value.
+unsafe impl bytemuck::Pod for RoutingEdge {}
 
 impl Default for RoutingEdge {
     fn default() -> Self {
@@ -346,28 +359,29 @@ impl EdgeProfileAttributes {
 /// columns, interned profile attribute rows, and name indexes.
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct TopologyEdgeLayers {
-    pub routing: Vec<RoutingEdge>,
-    pub source_way_ids: Vec<i64>,
+    pub routing: Column<RoutingEdge>,
+    pub source_way_ids: Column<i64>,
     /// Positive elevation gain in each edge's travel direction. Empty, with
     /// [`Self::descent_m`], when no edge climbs or descends (a dataset
     /// without heights); read it with [`Self::ascent`].
-    pub ascent_m: Vec<f32>,
+    pub ascent_m: Column<f32>,
     /// Positive elevation loss in each edge's travel direction. Empty when
     /// [`Self::ascent_m`] is; read it with [`Self::descent`].
-    pub descent_m: Vec<f32>,
+    pub descent_m: Column<f32>,
     /// Row in the source feature attribute table shared by every segment
-    /// derived from the same source feature.
-    pub feature_rows: Vec<u32>,
+    /// derived from the same source feature. Empty when no edge has one;
+    /// read it with [`Self::feature_row`].
+    pub feature_rows: Column<u32>,
     /// `1` follows source geometry, `-1` traverses it backwards, and `0`
     /// means the orientation is unknown.
-    pub source_directions: Vec<i8>,
+    pub source_directions: Column<i8>,
     /// Profile attribute rows, distinct unless rows were rewritten in
     /// place.
     profile_rows: Vec<EdgeProfileAttributes>,
     /// Per edge, its row in `profile_rows`.
-    profile_row_index: Vec<u32>,
+    profile_row_index: Column<u32>,
     /// Per edge, its index into [`TopologyBundle::names`], or `u32::MAX`.
-    pub name_indexes: Vec<u32>,
+    pub name_indexes: Column<u32>,
     /// Sparse physical restrictions (height, weight, hazmat, ...) indexed
     /// by edge.
     #[serde(default)]
@@ -400,28 +414,28 @@ impl TopologyEdgeLayers {
         let edge_count = routing.len();
         let mut layers = Self::with_capacity(0);
         let row = layers.intern_profile(EdgeProfileAttributes::default());
-        layers.routing = routing;
-        layers.source_way_ids = vec![0; edge_count];
-        layers.ascent_m = vec![0.0; edge_count];
-        layers.descent_m = vec![0.0; edge_count];
-        layers.feature_rows = vec![NO_FEATURE_ROW; edge_count];
-        layers.source_directions = vec![0; edge_count];
-        layers.profile_row_index = vec![row; edge_count];
-        layers.name_indexes = vec![NO_NAME; edge_count];
+        layers.routing = routing.into();
+        layers.source_way_ids = vec![0; edge_count].into();
+        layers.ascent_m = vec![0.0; edge_count].into();
+        layers.descent_m = vec![0.0; edge_count].into();
+        layers.feature_rows = vec![NO_FEATURE_ROW; edge_count].into();
+        layers.source_directions = vec![0; edge_count].into();
+        layers.profile_row_index = vec![row; edge_count].into();
+        layers.name_indexes = vec![NO_NAME; edge_count].into();
         layers
     }
 
     pub fn with_capacity(edge_count: usize) -> Self {
         Self {
-            routing: Vec::with_capacity(edge_count),
-            source_way_ids: Vec::with_capacity(edge_count),
-            ascent_m: Vec::with_capacity(edge_count),
-            descent_m: Vec::with_capacity(edge_count),
-            feature_rows: Vec::with_capacity(edge_count),
-            source_directions: Vec::with_capacity(edge_count),
+            routing: Vec::with_capacity(edge_count).into(),
+            source_way_ids: Vec::with_capacity(edge_count).into(),
+            ascent_m: Vec::with_capacity(edge_count).into(),
+            descent_m: Vec::with_capacity(edge_count).into(),
+            feature_rows: Vec::with_capacity(edge_count).into(),
+            source_directions: Vec::with_capacity(edge_count).into(),
             profile_rows: Vec::new(),
-            profile_row_index: Vec::with_capacity(edge_count),
-            name_indexes: Vec::with_capacity(edge_count),
+            profile_row_index: Vec::with_capacity(edge_count).into(),
+            name_indexes: Vec::with_capacity(edge_count).into(),
             vehicle_restrictions: VehicleRestrictionTable::default(),
             shapes: crate::EdgeShapes::default(),
             profile_lookup: std::collections::HashMap::new(),
@@ -445,14 +459,24 @@ impl TopologyEdgeLayers {
         self.descent_m.get(edge_index).copied().unwrap_or(0.0)
     }
 
+    /// Feature attribute row of an edge; [`NO_FEATURE_ROW`] when the column
+    /// is empty.
+    #[inline]
+    pub fn feature_row(&self, edge_index: usize) -> u32 {
+        self.feature_rows
+            .get(edge_index)
+            .copied()
+            .unwrap_or(NO_FEATURE_ROW)
+    }
+
     /// Drops the elevation columns when every entry is zero, which is how
     /// a dataset without heights is held in memory. Readers see the same
     /// values through [`Self::ascent`] and [`Self::descent`].
     pub fn elide_zero_elevation_columns(&mut self) {
         let zero = |values: &[f32]| values.iter().all(|value| value.to_bits() == 0);
         if zero(&self.ascent_m) && zero(&self.descent_m) {
-            self.ascent_m = Vec::new();
-            self.descent_m = Vec::new();
+            self.ascent_m = Column::new();
+            self.descent_m = Column::new();
         }
     }
 
@@ -474,14 +498,20 @@ impl TopologyEdgeLayers {
         // An edge without ascent or descent leaves empty columns empty.
         let elided = self.ascent_m.len() + 1 != self.routing.len();
         if elided && (edge.ascent_m != 0.0 || edge.descent_m != 0.0) {
-            self.ascent_m = vec![0.0; self.routing.len() - 1];
-            self.descent_m = vec![0.0; self.routing.len() - 1];
+            self.ascent_m = vec![0.0; self.routing.len() - 1].into();
+            self.descent_m = vec![0.0; self.routing.len() - 1].into();
         }
         if self.ascent_m.len() + 1 == self.routing.len() {
             self.ascent_m.push(edge.ascent_m);
             self.descent_m.push(edge.descent_m);
         }
-        self.feature_rows.push(edge.feature_row);
+        // Likewise for an edge without a feature row.
+        if self.feature_rows.len() + 1 != self.routing.len() && edge.feature_row != NO_FEATURE_ROW {
+            self.feature_rows = vec![NO_FEATURE_ROW; self.routing.len() - 1].into();
+        }
+        if self.feature_rows.len() + 1 == self.routing.len() {
+            self.feature_rows.push(edge.feature_row);
+        }
         self.source_directions.push(edge.source_direction);
         let row = self.intern_profile(EdgeProfileAttributes {
             duration_s: edge.duration_s,
@@ -533,9 +563,13 @@ impl TopologyEdgeLayers {
     }
 
     /// Replaces the profile row table and the per-edge row column.
-    pub fn set_profile_columns(&mut self, rows: Vec<EdgeProfileAttributes>, row_index: Vec<u32>) {
+    pub fn set_profile_columns(
+        &mut self,
+        rows: Vec<EdgeProfileAttributes>,
+        row_index: impl Into<Column<u32>>,
+    ) {
         self.profile_rows = rows;
-        self.profile_row_index = row_index;
+        self.profile_row_index = row_index.into();
         self.profile_lookup.clear();
         self.profile_lookup_len = 0;
     }
@@ -583,6 +617,19 @@ impl TopologyEdgeLayers {
     /// Checks that every column has one entry per routing edge and that
     /// profile rows exist.
     pub fn validate(&self) -> Result<(), String> {
+        self.validate_lengths()?;
+        if self
+            .profile_row_index
+            .iter()
+            .any(|row| *row as usize >= self.profile_rows.len())
+        {
+            return Err("edge profile row index out of range".to_string());
+        }
+        Ok(())
+    }
+
+    /// The part of [`Self::validate`] that does not read the columns.
+    pub fn validate_lengths(&self) -> Result<(), String> {
         let edge_count = self.routing.len();
         for (name, len) in [
             ("source way ids", self.source_way_ids.len()),
@@ -602,7 +649,14 @@ impl TopologyEdgeLayers {
                     self.descent_m.len()
                 },
             ),
-            ("feature rows", self.feature_rows.len()),
+            (
+                "feature rows",
+                if self.feature_rows.is_empty() {
+                    edge_count
+                } else {
+                    self.feature_rows.len()
+                },
+            ),
             ("source directions", self.source_directions.len()),
             ("profile row indexes", self.profile_row_index.len()),
             ("name indexes", self.name_indexes.len()),
@@ -612,13 +666,6 @@ impl TopologyEdgeLayers {
                     "edge column {name} has {len} entries, expected {edge_count}"
                 ));
             }
-        }
-        if self
-            .profile_row_index
-            .iter()
-            .any(|row| *row as usize >= self.profile_rows.len())
-        {
-            return Err("edge profile row index out of range".to_string());
         }
         Ok(())
     }
@@ -702,6 +749,7 @@ pub struct TopologyBounds {
 /// precision: GeoPackage sources resolve vertices finer than OSM's 1e-7
 /// degrees, and sub-metre edges take their cost from node coordinates.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[repr(C)]
 pub struct TopologyNode {
     lon: f64,
     lat: f64,
@@ -709,6 +757,12 @@ pub struct TopologyNode {
     /// `NaN` means that the elevation is unknown.
     z: f64,
 }
+
+// SAFETY: every field is an `f64`, for which all-zero bytes are valid.
+unsafe impl bytemuck::Zeroable for TopologyNode {}
+// SAFETY: three `repr(C)` `f64` fields leave no padding, and every bit
+// pattern is a valid value.
+unsafe impl bytemuck::Pod for TopologyNode {}
 
 impl TopologyNode {
     /// A node at `lon`/`lat` degrees with elevation `z` metres (`NaN` when
@@ -749,10 +803,17 @@ impl TopologyNode {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[repr(C)]
 pub struct SpatialIndexCell {
     pub node_start: u32,
     pub node_len: u32,
 }
+
+// SAFETY: both fields are `u32`, for which all-zero bytes are valid.
+unsafe impl bytemuck::Zeroable for SpatialIndexCell {}
+// SAFETY: two `repr(C)` `u32` fields leave no padding, and every bit
+// pattern is a valid value.
+unsafe impl bytemuck::Pod for SpatialIndexCell {}
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct NodeSpatialIndex {
@@ -761,8 +822,8 @@ pub struct NodeSpatialIndex {
     pub rows: u32,
     pub cell_width_deg: f64,
     pub cell_height_deg: f64,
-    pub cells: Vec<SpatialIndexCell>,
-    pub node_ids: Vec<u32>,
+    pub cells: Column<SpatialIndexCell>,
+    pub node_ids: Column<u32>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -896,8 +957,8 @@ impl NodeSpatialIndex {
             rows,
             cell_width_deg,
             cell_height_deg,
-            cells,
-            node_ids,
+            cells: cells.into(),
+            node_ids: node_ids.into(),
         })
     }
 }
@@ -906,16 +967,16 @@ impl NodeSpatialIndex {
 pub struct TopologyBundle {
     pub schema_version: u32,
     pub source_path: String,
-    pub nodes: Vec<TopologyNode>,
+    pub nodes: Column<TopologyNode>,
     pub edge_layers: TopologyEdgeLayers,
     pub turn_restrictions: Vec<TurnRestriction>,
     pub names: Vec<String>,
     pub edge_based_topology: EdgeBasedTopology,
     pub spatial_index: Option<NodeSpatialIndex>,
-    pub node_component_ids: Vec<u32>,
+    pub node_component_ids: Column<u32>,
     /// Component of each edge, or empty when every edge has the component
     /// of its tail node; read it with [`Self::edge_component_id`].
-    pub edge_component_ids: Vec<u32>,
+    pub edge_component_ids: Column<u32>,
     /// Losslessly retained, typed source attributes. Routing edges refer to
     /// rows by `feature_row` so segmented features do not duplicate values.
     pub feature_attributes: FeatureAttributeTable,
@@ -960,7 +1021,7 @@ impl TopologyBundle {
     }
 
     pub fn edge_feature_row(&self, edge_index: usize) -> u32 {
-        self.edge_layers.feature_rows[edge_index]
+        self.edge_layers.feature_row(edge_index)
     }
 
     pub fn edge_source_direction(&self, edge_index: usize) -> i8 {

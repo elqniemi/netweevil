@@ -99,7 +99,8 @@ pub(crate) fn temporal_bounds(
     acceleration
         .temporal_bounds
         .get_or_init(|| {
-            let graph = build_temporal_routing_graph(topology, metrics).ok()?;
+            let graph =
+                crate::build_detached(|| build_temporal_routing_graph(topology, metrics)).ok()?;
             let nonnegative_components = metrics
                 .components
                 .iter()

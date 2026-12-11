@@ -31,11 +31,14 @@ impl EdgeColumnsBuilder {
     pub(super) fn with_capacity(edge_count: usize) -> Self {
         // The elevation columns stay empty until an edge climbs or descends.
         let mut layers = TopologyEdgeLayers::with_capacity(0);
-        layers.routing.reserve_exact(edge_count);
-        layers.source_way_ids.reserve_exact(edge_count);
-        layers.feature_rows.reserve_exact(edge_count);
-        layers.source_directions.reserve_exact(edge_count);
-        layers.name_indexes.reserve_exact(edge_count);
+        layers.routing.make_mut().reserve_exact(edge_count);
+        layers.source_way_ids.make_mut().reserve_exact(edge_count);
+        layers.feature_rows.make_mut().reserve_exact(edge_count);
+        layers
+            .source_directions
+            .make_mut()
+            .reserve_exact(edge_count);
+        layers.name_indexes.make_mut().reserve_exact(edge_count);
         Self {
             layers,
             variants: Vec::new(),
@@ -61,8 +64,9 @@ impl EdgeColumnsBuilder {
         layers.source_way_ids.push(edge.source_way_id);
         let level = edge.ascent_m.to_bits() == 0 && edge.descent_m.to_bits() == 0;
         if layers.ascent_m.is_empty() && !level {
-            let capacity = layers.routing.capacity();
+            let capacity = layers.routing.make_mut().capacity();
             for column in [&mut layers.ascent_m, &mut layers.descent_m] {
+                let mut column = column.make_mut();
                 column.reserve_exact(capacity);
                 column.resize(layers.routing.len() - 1, 0.0);
             }

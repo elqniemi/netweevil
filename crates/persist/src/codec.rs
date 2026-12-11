@@ -24,9 +24,6 @@ const TAG_F32: u8 = 6;
 /// is `NaN` (unknown elevation). DEM-sampled heights are rounded to this
 /// form at import.
 const TAG_DECIMETRE_DELTA: u8 = 7;
-/// `f32` vertical distances in whole decimetres: zigzag varints of `k`,
-/// decoded as `k as f32 / 10.0`.
-const TAG_F32_DECIMETRE: u8 = 8;
 
 const FIXED_E7_SCALE: f64 = 1e7;
 const FIXED_E7_STEP: f64 = 1e-7;
@@ -210,37 +207,26 @@ pub(crate) fn encode_i64s(values: &[i64]) -> Vec<u8> {
 }
 
 pub(crate) fn decode_i64s(bytes: &[u8]) -> Result<Vec<i64>> {
-    decode_i64s_as(bytes, Ok)
-}
-
-/// Decodes an [`encode_i64s`] column straight into `T` values.
-pub(crate) fn decode_i64s_as<T: Clone>(
-    bytes: &[u8],
-    convert: impl Fn(i64) -> Result<T>,
-) -> Result<Vec<T>> {
     let mut cursor = Cursor::new(bytes);
     let tag = cursor.byte()?;
     let count = cursor.count()?;
     let values = match tag {
-        TAG_RAW => read_raw::<i64>(&mut cursor, count)?
-            .into_iter()
-            .map(&convert)
-            .collect::<Result<Vec<_>>>()?,
-        TAG_CONSTANT => vec![convert(unzigzag(cursor.varint()?))?; count],
-        TAG_IDENTITY => (0..count as i64).map(&convert).collect::<Result<_>>()?,
+        TAG_RAW => read_raw::<i64>(&mut cursor, count)?,
+        TAG_CONSTANT => vec![unzigzag(cursor.varint()?); count],
+        TAG_IDENTITY => (0..count as i64).collect(),
         TAG_DELTA_VARINT => {
             let mut values = Vec::with_capacity(count);
             let mut previous = 0_i64;
             for _ in 0..count {
                 previous = previous.wrapping_add(unzigzag(cursor.varint()?));
-                values.push(convert(previous)?);
+                values.push(previous);
             }
             values
         }
         TAG_VARINT => {
             let mut values = Vec::with_capacity(count);
             for _ in 0..count {
-                values.push(convert(unzigzag(cursor.varint()?))?);
+                values.push(unzigzag(cursor.varint()?));
             }
             values
         }
@@ -359,14 +345,6 @@ fn decimetres_f64(value: f64) -> Option<Option<i64>> {
     ((scaled as f64 / 10.0).to_bits() == value.to_bits()).then_some(Some(scaled))
 }
 
-fn decimetres_f32(value: f32) -> Option<i64> {
-    if !value.is_finite() || value.abs() > 1e8 {
-        return None;
-    }
-    let scaled = (value * 10.0).round() as i32;
-    ((scaled as f32 / 10.0).to_bits() == value.to_bits()).then_some(i64::from(scaled))
-}
-
 /// Encodes `f64` values losslessly: constant (bitwise), whole decimetres,
 /// fixed-point 1e-7 deltas when every value round-trips exactly, `f32` when
 /// every value is exactly representable, otherwise raw.
@@ -459,56 +437,6 @@ pub(crate) fn decode_f64s(bytes: &[u8]) -> Result<Vec<f64>> {
             values
         }
         other => bail!("unsupported f64 column encoding {other}"),
-    };
-    cursor.finish()?;
-    Ok(values)
-}
-
-/// Encodes `f32` values: constant (bitwise), whole decimetres when that is
-/// smaller, or raw.
-pub(crate) fn encode_f32s(values: &[f32]) -> Vec<u8> {
-    if let Some(&first) = values.first()
-        && values
-            .iter()
-            .all(|value| value.to_bits() == first.to_bits())
-    {
-        let mut out = header(TAG_CONSTANT, values.len(), 4);
-        out.extend_from_slice(&first.to_bits().to_le_bytes());
-        return out;
-    }
-    let decimetres: Option<Vec<i64>> = values.iter().map(|value| decimetres_f32(*value)).collect();
-    if let Some(decimetres) = decimetres {
-        let mut out = header(TAG_F32_DECIMETRE, values.len(), values.len());
-        for value in decimetres {
-            put_varint(&mut out, zigzag(value));
-        }
-        if out.len() < size_of_val(values) {
-            return out;
-        }
-    }
-    raw_column(values)
-}
-
-pub(crate) fn decode_f32s(bytes: &[u8]) -> Result<Vec<f32>> {
-    let mut cursor = Cursor::new(bytes);
-    let tag = cursor.byte()?;
-    let count = cursor.count()?;
-    let values = match tag {
-        TAG_RAW => read_raw::<f32>(&mut cursor, count)?,
-        TAG_CONSTANT => {
-            let bits = u32::from_le_bytes(cursor.take(4)?.try_into().unwrap());
-            vec![f32::from_bits(bits); count]
-        }
-        TAG_F32_DECIMETRE => {
-            let mut values = Vec::with_capacity(count);
-            for _ in 0..count {
-                let value = i32::try_from(unzigzag(cursor.varint()?))
-                    .map_err(|_| anyhow::anyhow!("decimetre value out of range"))?;
-                values.push(value as f32 / 10.0);
-            }
-            values
-        }
-        other => bail!("unsupported f32 column encoding {other}"),
     };
     cursor.finish()?;
     Ok(values)
@@ -635,10 +563,6 @@ mod tests {
                 values.iter().map(|v| v.to_bits()).collect::<Vec<_>>()
             );
         }
-        let floats = vec![0.0_f32, 1.5, f32::NAN];
-        let decoded = decode_f32s(&encode_f32s(&floats)).unwrap();
-        assert_eq!(decoded[1], 1.5);
-        assert!(decoded[2].is_nan());
     }
 
     #[test]
@@ -656,16 +580,5 @@ mod tests {
         let mixed = vec![12.3, 12.34];
         assert_ne!(encode_f64s(&mixed)[0], TAG_DECIMETRE_DELTA);
         assert_eq!(decode_f64s(&encode_f64s(&mixed)).unwrap(), mixed);
-
-        let ascents: Vec<f32> = [0, 3, 0, 127, 2_000, 0, 1]
-            .iter()
-            .map(|k| *k as f32 / 10.0)
-            .collect();
-        let encoded = encode_f32s(&ascents);
-        assert_eq!(encoded[0], TAG_F32_DECIMETRE);
-        assert_eq!(decode_f32s(&encoded).unwrap(), ascents);
-        let precise = vec![0.0_f32, 1.0 / 3.0];
-        assert_eq!(encode_f32s(&precise)[0], TAG_RAW);
-        assert_eq!(decode_f32s(&encode_f32s(&precise)).unwrap(), precise);
     }
 }

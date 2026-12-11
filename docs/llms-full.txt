@@ -1033,7 +1033,7 @@ flowchart LR
 | `bundles/elevation/` | `dataset import --dem` | The cropped DEM raster for height queries. |
 | `bundles/source/` | `dataset import` (OSM PBF only) | The OSM source objects that `dataset update` applies change files to. |
 | `compiled_profiles/` | `profile compile` | One manifest for each pair of dataset and profile. It contains the full profile document. |
-| `bundles/metrics/` | `profile compile` | The per-edge metrics of a compiled profile. |
+| `bundles/metrics/` | `profile compile` | The per-edge metrics, the CCH weights and the search arrays of a compiled profile. |
 | `transit_feeds/`, `bundles/transit/` | `transit import`, `transit transfers build` | Transit feed manifests, timetables and transfer tables. |
 | `traffic/`, `bundles/traffic/` | `traffic import` | Historical traffic speeds. |
 | `cell_layers/` | `h3 layer import`, `h3 layer paint`, the Cells tool | H3 cell layers: one JSON file for each layer with named columns and one value for each cell. |
@@ -1055,12 +1055,11 @@ describes a dataset with every source node. See
 
 A dataset imported with `--compact=junction` has `"mode": "junction"` in
 that object, with the number of polyline points and the largest shift along
-an edge. Its topology bundle has the tag `topology_v3` and three more
-sections: for each edge a polyline row and a direction bit, the offsets of
-the rows, and the points. A point is a longitude and a latitude in 1e-7
+an edge. Its topology bundle has for each edge a polyline row and a
+direction bit, the offsets of the rows, and the points. A point is a longitude and a latitude in 1e-7
 degrees, the share of the edge length before it, and a height. Both
-directions of an edge share one row. A dataset without polylines is written
-as `topology_v2`.
+directions of an edge share one row. These sections are empty in a dataset
+without polylines.
 
 ## Transit timetables
 
@@ -1108,8 +1107,17 @@ contains:
 - The topology bundle id of the dataset at compile time.
 - The path of the metric bundle.
 
-The metric bundle contains only per-edge metrics. It does not contain CCH
-weights. An engine calculates the CCH weights when it loads the profile.
+The metric bundle contains everything that the engine reads for the
+profile:
+
+- The travel time and the cost of each edge, and the cost components.
+- The CCH weights.
+- The search arrays: the edges at each node that the profile can use, the
+  cost of each edge, the allowed turns from edge to edge with their costs
+  and times, the same turns in reverse, and the snapping tree.
+
+An engine reads these arrays in place. It calculates them only for metrics
+made in memory, such as traffic, avoid sets and request vehicles.
 
 `netweevil analyze` finds the compiled profile that has the same dataset id
 and the same profile document as the command. If the profile document
@@ -1133,38 +1141,49 @@ result again.
 ## Bundle format
 
 All bundles use one sectioned binary format with the magic number
-`NWSECB08`. Most sections use lossless column encodings and deflate
-compression. The arrays that searches read directly (the CCH hierarchy and
-the customized weights) are raw sections: uncompressed, aligned, and read in
-place from the memory-mapped file. These pages are file-backed. Processes
-that load the same bundle share them, and the operating system can drop them
-under memory pressure.
+`NWSECB09`. A bundle has two kinds of sections:
 
-A bundle stores no array that the reader can rebuild from the others, and
-no value wider than it needs:
+- **Raw sections** hold the arrays that queries read, as the engine reads
+  them: uncompressed, little-endian and aligned to 64 bytes. The engine maps
+  the file and uses these arrays in place. A load does not decode, copy or
+  scan them.
+- **Encoded sections** hold small tables and data that queries rarely read:
+  names, turn restrictions, schedules, source attributes and the source
+  snapshot. They use lossless column encodings and deflate compression.
 
-- Node coordinates are deltas of whole 1e-7 degrees when every coordinate
-  is such a value, as in OSM data. This is exact and takes about 2 bytes for
-  each coordinate. Other coordinates are stored as 64-bit values.
-- The topology bundle leaves out the list of edges at each node and the
-  list of edges that follow each edge. Both follow from the two end nodes
-  of each edge. The reader rebuilds them at load and holds them as process
-  memory. A topology whose lists differ from the rebuilt ones stores them.
-- The acceleration bundle stores the three row-offset arrays of the CCH as
-  32-bit values while the arc count is below 2^32, and as 64-bit values
-  above. Customized weights name the hierarchy by a key that does not
-  depend on the width.
-- Ascent and descent of each edge are constant columns in a dataset without
-  heights, and the loaded dataset holds no array for them. The component
-  of an edge is that of its first node, and is stored only when it differs.
+| Bundle | Raw arrays |
+| --- | --- |
+| Topology | Nodes, edges and their attribute columns, the edges at each node, the edges that follow each edge, the grid of nodes, components, areas, time zones, grades, edge polylines |
+| Acceleration | The CCH hierarchy |
+| Metric | Edge metrics, cost components, CCH weights, the search arrays of the profile |
 
-Each bundle starts with a tag that names its layout. The reader accepts the
-tags `topology` and `acceleration` of earlier builds (stored adjacency
-lists, 64-bit offsets) next to the current `topology_v2`, `topology_v3`
-(junction datasets) and `acceleration_v2`, so a dataset that an earlier build imported loads
-without a re-import. A new import writes the current layout. On the
-Groningen extract the current layout takes 106 MB for all bundles of an
-uncompacted dataset with one profile. The earlier layout took 139 MB.
+The mapped pages are file-backed. A process holds in memory only the pages
+that its requests read. Processes that load the same bundle share them, and
+the operating system can drop them under memory pressure.
+
+The files are thus larger than compressed ones, and a load is short. On the
+Groningen extract the bundles of a dataset with one profile take 253 MB, and
+the engine loads them in 7 ms. The earlier format took 106 MB and 1.34 s.
+On the Netherlands extract (27.6 million directed edges) they take 6.79 GB
+and load in 0.03 s. The earlier format took 3.05 GB and 53 s. These times
+are with the files in the page cache. The first requests read pages of the
+files, so they are slower than later ones.
+
+Some columns are left out when they say nothing: the heights of a dataset
+without heights, the source attribute rows of a dataset without source
+attributes, and the component of each edge when it is that of its first
+node. The row offsets of the CCH are 32-bit while the arc count is below
+2^32, and 64-bit above.
+
+The process that writes a bundle checks its arrays: each index refers to an
+existing item, and each offset array ascends. A reader checks the array
+lengths and the ends of the offset arrays. It does not read the arrays to
+check them. Facts that need a scan, such as a CCH weight that overflows, are
+in the header of the bundle.
+
+Two profiles on one dataset often have equal search arrays, for example the
+same usable edges. The header has a fingerprint of each array. An engine
+that loads both profiles uses one copy.
 
 The example `bundle_sizes` of the crate `netweevil-persist` prints the size
 of each section of a bundle and of each array once loaded:
@@ -1344,11 +1363,12 @@ flowchart LR
     doc[Profile document] --> validate[profile validate]
     validate --> compile[profile compile]
     topo[(Dataset topology)] --> compile
+    acc[(Dataset acceleration bundle)] --> compile
     compile --> manifest["compiled_profiles/&lt;dataset_id&gt;-&lt;profile_id&gt;.json"]
-    compile --> metrics[(Metric bundle<br/>per-edge travel time and cost)]
+    compile --> metrics[(Metric bundle<br/>edge costs, CCH weights, search arrays)]
     metrics --> load[Engine load]
-    acc[(Dataset acceleration bundle)] --> load
-    load --> custom[CCH customization]
+    topo --> load
+    acc --> load
 ```
 
 1.  Validate the profile document:
@@ -1374,10 +1394,13 @@ The compile step does these operations for each directed edge:
 4.  It calculates the travel time and the generalized cost of the edge.
 5.  It calculates the `components` values.
 
-The result is a compiled profile. It contains the per-edge metrics and the
-turn cost configuration. It does not contain CCH weights. The engine
-calculates these weights when it loads the compiled profile. See
-[Routing engine](routing-engine.md).
+The command then customizes the CCH weights of the dataset for the profile
+and builds the search arrays of the engine.
+
+The result is a compiled profile. It contains the per-edge metrics, the turn
+cost configuration, the CCH weights and the search arrays. The engine reads
+them in place from the file. See [Routing engine](routing-engine.md) and
+[Bundle format](state-layout.md#bundle-format).
 
 !!! warning
     The CLI uses a compiled profile only when its profile document is the
@@ -1492,8 +1515,8 @@ searches walk. States are numbered by rank:
 An arc is identified by its position in the upward or the downward rows.
 The customized weights use the same positions. All arrays are raw bundle
 sections: the engine reads them in place from the memory-mapped file.
-Offsets are 64-bit, so the number of arcs has no 32-bit limit. State ids
-are 32-bit.
+Offsets are 32-bit while the number of arcs fits, and 64-bit above that.
+State ids are 32-bit.
 
 The bundle does not contain expanded shortcut paths.
 
@@ -1534,7 +1557,7 @@ distance.
 
 - Compiled profile bundles store the per-edge metrics and the
   generalized-cost weights, with the fingerprint of the hierarchy they were
-  customized on. The engine loads these weights. It customizes at load only
+  customized on. The engine maps these weights and reads them in place. It customizes at load only
   when the fingerprint does not match the dataset hierarchy, and for
   metrics derived in memory (traffic buckets, avoid sets, request
   vehicles, request profiles).
@@ -1569,7 +1592,11 @@ be different for edges whose cost is within that bound of the limit.
 
 The engine searches the mapped hierarchy directly, with the weights of the
 compiled profile bundle, also mapped. It keeps no other copy of the
-hierarchy. Metrics derived in memory (traffic buckets, avoid sets) share
+hierarchy. The arrays of the exact searches and the snapping tree are in the
+compiled profile bundle too, and the street network is in the topology
+bundle. Thus a load maps three files and calculates no array that depends on
+the size of the network. See
+[Bundle format](state-layout.md#bundle-format). Metrics derived in memory (traffic buckets, avoid sets) share
 the hierarchy and add only their own weights.
 
 - The forward search reads the upward rows of the states it settles.
@@ -8985,12 +9012,12 @@ OSM imports also keep vehicle restrictions (see
 
 ### Bundle format
 
-Imports write `.bin` bundles in the sectioned format (`NWSECB08`: lossless
-column encodings plus deflate, and raw arrays that the engine maps without
-copying). The reader rejects a bundle in another format with a message to
-re-import. Topology and acceleration bundles of earlier builds with this
-format still load; a new import writes the smaller layout that
-[Bundle format](../concepts/state-layout.md#bundle-format) describes.
+Imports write `.bin` bundles in the sectioned format (`NWSECB09`): raw
+arrays that the engine maps and reads in place, and encoded sections for
+small and rarely read data. See
+[Bundle format](../concepts/state-layout.md#bundle-format). The reader
+rejects a bundle in another format with a message to re-import. Bundles of
+builds before this format need a new import and a new compile.
 
 Each profile change compiles a new metric bundle. To remove old files:
 
@@ -9350,9 +9377,7 @@ What differs from the uncompacted network:
   shorter than 30 m between a junction and a shape node. Guidance treats
   such an edge as part of the junction.
 
-`dataset update` keeps the mode and the tolerance of the dataset. The
-topology bundle of a junction dataset has the tag `topology_v3`. A build
-from before this mode cannot read it. Other datasets keep their format.
+`dataset update` keeps the mode and the tolerance of the dataset.
 
 #### Check a junction dataset
 
@@ -9365,8 +9390,9 @@ import of the same source. See
 One run for each value, with `examples/profiles/car_research_v3.yml`, on a
 machine that ran other work (load average 3 to 7). Differences of 10 to 20
 percent in the times are noise. The first two columns were measured with
-an earlier build of the same change. The import rows are from 2026-12-11,
-medians of 3 imports.
+an earlier build of the same change. The bundle sizes and the resident
+memory are from the mapped bundle format. The import rows are from
+2026-12-11, medians of 3 imports, taken before that format.
 
 | | No compaction | Tolerance 1 m | Junction 1 m | Junction 5 m |
 | --- | --- | --- | --- | --- |
@@ -9374,14 +9400,14 @@ medians of 3 imports.
 | Directed edges | 1,040,431 | 755,695 | 473,011 | 473,011 |
 | CCH shortcuts | 5,225,305 | 4,459,709 | 3,635,752 | 3,635,752 |
 | Polyline points | 0 | 0 | 250,378 | 219,000 |
-| Topology bundle (MB) | 6.30 | 4.80 | 5.14 | 4.91 |
+| Topology bundle (MB) | 78.85 | 57.22 | 41.93 | 41.43 |
 | Acceleration bundle (MB) | 66.75 | 53.08 | 39.13 | 39.13 |
-| Metric bundle of the profile (MB) | 31.12 | 25.74 | 20.09 | 20.09 |
+| Metric bundle of the profile (MB) | 105.57 | 80.85 | 58.29 | 58.29 |
 | Source bundle (MB) | 2.24 | 3.07 | 3.72 | 3.72 |
 | Names bundle (MB) | 0.08 | 0.08 | 0.08 | 0.08 |
-| All bundles (MB) | 106.49 | 86.77 | 68.16 | 67.93 |
-| Resident memory of `api serve` after load (MB) | 258.4 | 198.2 | 147.6 | 147.1 |
-| Resident memory after 2,000 locates (MB) | 265.4 | 204.8 | 152.6 | 152.0 |
+| All bundles (MB) | 253.48 | 194.28 | 143.13 | 142.63 |
+| Resident memory of `api serve` after load (MB) | 29.6 | 29.9 | 29.7 | 29.7 |
+| Resident memory after 2,000 locates (MB) | 134.2 | 105.3 | 84.7 | 84.3 |
 | Import time (s) | 7.07 | 7.03 | 5.18 | 5.27 |
 | Peak memory of the import (MB) | 288 | 291 | 290 | 289 |
 | `/v1/locate`, mean of 2,000 points (ms) | 0.575 | 0.721 | 0.585 | 0.409 |
@@ -9435,32 +9461,35 @@ The values are for the Geofabrik Groningen extract (504,584 nodes and
 1,040,431 directed edges without compaction).
 
 Sizes and memory, with `examples/profiles/car_research_v3.yml`. The column
-"Before" is the uncompacted dataset in the bundle layout of earlier builds:
-64-bit CCH offsets and stored adjacency tables (see
-[Bundle format](../concepts/state-layout.md#bundle-format)). The other
-columns use the current layout, which also makes a dataset without
-compaction smaller.
+"Before" is the uncompacted dataset in the previous bundle format
+(`NWSECB08`), which compressed its arrays and decoded them at load. The
+other columns use the current format, which the engine reads in place (see
+[Bundle format](../concepts/state-layout.md#bundle-format)). Its files are
+larger and its process memory is smaller.
 
 | | Before | No compaction | 0 m | 1 m | 5 m |
 | --- | --- | --- | --- | --- | --- |
 | Nodes | 504,584 | 504,584 | 504,553 | 355,264 | 273,319 |
 | Directed edges | 1,040,431 | 1,040,431 | 1,040,372 | 755,695 | 598,470 |
 | CCH shortcuts | 5,225,305 | 5,225,305 | 5,224,529 | 4,459,709 | 4,023,886 |
-| Topology bundle (MB) | 26.30 | 6.30 | 6.30 | 4.80 | 3.95 |
-| Acceleration bundle (MB) | 79.23 | 66.75 | 66.74 | 53.08 | 45.44 |
-| Metric bundle of the profile (MB) | 31.12 | 31.12 | 31.12 | 25.74 | 22.69 |
+| Topology bundle (MB) | 6.30 | 78.85 | 78.84 | 57.22 | 45.29 |
+| Acceleration bundle (MB) | 66.75 | 66.75 | 66.74 | 53.08 | 45.44 |
+| Metric bundle of the profile (MB) | 31.12 | 105.57 | 105.56 | 80.85 | 68.31 |
 | Source bundle (MB) | 2.24 | 2.24 | 2.24 | 3.07 | 3.45 |
-| All bundles (MB) | 138.97 | 106.49 | 106.48 | 86.76 | 75.60 |
-| Resident memory of `api serve` after load (MB) | 271.5 | 260.4 | 261.2 | 202.1 | 169.7 |
-| Resident memory after 2,000 locates and 400 routes (MB) | 395.2 | 371.4 | 372.1 | 293.3 | 250.2 |
+| All bundles (MB) | 106.49 | 253.48 | 253.46 | 194.28 | 162.56 |
+| Resident memory of `api serve` after load (MB) | 260.4 | 29.6 | 29.5 | 29.9 | 29.4 |
+| Resident memory after 2,000 locates and 400 routes (MB) | 371.4 | 292.0 | 292.2 | 234.0 | 202.9 |
 
-Each memory value is one run on a machine that ran other work. In the
-current layout the adjacency tables are rebuilt at load and held as process
-memory, not as pages of the bundle file. Of the resident memory of the
-uncompacted dataset after load, 209 MB is process memory; it was 195 MB.
+Each memory value is the median of 3 runs; the column "Before" is one run.
+The points of the runs in the two formats differ. Resident memory has two
+parts: process memory, and pages of the mapped bundles. Of the resident
+memory of the uncompacted dataset after load, 6 MB is process memory; it
+was 209 MB. After the requests, 58 MB is process memory. The rest is file
+pages. They count only where requests touched them, the kernel can drop
+them, and processes that serve the same dataset share them.
 
 Speed, with `examples/profiles/car_north_nl_2026_05.yml`. These values are
-from before the bundle layout changed and were not measured again. Times
+from before the mapped bundle format and were not measured again. Times
 are medians of 3 imports and 5 benchmark runs, taken in turn on a machine
 that ran other work at the same time, so differences of 10 to 20 percent
 are noise. The import rows are from 2026-12-11.
@@ -13856,7 +13885,8 @@ and clean-up. They do what the matching CLI commands do.
   all cores inside one request.
 - **Memory-mapped files.** Bundles are read into memory, so a loaded
   dataset counts fully against the limit, once per worker that holds it.
-  Native builds map the files.
+  The engine uses the arrays in that one copy of each file. Native builds
+  map the files.
 - **More than 16 GB in one task** (an import, a loaded dataset or a single
   request), and more than 4 GB on a site built without the 64-bit engine.
 - **Some changes to a running simulation.** The app sends the speed factor
