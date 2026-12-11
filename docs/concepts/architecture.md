@@ -21,7 +21,7 @@ the API give the same result for the same request.
 | `crates/simulate` | `netweevil-simulate` | Agent-based traffic simulation. |
 | `crates/facility` | `netweevil-facility` | The location-allocation solver: p-median, coverage, p-center, fixed-cost, attendance and market share problems on sparse cost matrices. It has no routing. |
 | `crates/siting` | `netweevil-siting` | Location-allocation on the engines: demand and candidate inputs, street and transit cost layers, mode combination, and tables for GeoJSON, CSV and GeoPackage. |
-| `crates/scenario` | `netweevil-scenario` | The scenario planner: documents of parts, scenarios and plans, their versioned store, the street changes as a network patch, and the comparison of results. |
+| `crates/scenario` | `netweevil-scenario` | The scenario planner: documents of parts, scenarios and plans, their versioned store, the street changes as a network patch, edits of the street geometry with their history, and the comparison of results. |
 | `crates/vrp` | `netweevil-vrp` | Vehicle routing solver over matrices it is given, and the interchange formats: VRPLIB, Solomon, VROOM JSON, GeoJSON and CSV. |
 | `crates/fleetplan` | `netweevil-fleetplan` | Vehicle routing on the street network: matrices for each profile and cost model, jobs from points and cell layers, and the result formats. |
 | `crates/report` | `netweevil-report` | Report rendering and local exports. |

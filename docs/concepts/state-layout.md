@@ -31,7 +31,11 @@ The crate `netweevil-persist` defines the layout. The type
     ├── planner/                       # Scenario planner, one file per version
     │   ├── parts/<id>/<version>.json
     │   ├── scenarios/<id>/<version>.json
-    │   └── plans/<id>/<version>.json
+    │   ├── plans/<id>/<version>.json
+    │   ├── edits/<id>/<version>.json  # Edit log, one file per entry
+    │   └── changes/<name>.osc         # Edits that were applied to a dataset
+    ├── dataset_states/
+    │   └── <dataset_id>/<n>.json      # Manifest of an earlier state
     ├── traffic/
     │   └── <traffic_id>.json          # Historical traffic manifest
     ├── cell_layers/
@@ -290,7 +294,8 @@ bundles. To remove the files that no manifest uses:
     ```
 
 `cache prune` removes stale compiled profiles and bundle files that no
-manifest refers to. It does not remove transit bundles.
+manifest refers to. It keeps the bundles of saved dataset states, and it does
+not remove transit bundles.
 
 To remove all state, delete the `.netweevil/` directory. The next command
 creates the directory again.

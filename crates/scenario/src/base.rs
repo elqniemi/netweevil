@@ -192,6 +192,9 @@ pub struct ChangeCheck {
     pub moved_nodes: BTreeMap<u32, u32>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub missing_nodes: Vec<u32>,
+    /// An operation names an edge that no single edge stands for now.
+    #[serde(skip)]
+    lost_edge: bool,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub missing_features: Vec<i64>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -313,7 +316,14 @@ fn check_document(
         [now] => Some(*now),
         _ => None,
     };
-    let migrated = if !same_base && !(found.edges.is_empty() && found.nodes.is_empty()) {
+    // An operation without its edge or node would change another one.
+    let lost = checks
+        .iter()
+        .any(|check| !check.missing_nodes.is_empty() || check.lost_edge);
+    // An edit log has no other build in it, also when it names no ids.
+    let moves_base =
+        document.kind == DocumentKind::Edits || !(found.edges.is_empty() && found.nodes.is_empty());
+    let migrated = if !same_base && !lost && moves_base {
         let mut value = document.value.clone();
         visit_ids(&mut value, &mut |ids| {
             let list = match ids {
@@ -500,6 +510,7 @@ fn check_network_edit(
             None => check.missing_nodes.push(node),
         }
     }
+    check.lost_edge = !check.missing_edges.is_empty();
     check.missing_edges.sort_unstable();
     check.missing_nodes.sort_unstable();
     if split {
@@ -532,6 +543,7 @@ fn check_change(
         missing_edges: Vec::new(),
         moved_nodes: BTreeMap::new(),
         missing_nodes: Vec::new(),
+        lost_edge: false,
         missing_features: Vec::new(),
         message: None,
     };

@@ -15,6 +15,21 @@ All notable changes to NetWeevil are in this file.
   the request (`--scenario`, `--plan` on the command line), also the Arrow
   endpoints. A plan returns the baseline, each scenario, the differences by
   identity and indicators. See the guide "Scenario planner".
+- Scenario planner: network edits. A `network_edit` change adds, splits,
+  moves, reshapes, reconnects and deletes streets and junctions, adds the
+  other direction of a one-way street, sets attributes, costs and turn
+  restrictions, and links entrances of indoor sites. Every street analysis,
+  the map tiles and the edge list use the changed network at once, without an
+  import. See "Network edits" on the page "Scenarios and plans".
+- Edit logs keep each edit with the state before it: undo, redo, named
+  states and the comparison of two states. They read and write osmChange and
+  GeoJSON. `netweevil edits` and `/v1/planner/edits/{id}/…` have one
+  operation for each action of a map editor.
+- `netweevil edits apply` puts the edits into the dataset through its update.
+  The state before is kept: `netweevil dataset states`, `netweevil dataset
+  restore`, and the same under `/v1/workspace/datasets/{dataset_id}/states`.
+- Scenario planner: `direction: both` works on streets that have one
+  direction in the dataset.
 - `netweevil scenario` (list, show, save, delete, export, import, check,
   resolve, convert) and `netweevil plan run`. The API has the same under
   `/v1/planner`, and `POST /v1/plans/run` runs a plan as a job.

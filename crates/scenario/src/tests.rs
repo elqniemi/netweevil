@@ -145,6 +145,22 @@ fn edge_ids_follow_an_update_of_the_dataset() {
     assert_eq!(migrated["changes"][0]["where"]["edges"], json!([1, 2]));
     assert_eq!(migrated["changes"][1]["where"]["edges"], json!([0]));
     assert_eq!(migrated["base"]["topology"], "two");
+
+    // An edit log follows as a whole: never when one of its edges is gone,
+    // and also when it names no ids.
+    let log = |operation: Value| {
+        let mut log = json!({"schema": EDITS_SCHEMA, "id": "l", "operations": [operation]});
+        stamp(&mut log, base(&before, "one")).unwrap();
+        let documents = closure(&store, DocumentKind::Edits, log).unwrap();
+        check(&documents, base(&after, "two"), true)
+            .unwrap()
+            .migrated
+    };
+    let moved = log(json!({"op": "delete_edge", "edge": {"edge": 1}}));
+    assert_eq!(moved[0]["operations"][0]["edge"]["edge"], 0);
+    assert!(log(json!({"op": "delete_edge", "edge": {"edge": 0}})).is_empty());
+    let free = log(json!({"op": "add_node", "at": [6.5, 53.2]}));
+    assert_eq!(free[0]["base"]["topology"], "two");
 }
 
 /// A batch ignores traffic. The plan keeps that, so that it gives the same

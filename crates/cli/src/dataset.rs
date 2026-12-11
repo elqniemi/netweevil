@@ -79,7 +79,7 @@ pub(crate) fn dataset_restore(paths: &WorkspacePaths, dataset: &str, state: u32)
     netweevil_persist::restore_dataset_state(paths, dataset, state)?;
     println!("dataset '{dataset}' has state {state} again");
     println!(
-        "compiled profiles for the other state are stale: rerun `netweevil profile compile`, or POST /v1/workspace/reload to a running API"
+        "compile the profiles again: run `netweevil profile compile`, or POST /v1/workspace/reload to a running API"
     );
     Ok(())
 }

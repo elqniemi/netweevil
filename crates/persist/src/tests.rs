@@ -638,6 +638,26 @@ fn prune_keeps_the_newest_compile_and_referenced_bundles() {
             .len(),
         1
     );
+
+    // A saved state keeps its bundles and can come back. Profiles of the
+    // state that it replaces go.
+    let number = super::save_dataset_state(&paths, "city", "before edits").expect("state saved");
+    let mut edited = super::read_dataset_manifest(&paths, "city").expect("manifest");
+    edited.topology_bundle = Some(bundle(&paths.topology_bundles_dir, "topology-b.bin"));
+    super::write_dataset_manifest(&paths, &edited).expect("edited manifest");
+    let mut compiled = super::read_compiled_profile_manifests(&paths).expect("manifests");
+    let mut compiled = compiled.remove(0);
+    compiled.topology_bundle_id = Some(CacheBundleId::new("topology-b.bin"));
+    super::write_compiled_profile_manifest(&paths, &compiled).expect("compiled again");
+    super::prune_bundle_cache(&paths, false).expect("prune");
+    let restored = super::restore_dataset_state(&paths, "city", number).expect("restored");
+    assert_eq!(restored.topology_bundle, Some(topology));
+    assert!(
+        super::read_compiled_profile_manifests(&paths)
+            .unwrap()
+            .is_empty()
+    );
+    assert_eq!(super::dataset_states(&paths, "city").unwrap().len(), 2);
     std::fs::remove_dir_all(root).expect("temporary workspace removed");
 }
 

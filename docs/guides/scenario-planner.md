@@ -96,6 +96,147 @@ the part by its id, and can give another limit:
  "parts": [{"part": "city_speed", "parameters": {"limit": 20}}]}
 ```
 
+## Build a new bridge
+
+The file `examples/scenarios/new_bridge.yml` adds a bridge over the Van
+Starkenborghkanaal, between the Kraanvogelstraat and the Ulgersmaweg:
+
+```yaml
+schema: netweevil.scenario/1
+id: new_bridge
+changes:
+  - id: bridge
+    kind: network_edit
+    operations:
+      - id: deck
+        op: add_edge
+        points: [[6.58736, 53.23043], [6.58817, 53.23086], [6.58911, 53.23136]]
+        name: Kraanvogelbrug
+        structure: bridge
+        set: {highway: residential, max_speed_kph: 30, lanes: 1, surface: asphalt}
+```
+
+The ends of a new street join the junction or the street within 10 metres.
+The report of `scenario resolve` tells where each end went. Use the scenario
+as any other one:
+
+```bash
+netweevil scenario resolve examples/scenarios/new_bridge.yml \
+  --dataset groningen --profile examples/profiles/car_research_v1.yml
+netweevil analyze route --dataset groningen \
+  --profile examples/profiles/car_research_v1.yml \
+  --request route.json --scenario examples/scenarios/new_bridge.yml
+```
+
+With `route.json` for a trip across the canal:
+
+```json
+{"route_id": "canal",
+ "origin": {"id": "a", "lon": 6.5868, "lat": 53.2298},
+ "destination": {"id": "b", "lon": 6.5900, "lat": 53.2325}}
+```
+
+| Profile | Without the bridge | With the bridge |
+| --- | --- | --- |
+| `car_research_v1` | 263 s, 2012 m | 98 s, 814 m |
+| `cycling_north_nl_2026_05` | 262 s, 1257 m | 167 s, 814 m |
+
+Operations also split, move, reshape, reconnect and delete streets, change
+attributes, and ban or allow turns. See
+[Network edits](../concepts/scenarios.md#network-edits) for all of them.
+
+## Edit with undo and history
+
+An edit log keeps each edit with the state before it. Put the operations of
+one action in a file, as a list:
+
+```json
+[{"id": "deck", "op": "add_edge", "name": "Kraanvogelbrug",
+  "points": [[6.58736, 53.23043], [6.58911, 53.23136]],
+  "structure": "bridge",
+  "set": {"highway": "residential", "max_speed_kph": 30}}]
+```
+
+1. Add the operations to a log. The first call makes the log:
+
+    ```bash
+    netweevil edits change canal --operations bridge.json --comment "First idea" \
+      --dataset groningen --profile examples/profiles/car_research_v1.yml
+    ```
+
+2. Go through the history. All commands but `history` and `show` also take
+   `--dataset` and `--profile`:
+
+    | Task | Command |
+    | --- | --- |
+    | Take back the last change, and put it back | `netweevil edits undo canal …`, `netweevil edits redo canal …` |
+    | List all changes | `netweevil edits history canal` |
+    | Name the present state | `netweevil edits name canal --name option-a …` |
+    | Return to a state | `netweevil edits goto canal --state option-a …` |
+    | Compare a state with the dataset | `netweevil edits compare canal …` |
+    | Compare two states | `netweevil edits compare canal --from 1 --to option-a …` |
+
+3. Use a state of the log in a scenario. Without `state` it is the newest:
+
+    ```json
+    {"schema": "netweevil.scenario/1", "id": "option_a", "changes": [
+      {"kind": "network_edit", "edits": "canal", "state": "option-a"}]}
+    ```
+
+### Exchange edits with other tools
+
+```bash
+netweevil edits export canal --out canal.osc --dataset groningen \
+  --profile examples/profiles/car_research_v1.yml
+netweevil edits import canal_copy --file canal.osc --dataset groningen \
+  --profile examples/profiles/car_research_v1.yml
+```
+
+The name of the file chooses the format: `.osc` for osmChange, `.geojson` for
+GeoJSON. An import adds one entry to the log, so one undo takes it back.
+
+### Put edits into the dataset
+
+```bash
+netweevil edits apply canal --dataset groningen \
+  --profile examples/profiles/car_research_v1.yml
+netweevil dataset states groningen
+netweevil dataset restore groningen --state 1
+```
+
+`apply` changes the dataset for all later requests. The state before is kept,
+and `dataset restore` brings it back. Compile the profiles again after a
+restore (`netweevil profile compile`). The edits stay in the history of the
+log: `edits goto` makes them hold again.
+
+### Edit from a map editor
+
+The API has one call for each action. All calls are under
+`/v1/planner/edits/{id}`:
+
+| Call | Use |
+| --- | --- |
+| `POST …/snap` | Nodes and streets near the cursor, in the present state |
+| `POST …/changes` | One user action. `dry_run` checks it without storing |
+| `POST …/undo`, `…/redo`, `…/goto`, `…/names` | History |
+| `GET …/history`, `…/state`, `…/compare` | Lists for the interface. `compare?format=geojson` draws the differences |
+| `GET …/file`, `POST …/file` | Change files |
+| `POST …/apply` | Puts the edits into the dataset, as a job |
+
+```bash
+curl -X POST http://127.0.0.1:8080/v1/planner/edits/canal/changes \
+  -H 'content-type: application/json' -d '{
+    "expected_version": 1,
+    "operations": [{"op": "set_edge", "edge": {"ref": "deck"},
+                    "set": {"max_speed_kph": 50}}]}'
+```
+
+The answer has the new `version`, the `difference` from the state before,
+and `can_undo` and `can_redo`. A mistake answers `400` with
+`"code": "invalid_edit"` and the `operation_id`. To draw the edited network,
+give the map tiles a scenario that uses the log:
+`/v1/tiles/{z}/{x}/{y}.mvt?scenario=option_a`.
+
 ## Compare scenarios in a plan
 
 The file `examples/scenarios/groningen_plan.yml` compares the closed bridge,
@@ -186,7 +327,7 @@ a scenario at a date.
 | Store only if nobody saved in between | `netweevil scenario save … --expected-version 3` |
 
 Select streets by name, feature id or area when you can. Edge ids change with
-each import. A document that uses them needs `--dataset` and `--profile` when
+each import. `--kind edits` does the same for edit logs. A document that uses them needs `--dataset` and `--profile` when
 you store it, so that `check --migrate` can find the edges again.
 
 ## Open older documents
@@ -205,7 +346,11 @@ netweevil plan run plan.json --dataset groningen \
 
 - Transit, indoor and door-to-door requests do not take a scenario yet. They
   answer `501` with the code `not_supported_yet`. The same holds for a street
-  analysis with a change of another kind, such as new streets or signals.
+  analysis with a change of another kind, such as signals.
+- `edits apply` and osmChange files need a dataset that was imported from OSM
+  data. Costs on a street have no place in OSM data.
+- Edge ids of new streets change with each edit. Name a street by the `id` of
+  its operation.
 - Simulation has its own scenario documents and does not read planner
   documents yet.
 - With traffic data, a measured speed wins over a speed limit for cars. See

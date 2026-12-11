@@ -26,7 +26,7 @@ The main production surfaces are:
 - `crates/simulate`: agent-based traffic simulation.
 - `crates/facility`: the location-allocation solver: p-median, coverage, p-center, fixed-cost, attendance and market share problems on sparse cost matrices. It has no routing.
 - `crates/siting`: location-allocation on the engines: demand and candidate inputs, street and transit cost layers, mode combination, and tables for GeoJSON, CSV and GeoPackage.
-- `crates/scenario`: the scenario planner: documents of parts, scenarios and plans, their store, the street changes as a network patch, and the comparison of results.
+- `crates/scenario`: the scenario planner: documents of parts, scenarios and plans, their store, the street changes as a network patch, edits of the street geometry with their history (`src/edits`), and the comparison of results.
 - `crates/vrp`: vehicle routing solver over given matrices, and its interchange formats (VRPLIB, Solomon, VROOM JSON, GeoJSON, CSV).
 - `crates/fleetplan`: vehicle routing bound to the routing engines: per-profile matrices, jobs from points and cell layers, `POST /v1/vrp` and `analyze vrp` call it.
 - `crates/mcp`: the Model Context Protocol server for AI agents: tools, resources and prompts over stdio and `/mcp`. It calls the REST router in process and does not depend on `crates/api`.

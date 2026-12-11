@@ -20,6 +20,7 @@ The status column of each table says what works now:
 | Change | One instruction: close these edges, lower this speed limit. |
 | Part | A named list of changes that belong together, such as one road work. A part has parameters and variants. |
 | Scenario | A list of parts and own changes, on the base or on another scenario. |
+| Edit log | Edits of the street geometry, with the state before each of them. A scenario uses a state of a log, or the log goes into the dataset. |
 | Plan | A baseline, scenarios, sweeps and phases to compare, and optionally the analyses to run. |
 
 The model follows what transport planners know. Visum applies modifications
@@ -40,7 +41,7 @@ change a study in silence.
 
 | Member | Meaning |
 | --- | --- |
-| `schema` | `netweevil.part/1`, `netweevil.scenario/1` or `netweevil.plan/1` |
+| `schema` | `netweevil.part/1`, `netweevil.scenario/1`, `netweevil.plan/1` or `netweevil.edits/1` |
 | `id` | Letters, digits, `-`, `_` and `.`; at most 80 characters |
 | `label`, `description` | Free text |
 | `version` | Set by the store: 1, 2, 3, … |
@@ -127,6 +128,7 @@ Documents are files:
 .netweevil/planner/parts/<id>/<version>.json
 .netweevil/planner/scenarios/<id>/<version>.json
 .netweevil/planner/plans/<id>/<version>.json
+.netweevil/planner/edits/<id>/<version>.json
 ```
 
 A saved version never changes. A save writes the next version. A save can
@@ -168,10 +170,10 @@ Every change has these members:
 | `turns` | `action` (`ban`, `allow`), `from`, `to`, `via` (`lon`, `lat`, `radius_m`), `modes`, `relations` | Works |
 | `schedule` | `where`, `rules`, `replace`, `open`: raw temporal rules on edges | Works |
 | `profile` | `profile_id` (default: all), `overrides` | Works |
+| `network_edit` | `operations`, or `edits` (an edit log) with `state` (a number or a name), or both; see [Network edits](#network-edits) | Works |
 
-`direction: both` needs an edge in the other direction in the dataset. When
-the import made none, the change is an error. A `network_edit` change will add
-such an edge.
+`direction: both` on a street without an edge in the other direction adds
+one, as the operation `add_reverse` of a `network_edit` change does.
 
 The result of a `speed_factor` can differ in its last digits from a dataset
 that has the new speed as an attribute.
@@ -180,7 +182,6 @@ that has the new speed as an attribute.
 
 | Kind | Members | Affects | Status |
 | --- | --- | --- | --- |
-| `network_edit` | `operations`: `add_node`, `add_edge`, `split_edge`, `move_node`, `reshape_edge`, `delete_edge`, `add_reverse` | street, transit, simulation | Stored |
 | `signals` | `where` (nodes), `plan`: `cycle_s`, `phases`, `offset_s`; or `remove`, `add` with `control` (`signals`, `priority`, `roundabout`, `stop`) | street, simulation | Stored |
 | `traffic` | `where`, `speed_kph` or `factor` by time of week, or `set` (id of a traffic set) | street, simulation | Stored |
 | `demand` | `layer`, `factor`, `add`, `move`, `mode_share` | siting, fleet, simulation | Stored |
@@ -258,6 +259,146 @@ A date without a time in `at` means 12:00. `hours` limits for other properties
 (surface, class, turns, cost factors) need `at`; with a departure time only
 they are an error.
 
+## Network edits
+
+A `network_edit` change holds a list of operations. One operation is one
+action of a user in a map editor. The operations apply in their order, and a
+later one can change what an earlier one made. Positions are WGS84 degrees,
+`[lon, lat]` or an object. They are rounded to 1e-7 degrees, as in OSM.
+
+```json
+{"kind": "network_edit", "operations": [
+  {"id": "deck", "op": "add_edge", "name": "Kraanvogelbrug",
+   "points": [[6.58736, 53.23043], [6.58911, 53.23136]],
+   "structure": "bridge",
+   "set": {"highway": "residential", "max_speed_kph": 30}},
+  {"op": "turn", "action": "ban", "from": {"ref": "deck"},
+   "to": {"lon": 6.5893, "lat": 53.23127}}
+]}
+```
+
+| `op` | Members | Effect |
+| --- | --- | --- |
+| `add_node` | `at`, `traffic_signal` | A junction, on a street or free |
+| `add_edge` | `points`, street members, `connect` | A street, path, bridge or tunnel |
+| `split_edge` | `edge`, `at` or `share` | A junction in a street |
+| `move_node` | `node`, `to` | Moves a junction with its streets. `to` another node joins the two |
+| `reshape_edge` | `edge`, `points` | New points between the two ends |
+| `reconnect_edge` | `edge`, `end` (`from`, `to`), `to` | One end of a street goes to another junction |
+| `join_nodes` | `into`, `nodes` | Several junctions become one |
+| `delete_edge` | `edge`, `one_direction` | Removes a street |
+| `delete_node` | `node`, `keep_street` | Removes a junction and its streets, or makes one street of two |
+| `add_reverse` | `edge`, `modes`, `set` | The other direction of a one-way street |
+| `set_edge` | `edge`, `one_direction`, `set`, `cost` | Attributes of a street |
+| `set_node` | `node`, `traffic_signal` | Traffic lights at a junction |
+| `turn` | `action` (`ban`, `only`, `allow`), `from`, `to`, `via`, `modes` | A turn restriction |
+| `link_indoor` | `site_id`, `entrance`, `at`, `to`, street members | A street to the entrance of an indoor site |
+
+Each operation can have an `id` and a `note`.
+
+**Street members.** `name`; `set` with the values of a `set_edges` change
+(`highway`, `max_speed_kph`, `surface`, `smoothness`, `lanes`, `toll`,
+`access`, `direction`); `set_backward` for values of the other direction;
+`tags` with OSM tags; `structure` (`ground`, `bridge`, `tunnel`); `layer`;
+and `cost` with `modes`, `speed_factor`, `cost_factor`, `add_time_s` and
+`add_cost`. `lanes` counts the lanes of one direction. `add_time_s` and
+`add_cost` count one time for the whole street in each direction. The
+capacity of a street follows from its class and its lanes.
+
+**Places.** A place is `{"node": 46598}` (a node of the dataset),
+`{"ref": "deck"}` (what an earlier operation made) or a position. An edge is
+`{"edge": 185698}`, `{"ref": "deck"}` or the street nearest to a position.
+A position next to `edge` or `ref` chooses the piece of a split street. Ids
+of new nodes and edges change with the other edits, so documents use `ref`.
+
+### How positions join the network
+
+- The two ends of a new street snap. The points between them do not, unless
+  they have `"snap": true`.
+- A position joins the nearest node within half of `snap_m`. Otherwise it
+  joins the nearest street within `snap_m`, and this street gets a junction.
+  Otherwise it stays free. `snap_m` is 10 metres by default.
+- Only streets that share a travel mode with the new street count.
+- `connect` is `ends` (the default), `crossings` (a junction with each street
+  that the line crosses at ground level) or `none`.
+- A street that only crosses another street gives a warning. Bridges and
+  tunnels do not.
+
+### Checks
+
+Each operation is checked when it applies: that the things it names exist,
+that a street has two different ends, length and a usable class, that a turn
+goes through a common junction, and that positions are in range. Deleted
+streets take their turn restrictions with them, and split streets keep them.
+Heights of new points come from the elevation model of the dataset, when it
+was imported with one.
+
+A mistake is an error with the code `invalid_edit`, the `change_id`, the
+number of the `operation` from 1, and its `operation_id`. The resolve report
+and each edit call return what the operations did: new nodes and edges,
+removed edges, how each point snapped, and warnings.
+
+### Edit logs
+
+An edit log is a document of the kind `edits`. Each version is one entry
+that never changes. An entry has its own operations and the list `holds`:
+the earlier entries whose operations are in force. The state of an entry is
+the operations of `holds`, and then its own.
+
+| Action | The new entry |
+| --- | --- |
+| `edit`, `import` | Holds all that was in force, and adds operations |
+| `undo` | Holds all but the last |
+| `redo` | Puts back what the last undo took away |
+| `goto` | Holds what an earlier entry held |
+| `name` | Same state; gives an entry a name |
+| `apply` | Holds nothing; the edits are in the dataset |
+
+The state before each edit stays readable, and undo does not remove an
+entry. A history takes as much space as its operations. An undo gives the
+same list of operations as before the edit, so the same key, the same
+prepared state and the same bytes in each response.
+
+Two states compare by their networks: edges, nodes and turn restrictions
+that are added, removed or changed, with the old and new values.
+
+A request gives `expected_version` to be sure that nobody else made an
+entry in between.
+
+### Edits in the dataset
+
+A scenario leaves the dataset as it is. `apply` puts a log into the dataset:
+
+1. The edits become an OSM change file against the source data of the
+   dataset.
+2. The present state of the dataset is saved under
+   `.netweevil/dataset_states/`. Its bundles are kept.
+3. The normal update of a dataset reads the change file. Only the hierarchy
+   order of changed streets is new.
+4. The log gets an `apply` entry.
+
+A saved state can be restored. The state that it replaces is saved first.
+Restoring does not change the log; `goto` brings the edits back.
+
+This needs a dataset from OSM data. A log that was made on another build of
+the dataset is refused until `check` with `migrate` moves its ids.
+
+### Change files
+
+| Format | Export | Import |
+| --- | --- | --- |
+| osmChange | New and changed nodes, ways and restriction relations. New objects have negative ids | The streets and restrictions are compared with the dataset and become operations. Objects that are no streets are counted |
+| GeoJSON | One feature for each operation, with its geometry and the operation in `properties` | Such a file, or any LineString features with street members or OSM tags in `properties` |
+
+OSM data has no place for `cost`, time limits and profile changes. The
+export lists them, and `apply` refuses them unless `partial` is set.
+
+There is one difference between a scenario and a dataset with the same edits.
+The engine counts no turn inside one OSM way. OSM data needs two ways where
+an attribute changes inside a way, or where a new restriction ends. A dataset
+from the edits can then count a turn penalty at this point that the scenario
+does not count.
+
 ## Evaluation by the street engines
 
 A prepared street engine has three layers: the topology, the metric of a
@@ -280,6 +421,57 @@ each. The engine of a scenario is therefore made from the engine of the base:
 The result of a scenario equals the result on a dataset that has the same
 change. Tests compare the two.
 
+### New streets
+
+A new street has edges that the base does not have. Their ids follow the ids
+of the base, and the arrays of the base stay where they are. Removed and
+split edges stay in the arrays with a flag and an infinite cost.
+
+The hierarchy gets the new edges in one of two ways:
+
+- **Above.** The new edges get the highest ranks. The weights of the base
+  stay correct, and only arcs to and from the new edges are calculated. All
+  new edges have arcs to each other, so the work grows with the square of
+  their number.
+- **Rebuilt.** The hierarchy is built again in the order of the base, with
+  each new edge next to its neighbours, as the update of a dataset does. All
+  weights are calculated. The work grows with the dataset.
+
+The limit between the two is half the square root of the number of edges of
+the dataset: 510 new edges for Groningen. Both give the same results.
+
+Measured on the Groningen extract (1,040,431 edges, 16 threads, other work
+on the machine), with new streets of 50 to 190 metres at random places in
+the city. A new street gives about 4.4 edges, because it splits the streets
+that it joins:
+
+| New streets | First request | Second profile | Route | Matrix 100 × 100 | Hierarchy |
+| --- | --- | --- | --- | --- | --- |
+| 0 | | | 1.0 to 1.3 ms | 43 to 59 ms | |
+| 1 | 52 ms | 46 ms | 1.6 ms | 61 ms | Above |
+| 10 | 142 ms | 93 ms | 1.8 ms | | Above |
+| 100 | 402 ms | 194 ms | 3.9 ms | 64 ms | Above |
+| 300 | 1.6 s | 0.3 s | 7.2 ms | | Rebuilt |
+| 1000 | 3.2 s | 0.4 s | 18 ms | 94 ms | Rebuilt |
+
+A request reads the operations of its scenario again, about 0.011 ms for
+each. This is most of the added time of a route with many edits.
+
+With all new edges above the hierarchy, 1000 streets took 6.0 s for the first
+request and 41 ms for a route. This is the reason for the second way.
+
+| Action in an edit log | 1 street | 100 streets | 1000 streets |
+| --- | --- | --- | --- |
+| One more edit | 31 ms | 155 ms | 1.3 s |
+| Undo | 1 ms | 4 ms | 34 ms |
+| Snap to a position | 3 ms | 6 ms | 15 ms |
+
+Each edit evaluates the whole list again. The API keeps the last four states
+that were used, so an undo and a snap do not.
+
+`apply` took 2.7 s for a new bridge. A full import of the same data took
+6.9 s.
+
 ### Shared memory
 
 The arrays of the base are mapped files. A scenario makes a private mapping
@@ -288,11 +480,12 @@ writes. Time and memory thus follow the size of the change, not the size of
 the dataset. Arrays that are not in a file are copied; this is the case in
 the browser app.
 
-Three cases need more work, in proportion to the dataset:
+Four cases need more work, in proportion to the dataset:
 
 | Case | Work |
 | --- | --- |
 | A change opens an edge or allows a turn that the base does not have | The search arrays are built again; the hierarchy is still patched |
+| A change adds many edges, see [New streets](#new-streets) | The hierarchy is built again in the order of the base, and customized in full |
 | A change touches more than 1 of 200 edges | The hierarchy is customized in full, in parallel |
 | A `profile` change | The profile is compiled for the whole dataset |
 
@@ -301,6 +494,14 @@ Three cases need more work, in proportion to the dataset:
 A request body without the members `scenario` and `plan` goes to the same
 handler as before. The only added work is a search for these two words in the
 body.
+
+300 routes and 6 matrices of 100 × 100 on the Groningen extract gave the same
+bytes before and after the support for network edits, without a scenario and
+with a scenario that closes a bridge. The best time per route without a
+scenario, over 12 rounds in turns, was 0.59 to 0.64 ms after and 0.64 to
+0.66 ms before. With the closed bridge it was 1.09 to 1.15 ms after and 1.14
+to 1.18 ms before. A matrix was not slower: 44 ms after and 66 ms before at
+best.
 
 ### Prepared states
 
@@ -439,7 +640,9 @@ for each edge id it names. An anchor is the source feature, the direction and
 the two end points. `POST /v1/planner/check` compares a document with the
 loaded dataset and reports for each change: the edges it matches now, edge
 ids that moved, and features that are gone. With `migrate` it returns the
-document with edge ids found again by their anchors. Selectors by feature,
+document with edge ids found again by their anchors. Node ids in operations
+have an anchor too, their position. For an edit log, `migrate` moves the state
+that holds now and stores it as a new entry. Selectors by feature,
 area and class need no migration.
 
 ## Older documents
@@ -465,6 +668,8 @@ The code has these parts:
 | `crates/scenario/src/model.rs` | Documents, `ChangeKind` and its `affects` |
 | `crates/scenario/src/resolve.rs` | References, parameters, sweeps and phases to a flat list: `ResolvedScenario`, `ResolvedPlan` |
 | `crates/scenario/src/street.rs` | The street share: `StreetChanges` (what applies, and the key) and `StreetState` (the network patch) |
+| `crates/scenario/src/edits/` | Network edits: `ops.rs` (the operations), `evaluate.rs` and `draft.rs` (the geometry), `apply.rs` (attributes and turns), `log.rs` (history), `diff.rs`, `osm_export.rs`, `osm_import.rs`, `geojson.rs`, `nearest.rs`, `dataset.rs` |
+| `crates/core/src/extension.rs`, `hierarchy_extension.rs` | A topology and a hierarchy with new nodes and edges over the arrays of the base |
 | `crates/scenario/src/store.rs` | `PlannerStore`, with the stores `FileStore`, `MemoryStore` and `EmptyStore` |
 | `crates/scenario/src/compare.rs` | `Analysis`, result tables, differences and indicators |
 | `crates/query/src/engine/network_patch.rs` | `NetworkPatchBuilder` and `PreparedRoutingEngine::with_network_patch` |

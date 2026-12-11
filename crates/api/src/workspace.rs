@@ -770,6 +770,7 @@ fn remove_dataset(paths: &WorkspacePaths, dataset_id: &str) -> Result<()> {
             );
         }
     }
+    netweevil_persist::delete_dataset_states(paths, dataset_id)?;
     fs::remove_file(&manifest_path)
         .with_context(|| format!("removing {}", manifest_path.display()))?;
     if let Some(mut saved) = read_workspace_config(paths)?

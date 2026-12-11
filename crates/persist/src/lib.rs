@@ -27,7 +27,9 @@ use serde::{Deserialize, Serialize};
 
 use crate::manifest::{CompiledProfileManifest, DatasetManifest, RunManifest};
 
-pub use dataset_states::{DatasetState, dataset_states, restore_dataset_state, save_dataset_state};
+pub use dataset_states::{
+    DatasetState, dataset_states, delete_dataset_states, restore_dataset_state, save_dataset_state,
+};
 pub use traffic::{
     TrafficManifest, read_traffic_bundle, read_traffic_manifest, read_traffic_manifests,
     traffic_bundle_path, traffic_manifest_dir, write_traffic_bundle, write_traffic_manifest,

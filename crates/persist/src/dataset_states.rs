@@ -8,7 +8,7 @@ use std::path::PathBuf;
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 
-use crate::manifest::{DatasetManifest, now_rfc3339};
+use crate::manifest::{CompiledProfileManifest, DatasetManifest, now_rfc3339};
 use crate::{WorkspacePaths, read_dataset_manifest, read_json, write_dataset_manifest, write_json};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -89,7 +89,7 @@ pub fn save_dataset_state(paths: &WorkspacePaths, dataset_id: &str, reason: &str
 }
 
 /// Makes a saved state the present one. The state that the dataset has now
-/// is saved first. Compiled profiles follow when the dataset is loaded.
+/// is saved first. Profiles compile again when the dataset is loaded.
 pub fn restore_dataset_state(
     paths: &WorkspacePaths,
     dataset_id: &str,
@@ -118,5 +118,25 @@ pub fn restore_dataset_state(
         &format!("before state {state} came back"),
     )?;
     write_dataset_manifest(paths, &wanted.manifest)?;
+    // Profiles that were compiled for the other state must not serve this
+    // one. Their bundles go with `cache prune`.
+    for path in crate::list_json_files(&paths.compiled_profiles_dir)? {
+        if let Ok(compiled) = read_json::<CompiledProfileManifest>(&path)
+            && compiled.dataset_id.0 == dataset_id
+            && compiled.topology_bundle_id.as_ref().map(|id| &*id.0) != wanted.topology()
+        {
+            fs::remove_file(&path).with_context(|| format!("removing {}", path.display()))?;
+        }
+    }
     Ok(wanted.manifest)
+}
+
+/// Forgets the saved states of a dataset that is deleted.
+pub fn delete_dataset_states(paths: &WorkspacePaths, dataset_id: &str) -> Result<()> {
+    let directory = states_root(paths).join(dataset_id);
+    if directory.exists() {
+        fs::remove_dir_all(&directory)
+            .with_context(|| format!("removing {}", directory.display()))?;
+    }
+    Ok(())
 }
