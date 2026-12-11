@@ -397,13 +397,18 @@ fn roles(analysis: Analysis, request: &Value) -> Vec<Role> {
             list
         }
         Analysis::ServiceArea | Analysis::ServiceAreaSequence | Analysis::ArrowServiceArea => {
-            vec![role(
+            let mut list = vec![role(
                 "origins",
                 &["request", "origins"],
                 Points,
                 false,
                 true,
-            )]
+            )];
+            if !request["population"].is_null() {
+                // The planner counts them; the analysis does not read them.
+                list.push(role("population", &["population"], Cells, true, false));
+            }
+            list
         }
         Analysis::Betweenness => vec![
             role("origins", &["request", "origins"], Points, true, false),
@@ -1017,7 +1022,7 @@ impl<'a> Chosen<'a> {
 }
 
 /// Whether a point lies in a polygon: an outer ring and holes.
-fn inside(rings: &[Vec<[f64; 2]>], [x, y]: [f64; 2]) -> bool {
+pub(crate) fn inside(rings: &[Vec<[f64; 2]>], [x, y]: [f64; 2]) -> bool {
     let mut inside = false;
     for ring in rings {
         let mut previous = match ring.last() {

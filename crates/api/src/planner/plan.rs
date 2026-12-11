@@ -1,6 +1,6 @@
 //! One analysis on every scenario of a plan, and the comparison.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 
 use axum::body::{Body, Bytes};
@@ -8,16 +8,19 @@ use axum::http::request::Parts;
 use axum::http::{HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use futures_util::StreamExt;
+use netweevil_scenario::charts::{Chart, charts};
 use netweevil_scenario::compare::{Analysis, Difference, Indicator, Table, difference, indicators};
+use netweevil_scenario::weighted::{Weighted, Weights, weighted_indicators};
 use netweevil_scenario::{ResolvedPlan, ResolvedScenario, ScenarioError, StreetChanges};
 use serde::Serialize;
 use serde_json::value::RawValue;
 use serde_json::{Map, Value};
 
 use super::data::Data;
+use super::geometry::{Places, place};
 use super::{Input, NetworkFacts, PlanOptions, Planned, ScenarioInfo, is_json, prepare};
 use crate::error::ApiError;
-use crate::state::ServiceRuntime;
+use crate::state::{CellLayers, ServiceRuntime};
 
 /// Who watches a plan run: nobody, or a job.
 pub(super) trait Watch: Sync {
@@ -75,6 +78,7 @@ struct Answer {
     content_type: Option<HeaderValue>,
     body: Bytes,
     table: Option<Table>,
+    weights: Weights,
 }
 
 /// One scenario of the plan. Scenarios with equal networks share an answer.
@@ -88,6 +92,10 @@ struct Outcome {
 pub(super) struct PlanRun {
     baseline: Outcome,
     scenarios: Vec<Outcome>,
+    analysis: Analysis,
+    /// The request as it came, without the members of the planner.
+    request: Box<RawValue>,
+    runtime: Arc<ServiceRuntime>,
 }
 
 /// Scenarios that are evaluated at the same time. Large analyses use all
@@ -161,9 +169,13 @@ pub(super) async fn run(
                         .network;
                     Ok::<_, ApiError>((case, network))
                 };
+                let mut layers = planned.state.cell_layers();
                 let (network, request, response) = match ready.await {
                     Ok((case, network)) => {
                         let state = case.data.state(&planned.state);
+                        if let Some(state) = &state {
+                            layers = state.cell_layers();
+                        }
                         let request = case.body;
                         let response = planned
                             .call(state, network.clone(), parts, request.clone())
@@ -172,7 +184,7 @@ pub(super) async fn run(
                     }
                     Err(error) => (None, Bytes::new(), error.into_response()),
                 };
-                let answer = Answer::read(planned.analysis, request, response).await?;
+                let answer = Answer::read(planned.analysis, request, response, layers).await?;
                 // The facts stay when the cache drops the network.
                 let facts = network.map(|network| NetworkFacts::of(&network));
                 let count = done.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
@@ -205,7 +217,21 @@ pub(super) async fn run(
     Ok(PlanRun {
         baseline: outcomes.next().expect("a plan has a baseline"),
         scenarios: outcomes.collect(),
+        analysis: planned.analysis,
+        request: given_request(parts, &body),
+        runtime: Arc::clone(runtime),
     })
+}
+
+/// The request as `POST /v1/plans/run` takes it; null for an Arrow body.
+fn given_request(parts: &Parts, body: &Bytes) -> Box<RawValue> {
+    if body.is_empty() {
+        let query = axum::extract::Query::<BTreeMap<String, String>>::try_from_uri(&parts.uri);
+        let mut query = query.map(|query| query.0).unwrap_or_default();
+        query.remove("plan");
+        return serde_json::value::to_raw_value(&query).expect("a query is JSON");
+    }
+    serde_json::from_slice(body).unwrap_or_default()
 }
 
 fn check_request(analysis: Analysis, parts: &Parts, body: &Bytes) -> Result<(), ApiError> {
@@ -257,18 +283,26 @@ impl Answer {
         analysis: Analysis,
         request: Bytes,
         response: Response,
+        layers: CellLayers,
     ) -> Result<Self, ApiError> {
         let (parts, body) = response.into_parts();
         let body = axum::body::to_bytes(body, usize::MAX)
             .await
             .map_err(|error| ApiError::internal(error.to_string()))?;
-        let text = body.clone();
-        let table = if parts.status.is_success() {
-            crate::rt::spawn_blocking(move || analysis.table(&text))
-                .await
-                .map_err(|error| ApiError::internal(error.to_string()))??
+        let (text, asked) = (body.clone(), request.clone());
+        let (table, weights) = if parts.status.is_success() && !analysis.is_arrow() {
+            crate::rt::spawn_blocking(move || {
+                let load = |id: &str| {
+                    let layer = layers.get(id);
+                    layer.map_err(|error| ScenarioError::invalid(format!("{error:#}")))
+                };
+                let weights = Weights::read(analysis, &asked, &text, &load)?;
+                Ok::<_, ScenarioError>((analysis.table(&text)?, weights))
+            })
+            .await
+            .map_err(|error| ApiError::internal(error.to_string()))??
         } else {
-            None
+            Default::default()
         };
         // Rejections of the framework are plain text.
         let body = if parts.status.is_success() || is_json(&parts.headers) {
@@ -283,6 +317,7 @@ impl Answer {
             content_type: parts.headers.get(header::CONTENT_TYPE).cloned(),
             body,
             table,
+            weights,
         })
     }
 
@@ -331,6 +366,31 @@ struct PlanResult<'a> {
     baseline: ScenarioResult<'a>,
     scenarios: Vec<ScenarioResult<'a>>,
     indicators: Vec<Indicator>,
+    charts: Vec<Chart>,
+    rerun: Rerun<'a>,
+}
+
+/// Everything that a second run needs: the first four members are a body of
+/// `POST /v1/plans/run`.
+#[derive(Serialize)]
+struct Rerun<'a> {
+    analysis: &'static str,
+    request: &'a RawValue,
+    /// The plan with every change written out.
+    plan: Value,
+    plan_options: &'a PlanOptions,
+    base: RerunBase<'a>,
+}
+
+#[derive(Serialize)]
+struct RerunBase<'a> {
+    software: &'static str,
+    dataset_id: &'a str,
+    topology: &'a str,
+    /// Compilation of each loaded profile.
+    profiles: BTreeMap<&'a str, &'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    traffic_set: Option<&'a str>,
 }
 
 /// What a job reports about a plan, without the responses.
@@ -404,14 +464,49 @@ impl PlanRun {
                 .zip(&tables)
                 .map(|(outcome, table)| (outcome.id.as_str(), table.as_ref()))
                 .collect::<Vec<_>>();
-            indicators(baseline, &scenarios)
+            let mut figures = indicators(baseline, &scenarios);
+            let others = self
+                .scenarios
+                .iter()
+                .zip(&tables)
+                .map(|(outcome, table)| {
+                    let weights = &outcome.answer.weights;
+                    let side = table.as_ref().map(|table| Weighted { table, weights });
+                    (outcome.id.as_str(), side)
+                })
+                .collect::<Vec<_>>();
+            let first = Weighted {
+                table: baseline,
+                weights: &self.baseline.answer.weights,
+            };
+            let thresholds = &options.thresholds_s;
+            figures.extend(weighted_indicators(analysis, first, &others, thresholds));
+            figures
         });
+        let named = self
+            .scenarios
+            .iter()
+            .zip(&tables)
+            .map(|(outcome, table)| (outcome.id.as_str(), table.as_ref()))
+            .collect::<Vec<_>>();
+        let charts = charts(&figures, baseline.as_ref(), &named);
+        let places = |outcome: &Outcome| {
+            Places::read(analysis, &outcome.answer.request, &outcome.answer.body)
+        };
+        let base_places = (options.geometry == Some(true)).then(|| places(&self.baseline));
         let mut scenarios = Vec::new();
         for (outcome, table) in self.scenarios.iter().zip(&tables) {
             let compared = baseline
                 .as_ref()
                 .zip(table.as_ref())
-                .map(|(baseline, table)| difference(baseline, table, options.max_differences));
+                .map(|(baseline, table)| {
+                    let mut found = difference(baseline, table, options.max_differences);
+                    if let Some(base_places) = &base_places {
+                        let topology = &self.runtime.topology;
+                        place(&mut found, topology, base_places, &places(outcome));
+                    }
+                    found
+                });
             scenarios.push(outcome.result(compared, options)?);
         }
         let summary = PlanSummary {
@@ -446,14 +541,47 @@ impl PlanRun {
             baseline: self.baseline.result(None, options)?,
             scenarios,
             indicators: figures,
+            charts,
+            rerun: self.rerun(plan, options),
         };
         let bytes =
             serde_json::to_vec(&document).map_err(|error| ApiError::internal(error.to_string()))?;
         Ok((bytes, summary))
     }
 
-    /// One Arrow stream with the scenario id in the first column.
-    pub(super) fn to_arrow(&self) -> Result<Vec<u8>, ApiError> {
+    fn rerun<'a>(&'a self, plan: &ResolvedPlan, options: &'a PlanOptions) -> Rerun<'a> {
+        let runtime = &self.runtime;
+        let manifest = &runtime.dataset_manifest;
+        let topology = manifest.topology_bundle.as_ref();
+        let traffic = runtime.traffic.as_ref();
+        Rerun {
+            analysis: self.analysis.name(),
+            request: &self.request,
+            plan: plan.to_document(),
+            plan_options: options,
+            base: RerunBase {
+                software: concat!("netweevil ", env!("CARGO_PKG_VERSION")),
+                dataset_id: &manifest.dataset_id.0,
+                topology: topology.map_or("", |bundle| bundle.bundle_id.0.as_str()),
+                profiles: runtime
+                    .profiles
+                    .iter()
+                    .map(|(id, profile)| (id.as_str(), profile.manifest.compile_id.as_str()))
+                    .collect(),
+                traffic_set: traffic
+                    .and_then(|traffic| traffic.service.historical())
+                    .map(|historical| historical.traffic_id()),
+            },
+        }
+    }
+
+    /// One Arrow stream with the scenario id in the first column. What a
+    /// second run needs is in the metadata `netweevil.rerun` of the schema.
+    pub(super) fn to_arrow(
+        &self,
+        plan: &ResolvedPlan,
+        options: &PlanOptions,
+    ) -> Result<Vec<u8>, ApiError> {
         let outcomes = std::iter::once(&self.baseline).chain(&self.scenarios);
         let mut streams = Vec::new();
         for outcome in outcomes {
@@ -470,7 +598,10 @@ impl PlanRun {
             }
             streams.push((outcome.id.as_str(), outcome.answer.body.as_ref()));
         }
-        netweevil_columnar::join_ipc_streams("scenario", &streams)
+        let rerun = serde_json::to_string(&self.rerun(plan, options))
+            .map_err(|error| ApiError::internal(error.to_string()))?;
+        let metadata = [("netweevil.rerun", rerun)];
+        netweevil_columnar::join_ipc_streams("scenario", &streams, &metadata)
             .map_err(|error| ApiError::internal(format!("{error:#}")))
     }
 
@@ -495,7 +626,7 @@ impl PlanRun {
         let (plan, options) = (plan.clone(), options.clone());
         let body = crate::rt::spawn_blocking(move || {
             if analysis.is_arrow() {
-                self.to_arrow()
+                self.to_arrow(&plan, &options)
             } else {
                 self.to_json(&plan, analysis, &options)
                     .map(|(body, _)| body)

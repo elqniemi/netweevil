@@ -8,12 +8,12 @@ use super::common::*;
 
 const EPSG_4326: i32 = 4326;
 
-pub(super) struct GeoPackageWriter {
+pub(crate) struct GeoPackageWriter {
     connection: Connection,
 }
 
 impl GeoPackageWriter {
-    pub(super) fn create(path: &Path) -> Result<Self> {
+    pub(crate) fn create(path: &Path) -> Result<Self> {
         ensure_parent_dir(path)?;
         if path.exists() {
             fs::remove_file(path)
@@ -102,7 +102,7 @@ impl GeoPackageWriter {
         Ok(())
     }
 
-    pub(super) fn create_feature_table(
+    pub(crate) fn create_feature_table(
         &mut self,
         table_name: &str,
         columns: &[(&str, &str)],
@@ -158,7 +158,7 @@ impl GeoPackageWriter {
         Ok(())
     }
 
-    pub(super) fn create_attribute_table(
+    pub(crate) fn create_attribute_table(
         &mut self,
         table_name: &str,
         columns: &[(&str, &str)],
@@ -202,7 +202,7 @@ impl GeoPackageWriter {
         Ok(())
     }
 
-    pub(super) fn insert_feature_wkb(
+    pub(crate) fn insert_feature_wkb(
         &mut self,
         table_name: &str,
         fields: &[(&str, SqlValue)],
@@ -226,7 +226,7 @@ impl GeoPackageWriter {
         Ok(())
     }
 
-    pub(super) fn insert_row(
+    pub(crate) fn insert_row(
         &mut self,
         table_name: &str,
         fields: &[(&str, SqlValue)],
@@ -246,20 +246,20 @@ impl GeoPackageWriter {
         Ok(())
     }
 
-    pub(super) fn begin_transaction(&mut self) -> Result<()> {
+    pub(crate) fn begin_transaction(&mut self) -> Result<()> {
         self.connection
             .execute_batch("BEGIN IMMEDIATE TRANSACTION")
             .context("starting GeoPackage transaction")
     }
 
-    pub(super) fn commit_transaction(&mut self) -> Result<()> {
+    pub(crate) fn commit_transaction(&mut self) -> Result<()> {
         self.connection
             .execute_batch("COMMIT")
             .context("committing GeoPackage transaction")
     }
 }
 
-pub(super) enum SqlValue {
+pub(crate) enum SqlValue {
     Text(String),
     NullableText(Option<String>),
     Integer(i64),

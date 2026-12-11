@@ -13,10 +13,12 @@ categories.workspace = true
 anyhow.workspace = true
 arrow-array.workspace = true
 arrow-schema.workspace = true
+netweevil-columnar = { path = "../columnar" }
 netweevil-core = { path = "../core" }
 netweevil-persist = { path = "../persist" }
 netweevil-profile = { path = "../profile" }
 netweevil-query = { path = "../query" }
+netweevil-scenario = { path = "../scenario" }
 parquet.workspace = true
 rusqlite.workspace = true
 serde.workspace = true

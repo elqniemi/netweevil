@@ -16,6 +16,7 @@
 
 pub mod base;
 pub mod bundle;
+pub mod charts;
 pub mod compare;
 pub mod convert;
 mod data;
@@ -29,6 +30,7 @@ mod supply;
 #[cfg(test)]
 mod tests;
 mod time;
+pub mod weighted;
 
 pub use data::{DataChanges, DataShare};
 pub use error::{Engine, Result, ScenarioError};

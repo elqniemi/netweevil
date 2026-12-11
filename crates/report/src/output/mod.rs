@@ -11,8 +11,8 @@ use netweevil_query::{
 use serde::Serialize;
 
 mod betweenness;
-mod common;
-mod gpkg;
+pub(crate) mod common;
+pub(crate) mod gpkg;
 mod matrix;
 mod od;
 mod route;

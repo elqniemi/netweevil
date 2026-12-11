@@ -11,6 +11,7 @@ categories.workspace = true
 
 [dependencies]
 anyhow.workspace = true
+memchr = "2"
 netweevil-core = { path = "../core" }
 netweevil-h3 = { path = "../h3" }
 netweevil-query = { path = "../query" }

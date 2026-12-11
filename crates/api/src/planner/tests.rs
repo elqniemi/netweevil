@@ -296,6 +296,23 @@ async fn a_timed_closure_equals_a_rule_in_the_dataset() {
     }
 }
 
+fn job_path(started: &Value) -> String {
+    let id = started["job_id"].as_str().expect("a started job");
+    format!("/v1/workspace/jobs/{id}")
+}
+
+async fn finished(state: &ApiState, started: &Value) -> Value {
+    loop {
+        let job = call(state, "GET", &job_path(started), &Value::Null)
+            .await
+            .json();
+        if job["state"] != "running" {
+            return job;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+    }
+}
+
 #[tokio::test]
 async fn stored_plans_run_as_jobs_and_report_differences() {
     let state = api(&grid(), Vec::new());
@@ -323,17 +340,8 @@ async fn stored_plans_run_as_jobs_and_report_differences() {
 
     let started = call(&state, "POST", "/v1/plans/run", &json!({"plan": "works"})).await;
     assert_eq!(started.status, StatusCode::OK, "{}", started.json());
-    let path = format!(
-        "/v1/workspace/jobs/{}",
-        started.json()["job_id"].as_str().unwrap()
-    );
-    let job = loop {
-        let job = call(&state, "GET", &path, &Value::Null).await.json();
-        if job["state"] != "running" {
-            break job;
-        }
-        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
-    };
+    let path = job_path(&started.json());
+    let job = finished(&state, &started.json()).await;
     assert_eq!(job["state"], "done", "{job}");
     let late = call(&state, "DELETE", &path, &Value::Null).await;
     assert_eq!(late.status, StatusCode::CONFLICT);
@@ -344,10 +352,55 @@ async fn stored_plans_run_as_jobs_and_report_differences() {
         &state,
         "POST",
         "/v1/matrix",
-        &with(&matrix, "plan", json!("works")),
+        &with(
+            &with(&matrix, "plan", json!("works")),
+            "plan_options",
+            json!({"geometry": true}),
+        ),
     )
     .await;
     assert_eq!(stored, direct.json());
+
+    // The body in the result gives the same result again.
+    let mut rerun = stored["rerun"].clone();
+    rerun.as_object_mut().unwrap().remove("base");
+    let rerun = call(&state, "POST", "/v1/plans/run", &rerun).await;
+    let job = finished(&state, &rerun.json()).await;
+    let url = job["result"]["analyses"][0]["url"].as_str().unwrap();
+    let again = call(&state, "GET", url, &Value::Null).await.json();
+    assert_eq!(again["indicators"], stored["indicators"]);
+    assert_eq!(
+        again["scenarios"][0]["response"],
+        stored["scenarios"][0]["response"]
+    );
+
+    let run = job["result"]["run_id"].as_str().unwrap();
+    let list = call(
+        &state,
+        "GET",
+        &format!("/v1/plans/runs/{run}"),
+        &Value::Null,
+    )
+    .await;
+    assert_eq!(list.json()["analyses"][0]["url"], url);
+    for (query, start) in [
+        (
+            format!("/v1/plans/runs/{run}?format=html"),
+            &b"<!DOCTYPE html>"[..],
+        ),
+        (format!("{url}?format=gpkg"), b"SQLite format 3"),
+        (
+            format!("{url}?format=csv&table=indicators"),
+            b"indicator,category",
+        ),
+        (format!("{url}?format=parquet"), b"PAR1"),
+    ] {
+        let found = call(&state, "GET", &query, &Value::Null).await;
+        assert_eq!(found.status, StatusCode::OK, "{query}");
+        assert!(found.body.starts_with(start), "{query}");
+    }
+    let wrong = call(&state, "GET", &format!("{url}?format=xls"), &Value::Null).await;
+    assert_eq!(wrong.status, StatusCode::BAD_REQUEST);
     let scenarios = stored["scenarios"].as_array().unwrap();
     assert_eq!(scenarios.len(), 2);
     assert_eq!(scenarios[0]["response"], scenarios[1]["response"]);

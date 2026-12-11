@@ -1,6 +1,5 @@
 //! Endpoints for parts, scenarios and plans, and plan runs as jobs.
 
-use std::path::PathBuf;
 use std::sync::Arc;
 
 use axum::body::Bytes;
@@ -22,6 +21,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use super::plan::Watch;
+use super::results::{get_plan_result, get_plan_run, run_dir};
 use super::{Input, PlanOptions, Planned, is_get, plan, prepare, store};
 use crate::error::ApiError;
 use crate::jobs::{JobHandle, spawn_async_job};
@@ -44,6 +44,7 @@ pub(crate) fn routes() -> Router<ApiState> {
         .route("/v1/planner/convert", post(convert_document))
         .route("/v1/planner/resolve", post(resolve_document))
         .route("/v1/plans/run", post(run_plan_job))
+        .route("/v1/plans/runs/{run_id}", get(get_plan_run))
         .route(
             "/v1/plans/runs/{run_id}/{analysis_id}",
             get(get_plan_result),
@@ -423,17 +424,14 @@ async fn run_plan_job(
     let digits = stamp.chars().filter(char::is_ascii_digit).take(17);
     let run_id = format!("plan-{}-{}", plan.id, digits.collect::<String>());
     let label = format!("Plan '{}'", plan.label.as_deref().unwrap_or(&plan.id));
-    let options = request.plan_options;
+    let mut options = request.plan_options;
+    options.geometry.get_or_insert(true);
     let workspace = Arc::clone(&state.workspace);
     let job_id = spawn_async_job(workspace, "plan", &label, move |job| async move {
         run_analyses(state, plan, analyses, options, run_id, job).await
     })
     .await;
     Ok(Json(JobStarted { job_id }))
-}
-
-fn run_dir(state: &ApiState, run_id: &str) -> PathBuf {
-    state.workspace.paths.runs_dir.join(run_id)
 }
 
 async fn run_analyses(
@@ -468,7 +466,7 @@ async fn run_analyses(
         let (plan, options) = (Arc::clone(&plan), options.clone());
         let (written, bytes, summary) = crate::rt::spawn_blocking(move || {
             let (bytes, summary) = if analysis.is_arrow() {
-                (run.to_arrow()?, None)
+                (run.to_arrow(&plan, &options)?, None)
             } else {
                 let (bytes, summary) = run.to_json(&plan, analysis, &options)?;
                 (bytes, Some(summary))
@@ -537,34 +535,4 @@ fn analysis_request(
         .header(header::CONTENT_TYPE, "application/json")
         .body(())?;
     Ok((request.into_parts().0, body))
-}
-
-/// `GET /v1/plans/runs/{run_id}/{analysis_id}`
-async fn get_plan_result(
-    State(state): State<ApiState>,
-    Path((run_id, analysis_id)): Path<(String, String)>,
-) -> Result<Response, ApiError> {
-    netweevil_scenario::store::check_id(&analysis_id)?;
-    // Run ids join a prefix, a plan id and a time, so they can be longer.
-    let plain = |byte: u8| byte.is_ascii_alphanumeric() || b"-_.".contains(&byte);
-    if !run_id.starts_with("plan-") || !run_id.bytes().all(plain) {
-        return Err(ApiError::not_found(format!("unknown plan run '{run_id}'")));
-    }
-    let directory = run_dir(&state, &run_id);
-    for (extension, kind) in [
-        ("json", "application/json"),
-        ("arrow", "application/vnd.apache.arrow.stream"),
-    ] {
-        let path = directory.join(format!("{analysis_id}.{extension}"));
-        if path.is_file() {
-            let bytes = crate::rt::spawn_blocking(move || std::fs::read(path))
-                .await
-                .map_err(|error| ApiError::internal(error.to_string()))?
-                .map_err(|error| ApiError::internal(error.to_string()))?;
-            return Ok(([(header::CONTENT_TYPE, kind)], bytes).into_response());
-        }
-    }
-    Err(ApiError::not_found(format!(
-        "the run '{run_id}' has no result '{analysis_id}'"
-    )))
 }

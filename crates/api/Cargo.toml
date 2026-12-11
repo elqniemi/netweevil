@@ -27,6 +27,7 @@ netweevil-mcp = { path = "../mcp" }
 netweevil-persist = { path = "../persist" }
 netweevil-profile = { path = "../profile" }
 netweevil-query = { path = "../query" }
+netweevil-report = { path = "../report" }
 netweevil-simulate = { path = "../simulate" }
 netweevil-site = { path = "../site" }
 netweevil-fleetplan = { path = "../fleetplan" }

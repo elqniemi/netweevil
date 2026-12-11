@@ -8,8 +8,10 @@
 
 mod data;
 mod documents;
+mod geometry;
 mod network;
 mod plan;
+mod results;
 #[cfg(test)]
 mod tests;
 
@@ -28,6 +30,7 @@ use axum::routing::{MethodRouter, get, post};
 use memchr::memmem::{self, Finder};
 use netweevil_query::PreparedRoutingEngine;
 use netweevil_scenario::compare::Analysis;
+use netweevil_scenario::weighted::MATRIX_THRESHOLDS_S;
 use netweevil_scenario::{
     AppliedChange, Conflict, ConflictPolicy, Engine, FileStore, ResolvedScenario, ScenarioError,
     Source, StreetChanges, key_hash, resolve_plan, resolve_scenario,
@@ -163,7 +166,7 @@ struct Asked {
     options: PlanOptions,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, default)]
 pub(crate) struct PlanOptions {
     /// Put the response of each scenario in the result.
@@ -171,7 +174,14 @@ pub(crate) struct PlanOptions {
     /// Listed items for each scenario.
     max_differences: usize,
     /// In place of the policy of the plan.
+    #[serde(skip_serializing_if = "Option::is_none")]
     conflicts: Option<ConflictPolicy>,
+    /// Give the listed items a GeoJSON geometry. A run as a job does it
+    /// unless this is false.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    geometry: Option<bool>,
+    /// Travel times for the weighted destinations of a matrix.
+    thresholds_s: Vec<f64>,
 }
 
 impl Default for PlanOptions {
@@ -180,6 +190,8 @@ impl Default for PlanOptions {
             responses: true,
             max_differences: 1000,
             conflicts: None,
+            geometry: None,
+            thresholds_s: MATRIX_THRESHOLDS_S.to_vec(),
         }
     }
 }

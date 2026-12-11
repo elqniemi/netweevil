@@ -1417,6 +1417,7 @@ dependencies = [
  "netweevil-persist",
  "netweevil-profile",
  "netweevil-query",
+ "netweevil-report",
  "netweevil-scenario",
  "netweevil-simulate",
  "netweevil-site",
@@ -1700,10 +1701,12 @@ dependencies = [
  "anyhow",
  "arrow-array",
  "arrow-schema",
+ "netweevil-columnar",
  "netweevil-core",
  "netweevil-persist",
  "netweevil-profile",
  "netweevil-query",
+ "netweevil-scenario",
  "parquet",
  "rusqlite",
  "serde",
@@ -1715,6 +1718,7 @@ name = "netweevil-scenario"
 version = "0.4.0-alpha"
 dependencies = [
  "anyhow",
+ "memchr",
  "netweevil-core",
  "netweevil-h3",
  "netweevil-query",
