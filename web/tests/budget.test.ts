@@ -28,12 +28,21 @@ describe("judge", () => {
 });
 
 describe("estimateOsmImport", () => {
-  it("grows with the file and stays above the measured Groningen peak", () => {
-    const groningen = estimateOsmImport(57 * 1024 ** 2);
-    // Measured in Chromium: 449 MB peak for the 57 MB extract.
-    expect(groningen.peakBytes).toBeGreaterThan(449e6);
-    expect(groningen.peakBytes).toBeLessThan(3 * 449e6);
-    expect(estimateOsmImport(200 * 1024 ** 2).peakBytes).toBeGreaterThan(groningen.peakBytes);
+  it("stays above the measured peaks with a margin", () => {
+    // Extract size and import peak in Chromium, in MB.
+    const measured = [
+      ["bremen", 21.3, 102],
+      ["luxembourg", 48.1, 283],
+      ["groningen", 56.8, 176],
+      ["drenthe", 64.1, 259],
+      ["berlin", 100.4, 549],
+      ["zuid-holland", 213.4, 627],
+    ] as const;
+    for (const [region, fileMb, peakMb] of measured) {
+      const { peakBytes } = estimateOsmImport(fileMb * 1e6);
+      expect(peakBytes, region).toBeGreaterThan(1.25 * peakMb * 1e6);
+      expect(peakBytes, region).toBeLessThan(3 * peakMb * 1e6);
+    }
   });
 });
 

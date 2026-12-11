@@ -334,8 +334,8 @@ laptop often has less to give. The app treats memory as a limit to plan for.
   `api serve` on the Groningen extract a loaded dataset held 76 percent
   (1 m) and 64 percent (5 m) of the uncompacted one
   ([Datasets](datasets.md)); the form scales its loaded estimate by these
-  shares. The peak of the import itself is not reduced, and the shares
-  were not measured in the browser. Fewer travel profiles reduce what a
+  shares. Compaction does not lower the peak of the import itself, and the
+  shares were not measured in the browser. Fewer travel profiles reduce what a
   loaded dataset holds. A GTFS import reads only the chosen service days.
 - **Large requests are shared among workers.** A matrix, an OD batch, an
   accessibility run, a service area with overlapping origins and an area
@@ -380,9 +380,11 @@ The share of the 64 GB that a browser gives to one tab was not measured.
 The largest single task seen on a machine of that size held 11.7 GB.
 
 The estimate for an OpenStreetMap import is linear in the size of the
-file and was calibrated on one extract (see the measurements below), with a
-margin of about a third. To check it for another region, import the file
-and compare the form's estimate with the peak the job list shows.
+file: 101 MB plus six times the file. It was set from six extracts
+(see [Import memory](#import-memory)) and is at least a quarter above each
+of them. To check it for another region, import the file and compare the
+form's estimate with the peak the job list shows. The estimate for the
+loaded dataset still rests on one extract.
 
 ## How it is built
 
@@ -649,6 +651,28 @@ drawn area of the city centre (35,441 nodes) in 15 s with a peak of 52 MB.
 
 Running the page cross-origin isolated changed none of these figures
 beyond their run-to-run spread.
+
+### Import memory
+
+The highest memory of the import worker, in headless Chromium on
+2026-12-11, one car profile, the 32-bit module without `wasm-opt`. "Before"
+is a module of 2026-12-10, from before the import was changed to hold less.
+Groningen is the median of three runs of each module, in turn; the others
+are one run. Other work ran on the machine. The 65 replies of the benchmark
+were the same with both modules.
+
+| Extract | File, MB | Peak before, MB | Peak, MB | Import before, s | Import, s |
+| --- | --- | --- | --- | --- | --- |
+| Bremen | 21.3 | | 102 | | 17.3 |
+| Luxembourg | 48.1 | | 283 | | 72.9 |
+| Groningen | 56.8 | 424 | 176 | 43.5 | 36.1 |
+| Drenthe | 64.1 | | 259 | | 64.8 |
+| Berlin | 100.4 | | 549 | | 199.2 |
+| Zuid-Holland | 213.4 | 1,710 | 627 | 214.9 | 184.1 |
+
+A loaded dataset now needs more memory than its import. The import figures
+in the tables above and below, and the imports past 4 GB, are from before
+this change.
 
 ### Simulation in slices
 

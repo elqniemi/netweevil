@@ -64,10 +64,10 @@ export interface ImportEstimate {
 
 /**
  * Peak memory of an OpenStreetMap import, from the size of the extract.
- * Measured in Chrome on regional Geofabrik extracts; the peak grows close
- * to linearly with the file because the routable network is a steady share
- * of it. The figures carry a margin: an estimate that is too low is the
- * expensive mistake.
+ * Measured in Chromium on six regional Geofabrik extracts. The peak grows
+ * close to linearly with the file; the share of the file that is routable
+ * network differs by region. The figures carry a margin: an estimate that is
+ * too low is the expensive mistake.
  */
 export function estimateOsmImport(fileBytes: number): ImportEstimate {
   return {
@@ -78,12 +78,16 @@ export function estimateOsmImport(fileBytes: number): ImportEstimate {
 }
 
 /**
- * Calibrated against the Groningen extract (56.8 MB): the import peaked at
- * 433 MB and the loaded dataset with one car profile held 483 MB, so these
- * factors leave a margin of about a third. One region is a thin basis;
- * docs/guides/browser-app.md says how to measure another.
+ * Measured import peaks per extract byte: 2.9 (Zuid-Holland), 3.1
+ * (Groningen), 4.0 (Drenthe), 4.8 (Bremen), 5.5 (Berlin) and 5.9
+ * (Luxembourg). With the fixed part this leaves a margin of a quarter or
+ * more on each; docs/guides/browser-app.md says how to measure another.
  */
-export const IMPORT_PEAK_PER_BYTE = 10;
+export const IMPORT_PEAK_PER_BYTE = 6;
+/**
+ * Calibrated against the Groningen extract (56.8 MB) alone: the loaded
+ * dataset with one car profile held 483 MB.
+ */
 export const LOADED_PER_BYTE = 10;
 export const STORED_PER_BYTE = 2.2;
 

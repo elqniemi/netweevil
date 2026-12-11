@@ -514,7 +514,8 @@ import of the same source. See
 One run for each value, with `examples/profiles/car_research_v3.yml`, on a
 machine that ran other work (load average 3 to 7). Differences of 10 to 20
 percent in the times are noise. The first two columns were measured with
-an earlier build of the same change.
+an earlier build of the same change. The import rows are from 2026-12-11,
+medians of 3 imports.
 
 | | No compaction | Tolerance 1 m | Junction 1 m | Junction 5 m |
 | --- | --- | --- | --- | --- |
@@ -530,8 +531,8 @@ an earlier build of the same change.
 | All bundles (MB) | 106.49 | 86.77 | 68.16 | 67.93 |
 | Resident memory of `api serve` after load (MB) | 258.4 | 198.2 | 147.6 | 147.1 |
 | Resident memory after 2,000 locates (MB) | 265.4 | 204.8 | 152.6 | 152.0 |
-| Import time (s) | 10.07 | 9.47 | 5.82 | 6.26 |
-| Peak memory of the import (MB) | 699 | 571 | 457 | 458 |
+| Import time (s) | 7.07 | 7.03 | 5.18 | 5.27 |
+| Peak memory of the import (MB) | 288 | 291 | 290 | 289 |
 | `/v1/locate`, mean of 2,000 points (ms) | 0.575 | 0.721 | 0.585 | 0.409 |
 | Route, mean of 2,000 (ms) | 0.46 | 0.41 | 0.34 | 0.31 |
 | Route with geometry, mean (ms) | 0.46 | 0.43 | 0.34 | 0.32 |
@@ -611,12 +612,12 @@ Speed, with `examples/profiles/car_north_nl_2026_05.yml`. These values are
 from before the bundle layout changed and were not measured again. Times
 are medians of 3 imports and 5 benchmark runs, taken in turn on a machine
 that ran other work at the same time, so differences of 10 to 20 percent
-are noise.
+are noise. The import rows are from 2026-12-11.
 
 | | No compaction | 0 m | 1 m | 5 m |
 | --- | --- | --- | --- | --- |
-| Import time (s) | 31.9 | 26.6 | 22.3 | 23.0 |
-| Peak memory of the import (MB) | 706 | 659 | 595 | 516 |
+| Import time (s) | 7.07 | 7.32 | 7.03 | 6.71 |
+| Peak memory of the import (MB) | 288 | 291 | 291 | 290 |
 | Route, mean (ms) | 0.451 | 0.406 | 0.431 | 0.340 |
 | Route with geometry, mean (ms) | 0.398 | 0.422 | 0.349 | 0.326 |
 | 200 x 200 matrix (ms) | 591 | 621 | 578 | 487 |
@@ -724,7 +725,22 @@ the relations, then the ways, then only the nodes that the kept ways and
 relations refer to. Its memory therefore follows the routable network, not
 the size of the extract. Right after the scan, before the topology and CCH
 builds, it writes a source snapshot to `.netweevil/bundles/source` next to
-the other bundles. The snapshot holds:
+the other bundles. The topology and name bundles are written before the CCH
+build starts, so the build does not hold them.
+
+Peak resident memory and time of `dataset import` without compaction, on 16
+cores with other work on the machine. "Before" is the previous build, run
+in turn with the new one. The bundles of both are the same. Groningen and
+Zuid-Holland are medians of 3 imports. For the Netherlands it is one
+import before and the mean of two after.
+
+| | Directed edges | Peak before (MB) | Peak (MB) | Time before (s) | Time (s) |
+| --- | --- | --- | --- | --- | --- |
+| Groningen | 1,040,431 | 705 | 290 | 10.4 | 8.3 |
+| Zuid-Holland | 3,803,876 | 2,076 | 677 | 45.5 | 32.4 |
+| Netherlands | 27,599,162 | 11,071 | 3,635 | 334 | 237 |
+
+The snapshot holds:
 
 - the position of each node that a routable way, a turn restriction or an
   admin boundary way refers to. Topology nodes store only their OSM id,
