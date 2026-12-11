@@ -220,6 +220,20 @@ fn results_name_the_feed_of_each_leg_and_stop() {
     assert!(result.stops.iter().all(|stop| stop.feed_id.is_some()));
     assert_eq!(result.feeds.len(), 2);
     assert!(result.feeds.iter().all(|feed| feed.in_service));
+    let (links, problems) = view.stop_links(&request.modes).unwrap();
+    assert!(problems.is_empty());
+    let links = links
+        .iter()
+        .map(|link| {
+            (
+                link.from.stop_id.as_str(),
+                link.to.stop_id.as_str(),
+                link.reason,
+            )
+        })
+        .collect::<Vec<_>>();
+    let near = TransitLinkReason::Nearby;
+    assert_eq!(links, [("B1", "B2", near), ("B2", "B1", near)]);
     let again = TransitNetworks::new().view(scheduled(&[&east, &east]), &NetworkOptions::new(0));
     assert!(again.is_err());
 }

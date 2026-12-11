@@ -1,10 +1,16 @@
+use std::sync::Mutex;
+use std::time::Duration;
+
 use super::*;
 use crate::realtime::proto::{
     Alert, EntitySelector, FeedEntity, FeedMessage, StopRelationship, StopTimeEvent,
     StopTimeUpdate, TimeRange, Translation, TripDescriptor, TripProperties, TripRelationship,
     TripUpdate,
 };
-use crate::realtime::{RealtimeMatcher, RealtimeSnapshot, SourceData};
+use crate::realtime::{
+    Conditional, LiveData, RealtimeMatcher, RealtimeSnapshot, RealtimeSource, SourceData,
+    SourceResponse,
+};
 
 fn delayed(stop_id: &str, delay_s: i32) -> StopTimeUpdate {
     let event = Some(StopTimeEvent {
@@ -653,4 +659,94 @@ fn of_two_copies_of_a_run_the_live_one_counts() {
         rides(&run(&short, cancelled()).legs),
         [("T1", hm(8, 20), hm(8, 26))]
     );
+}
+
+/// A source whose next answers a test sets.
+struct Script(Mutex<Vec<anyhow::Result<SourceResponse>>>);
+
+impl RealtimeSource for Script {
+    fn fetch(&self, _: &Conditional) -> anyhow::Result<SourceResponse> {
+        self.0.lock().unwrap().remove(0)
+    }
+
+    fn label(&self) -> String {
+        "script".into()
+    }
+}
+
+fn message(delay_s: i32, time_s: u32) -> SourceResponse {
+    let source = source(
+        vec![trip_update("T0", SCHEDULED, &[("A", delay_s)])],
+        vec![],
+        time_s,
+    );
+    let message = FeedMessage {
+        version: "2.0".into(),
+        timestamp: Some((MIDNIGHT + i64::from(time_s)) as u64),
+        entities: source.entities.values().cloned().collect(),
+        ..Default::default()
+    };
+    SourceResponse::Data {
+        bytes: message.encode(),
+        conditional: Conditional::default(),
+    }
+}
+
+#[test]
+fn polling_publishes_snapshots_and_a_broken_source_keeps_the_last_one() {
+    let router = busy_line();
+    let script = Arc::new(Script(Mutex::new(vec![
+        Ok(message(60, hm(8, 0))),
+        Err(anyhow::anyhow!("no route to host")),
+        Ok(SourceResponse::NotModified),
+        Ok(message(120, hm(8, 4))),
+    ])));
+    let live = LiveData::new(300);
+    let source: Arc<dyn RealtimeSource> = script;
+    let sources = || {
+        let own = ("bus".to_owned(), vec![Arc::clone(&source)]);
+        let other: (String, Vec<Arc<dyn RealtimeSource>>) = ("other".to_owned(), vec![]);
+        [own, other].into()
+    };
+    live.set_sources(sources());
+    let at = |time_s: u32| MIDNIGHT + i64::from(time_s);
+    let poll = |time_s: u32| {
+        assert_eq!(live.due(at(time_s)), [("bus".to_owned(), 0)]);
+        // The next one waits until this one is done.
+        assert!(live.due(at(time_s)).is_empty());
+        live.poll("bus", 0, &router, Duration::from_secs(60), &|| at(time_s))
+    };
+    let delay = |edits: Option<&Arc<FeedOverlay>>| match live.live_feed(&router, edits, at(0)) {
+        LiveFeed::Snapshot(snapshot) => {
+            let run = &snapshot.overlay().runs()[&0];
+            Some(run.calls[0].departure_s - hm(8, 10))
+        }
+        LiveFeed::Missing(_) => None,
+    };
+    assert_eq!(delay(None), None);
+    poll(hm(8, 0)).unwrap();
+    assert_eq!(delay(None), Some(60));
+    assert!(live.due(at(hm(8, 0) + 59)).is_empty());
+    assert!(poll(hm(8, 1) + 10).is_err());
+    let status = &live.status(at(hm(8, 2)))[0];
+    assert!(status.usable && status.sources[0].consecutive_failures == 1);
+    assert_eq!(status.sources[0].match_rate, Some(1.0));
+    assert_eq!(status.age_s, Some(120));
+    assert!(
+        status.sources[0]
+            .last_error
+            .as_ref()
+            .unwrap()
+            .contains("no route")
+    );
+    // The same data on an edited timetable.
+    let edits = OverlayBuilder::new(&router).finish();
+    assert_eq!(delay(Some(&edits)), Some(60));
+    poll(hm(8, 5)).unwrap();
+    assert_eq!(delay(None), Some(60));
+    // The same sources again keep the data.
+    live.set_sources(sources());
+    poll(hm(8, 7)).unwrap();
+    assert_eq!((delay(None), delay(Some(&edits))), (Some(120), Some(120)));
+    assert!(!live.status(at(hm(8, 10)))[0].usable);
 }

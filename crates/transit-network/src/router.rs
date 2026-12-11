@@ -4,7 +4,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex, RwLock};
 
-use anyhow::{Context, Result, ensure};
+use anyhow::{Result, ensure};
 use netweevil_transit::internals::{
     FarePricing, SearchNetwork, execute_route_on, execute_service_area_on, stop_costs_on,
 };
@@ -19,7 +19,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::fares::NetworkFares;
 use crate::links::{LinkCorrections, PairTable};
-use crate::network::{Layer, LinkInputs, NetworkBase, PairCache, TransitNetwork};
+use crate::network::{Layer, LinkInputs, NetworkBase, PairCache, StopLink, TransitNetwork};
+use crate::network_time::utc;
 use crate::overlay::FeedOverlay;
 use crate::realtime::{DEFAULT_MAX_AGE_S, RealtimeSnapshot};
 
@@ -344,6 +345,12 @@ impl NetworkView {
         self.network.base.link_count(modes)
     }
 
+    /// The links themselves, with the reason for each, and what is wrong with
+    /// the corrections. Links to stops that an overlay adds are not listed.
+    pub fn stop_links(&self, modes: &TransitModeOptions) -> Result<(Vec<StopLink>, Vec<String>)> {
+        self.network.stop_links(modes)
+    }
+
     /// Memory beside the prepared feeds, about.
     pub fn bytes(&self) -> usize {
         let overlays = self
@@ -653,11 +660,4 @@ impl NetworkView {
         }
         found.into_values().collect()
     }
-}
-
-/// A moment as RFC 3339 in UTC.
-pub(crate) fn utc(unix_s: i64) -> Result<String> {
-    Ok(chrono::DateTime::from_timestamp(unix_s, 0)
-        .context("a time of the live data is out of range")?
-        .to_rfc3339_opts(chrono::SecondsFormat::Secs, true))
 }

@@ -42,6 +42,20 @@ impl MatchReport {
     pub fn match_rate(&self) -> Option<f64> {
         (self.trip_updates > 0).then(|| self.matched as f64 / self.trip_updates as f64)
     }
+
+    fn add(&mut self, other: &Self) {
+        self.trip_updates += other.trip_updates;
+        self.matched += other.matched;
+        self.cancelled += other.cancelled;
+        self.added += other.added;
+        for (reason, count) in &other.unmatched {
+            *self.unmatched.entry(reason).or_default() += count;
+        }
+        self.stop_updates += other.stop_updates;
+        self.unmatched_stop_updates += other.unmatched_stop_updates;
+        self.alerts += other.alerts;
+        self.other_entities += other.other_entities;
+    }
 }
 
 /// A call of a cancelled run where riders could have boarded.
@@ -62,6 +76,7 @@ pub struct RealtimeSnapshot {
     pub(crate) alerts: Vec<SnapshotAlert>,
     pub(crate) data_time_unix_s: i64,
     pub(crate) report: MatchReport,
+    source_reports: Vec<Option<MatchReport>>,
 }
 
 impl RealtimeSnapshot {
@@ -81,6 +96,12 @@ impl RealtimeSnapshot {
 
     pub fn report(&self) -> &MatchReport {
         &self.report
+    }
+
+    /// The report of each source, in the order they were given. `None` for a
+    /// source that was left out because its data is old.
+    pub fn source_reports(&self) -> &[Option<MatchReport>] {
+        &self.source_reports
     }
 
     /// Memory beside the timetable, about.
@@ -141,10 +162,13 @@ impl RealtimeMatcher {
         };
         // The time of the trip updates is the time of the snapshot. Alerts
         // often keep the time of their last change.
-        let in_time = |source: &&&SourceData| {
+        let in_time = |source: &&SourceData| {
             !source.has_trip_updates() || now_unix_s - source.data_time_unix_s <= max_age_s
         };
-        let used = sources.iter().filter(in_time).collect::<Vec<_>>();
+        let used = sources
+            .iter()
+            .filter(|source| in_time(source))
+            .collect::<Vec<_>>();
         let newest = |trips_only: bool| {
             used.iter()
                 .filter(|source| !trips_only || source.has_trip_updates())
@@ -156,7 +180,13 @@ impl RealtimeMatcher {
             .or_else(|| sources.iter().map(|source| source.data_time_unix_s).max())
             .unwrap_or_default();
         let mut alerts = Vec::new();
-        for source in used {
+        let mut report = MatchReport::default();
+        let mut source_reports = Vec::with_capacity(sources.len());
+        for source in sources {
+            if !in_time(&source) {
+                source_reports.push(None);
+                continue;
+            }
             build.data_time_unix_s = source.data_time_unix_s;
             for entity in source.entities.values().filter(|entity| !entity.is_deleted) {
                 if let Some(update) = &entity.trip_update {
@@ -172,6 +202,9 @@ impl RealtimeMatcher {
                 }
                 build.report.other_entities += u64::from(entity.other);
             }
+            let own = std::mem::take(&mut build.report);
+            report.add(&own);
+            source_reports.push(Some(own));
         }
         build.cancelled.sort_unstable();
         Ok(RealtimeSnapshot {
@@ -181,7 +214,8 @@ impl RealtimeMatcher {
             cancelled: build.cancelled,
             alerts,
             data_time_unix_s,
-            report: build.report,
+            report,
+            source_reports,
         })
     }
 

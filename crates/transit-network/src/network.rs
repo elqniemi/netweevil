@@ -19,8 +19,10 @@ use netweevil_transit::{
 use crate::bounds::{NetworkReach, NetworkReached};
 use crate::duplicates::{Merged, RunPair, merge, run_pairs};
 use crate::fares::{FareRules, NetworkFares};
+use serde::Serialize;
+
 use crate::links::{
-    LinkCorrections, LinkRows, PairLinks, PairSource, PairTable, folded, link_reason,
+    LinkCorrections, LinkRows, LinkStop, PairLinks, PairSource, PairTable, folded, link_reason,
 };
 use crate::numbers::Numbering;
 use crate::overlay::{FeedOverlay, NONE, RunSet};
@@ -339,6 +341,19 @@ impl FeedStart {
     }
 }
 
+/// A link between stops of two feeds.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct StopLink {
+    pub from: LinkStop,
+    pub from_name: String,
+    pub to: LinkStop,
+    pub to_name: String,
+    pub distance_m: f64,
+    /// Walking time, without the transfer slack.
+    pub time_s: u32,
+    pub reason: TransitLinkReason,
+}
+
 /// Joined feeds with their overlays: an immutable view that a search reads.
 pub struct TransitNetwork {
     pub(crate) base: Arc<NetworkBase>,
@@ -517,6 +532,90 @@ impl TransitNetwork {
             Some(overlay) => overlay.stop(local),
             None => &self.bundle(feed).stops[local as usize],
         }
+    }
+
+    /// A stop by its id, the added ones included. Without a feed id, the first
+    /// feed that has one.
+    pub fn find_stop(&self, feed_id: Option<&str>, stop_id: &str) -> Option<&TransitStop> {
+        let feeds = match feed_id {
+            Some(feed_id) => {
+                let feed = self.feed_index(feed_id)?;
+                feed..feed + 1
+            }
+            None => 0..self.feed_count(),
+        };
+        feeds
+            .flat_map(|feed| {
+                let added = self.overlay(feed).map_or(&[][..], FeedOverlay::added_stops);
+                self.bundle(feed).stops.iter().chain(added)
+            })
+            .find(|stop| stop.stop_id == stop_id)
+    }
+
+    /// The feed of a stop and its number there, unless an overlay added it.
+    fn feed_stop(&self, stop: u32) -> (usize, Option<u32>) {
+        let (feed, local) = self.local_stop(stop);
+        let in_base = (local as usize) < self.bundle(feed).stops.len();
+        (feed, in_base.then_some(local))
+    }
+
+    fn link_reason(
+        &self,
+        links: &LinkRows,
+        from_stop: u32,
+        to_stop: u32,
+    ) -> Option<TransitLinkReason> {
+        let (from_feed, from) = self.feed_stop(from_stop);
+        let (to_feed, to) = self.feed_stop(to_stop);
+        if from_feed == to_feed {
+            return None;
+        }
+        if links.is_corrected(from_stop, to_stop) {
+            return Some(TransitLinkReason::Correction);
+        }
+        if let (Some(from), Some(to)) = (from, to) {
+            return Some(link_reason(
+                (self.bundle(from_feed), from),
+                (self.bundle(to_feed), to),
+            ));
+        }
+        let same_name = folded(&self.stop(from_stop).name) == folded(&self.stop(to_stop).name);
+        Some(if same_name {
+            TransitLinkReason::SameName
+        } else {
+            TransitLinkReason::Nearby
+        })
+    }
+
+    /// The links between stops of different feeds, with the reason for each,
+    /// and what is wrong with the corrections.
+    pub(crate) fn stop_links(
+        &self,
+        modes: &TransitModeOptions,
+    ) -> Result<(Vec<StopLink>, Vec<String>)> {
+        let (rows, problems) = self.base.links(modes)?;
+        let end = |stop: u32| LinkStop {
+            feed_id: self.stop_feed_id(stop).to_owned(),
+            stop_id: self.stop(stop).stop_id.clone(),
+        };
+        let mut links = Vec::new();
+        for from in 0..self.stops.base_len() {
+            for walk in rows.leaving(from) {
+                let Some(reason) = self.link_reason(&rows, from, walk.stop_index) else {
+                    continue;
+                };
+                links.push(StopLink {
+                    from: end(from),
+                    from_name: self.stop(from).name.clone(),
+                    to: end(walk.stop_index),
+                    to_name: self.stop(walk.stop_index).name.clone(),
+                    distance_m: walk.distance_m,
+                    time_s: walk.walk_s(modes.walk_speed_kph),
+                    reason,
+                });
+            }
+        }
+        Ok((links, problems.to_vec()))
     }
 
     /// The feed of a stop.
@@ -840,12 +939,6 @@ fn farther(a: &StopCandidate, b: &StopCandidate) -> bool {
 }
 
 impl<'a> NetworkRuntime<'a> {
-    fn feed_stop(&self, stop: u32) -> (usize, Option<u32>) {
-        let (feed, local) = self.network.local_stop(stop);
-        let in_base = (local as usize) < self.network.bundle(feed).stops.len();
-        (feed, in_base.then_some(local))
-    }
-
     fn added_walks(&self, stop: u32) -> &[StopCandidate] {
         if self.parts.added_walks.is_empty() {
             return &[];
@@ -863,7 +956,7 @@ impl<'a> NetworkRuntime<'a> {
         mut visit: impl FnMut(u32, u32),
     ) {
         let max_m = modes.max_transfer_distance_m;
-        let (feed, local) = self.feed_stop(stop);
+        let (feed, local) = self.network.feed_stop(stop);
         if let Some(local) = local {
             let first = self.network.stops.first(feed);
             for walk in self.feeds[feed].transfers_from(local, max_m) {
@@ -884,7 +977,7 @@ impl<'a> NetworkRuntime<'a> {
         modes: &TransitModeOptions,
         mut visit: impl FnMut(u32, u32),
     ) {
-        let (feed, local) = self.feed_stop(stop);
+        let (feed, local) = self.network.feed_stop(stop);
         if let (Some(local), Some(bounds)) = (local, &self.feeds[feed].search_bounds) {
             bounds.walks.for_each(local, modes, |from, walk_s| {
                 visit(self.network.stops.global(feed, from), walk_s);
@@ -1120,7 +1213,7 @@ impl<'a> SearchNetwork for NetworkRuntime<'a> {
         stop_index: u32,
         max_distance_m: f64,
     ) -> impl Iterator<Item = StopCandidate> {
-        let (feed, local) = self.feed_stop(stop_index);
+        let (feed, local) = self.network.feed_stop(stop_index);
         let own = local.into_iter().flat_map(move |local| {
             self.feeds[feed]
                 .transfers_from(local, max_distance_m)
@@ -1153,7 +1246,7 @@ impl<'a> SearchNetwork for NetworkRuntime<'a> {
         max_distance_m: f64,
         walk_speed_kph: f64,
     ) -> impl Iterator<Item = ReverseTransferWalk> {
-        let (feed, local) = self.feed_stop(stop_index);
+        let (feed, local) = self.network.feed_stop(stop_index);
         let own = local.into_iter().flat_map(move |local| {
             self.feeds[feed]
                 .transfers_to(local, max_distance_m, walk_speed_kph)
@@ -1371,22 +1464,7 @@ impl<'a> SearchNetwork for NetworkRuntime<'a> {
     }
 
     fn find_stop(&self, feed_id: Option<&str>, stop_id: &str) -> Option<&TransitStop> {
-        let feeds = match feed_id {
-            Some(feed_id) => {
-                let feed = self.network.feed_index(feed_id)?;
-                feed..feed + 1
-            }
-            None => 0..self.network.feed_count(),
-        };
-        feeds
-            .flat_map(|feed| {
-                let added = self
-                    .network
-                    .overlay(feed)
-                    .map_or(&[][..], FeedOverlay::added_stops);
-                self.network.bundle(feed).stops.iter().chain(added)
-            })
-            .find(|stop| stop.stop_id == stop_id)
+        self.network.find_stop(feed_id, stop_id)
     }
 
     fn stop_feed_id(&self, stop_index: u32) -> Option<&str> {
@@ -1396,26 +1474,8 @@ impl<'a> SearchNetwork for NetworkRuntime<'a> {
     }
 
     fn link_reason(&self, from_stop: u32, to_stop: u32) -> Option<TransitLinkReason> {
-        let (from_feed, from) = self.feed_stop(from_stop);
-        let (to_feed, to) = self.feed_stop(to_stop);
-        if from_feed == to_feed {
-            return None;
-        }
-        if self.parts.links.is_corrected(from_stop, to_stop) {
-            return Some(TransitLinkReason::Correction);
-        }
-        if let (Some(from), Some(to)) = (from, to) {
-            return Some(link_reason(
-                (self.network.bundle(from_feed), from),
-                (self.network.bundle(to_feed), to),
-            ));
-        }
-        let same_name = folded(&self.stop(from_stop).name) == folded(&self.stop(to_stop).name);
-        Some(if same_name {
-            TransitLinkReason::SameName
-        } else {
-            TransitLinkReason::Nearby
-        })
+        self.network
+            .link_reason(&self.parts.links, from_stop, to_stop)
     }
 
     fn reported_run(&self, connection: &TransitConnection) -> u32 {

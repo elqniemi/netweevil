@@ -31,7 +31,7 @@ const CORRECTED: u32 = u32::MAX - 1;
 const FEED_SEPARATOR: char = '\u{1f}';
 
 /// Links between feeds that a person wrote down.
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct LinkCorrections {
     pub schema_version: u32,
@@ -65,6 +65,15 @@ pub struct LinkStop {
     pub stop_id: String,
 }
 
+impl Default for LinkCorrections {
+    fn default() -> Self {
+        Self {
+            schema_version: LINK_CORRECTIONS_SCHEMA_VERSION,
+            links: Vec::new(),
+        }
+    }
+}
+
 impl LinkCorrections {
     pub fn load(path: impl AsRef<Path>) -> Result<Self> {
         let path = path.as_ref();
@@ -75,12 +84,17 @@ impl LinkCorrections {
 
     pub fn parse(raw: &str) -> Result<Self> {
         let corrections: Self = serde_json::from_str(raw.trim_start_matches('\u{feff}'))?;
+        corrections.validate()?;
+        Ok(corrections)
+    }
+
+    pub fn validate(&self) -> Result<()> {
         ensure!(
-            corrections.schema_version == LINK_CORRECTIONS_SCHEMA_VERSION,
+            self.schema_version == LINK_CORRECTIONS_SCHEMA_VERSION,
             "unsupported schema_version {}; expected {LINK_CORRECTIONS_SCHEMA_VERSION}",
-            corrections.schema_version
+            self.schema_version
         );
-        for link in &corrections.links {
+        for link in &self.links {
             ensure!(
                 link.from.feed_id != link.to.feed_id,
                 "a link joins stops of two feeds, but '{}' and '{}' are both of feed '{}'",
@@ -101,7 +115,7 @@ impl LinkCorrections {
                 link.to.stop_id
             );
         }
-        Ok(corrections)
+        Ok(())
     }
 }
 
