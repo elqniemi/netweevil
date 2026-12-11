@@ -119,6 +119,7 @@ fn edge_ids_follow_an_update_of_the_dataset() {
         topology_id,
         topology,
         names: None,
+        unknown_elements: None,
     };
     let store = MemoryStore::default();
     let mut scenario = json!({"schema": SCENARIO_SCHEMA, "id": "s", "changes": [
@@ -145,6 +146,66 @@ fn edge_ids_follow_an_update_of_the_dataset() {
     assert_eq!(migrated["changes"][0]["where"]["edges"], json!([1, 2]));
     assert_eq!(migrated["changes"][1]["where"]["edges"], json!([0]));
     assert_eq!(migrated["base"]["topology"], "two");
+}
+
+/// Each kind has its own check, and a pinned reference follows the migrated
+/// version of a part.
+#[test]
+fn an_update_checks_every_kind_and_moves_references() {
+    let nodes = [(6.50, 53.2), (6.51, 53.2), (6.52, 53.2)];
+    let before = topology(&nodes, &[edge(0, 0, 1, 7, 668), edge(1, 1, 2, 8, 668)]);
+    let after = topology(&nodes, &[edge(0, 1, 2, 8, 668), edge(1, 0, 1, 7, 668)]);
+    let unknown = |site: &str, operations: &[IndoorOperation]| match site {
+        "hall" => Ok(operations[0].elements.clone()),
+        _ => Err(ScenarioError::invalid("no such site")),
+    };
+    let base = |topology, topology_id| Base {
+        dataset_id: "d",
+        topology_id,
+        topology,
+        names: None,
+        unknown_elements: Some(&unknown),
+    };
+    let store = MemoryStore::default();
+    let mut part = json!({"schema": PART_SCHEMA, "id": "p", "changes": [
+        {"id": "slow", "kind": "traffic", "where": {"edges": [0]}, "factor": 0.5},
+        {"id": "peak", "kind": "traffic", "factor": 0.8},
+        {"id": "live", "kind": "traffic", "updates": [{"feature_id": 99, "closed": true}]},
+        {"id": "people", "kind": "demand", "factor": 1.1},
+        {"id": "lift", "kind": "indoor", "site_id": "hall", "operations": [{"elements": ["gone"]}]}
+    ]});
+    stamp(&mut part, base(&before, "one")).unwrap();
+    put(&store, DocumentKind::Part, part);
+    put(
+        &store,
+        DocumentKind::Scenario,
+        json!({"id": "s", "parts": ["p@1"]}),
+    );
+    put(
+        &store,
+        DocumentKind::Plan,
+        json!({"id": "plan", "scenarios": ["s", {"id": "inline", "changes": [
+            {"kind": "close", "where": {"features": [99]}}]}]}),
+    );
+
+    let documents = base::stored_documents(&store).unwrap();
+    let report = check(&documents, base(&after, "two"), true).unwrap();
+    use CheckStatus::{Broken, Moved, Ok as Same};
+    let states = report.documents.iter().map(|document| {
+        let changes = document.changes.iter();
+        changes.map(|change| change.status).collect::<Vec<_>>()
+    });
+    let states = states.collect::<Vec<_>>();
+    assert_eq!(states[0], [Moved, Same, Broken, Same, Broken]);
+    assert_eq!(states[2], [Broken], "a scenario inside the plan");
+
+    let options = SaveOptions::default();
+    let saved = base::save_migrated(&store, &documents, &report, &options).unwrap();
+    assert_eq!(saved.len(), 2, "the part and the scenario that names it");
+    let read = |kind, id: &str| store.find(kind, &Reference::parse(id).unwrap()).unwrap();
+    let part = read(DocumentKind::Part, "p@2");
+    assert_eq!(part["changes"][0]["where"]["edges"], json!([1]));
+    assert_eq!(read(DocumentKind::Scenario, "s")["parts"], json!(["p@2"]));
 }
 
 /// A batch ignores traffic. The plan keeps that, so that it gives the same

@@ -72,7 +72,7 @@ pub use in_process::{
 };
 pub use mcp::{McpServeOptions, serve_mcp_stdio};
 pub use netweevil_mcp::McpConfig;
-pub use planner::EngineOnScenario;
+pub use planner::{EngineOnScenario, PlannerUpdate, check_planner_documents};
 pub use state::ApiServeOptions;
 
 /// Where the built web console is looked for when `--console-dir` is not

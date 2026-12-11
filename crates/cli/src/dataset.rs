@@ -2,7 +2,7 @@ mod fetch;
 
 use std::path::PathBuf;
 
-use anyhow::Result;
+use anyhow::{Context, Result};
 use clap::{Args, Subcommand, ValueEnum};
 use netweevil_core::SourceFormat;
 use netweevil_ingest::{
@@ -157,6 +157,10 @@ pub(crate) struct DatasetUpdateArgs {
     /// which `--reorder auto` reorders.
     #[arg(long, default_value_t = DEFAULT_MAX_FILL_GROWTH)]
     max_fill_growth: f64,
+    /// Store new versions of the scenarios, parts and plans whose edge ids
+    /// moved. Without it the command only names them.
+    #[arg(long)]
+    migrate_scenarios: bool,
 }
 
 #[derive(Debug, Clone, Copy, ValueEnum)]
@@ -398,6 +402,44 @@ pub(crate) fn dataset_update(paths: &WorkspacePaths, args: DatasetUpdateArgs) ->
         .collect::<Vec<_>>()
         .join(", ");
     println!("stages: {stages}");
+    print_planner_check(paths, &manifest.dataset_id.0, args.migrate_scenarios)
+}
+
+/// What the new build does to the stored scenarios.
+fn print_planner_check(paths: &WorkspacePaths, dataset_id: &str, migrate: bool) -> Result<()> {
+    let Some(found) = netweevil_api::check_planner_documents(paths, dataset_id, migrate)
+        .context("checking the stored scenarios")?
+    else {
+        return Ok(());
+    };
+    println!(
+        "scenario documents: {} checked, {} with changes that differ",
+        found.checked,
+        found.documents.len()
+    );
+    for document in &found.documents {
+        let name = |value: &serde_json::Value| value.as_str().unwrap_or_default().to_string();
+        for change in document["changes"].as_array().into_iter().flatten() {
+            if change["status"] != "ok" {
+                println!(
+                    "{} '{}' version {}: change '{}' is {}",
+                    name(&document["kind"]),
+                    name(&document["id"]),
+                    document["version"],
+                    name(&change["change"]),
+                    name(&change["status"])
+                );
+            }
+        }
+    }
+    for saved in &found.saved {
+        println!(
+            "stored {} '{}' version {}",
+            saved.kind.singular(),
+            saved.id,
+            saved.version
+        );
+    }
     println!(
         "compiled profiles for the previous build are stale: rerun `netweevil profile compile`, or POST /v1/workspace/reload to a running API"
     );

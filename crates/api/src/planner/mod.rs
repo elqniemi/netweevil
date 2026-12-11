@@ -14,6 +14,7 @@ mod plan;
 mod results;
 #[cfg(test)]
 mod tests;
+mod updates;
 
 use std::borrow::Cow;
 use std::sync::{Arc, LazyLock};
@@ -48,6 +49,7 @@ use data::Data;
 pub(crate) use data::ScenarioData;
 pub(crate) use documents::routes;
 pub(crate) use network::{ScenarioCache, ScenarioEngine, ScenarioNetwork};
+pub use updates::{PlannerUpdate, check_planner_documents};
 
 /// Facts about the scenario of a response that is not JSON.
 const SCENARIO_HEADER: &str = "x-netweevil-scenario";

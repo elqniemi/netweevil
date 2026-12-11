@@ -9,7 +9,7 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use netweevil_persist::manifest::now_rfc3339;
-use netweevil_scenario::base::{Base, check, stamp};
+use netweevil_scenario::base::{Base, check, save_migrated, stamp};
 use netweevil_scenario::bundle::{PlannerBundle, closure, export, import};
 use netweevil_scenario::compare::Analysis;
 use netweevil_scenario::store::{SaveOptions, delete, list, save, validate};
@@ -20,6 +20,7 @@ use netweevil_scenario::{
 use serde::Deserialize;
 use serde_json::{Value, json};
 
+use super::data::unknown_elements;
 use super::plan::Watch;
 use super::results::{get_plan_result, get_plan_run, run_dir};
 use super::{Input, PlanOptions, Planned, is_get, plan, prepare, store};
@@ -84,6 +85,7 @@ struct SaveRequest {
 
 /// Calls `work` with the loaded dataset, or with `None` in setup mode.
 fn with_base<T>(
+    state: &ApiState,
     runtime: Option<&ServiceRuntime>,
     document: &Value,
     work: impl FnOnce(Option<Base<'_>>) -> T,
@@ -101,11 +103,17 @@ fn with_base<T>(
         .topology_bundle
         .as_ref()
         .map_or("", |bundle| bundle.bundle_id.0.as_str());
+    let sites = state.indoor_sites();
+    let unknown = |site: &str, operations: &[_]| {
+        unknown_elements(&sites, site, operations)
+            .map_err(|error| ScenarioError::invalid(error.into_parts().1))
+    };
     Ok(work(Some(Base {
         dataset_id: &runtime.dataset_manifest.dataset_id.0,
         topology_id,
         topology: &runtime.topology,
         names: names.as_ref().map(|names| names.names.as_slice()),
+        unknown_elements: Some(&unknown),
     })))
 }
 
@@ -123,7 +131,7 @@ async fn save_document(
     if !has_base {
         let runtime = state.runtime().ok();
         let copy = document.clone();
-        with_base(runtime.as_deref(), &copy, |base| match base {
+        with_base(&state, runtime.as_deref(), &copy, |base| match base {
             Some(base) => stamp(&mut document, base),
             None => Ok(()),
         })??;
@@ -236,27 +244,19 @@ async fn check_document(
     let documents = closure(&store, kind, document)?;
     let texts = documents.iter().map(|document| document.value.clone());
     let all = Value::Array(texts.collect());
-    let report = with_base(Some(&runtime), &all, |base| {
+    let report = with_base(&state, Some(&runtime), &all, |base| {
         let base = base.expect("a dataset is loaded");
         check(&documents, base, request.migrate || request.save)
     })??;
     let mut body = serde_json::to_value(&report).map_err(ScenarioError::internal)?;
     if request.save {
-        let mut saved = Vec::new();
-        for document in &report.migrated {
-            let kind = DocumentKind::of(document).expect("a checked document has its schema");
-            let options = SaveOptions {
-                author: request.author.clone(),
-                comment: Some(format!("Migrated to {}", report.topology)),
-                created_at: now_rfc3339().ok(),
-                ..Default::default()
-            };
-            let stored = save(&store, kind, document, &options)?;
-            saved.push(json!({
-                "kind": kind, "id": stored["id"], "version": stored["version"],
-            }));
-        }
-        body["saved"] = saved.into();
+        let options = SaveOptions {
+            author: request.author,
+            comment: Some(format!("Migrated to {}", report.topology)),
+            created_at: now_rfc3339().ok(),
+            ..Default::default()
+        };
+        body["saved"] = json!(save_migrated(&store, &documents, &report, &options)?);
     }
     Ok(Json(body).into_response())
 }
