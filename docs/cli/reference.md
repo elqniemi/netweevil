@@ -29,6 +29,7 @@ Commands:
   analyze     Run routing analyses and save each result as a run
   scenario    Store, check, share and convert scenarios, parts and plans
   plan        Compare the scenarios of a plan over its analyses
+  edits       Change the street network, with undo, history and change files
   experiment  Run reproducible study files
   simulate    Validate and run agent-based traffic simulations
   report      Render reports from run manifests
@@ -61,6 +62,8 @@ Commands:
   compact  Rebuild an imported OSM dataset with shape nodes removed within a tolerance, or with every source node restored
   audit    Compare a GeoPackage dataset with its source files
   list     List the imported datasets
+  states   List the states that a dataset had before edits were applied to it
+  restore  Make an earlier state of a dataset the present one
   help     Print this message or the help of the given subcommand(s)
 
 Options:
@@ -252,6 +255,48 @@ Usage: netweevil dataset list [OPTIONS]
 Options:
       --output <OUTPUT>  Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
   -h, --help             Print help
+```
+
+#### `netweevil dataset states` { #netweevil-dataset-states }
+
+```text
+List the states that a dataset had before edits were applied to it
+
+Usage: netweevil dataset states [OPTIONS] <DATASET>
+
+Arguments:
+  <DATASET>  Id of the dataset
+
+Options:
+      --output <OUTPUT>  Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
+  -h, --help             Print help
+```
+
+#### `netweevil dataset restore` { #netweevil-dataset-restore }
+
+```text
+Make an earlier state of a dataset the present one.
+
+The present state is kept as a state too. A running API shows the change after a reload.
+
+Usage: netweevil dataset restore [OPTIONS] --state <STATE> <DATASET>
+
+Arguments:
+  <DATASET>
+          Id of the dataset
+
+Options:
+      --output <OUTPUT>
+          Output on stdout: `text`, or `json` for one JSON document when the command ends
+          
+          [default: text]
+          [possible values: text, json]
+
+      --state <STATE>
+          Number of the state, as `dataset states` lists it
+
+  -h, --help
+          Print help (see a summary with '-h')
 ```
 
 ### `netweevil transit` { #netweevil-transit }
@@ -2240,7 +2285,7 @@ Store, check, share and convert scenarios, parts and plans
 Usage: netweevil scenario [OPTIONS] <COMMAND>
 
 Commands:
-  list     List the stored parts, scenarios and plans
+  list     List the stored parts, scenarios, plans and edit logs
   show     Print a stored document
   save     Store a part, scenario or plan file as a new version
   delete   Delete all versions of a document
@@ -2259,12 +2304,12 @@ Options:
 #### `netweevil scenario list` { #netweevil-scenario-list }
 
 ```text
-List the stored parts, scenarios and plans
+List the stored parts, scenarios, plans and edit logs
 
 Usage: netweevil scenario list [OPTIONS]
 
 Options:
-      --kind <KIND>      Only documents of this kind [possible values: part, scenario, plan]
+      --kind <KIND>      Only documents of this kind [possible values: part, scenario, plan, edits]
       --output <OUTPUT>  Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
   -h, --help             Print help
 ```
@@ -2280,7 +2325,7 @@ Arguments:
   <ID>  Id of the document (`id` or `id@version`)
 
 Options:
-      --kind <KIND>      [default: scenario] [possible values: part, scenario, plan]
+      --kind <KIND>      [default: scenario] [possible values: part, scenario, plan, edits]
       --output <OUTPUT>  Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
   -h, --help             Print help
 ```
@@ -2323,7 +2368,7 @@ Arguments:
   <ID>  Id of the document
 
 Options:
-      --kind <KIND>      [default: scenario] [possible values: part, scenario, plan]
+      --kind <KIND>      [default: scenario] [possible values: part, scenario, plan, edits]
       --output <OUTPUT>  Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
       --force            Delete it although other documents use it
   -h, --help             Print help
@@ -2340,7 +2385,7 @@ Arguments:
   <ID>  Id of the document (`id` or `id@version`)
 
 Options:
-      --kind <KIND>      [default: scenario] [possible values: part, scenario, plan]
+      --kind <KIND>      [default: scenario] [possible values: part, scenario, plan, edits]
       --output <OUTPUT>  Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
       --out <OUT>        Bundle file (JSON)
   -h, --help             Print help
@@ -2372,7 +2417,7 @@ Arguments:
   <DOCUMENT>  Id of a stored document, or a file
 
 Options:
-      --kind <KIND>        [default: scenario] [possible values: part, scenario, plan]
+      --kind <KIND>        [default: scenario] [possible values: part, scenario, plan, edits]
       --output <OUTPUT>    Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
       --dataset <DATASET>  Id of an imported dataset
       --profile <PROFILE>  Routing profile file (YAML or TOML). Repeat it for more profiles; the first is the default
@@ -2392,7 +2437,7 @@ Arguments:
   <DOCUMENT>  Id of a stored document, or a file
 
 Options:
-      --kind <KIND>        `scenario` or `plan` [default: scenario] [possible values: part, scenario, plan]
+      --kind <KIND>        `scenario` or `plan` [default: scenario] [possible values: part, scenario, plan, edits]
       --output <OUTPUT>    Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
       --dataset <DATASET>  Id of an imported dataset
       --profile <PROFILE>  Routing profile file (YAML or TOML). Repeat it for more profiles; the first is the default
@@ -2451,6 +2496,322 @@ Options:
       --analysis <ANALYSIS>  Run this analysis in place of those of the plan: the path of an endpoint without `/v1/`, such as `matrix`
       --request <REQUEST>    Request body (JSON/YAML) of `--analysis`
   -h, --help                 Print help
+```
+
+### `netweevil edits` { #netweevil-edits }
+
+```text
+Change the street network, with undo, history and change files
+
+Usage: netweevil edits [OPTIONS] <COMMAND>
+
+Commands:
+  change   Add operations to a log, which starts with the first ones
+  undo     Take back the last change
+  redo     Put back the change that the last undo took away
+  goto     Return to an earlier state of a log
+  name     Give a state of a log a name
+  history  List the changes of a log, the newest first
+  show     Print the operations that hold in a state of a log
+  compare  Compare two states of a log: edges, nodes and turns that were added, removed or changed
+  export   Write a state of a log as an OSM change file or as GeoJSON
+  import   Read an OSM change file or GeoJSON into a log
+  apply    Put the edits of a log into the dataset itself
+  help     Print this message or the help of the given subcommand(s)
+
+Options:
+      --output <OUTPUT>  Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
+  -h, --help             Print help
+```
+
+#### `netweevil edits change` { #netweevil-edits-change }
+
+```text
+Add operations to a log, which starts with the first ones
+
+Usage: netweevil edits change [OPTIONS] --dataset <DATASET> --profile <PROFILE> --operations <OPERATIONS> <ID>
+
+Arguments:
+  <ID>  Id of the edit log. A new id starts a log
+
+Options:
+      --dataset <DATASET>
+          Id of an imported dataset
+      --output <OUTPUT>
+          Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
+      --profile <PROFILE>
+          Routing profile file (YAML or TOML). Repeat it for more profiles; the first is the default
+      --expected-version <EXPECTED_VERSION>
+          Fail when another version than this one is the newest; 0 for a new log
+      --author <AUTHOR>
+          Name of the person who makes the change
+      --comment <COMMENT>
+          Reason for the change
+      --dry-run
+          Check the change and print what it does, but store nothing
+      --operations <OPERATIONS>
+          Operations (JSON/YAML): a list, or a document with `operations`
+  -h, --help
+          Print help
+```
+
+#### `netweevil edits undo` { #netweevil-edits-undo }
+
+```text
+Take back the last change
+
+Usage: netweevil edits undo [OPTIONS] --dataset <DATASET> --profile <PROFILE> <ID>
+
+Arguments:
+  <ID>  Id of the edit log. A new id starts a log
+
+Options:
+      --dataset <DATASET>
+          Id of an imported dataset
+      --output <OUTPUT>
+          Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
+      --profile <PROFILE>
+          Routing profile file (YAML or TOML). Repeat it for more profiles; the first is the default
+      --expected-version <EXPECTED_VERSION>
+          Fail when another version than this one is the newest; 0 for a new log
+      --author <AUTHOR>
+          Name of the person who makes the change
+      --comment <COMMENT>
+          Reason for the change
+      --dry-run
+          Check the change and print what it does, but store nothing
+  -h, --help
+          Print help
+```
+
+#### `netweevil edits redo` { #netweevil-edits-redo }
+
+```text
+Put back the change that the last undo took away
+
+Usage: netweevil edits redo [OPTIONS] --dataset <DATASET> --profile <PROFILE> <ID>
+
+Arguments:
+  <ID>  Id of the edit log. A new id starts a log
+
+Options:
+      --dataset <DATASET>
+          Id of an imported dataset
+      --output <OUTPUT>
+          Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
+      --profile <PROFILE>
+          Routing profile file (YAML or TOML). Repeat it for more profiles; the first is the default
+      --expected-version <EXPECTED_VERSION>
+          Fail when another version than this one is the newest; 0 for a new log
+      --author <AUTHOR>
+          Name of the person who makes the change
+      --comment <COMMENT>
+          Reason for the change
+      --dry-run
+          Check the change and print what it does, but store nothing
+  -h, --help
+          Print help
+```
+
+#### `netweevil edits goto` { #netweevil-edits-goto }
+
+```text
+Return to an earlier state of a log
+
+Usage: netweevil edits goto [OPTIONS] --dataset <DATASET> --profile <PROFILE> --state <STATE> <ID>
+
+Arguments:
+  <ID>  Id of the edit log. A new id starts a log
+
+Options:
+      --dataset <DATASET>
+          Id of an imported dataset
+      --output <OUTPUT>
+          Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
+      --profile <PROFILE>
+          Routing profile file (YAML or TOML). Repeat it for more profiles; the first is the default
+      --expected-version <EXPECTED_VERSION>
+          Fail when another version than this one is the newest; 0 for a new log
+      --author <AUTHOR>
+          Name of the person who makes the change
+      --comment <COMMENT>
+          Reason for the change
+      --dry-run
+          Check the change and print what it does, but store nothing
+      --state <STATE>
+          Version of the log or the name of a state
+  -h, --help
+          Print help
+```
+
+#### `netweevil edits name` { #netweevil-edits-name }
+
+```text
+Give a state of a log a name
+
+Usage: netweevil edits name [OPTIONS] --dataset <DATASET> --profile <PROFILE> --name <NAME> <ID>
+
+Arguments:
+  <ID>  Id of the edit log. A new id starts a log
+
+Options:
+      --dataset <DATASET>
+          Id of an imported dataset
+      --output <OUTPUT>
+          Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
+      --profile <PROFILE>
+          Routing profile file (YAML or TOML). Repeat it for more profiles; the first is the default
+      --expected-version <EXPECTED_VERSION>
+          Fail when another version than this one is the newest; 0 for a new log
+      --author <AUTHOR>
+          Name of the person who makes the change
+      --comment <COMMENT>
+          Reason for the change
+      --dry-run
+          Check the change and print what it does, but store nothing
+      --name <NAME>
+          The name: letters, digits, `-`, `_` and `.`, not a number
+      --state <STATE>
+          Version of the log or the name of a state. Omit it for the current state
+  -h, --help
+          Print help
+```
+
+#### `netweevil edits history` { #netweevil-edits-history }
+
+```text
+List the changes of a log, the newest first
+
+Usage: netweevil edits history [OPTIONS] <ID>
+
+Arguments:
+  <ID>  Id of the edit log
+
+Options:
+      --output <OUTPUT>  Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
+  -h, --help             Print help
+```
+
+#### `netweevil edits show` { #netweevil-edits-show }
+
+```text
+Print the operations that hold in a state of a log
+
+Usage: netweevil edits show [OPTIONS] <ID>
+
+Arguments:
+  <ID>  Id of the edit log
+
+Options:
+      --output <OUTPUT>  Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
+      --state <STATE>    Version of the log or the name of a state. Omit it for the current state
+  -h, --help             Print help
+```
+
+#### `netweevil edits compare` { #netweevil-edits-compare }
+
+```text
+Compare two states of a log: edges, nodes and turns that were added, removed or changed
+
+Usage: netweevil edits compare [OPTIONS] --dataset <DATASET> --profile <PROFILE> <ID>
+
+Arguments:
+  <ID>  Id of the edit log
+
+Options:
+      --dataset <DATASET>  Id of an imported dataset
+      --output <OUTPUT>    Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
+      --profile <PROFILE>  Routing profile file (YAML or TOML). Repeat it for more profiles; the first is the default
+      --from <FROM>        Version, name, or `base` for the dataset without edits [default: base]
+      --to <TO>            Version or name. Omit it for the current state
+      --out <OUT>          Report: `.json`, or `.geojson` for a map. Omit it to print the counts
+  -h, --help               Print help
+```
+
+#### `netweevil edits export` { #netweevil-edits-export }
+
+```text
+Write a state of a log as an OSM change file or as GeoJSON
+
+Usage: netweevil edits export [OPTIONS] --dataset <DATASET> --profile <PROFILE> --out <OUT> <ID>
+
+Arguments:
+  <ID>  Id of the edit log
+
+Options:
+      --dataset <DATASET>  Id of an imported dataset
+      --output <OUTPUT>    Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
+      --profile <PROFILE>  Routing profile file (YAML or TOML). Repeat it for more profiles; the first is the default
+      --state <STATE>      Version or name. Omit it for the current state
+      --out <OUT>          `.osc` for an OSM change file, `.geojson` or `.json` for GeoJSON
+  -h, --help               Print help
+```
+
+#### `netweevil edits import` { #netweevil-edits-import }
+
+```text
+Read an OSM change file or GeoJSON into a log
+
+Usage: netweevil edits import [OPTIONS] --dataset <DATASET> --profile <PROFILE> --file <FILE> <ID>
+
+Arguments:
+  <ID>  Id of the edit log. A new id starts a log
+
+Options:
+      --dataset <DATASET>
+          Id of an imported dataset
+      --output <OUTPUT>
+          Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
+      --profile <PROFILE>
+          Routing profile file (YAML or TOML). Repeat it for more profiles; the first is the default
+      --expected-version <EXPECTED_VERSION>
+          Fail when another version than this one is the newest; 0 for a new log
+      --author <AUTHOR>
+          Name of the person who makes the change
+      --comment <COMMENT>
+          Reason for the change
+      --dry-run
+          Check the change and print what it does, but store nothing
+      --file <FILE>
+          `.osc` change file, or `.geojson` or `.json` with features
+  -h, --help
+          Print help
+```
+
+#### `netweevil edits apply` { #netweevil-edits-apply }
+
+```text
+Put the edits of a log into the dataset itself.
+
+The dataset is updated with an OSM change file. Its state before is kept: `dataset states` lists the states and `dataset restore` brings one back.
+
+Usage: netweevil edits apply [OPTIONS] --dataset <DATASET> --profile <PROFILE> <ID>
+
+Arguments:
+  <ID>
+          Id of the edit log
+
+Options:
+      --dataset <DATASET>
+          Id of an imported dataset
+
+      --output <OUTPUT>
+          Output on stdout: `text`, or `json` for one JSON document when the command ends
+          
+          [default: text]
+          [possible values: text, json]
+
+      --profile <PROFILE>
+          Routing profile file (YAML or TOML). Repeat it for more profiles; the first is the default
+
+      --author <AUTHOR>
+          Name of the person who applies the edits
+
+      --partial
+          Leave out the edits that OSM data cannot hold, such as costs
+
+  -h, --help
+          Print help (see a summary with '-h')
 ```
 
 ### `netweevil experiment` { #netweevil-experiment }
