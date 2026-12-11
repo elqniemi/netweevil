@@ -33,6 +33,7 @@ netweevil-persist = { path = "../persist" }
 netweevil-profile = { path = "../profile" }
 netweevil-query = { path = "../query" }
 netweevil-report = { path = "../report" }
+netweevil-scenario = { path = "../scenario" }
 netweevil-simulate = { path = "../simulate" }
 netweevil-site = { path = "../site" }
 netweevil-fleetplan = { path = "../fleetplan" }

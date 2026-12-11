@@ -24,6 +24,7 @@ use netweevil_query::{
 use serde::Serialize;
 
 use crate::analyze::load_route_execution_inputs;
+use crate::planner::{Call, PlannerArgs};
 
 #[derive(Subcommand, Debug)]
 pub(crate) enum TrafficCommand {
@@ -131,6 +132,8 @@ pub(crate) struct TrafficRouteArgs {
     /// Routing profile file (YAML or TOML) of a motorized mode.
     #[arg(long)]
     profile: PathBuf,
+    #[command(flatten)]
+    planner: PlannerArgs,
     /// Imported historical traffic set; omit for live updates only.
     #[arg(long)]
     traffic: Option<String>,
@@ -357,6 +360,28 @@ struct TrafficRouteOutput<'a> {
 }
 
 fn traffic_route(paths: &WorkspacePaths, args: TrafficRouteArgs) -> Result<()> {
+    let mut request = load_route_request(&args.request)?;
+    if let Some(departure) = args.departure_time {
+        request.temporal.departure_time = Some(departure);
+        request.temporal.arrive_by = None;
+    }
+    if let Some(mode) = args.mode {
+        request.temporal.traffic = mode.into();
+    }
+    let call = Call {
+        dataset: &args.dataset,
+        profiles: std::slice::from_ref(&args.profile),
+        analysis: "route",
+        traffic: args.traffic.as_deref(),
+        out: args.out.as_deref(),
+    };
+    let body = || {
+        anyhow::ensure!(args.live.is_none(), "--plan does not take --live");
+        Ok(serde_json::json!({ "request": request }))
+    };
+    if args.planner.start(paths, &call, body)? {
+        return Ok(());
+    }
     let (service, _, profile_id) = load_traffic_service(
         paths,
         &args.dataset,
@@ -380,15 +405,12 @@ fn traffic_route(paths: &WorkspacePaths, args: TrafficRouteArgs) -> Result<()> {
             report.update_count, report.version, report.entry_count, report.swap_ms
         );
     }
-    let mut request = load_route_request(&args.request)?;
-    if let Some(departure) = args.departure_time {
-        request.temporal.departure_time = Some(departure);
-        request.temporal.arrive_by = None;
+    let mut router = service.router(&profile_id).expect("checked at load");
+    let on_scenario = crate::planner::engine_on_scenario(&profile_id)?
+        .map(|made| Arc::new(router.on_engine(made.engine, 1, made.has_time_rules)));
+    if let Some(changed) = on_scenario {
+        router = changed;
     }
-    if let Some(mode) = args.mode {
-        request.temporal.traffic = mode.into();
-    }
-    let router = service.router(&profile_id).expect("checked at load");
     let (result, selection) = router.execute_route(&request, None)?.context(
         "traffic does not apply to this request; set departure_time (or arrive_by) and a traffic mode other than off",
     )?;

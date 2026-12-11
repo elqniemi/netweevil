@@ -20,6 +20,7 @@ mod experiment;
 mod h3;
 mod indoor;
 mod out;
+mod planner;
 mod profile;
 mod report;
 mod simulate;
@@ -53,6 +54,7 @@ use crate::demand::{DemandCommand, demand_command};
 use crate::experiment::{ExperimentCommand, experiment_run};
 use crate::h3::{H3Command, h3_command};
 use crate::indoor::{IndoorCommand, indoor_command};
+use crate::planner::{PlanCommand, ScenarioCommand, plan_command, scenario_command};
 use crate::profile::{ProfileCommand, profile_compile, profile_validate};
 use crate::report::{ReportCommand, report_render};
 use crate::simulate::{SimulateCommand, simulate_command};
@@ -145,6 +147,8 @@ fn run(cli: Cli) -> Result<()> {
             AnalyzeCommand::IndoorRoute(args) => indoor::analyze_indoor_route(&paths, args),
             AnalyzeCommand::DoorToDoor(args) => indoor::analyze_door_to_door(&paths, args),
         },
+        Command::Scenario { command } => scenario_command(&paths, command),
+        Command::Plan { command } => plan_command(&paths, command),
         Command::Experiment {
             command: experiment,
         } => match experiment {
@@ -245,6 +249,16 @@ enum Command {
     Analyze {
         #[command(subcommand)]
         command: AnalyzeCommand,
+    },
+    /// Store, check, share and convert scenarios, parts and plans.
+    Scenario {
+        #[command(subcommand)]
+        command: ScenarioCommand,
+    },
+    /// Compare the scenarios of a plan over its analyses.
+    Plan {
+        #[command(subcommand)]
+        command: PlanCommand,
     },
     /// Run reproducible study files.
     Experiment {

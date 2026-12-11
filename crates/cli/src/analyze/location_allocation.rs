@@ -20,7 +20,9 @@ use netweevil_siting::{
 use netweevil_transit::PreparedTransitRouter;
 use serde_json::{Value, json};
 
-use super::{StoredRun, inline_cost_model_layers, load_route_execution_inputs};
+use crate::planner::{Call, PlannerArgs};
+
+use super::{StoredRun, inline_cost_model_layers, prepared_engine};
 use crate::transit::{prepare_registered_transit_router, read_transit_manifest};
 use crate::{algorithm_info, software_info};
 
@@ -100,6 +102,15 @@ pub(crate) struct LocationAllocationArgs {
     /// `--store-layer`; the base problem when absent.
     #[arg(long)]
     scenario: Option<String>,
+    /// Run on the street network of a planner scenario: the id of a stored
+    /// one, or a scenario file (JSON/YAML). (`--scenario` names a scenario
+    /// of the demand.)
+    #[arg(long, value_name = "ID_OR_FILE")]
+    network_scenario: Option<PathBuf>,
+    /// Run the baseline and each scenario of a plan and compare them: the
+    /// id of a stored plan, or a plan file (JSON/YAML). Writes JSON.
+    #[arg(long, value_name = "ID_OR_FILE", conflicts_with = "network_scenario")]
+    plan: Option<PathBuf>,
     /// Store the allocation as this cell layer. Needs demand from cells.
     #[arg(long)]
     store_layer: Option<String>,
@@ -409,12 +420,11 @@ fn effective_request(
     Ok((request, store_layer))
 }
 
-/// Solves the request of `args` and stores the result with a run manifest.
-pub(super) fn run_location_allocation_analysis(
+/// The ids of the profiles, the request, and the layer to store.
+fn complete_request(
     paths: &WorkspacePaths,
     args: &LocationAllocationArgs,
-) -> Result<(SitingOutcome, StoredRun)> {
-    let mut profiles = BTreeMap::new();
+) -> Result<(Vec<String>, SitingRequest, Option<String>)> {
     let mut profile_ids = Vec::new();
     for path in &args.profile {
         let document = load_profile(path)?;
@@ -430,22 +440,30 @@ pub(super) fn run_location_allocation_analysis(
     for model in request.cost_models_mut() {
         inline_cost_model_layers(paths, Some(model))?;
     }
+    Ok((profile_ids, request, store_layer))
+}
+
+/// Solves the request of `args` and stores the result with a run manifest.
+pub(super) fn run_location_allocation_analysis(
+    paths: &WorkspacePaths,
+    args: &LocationAllocationArgs,
+) -> Result<(SitingOutcome, StoredRun)> {
+    let mut profiles = BTreeMap::new();
+    let (profile_ids, request, store_layer) = complete_request(paths, args)?;
+    ensure!(
+        args.network_scenario.is_none() || args.feed.is_empty(),
+        "--network-scenario does not change the timetable of a --feed yet"
+    );
     for path in &args.profile {
         let document = load_profile(path)?;
-        let (topology, acceleration, compiled_manifest, compiled_bundle) =
-            load_route_execution_inputs(paths, &args.dataset, &document)?;
-        let engine = PreparedRoutingEngine::new(
-            Arc::new(topology),
-            Arc::new(compiled_bundle),
-            acceleration.map(Arc::new),
-        )
-        .with_context(|| format!("preparing routing engine of '{}'", document.profile.id))?;
+        let (engine, compiled_manifest) = prepared_engine(paths, &args.dataset, &document)
+            .with_context(|| format!("preparing routing engine of '{}'", document.profile.id))?;
         profiles.insert(
             document.profile.id.clone(),
             LoadedProfile {
                 document,
                 bundle_id: compiled_manifest.bundle.bundle_id.0.clone(),
-                engine: Arc::new(engine),
+                engine,
             },
         );
     }
@@ -551,6 +569,21 @@ pub(crate) fn analyze_location_allocation(
     paths: &WorkspacePaths,
     args: LocationAllocationArgs,
 ) -> Result<()> {
+    let planner = PlannerArgs {
+        scenario: args.network_scenario.clone(),
+        plan: args.plan.clone(),
+    };
+    let call = Call {
+        dataset: &args.dataset,
+        profiles: &args.profile,
+        analysis: "location-allocation",
+        traffic: None,
+        out: args.out.as_deref(),
+    };
+    let body = || Ok(json!({ "request": complete_request(paths, &args)?.1 }));
+    if planner.start(paths, &call, body)? {
+        return Ok(());
+    }
     let (outcome, stored) = run_location_allocation_analysis(paths, &args)?;
     let result = &outcome.result;
     for mode in &result.modes {

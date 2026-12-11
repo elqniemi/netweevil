@@ -34,6 +34,7 @@ use netweevil_transit::{
 };
 use serde::{Deserialize, Serialize};
 
+use crate::planner::{Call, PlannerArgs};
 use crate::transit::{
     prepare_cli_transit_street_estimator, prepare_registered_transit_router, read_transit_manifest,
 };
@@ -110,6 +111,8 @@ pub(crate) struct TripArgs {
     /// Trip request (.json, .yml or .yaml).
     #[arg(long)]
     request: PathBuf,
+    #[command(flatten)]
+    planner: PlannerArgs,
     #[command(flatten)]
     cost: CostModelArgs,
     /// `.json` writes the full result; `.geojson` writes legs and stops.
@@ -427,9 +430,8 @@ pub(crate) struct TemporalOverrideArgs {
     /// Override the request departure time (RFC 3339).
     #[arg(long)]
     departure_time: Option<String>,
-    /// Override the request scenario with a local scenario file (JSON/YAML).
-    #[arg(long)]
-    scenario: Option<PathBuf>,
+    #[command(flatten)]
+    planner: PlannerArgs,
     /// Replace the request holidays with a local holiday calendar (JSON/YAML).
     #[arg(long)]
     holiday_calendar: Option<PathBuf>,
@@ -456,8 +458,8 @@ impl TemporalOverrideArgs {
     }
 
     fn apply_non_departure_to(&self, temporal: &mut TemporalRequestOptions) -> Result<()> {
-        if let Some(scenario) = &self.scenario {
-            temporal.scenario = Some(netweevil_query::load_scenario_overlay(scenario)?);
+        if let Some(overlay) = self.planner.overlay()? {
+            temporal.scenario = Some(netweevil_query::load_scenario_overlay(overlay)?);
         }
         if let Some(holiday_calendar) = &self.holiday_calendar {
             temporal.holidays = netweevil_query::load_holiday_calendar(holiday_calendar)?;
@@ -651,6 +653,18 @@ pub(crate) fn analyze_route(paths: &WorkspacePaths, args: RouteArgs) -> Result<(
     let mut request = load_route_request(&args.request)?;
     args.temporal.apply_to(&mut request.temporal)?;
     args.cost.apply_to(paths, &mut request.temporal)?;
+    let call = Call {
+        dataset: &args.dataset,
+        profiles: std::slice::from_ref(&args.profile),
+        analysis: "route",
+        traffic: None,
+        out: args.out.as_deref(),
+    };
+    if args.temporal.planner.start(paths, &call, || {
+        Ok(serde_json::json!({ "request": request }))
+    })? {
+        return Ok(());
+    }
     if args.barebones {
         let (result, stored) = barebones::run_barebones_route_analysis(
             paths,
@@ -692,7 +706,8 @@ pub(crate) fn analyze_directions(paths: &WorkspacePaths, args: DirectionsArgs) -
     let profile = load_profile(&args.profile)?;
     profile.validate()?;
     let (result, stored) = match run_directions_analysis(paths, &profile, &args) {
-        Ok(run) => run,
+        Ok(Some(run)) => run,
+        Ok(None) => return Ok(()),
         Err(error) => {
             emit_structured_failure_diagnostics(&error);
             return Err(error);
@@ -722,6 +737,18 @@ pub(crate) fn analyze_trip(paths: &WorkspacePaths, args: TripArgs) -> Result<()>
     profile.validate()?;
     let mut request = load_trip_request(&args.request)?;
     args.cost.apply_to_model(paths, &mut request.cost_model)?;
+    let call = Call {
+        dataset: &args.dataset,
+        profiles: std::slice::from_ref(&args.profile),
+        analysis: "trip",
+        traffic: None,
+        out: args.out.as_deref(),
+    };
+    if args.planner.start(paths, &call, || {
+        Ok(serde_json::json!({ "request": request }))
+    })? {
+        return Ok(());
+    }
     let geojson = args
         .out
         .as_deref()
@@ -731,14 +758,7 @@ pub(crate) fn analyze_trip(paths: &WorkspacePaths, args: TripArgs) -> Result<()>
     if geojson && matches!(request.returns.geometry, ReturnGeometry::None) {
         request.returns.geometry = ReturnGeometry::Full;
     }
-    let (topology, acceleration, compiled_manifest, compiled_bundle) =
-        load_route_execution_inputs(paths, &args.dataset, &profile)?;
-    let prepared = PreparedRoutingEngine::new(
-        Arc::new(topology),
-        Arc::new(compiled_bundle),
-        acceleration.map(Arc::new),
-    )
-    .context("preparing routing engine")?;
+    let (prepared, compiled_manifest) = prepared_engine(paths, &args.dataset, &profile)?;
     let result = prepared
         .execute_trip(&request)
         .with_context(|| format!("executing trip '{}'", request.trip_id))?;
@@ -872,6 +892,20 @@ pub(crate) fn analyze_route_batch(paths: &WorkspacePaths, args: RouteBatchArgs) 
             }
         }
     }
+    anyhow::ensure!(
+        args.temporal.planner.plan.is_none(),
+        "a route batch takes --scenario only; use `analyze od` or `plan run` for a plan"
+    );
+    let call = Call {
+        dataset: &args.dataset,
+        profiles: std::slice::from_ref(&args.profile),
+        analysis: "route",
+        traffic: None,
+        out: None,
+    };
+    args.temporal
+        .planner
+        .start(paths, &call, || Ok(serde_json::Value::Null))?;
     let stored = match run_route_batch_analysis(
         paths,
         &args.dataset,
@@ -904,6 +938,18 @@ pub(crate) fn analyze_od(paths: &WorkspacePaths, args: OdArgs) -> Result<()> {
         && matches!(request.returns.geometry, ReturnGeometry::None)
     {
         request.returns.geometry = ReturnGeometry::Full;
+    }
+    let call = Call {
+        dataset: &args.dataset,
+        profiles: std::slice::from_ref(&args.profile),
+        analysis: "od",
+        traffic: None,
+        out: args.out.as_deref(),
+    };
+    if args.temporal.planner.start(paths, &call, || {
+        Ok(serde_json::json!({ "request": request }))
+    })? {
+        return Ok(());
     }
     let stored = match run_od_analysis(
         paths,
@@ -939,6 +985,20 @@ pub(crate) fn analyze_matrix(paths: &WorkspacePaths, args: MatrixArgs) -> Result
         if matches!(destinations.returns.geometry, ReturnGeometry::None) {
             destinations.returns.geometry = ReturnGeometry::Full;
         }
+    }
+    let call = Call {
+        dataset: &args.dataset,
+        profiles: std::slice::from_ref(&args.profile),
+        analysis: "matrix",
+        traffic: None,
+        out: args.out.as_deref(),
+    };
+    if args.temporal.planner.start(paths, &call, || {
+        Ok(serde_json::json!({
+            "request": { "origins": origins, "destinations": destinations }
+        }))
+    })? {
+        return Ok(());
     }
     let stored = match run_matrix_analysis(
         paths,
@@ -981,6 +1041,18 @@ pub(crate) fn analyze_accessibility(paths: &WorkspacePaths, args: AccessibilityA
         thresholds_s: args.thresholds_s,
         max_travel_time_s: args.max_travel_time_s,
     };
+    let call = Call {
+        dataset: &args.dataset,
+        profiles: std::slice::from_ref(&args.profile),
+        analysis: "accessibility",
+        traffic: None,
+        out: args.out.as_deref(),
+    };
+    if args.temporal.planner.start(paths, &call, || {
+        Ok(serde_json::json!({ "request": request }))
+    })? {
+        return Ok(());
+    }
     let stored = match run_accessibility_analysis(
         paths,
         &args.dataset,
@@ -1012,6 +1084,18 @@ pub(crate) fn analyze_service_area(paths: &WorkspacePaths, args: ServiceAreaArgs
     if args.out.as_deref().is_some_and(output_needs_geometry) {
         request.returns.geometry = true;
     }
+    let call = Call {
+        dataset: &args.dataset,
+        profiles: std::slice::from_ref(&args.profile),
+        analysis: "service-area",
+        traffic: None,
+        out: args.out.as_deref(),
+    };
+    if args.temporal.planner.start(paths, &call, || {
+        Ok(serde_json::json!({ "request": request }))
+    })? {
+        return Ok(());
+    }
     let stored = run_service_area_analysis(
         paths,
         &args.dataset,
@@ -1039,6 +1123,18 @@ pub(crate) fn analyze_service_area_sequence(
     if args.out.as_deref().is_some_and(output_needs_geometry) {
         request.request.returns.geometry = true;
     }
+    let call = Call {
+        dataset: &args.dataset,
+        profiles: std::slice::from_ref(&args.profile),
+        analysis: "service-area-sequence",
+        traffic: None,
+        out: args.out.as_deref(),
+    };
+    if args.temporal.planner.start(paths, &call, || {
+        Ok(serde_json::json!({ "request": request }))
+    })? {
+        return Ok(());
+    }
     let stored = run_service_area_sequence_analysis(
         paths,
         &args.dataset,
@@ -1061,6 +1157,18 @@ pub(crate) fn analyze_betweenness(paths: &WorkspacePaths, args: BetweennessArgs)
     let mut request = load_betweenness_request(&args.request)?;
     args.temporal.apply_to(&mut request.temporal)?;
     args.cost.apply_to(paths, &mut request.temporal)?;
+    let call = Call {
+        dataset: &args.dataset,
+        profiles: std::slice::from_ref(&args.profile),
+        analysis: "betweenness",
+        traffic: None,
+        out: args.out.as_deref(),
+    };
+    if args.temporal.planner.start(paths, &call, || {
+        Ok(serde_json::json!({ "request": request }))
+    })? {
+        return Ok(());
+    }
     let stored = run_betweenness_analysis(
         paths,
         &args.dataset,
@@ -1275,8 +1383,12 @@ fn record_effective_request<T: Serialize>(
     manifest: &mut netweevil_persist::manifest::RunManifest,
     request: &T,
 ) -> Result<()> {
-    manifest.effective_request =
-        Some(serde_json::to_value(request).context("serializing effective analysis request")?);
+    let mut request =
+        serde_json::to_value(request).context("serializing effective analysis request")?;
+    if let Some(scenario) = crate::planner::selected_scenario() {
+        request["planner_scenario"] = scenario.clone();
+    }
+    manifest.effective_request = Some(request);
     Ok(())
 }
 
@@ -1293,14 +1405,7 @@ pub(crate) fn run_route_analysis(
     {
         request.returns.geometry = ReturnGeometry::Full;
     }
-    let (topology, acceleration, compiled_manifest, compiled_bundle) =
-        load_route_execution_inputs(paths, dataset_id, profile)?;
-    let prepared = PreparedRoutingEngine::new(
-        Arc::new(topology),
-        Arc::new(compiled_bundle),
-        acceleration.map(Arc::new),
-    )
-    .context("preparing routing engine")?;
+    let (prepared, compiled_manifest) = prepared_engine(paths, dataset_id, profile)?;
     let engine = engine_description_for_route(&prepared, &request);
     let edge_names = if request.returns.segment_rows {
         load_edge_names(paths, dataset_id)?
@@ -1334,14 +1439,7 @@ fn run_route_batch_analysis(
     requests: netweevil_query::RouteBatchDocument,
     out: Option<PathBuf>,
 ) -> Result<StoredRun> {
-    let (topology, acceleration, compiled_manifest, compiled_bundle) =
-        load_route_execution_inputs(paths, dataset_id, profile)?;
-    let prepared = PreparedRoutingEngine::new(
-        Arc::new(topology),
-        Arc::new(compiled_bundle),
-        acceleration.map(Arc::new),
-    )
-    .context("preparing routing engine")?;
+    let (prepared, compiled_manifest) = prepared_engine(paths, dataset_id, profile)?;
     let engine = engine_description_for_route_batch(&prepared, &requests);
 
     let needs_edge_names = requests
@@ -1446,14 +1544,7 @@ fn run_betweenness_analysis(
     request: &BetweennessRequest,
     out: Option<PathBuf>,
 ) -> Result<StoredRun> {
-    let (topology, acceleration, compiled_manifest, compiled_bundle) =
-        load_route_execution_inputs(paths, dataset_id, profile)?;
-    let prepared = PreparedRoutingEngine::new(
-        Arc::new(topology),
-        Arc::new(compiled_bundle),
-        acceleration.map(Arc::new),
-    )
-    .context("preparing routing engine")?;
+    let (prepared, compiled_manifest) = prepared_engine(paths, dataset_id, profile)?;
     let engine = engine_description_for_temporal_options(&prepared, &request.temporal);
     let result = prepared
         .execute_betweenness(request)
@@ -1515,14 +1606,7 @@ fn run_scenario_batch_analysis(
     request: &ScenarioBatchRequest,
     out: Option<PathBuf>,
 ) -> Result<StoredRun> {
-    let (topology, acceleration, compiled_manifest, compiled_bundle) =
-        load_route_execution_inputs(paths, dataset_id, profile)?;
-    let prepared = PreparedRoutingEngine::new(
-        Arc::new(topology),
-        Arc::new(compiled_bundle),
-        acceleration.map(Arc::new),
-    )
-    .context("preparing routing engine")?;
+    let (prepared, compiled_manifest) = prepared_engine(paths, dataset_id, profile)?;
     let result = execute_scenario_batch(&prepared, request)
         .with_context(|| format!("executing scenario batch '{}'", request.batch_id))?;
     let analysis_count = request.routes.len()
@@ -1636,14 +1720,7 @@ pub(crate) fn run_od_analysis(
     {
         request.returns.geometry = ReturnGeometry::Full;
     }
-    let (topology, acceleration, compiled_manifest, compiled_bundle) =
-        load_route_execution_inputs(paths, dataset_id, profile)?;
-    let prepared = PreparedRoutingEngine::new(
-        Arc::new(topology),
-        Arc::new(compiled_bundle),
-        acceleration.map(Arc::new),
-    )
-    .context("preparing routing engine")?;
+    let (prepared, compiled_manifest) = prepared_engine(paths, dataset_id, profile)?;
     let engine = engine_description_for_temporal_options(&prepared, &request.temporal);
     let result = prepared
         .execute_od(&request)
@@ -1679,14 +1756,7 @@ pub(crate) fn run_matrix_analysis(
             destinations.returns.geometry = ReturnGeometry::Full;
         }
     }
-    let (topology, acceleration, compiled_manifest, compiled_bundle) =
-        load_route_execution_inputs(paths, dataset_id, profile)?;
-    let prepared = PreparedRoutingEngine::new(
-        Arc::new(topology),
-        Arc::new(compiled_bundle),
-        acceleration.map(Arc::new),
-    )
-    .context("preparing routing engine")?;
+    let (prepared, compiled_manifest) = prepared_engine(paths, dataset_id, profile)?;
     let engine = if origins.temporal.is_temporal() {
         engine_description_for_temporal_options(&prepared, &origins.temporal)
     } else {
@@ -1752,14 +1822,7 @@ fn run_accessibility_analysis(
     request: &AccessibilityRequest,
     out: Option<PathBuf>,
 ) -> Result<StoredRun> {
-    let (topology, acceleration, compiled_manifest, compiled_bundle) =
-        load_route_execution_inputs(paths, dataset_id, profile)?;
-    let prepared = PreparedRoutingEngine::new(
-        Arc::new(topology),
-        Arc::new(compiled_bundle),
-        acceleration.map(Arc::new),
-    )
-    .context("preparing routing engine")?;
+    let (prepared, compiled_manifest) = prepared_engine(paths, dataset_id, profile)?;
     let mut engine = engine_description_for_temporal_options(&prepared, &request.origins.temporal);
     if request.origins.temporal.is_temporal() {
         engine.batch_engine = "time_dependent_bounded_accessibility";
@@ -1789,14 +1852,7 @@ pub(crate) fn run_service_area_analysis(
     request: &netweevil_query::ServiceAreaRequest,
     out: Option<PathBuf>,
 ) -> Result<StoredRun> {
-    let (topology, acceleration, compiled_manifest, compiled_bundle) =
-        load_route_execution_inputs(paths, dataset_id, profile)?;
-    let prepared = PreparedRoutingEngine::new(
-        Arc::new(topology),
-        Arc::new(compiled_bundle),
-        acceleration.map(Arc::new),
-    )
-    .context("preparing routing engine")?;
+    let (prepared, compiled_manifest) = prepared_engine(paths, dataset_id, profile)?;
     let mut engine = engine_description_for_temporal_options(&prepared, &request.temporal);
     if request.temporal.is_temporal() {
         engine.batch_engine = "time_dependent_exact_service_area";
@@ -1826,14 +1882,7 @@ fn run_service_area_sequence_analysis(
     request: &ServiceAreaSequenceRequest,
     out: Option<PathBuf>,
 ) -> Result<StoredRun> {
-    let (topology, acceleration, compiled_manifest, compiled_bundle) =
-        load_route_execution_inputs(paths, dataset_id, profile)?;
-    let prepared = PreparedRoutingEngine::new(
-        Arc::new(topology),
-        Arc::new(compiled_bundle),
-        acceleration.map(Arc::new),
-    )
-    .context("preparing routing engine")?;
+    let (prepared, compiled_manifest) = prepared_engine(paths, dataset_id, profile)?;
     let result = prepared
         .execute_service_area_sequence(request)
         .with_context(|| format!("executing service-area sequence '{}'", request.sequence_id))?;
@@ -1970,7 +2019,7 @@ fn run_directions_analysis(
     paths: &WorkspacePaths,
     profile: &ProfileDocument,
     args: &DirectionsArgs,
-) -> Result<(DirectionsResult, StoredRun)> {
+) -> Result<Option<(DirectionsResult, StoredRun)>> {
     if let Some(out) = &args.out
         && !out
             .extension()
@@ -1997,14 +2046,23 @@ fn run_directions_analysis(
         .directions_options
         .use_profile_facility_attribute(profile);
 
-    let (topology, acceleration, compiled_manifest, compiled_bundle) =
-        load_route_execution_inputs(paths, &args.dataset, profile)?;
-    let prepared = PreparedRoutingEngine::new(
-        Arc::new(topology),
-        Arc::new(compiled_bundle),
-        acceleration.map(Arc::new),
-    )
-    .context("preparing routing engine")?;
+    let call = Call {
+        dataset: &args.dataset,
+        profiles: std::slice::from_ref(&args.profile),
+        analysis: "directions",
+        traffic: None,
+        out: args.out.as_deref(),
+    };
+    let body = || {
+        Ok(serde_json::json!({
+            "request": document.request,
+            "directions_options": document.directions_options,
+        }))
+    };
+    if args.temporal.planner.start(paths, &call, body)? {
+        return Ok(None);
+    }
+    let (prepared, compiled_manifest) = prepared_engine(paths, &args.dataset, profile)?;
     let engine = engine_description_for_route(&prepared, &document.request);
     let names = load_edge_name_bundle(paths, &args.dataset)?;
     let result = prepared
@@ -2060,14 +2118,14 @@ fn run_directions_analysis(
         "total_generalized_cost": route.summary.total_generalized_cost,
         "segment_count": route.summary.segment_count,
     });
-    Ok((
+    Ok(Some((
         result,
         StoredRun {
             result_path,
             manifest_path,
             summary: Some(summary),
         },
-    ))
+    )))
 }
 
 fn store_route_batch_run(
@@ -2414,6 +2472,26 @@ fn emit_structured_failure_diagnostics(error: &anyhow::Error) {
             eprintln!("    suggestion: {suggestion}");
         }
     }
+}
+
+/// The engine of a compiled profile, on the network of `--scenario` when the
+/// command has one.
+pub(crate) fn prepared_engine(
+    paths: &WorkspacePaths,
+    dataset_id: &str,
+    profile: &ProfileDocument,
+) -> Result<(Arc<PreparedRoutingEngine>, CompiledProfileManifest)> {
+    let (topology, acceleration, manifest, bundle) =
+        load_route_execution_inputs(paths, dataset_id, profile)?;
+    let engine = crate::planner::scenario_or(&profile.profile.id, || {
+        PreparedRoutingEngine::new(
+            Arc::new(topology),
+            Arc::new(bundle),
+            acceleration.map(Arc::new),
+        )
+        .context("preparing routing engine")
+    })?;
+    Ok((engine, manifest))
 }
 
 pub(crate) fn load_route_execution_inputs(

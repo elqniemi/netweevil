@@ -43,7 +43,10 @@ fn parses_repeatable_temporal_analyze_overrides() {
         temporal.departure_time.as_deref(),
         Some("2026-07-10T09:55:00+08:00")
     );
-    assert_eq!(temporal.scenario.as_deref(), Some(Path::new("central.yml")));
+    assert_eq!(
+        temporal.planner.scenario.as_deref(),
+        Some(Path::new("central.yml"))
+    );
     assert_eq!(
         temporal.holiday_calendar.as_deref(),
         Some(Path::new("holidays.yml"))
@@ -84,7 +87,10 @@ fn temporal_overrides_inline_local_files_and_preserve_unmentioned_fields() {
         ..TemporalRequestOptions::default()
     };
     let applied = TemporalOverrideArgs {
-        scenario: Some(scenario_path),
+        planner: PlannerArgs {
+            scenario: Some(scenario_path),
+            plan: None,
+        },
         overlays: vec![overlay_path],
         ..TemporalOverrideArgs::default()
     }
@@ -288,7 +294,8 @@ fn directions_run_writes_the_api_result_and_a_run_manifest() {
     let read_json = |path: &Path| -> serde_json::Value {
         serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap()
     };
-    let outcome = run_directions_analysis(&paths, &profile, &args).map(|(_, stored)| {
+    let outcome = run_directions_analysis(&paths, &profile, &args).map(|run| {
+        let (_, stored) = run.expect("one analysis");
         (
             read_json(&stored.result_path),
             read_json(&stored.manifest_path),

@@ -2,7 +2,6 @@
 //! the demand and supply balance, and ride dispatch.
 
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 
 use anyhow::{Context, Result, bail};
 use clap::{Args, Subcommand, ValueEnum};
@@ -13,8 +12,10 @@ use netweevil_h3::{
 };
 use netweevil_persist::WorkspacePaths;
 use netweevil_profile::load_profile;
-use netweevil_query::{DispatchRequest, PreparedRoutingEngine, execute_dispatch};
+use netweevil_query::{DispatchRequest, execute_dispatch};
 use serde_json::json;
+
+use crate::planner::{Call, PlannerArgs};
 
 use super::{COVER_CELL_LIMIT, CellTable, polygon_ring, read_cells};
 
@@ -144,6 +145,8 @@ pub(crate) struct H3DispatchArgs {
     /// Routing profile file (YAML or TOML).
     #[arg(long)]
     profile: PathBuf,
+    #[command(flatten)]
+    planner: PlannerArgs,
     /// Dispatch request (JSON) with `vehicles` and `requests`.
     #[arg(long)]
     request: PathBuf,
@@ -432,14 +435,18 @@ pub(crate) fn h3_dispatch(paths: &WorkspacePaths, args: H3DispatchArgs) -> Resul
         request.cost_model = Some(netweevil_query::load_cost_model(path)?);
     }
     crate::analyze::inline_cost_model_layers(paths, request.cost_model.as_mut())?;
-    let (topology, acceleration, _, compiled) =
-        crate::analyze::load_route_execution_inputs(paths, &args.dataset, &profile)?;
-    let engine = PreparedRoutingEngine::new(
-        Arc::new(topology),
-        Arc::new(compiled),
-        acceleration.map(Arc::new),
-    )
-    .context("preparing routing engine")?;
+    let call = Call {
+        dataset: &args.dataset,
+        profiles: std::slice::from_ref(&args.profile),
+        analysis: "dispatch",
+        traffic: None,
+        out: args.out.as_deref(),
+    };
+    let body = || Ok(serde_json::json!({ "request": request }));
+    if args.planner.start(paths, &call, body)? {
+        return Ok(());
+    }
+    let (engine, _) = crate::analyze::prepared_engine(paths, &args.dataset, &profile)?;
     let result = execute_dispatch(&engine, &request)?;
     let out = args
         .out

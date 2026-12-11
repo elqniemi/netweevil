@@ -27,6 +27,8 @@ Commands:
   demand      Build demand, candidate-site and environment layers from OSM, Overture and custom data
   profile     Validate routing profiles and compile them for a dataset
   analyze     Run routing analyses and save each result as a run
+  scenario    Store, check, share and convert scenarios, parts and plans
+  plan        Compare the scenarios of a plan over its analyses
   experiment  Run reproducible study files
   simulate    Validate and run agent-based traffic simulations
   report      Render reports from run manifests
@@ -641,6 +643,10 @@ Options:
           Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
       --profile <PROFILE>
           Routing profile file (YAML or TOML) of a motorized mode
+      --scenario <ID_OR_FILE>
+          Run on the network of a scenario: the id (`id` or `id@version`) of a stored one, or a scenario file (JSON/YAML)
+      --plan <ID_OR_FILE>
+          Run the baseline and each scenario of a plan and compare them: the id of a stored plan, or a plan file (JSON/YAML). Writes JSON
       --traffic <TRAFFIC>
           Imported historical traffic set; omit for live updates only
       --request <REQUEST>
@@ -1182,6 +1188,12 @@ Options:
       --profile <PROFILE>
           Routing profile file (YAML or TOML)
 
+      --scenario <ID_OR_FILE>
+          Run on the network of a scenario: the id (`id` or `id@version`) of a stored one, or a scenario file (JSON/YAML)
+
+      --plan <ID_OR_FILE>
+          Run the baseline and each scenario of a plan and compare them: the id of a stored plan, or a plan file (JSON/YAML). Writes JSON
+
       --request <REQUEST>
           Dispatch request (JSON) with `vehicles` and `requests`
 
@@ -1485,8 +1497,10 @@ Options:
           Request file (JSON or YAML)
       --departure-time <DEPARTURE_TIME>
           Override the request departure time (RFC 3339)
-      --scenario <SCENARIO>
-          Override the request scenario with a local scenario file (JSON/YAML)
+      --scenario <ID_OR_FILE>
+          Run on the network of a scenario: the id (`id` or `id@version`) of a stored one, or a scenario file (JSON/YAML)
+      --plan <ID_OR_FILE>
+          Run the baseline and each scenario of a plan and compare them: the id of a stored plan, or a plan file (JSON/YAML). Writes JSON
       --holiday-calendar <HOLIDAY_CALENDAR>
           Replace the request holidays with a local holiday calendar (JSON/YAML)
       --overlay <OVERLAYS>
@@ -1529,8 +1543,10 @@ Options:
           Feature attribute that classifies stairs, escalators, lifts and moving walkways; defaults to the profile's `facilities.attribute`
       --departure-time <DEPARTURE_TIME>
           Override the request departure time (RFC 3339)
-      --scenario <SCENARIO>
-          Override the request scenario with a local scenario file (JSON/YAML)
+      --scenario <ID_OR_FILE>
+          Run on the network of a scenario: the id (`id` or `id@version`) of a stored one, or a scenario file (JSON/YAML)
+      --plan <ID_OR_FILE>
+          Run the baseline and each scenario of a plan and compare them: the id of a stored plan, or a plan file (JSON/YAML). Writes JSON
       --holiday-calendar <HOLIDAY_CALENDAR>
           Replace the request holidays with a local holiday calendar (JSON/YAML)
       --overlay <OVERLAYS>
@@ -1563,8 +1579,10 @@ Options:
           Route batch file (JSON or YAML)
       --departure-time <DEPARTURE_TIME>
           Override the request departure time (RFC 3339)
-      --scenario <SCENARIO>
-          Override the request scenario with a local scenario file (JSON/YAML)
+      --scenario <ID_OR_FILE>
+          Run on the network of a scenario: the id (`id` or `id@version`) of a stored one, or a scenario file (JSON/YAML)
+      --plan <ID_OR_FILE>
+          Run the baseline and each scenario of a plan and compare them: the id of a stored plan, or a plan file (JSON/YAML). Writes JSON
       --holiday-calendar <HOLIDAY_CALENDAR>
           Replace the request holidays with a local holiday calendar (JSON/YAML)
       --overlay <OVERLAYS>
@@ -1597,8 +1615,10 @@ Options:
           Origin-destination pairs (JSON, YAML or CSV)
       --departure-time <DEPARTURE_TIME>
           Override the request departure time (RFC 3339)
-      --scenario <SCENARIO>
-          Override the request scenario with a local scenario file (JSON/YAML)
+      --scenario <ID_OR_FILE>
+          Run on the network of a scenario: the id (`id` or `id@version`) of a stored one, or a scenario file (JSON/YAML)
+      --plan <ID_OR_FILE>
+          Run the baseline and each scenario of a plan and compare them: the id of a stored plan, or a plan file (JSON/YAML). Writes JSON
       --holiday-calendar <HOLIDAY_CALENDAR>
           Replace the request holidays with a local holiday calendar (JSON/YAML)
       --overlay <OVERLAYS>
@@ -1633,8 +1653,10 @@ Options:
           Destination point set (JSON, YAML or CSV)
       --departure-time <DEPARTURE_TIME>
           Override the request departure time (RFC 3339)
-      --scenario <SCENARIO>
-          Override the request scenario with a local scenario file (JSON/YAML)
+      --scenario <ID_OR_FILE>
+          Run on the network of a scenario: the id (`id` or `id@version`) of a stored one, or a scenario file (JSON/YAML)
+      --plan <ID_OR_FILE>
+          Run the baseline and each scenario of a plan and compare them: the id of a stored plan, or a plan file (JSON/YAML). Writes JSON
       --holiday-calendar <HOLIDAY_CALENDAR>
           Replace the request holidays with a local holiday calendar (JSON/YAML)
       --overlay <OVERLAYS>
@@ -1675,8 +1697,10 @@ Options:
           What the thresholds bound. With `money` or `generalized-cost` the thresholds and the longest travel time are in that unit [default: travel-time] [possible values: travel-time, money, generalized-cost]
       --departure-time <DEPARTURE_TIME>
           Override the request departure time (RFC 3339)
-      --scenario <SCENARIO>
-          Override the request scenario with a local scenario file (JSON/YAML)
+      --scenario <ID_OR_FILE>
+          Run on the network of a scenario: the id (`id` or `id@version`) of a stored one, or a scenario file (JSON/YAML)
+      --plan <ID_OR_FILE>
+          Run the baseline and each scenario of a plan and compare them: the id of a stored plan, or a plan file (JSON/YAML). Writes JSON
       --holiday-calendar <HOLIDAY_CALENDAR>
           Replace the request holidays with a local holiday calendar (JSON/YAML)
       --overlay <OVERLAYS>
@@ -1709,8 +1733,10 @@ Options:
           Request file (JSON or YAML)
       --departure-time <DEPARTURE_TIME>
           Override the request departure time (RFC 3339)
-      --scenario <SCENARIO>
-          Override the request scenario with a local scenario file (JSON/YAML)
+      --scenario <ID_OR_FILE>
+          Run on the network of a scenario: the id (`id` or `id@version`) of a stored one, or a scenario file (JSON/YAML)
+      --plan <ID_OR_FILE>
+          Run the baseline and each scenario of a plan and compare them: the id of a stored plan, or a plan file (JSON/YAML). Writes JSON
       --holiday-calendar <HOLIDAY_CALENDAR>
           Replace the request holidays with a local holiday calendar (JSON/YAML)
       --overlay <OVERLAYS>
@@ -1743,8 +1769,10 @@ Options:
           Request file (JSON or YAML)
       --departure-time <DEPARTURE_TIME>
           Override the request departure time (RFC 3339)
-      --scenario <SCENARIO>
-          Override the request scenario with a local scenario file (JSON/YAML)
+      --scenario <ID_OR_FILE>
+          Run on the network of a scenario: the id (`id` or `id@version`) of a stored one, or a scenario file (JSON/YAML)
+      --plan <ID_OR_FILE>
+          Run the baseline and each scenario of a plan and compare them: the id of a stored plan, or a plan file (JSON/YAML). Writes JSON
       --holiday-calendar <HOLIDAY_CALENDAR>
           Replace the request holidays with a local holiday calendar (JSON/YAML)
       --overlay <OVERLAYS>
@@ -1775,8 +1803,10 @@ Options:
           Request file (JSON or YAML)
       --departure-time <DEPARTURE_TIME>
           Override the request departure time (RFC 3339)
-      --scenario <SCENARIO>
-          Override the request scenario with a local scenario file (JSON/YAML)
+      --scenario <ID_OR_FILE>
+          Run on the network of a scenario: the id (`id` or `id@version`) of a stored one, or a scenario file (JSON/YAML)
+      --plan <ID_OR_FILE>
+          Run the baseline and each scenario of a plan and compare them: the id of a stored plan, or a plan file (JSON/YAML). Writes JSON
       --holiday-calendar <HOLIDAY_CALENDAR>
           Replace the request holidays with a local holiday calendar (JSON/YAML)
       --overlay <OVERLAYS>
@@ -1944,6 +1974,8 @@ Options:
       --output <OUTPUT>          Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
       --profile <PROFILE>        Routing profile file (YAML or TOML)
       --request <REQUEST>        Trip request (.json, .yml or .yaml)
+      --scenario <ID_OR_FILE>    Run on the network of a scenario: the id (`id` or `id@version`) of a stored one, or a scenario file (JSON/YAML)
+      --plan <ID_OR_FILE>        Run the baseline and each scenario of a plan and compare them: the id of a stored plan, or a plan file (JSON/YAML). Writes JSON
       --cost-model <COST_MODEL>  Route under a cost model file (JSON/YAML): rates, tolls, cost zones and the objective. Replaces the `cost_model` of the request
       --out <OUT>                `.json` writes the full result; `.geojson` writes legs and stops
   -h, --help                     Print help
@@ -2030,6 +2062,12 @@ Options:
       --scenario <SCENARIO>
           Scenario written to a `.geojson` or `.csv` result and to `--store-layer`; the base problem when absent
 
+      --network-scenario <ID_OR_FILE>
+          Run on the street network of a planner scenario: the id of a stored one, or a scenario file (JSON/YAML). (`--scenario` names a scenario of the demand.)
+
+      --plan <ID_OR_FILE>
+          Run the baseline and each scenario of a plan and compare them: the id of a stored plan, or a plan file (JSON/YAML). Writes JSON
+
       --store-layer <STORE_LAYER>
           Store the allocation as this cell layer. Needs demand from cells
 
@@ -2071,6 +2109,12 @@ Options:
 
       --profile <PROFILE>
           Routing profile file (YAML or TOML). Repeat it for every profile a vehicle type uses; a type names a profile by its id and the first is the default
+
+      --scenario <ID_OR_FILE>
+          Run on the network of a scenario: the id (`id` or `id@version`) of a stored one, or a scenario file (JSON/YAML)
+
+      --plan <ID_OR_FILE>
+          Run the baseline and each scenario of a plan and compare them: the id of a stored plan, or a plan file (JSON/YAML). Writes JSON
 
       --request <REQUEST>
           The problem: a vehicle routing request (.json, .yml or .yaml), as the `request` of `POST /v1/vrp` or the whole payload; a VROOM problem (.json); a VRPLIB instance (.vrp); or a Solomon instance (.txt). The flags below replace parts of a request
@@ -2186,6 +2230,227 @@ Options:
       --request <REQUEST>  Door-to-door request (JSON or YAML)
       --out <OUT>          Result file: `.json` writes the result, `.geojson` one feature per leg. Omit it to write JSON to the runs directory
   -h, --help               Print help
+```
+
+### `netweevil scenario` { #netweevil-scenario }
+
+```text
+Store, check, share and convert scenarios, parts and plans
+
+Usage: netweevil scenario [OPTIONS] <COMMAND>
+
+Commands:
+  list     List the stored parts, scenarios and plans
+  show     Print a stored document
+  save     Store a part, scenario or plan file as a new version
+  delete   Delete all versions of a document
+  export   Write a document and everything it uses to one file
+  import   Store the documents of an exported file
+  check    Compare a document with a dataset, for example after an update
+  resolve  Show which edges a scenario, or each scenario of a plan, changes
+  convert  Make a planner document from an overlay, a scenario batch or a study
+  help     Print this message or the help of the given subcommand(s)
+
+Options:
+      --output <OUTPUT>  Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
+  -h, --help             Print help
+```
+
+#### `netweevil scenario list` { #netweevil-scenario-list }
+
+```text
+List the stored parts, scenarios and plans
+
+Usage: netweevil scenario list [OPTIONS]
+
+Options:
+      --kind <KIND>      Only documents of this kind [possible values: part, scenario, plan]
+      --output <OUTPUT>  Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
+  -h, --help             Print help
+```
+
+#### `netweevil scenario show` { #netweevil-scenario-show }
+
+```text
+Print a stored document
+
+Usage: netweevil scenario show [OPTIONS] <ID>
+
+Arguments:
+  <ID>  Id of the document (`id` or `id@version`)
+
+Options:
+      --kind <KIND>      [default: scenario] [possible values: part, scenario, plan]
+      --output <OUTPUT>  Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
+  -h, --help             Print help
+```
+
+#### `netweevil scenario save` { #netweevil-scenario-save }
+
+```text
+Store a part, scenario or plan file as a new version
+
+Usage: netweevil scenario save [OPTIONS] <FILE>
+
+Arguments:
+  <FILE>  Document (JSON/YAML) with its `schema`
+
+Options:
+      --expected-version <EXPECTED_VERSION>
+          Fail when another version than this one is the newest; 0 for a new document
+      --output <OUTPUT>
+          Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
+      --author <AUTHOR>
+          Name of the person who saves this version
+      --comment <COMMENT>
+          Reason for this version
+      --dataset <DATASET>
+          Dataset that the document belongs to, with `--profile`. Edge ids in the document can then follow an update of the dataset
+      --profile <PROFILE>
+          Routing profile file that loads with `--dataset`
+  -h, --help
+          Print help
+```
+
+#### `netweevil scenario delete` { #netweevil-scenario-delete }
+
+```text
+Delete all versions of a document
+
+Usage: netweevil scenario delete [OPTIONS] <ID>
+
+Arguments:
+  <ID>  Id of the document
+
+Options:
+      --kind <KIND>      [default: scenario] [possible values: part, scenario, plan]
+      --output <OUTPUT>  Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
+      --force            Delete it although other documents use it
+  -h, --help             Print help
+```
+
+#### `netweevil scenario export` { #netweevil-scenario-export }
+
+```text
+Write a document and everything it uses to one file
+
+Usage: netweevil scenario export [OPTIONS] --out <OUT> <ID>
+
+Arguments:
+  <ID>  Id of the document (`id` or `id@version`)
+
+Options:
+      --kind <KIND>      [default: scenario] [possible values: part, scenario, plan]
+      --output <OUTPUT>  Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
+      --out <OUT>        Bundle file (JSON)
+  -h, --help             Print help
+```
+
+#### `netweevil scenario import` { #netweevil-scenario-import }
+
+```text
+Store the documents of an exported file
+
+Usage: netweevil scenario import [OPTIONS] <FILE>
+
+Arguments:
+  <FILE>  Bundle file that `scenario export` wrote
+
+Options:
+      --output <OUTPUT>  Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
+  -h, --help             Print help
+```
+
+#### `netweevil scenario check` { #netweevil-scenario-check }
+
+```text
+Compare a document with a dataset, for example after an update
+
+Usage: netweevil scenario check [OPTIONS] --dataset <DATASET> --profile <PROFILE> <DOCUMENT>
+
+Arguments:
+  <DOCUMENT>  Id of a stored document, or a file
+
+Options:
+      --kind <KIND>        [default: scenario] [possible values: part, scenario, plan]
+      --output <OUTPUT>    Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
+      --dataset <DATASET>  Id of an imported dataset
+      --profile <PROFILE>  Routing profile file (YAML or TOML). Repeat it for more profiles; the first is the default
+      --migrate            Store new versions with the edge ids of the dataset
+      --out <OUT>          Report (JSON). Omit it to print the report
+  -h, --help               Print help
+```
+
+#### `netweevil scenario resolve` { #netweevil-scenario-resolve }
+
+```text
+Show which edges a scenario, or each scenario of a plan, changes
+
+Usage: netweevil scenario resolve [OPTIONS] --dataset <DATASET> --profile <PROFILE> <DOCUMENT>
+
+Arguments:
+  <DOCUMENT>  Id of a stored document, or a file
+
+Options:
+      --kind <KIND>        `scenario` or `plan` [default: scenario] [possible values: part, scenario, plan]
+      --output <OUTPUT>    Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
+      --dataset <DATASET>  Id of an imported dataset
+      --profile <PROFILE>  Routing profile file (YAML or TOML). Repeat it for more profiles; the first is the default
+      --edges              List the ids of the changed edges
+  -h, --help               Print help
+```
+
+#### `netweevil scenario convert` { #netweevil-scenario-convert }
+
+```text
+Make a planner document from an overlay, a scenario batch or a study
+
+Usage: netweevil scenario convert [OPTIONS] --out <OUT> <FILE>
+
+Arguments:
+  <FILE>  Overlay file, `scenario-batch` request or `experiment` study
+
+Options:
+      --output <OUTPUT>          Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
+      --profile-id <PROFILE_ID>  Profile id for the analyses of a scenario batch
+      --out <OUT>                Planner document (JSON)
+  -h, --help                     Print help
+```
+
+### `netweevil plan` { #netweevil-plan }
+
+```text
+Compare the scenarios of a plan over its analyses
+
+Usage: netweevil plan [OPTIONS] <COMMAND>
+
+Commands:
+  run   Run the analyses of a plan for the baseline and each scenario
+  help  Print this message or the help of the given subcommand(s)
+
+Options:
+      --output <OUTPUT>  Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
+  -h, --help             Print help
+```
+
+#### `netweevil plan run` { #netweevil-plan-run }
+
+```text
+Run the analyses of a plan for the baseline and each scenario
+
+Usage: netweevil plan run [OPTIONS] --dataset <DATASET> --profile <PROFILE> <PLAN>
+
+Arguments:
+  <PLAN>  Id of a stored plan, or a plan file (JSON/YAML)
+
+Options:
+      --dataset <DATASET>    Id of an imported dataset
+      --output <OUTPUT>      Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
+      --profile <PROFILE>    Routing profile file (YAML or TOML). Repeat it for more profiles; the first is the default
+      --traffic <TRAFFIC>    Id of an imported traffic set
+      --analysis <ANALYSIS>  Run this analysis in place of those of the plan: the path of an endpoint without `/v1/`, such as `matrix`
+      --request <REQUEST>    Request body (JSON/YAML) of `--analysis`
+  -h, --help                 Print help
 ```
 
 ### `netweevil experiment` { #netweevil-experiment }
