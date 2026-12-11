@@ -1715,6 +1715,7 @@ name = "netweevil-scenario"
 version = "0.4.0-alpha"
 dependencies = [
  "anyhow",
+ "libm",
  "netweevil-core",
  "netweevil-query",
  "rustc-hash",

@@ -20,6 +20,7 @@ use netweevil_query::{
 };
 use netweevil_scenario::convert::{StudyAnalysis, study_plan};
 use netweevil_scenario::{DocumentKind, parse_text};
+use netweevil_simulate::load_scenario;
 use serde_json::{Value, json};
 
 /// The network of an analysis.
@@ -131,7 +132,7 @@ pub(crate) fn selected_scenario() -> Option<&'static Value> {
 }
 
 /// A reference as a string, or the document in a file.
-fn read_document(path: &Path) -> Result<Value> {
+pub(crate) fn read_document(path: &Path) -> Result<Value> {
     if !path.is_file() {
         let text = path.to_str().context("the id is not valid text")?;
         ensure!(
@@ -151,7 +152,7 @@ fn is_overlay(document: &Value) -> bool {
     document.get("features").is_some() && document.get("schema").is_none()
 }
 
-fn open(
+pub(crate) fn open(
     paths: &WorkspacePaths,
     dataset: &str,
     profiles: &[PathBuf],
@@ -232,6 +233,8 @@ struct PlanFigures {
     plan: PlanName,
     scenarios: Vec<ScenarioFigures>,
     indicators: Vec<netweevil_scenario::compare::Indicator>,
+    #[serde(default)]
+    spread: Vec<netweevil_scenario::simulation::Spread>,
 }
 
 #[derive(serde::Deserialize)]
@@ -292,6 +295,33 @@ fn print_figures(result: &PlanFigures) {
                 .map_or("-".into(), |value| format!("{value:.2}")),
             values.join(", ")
         );
+    }
+    for spread in &result.spread {
+        for value in &spread.values {
+            let change = &value.change;
+            if change.mean == 0.0 && change.sd == 0.0 {
+                continue;
+            }
+            println!(
+                "{} over {} seeds, scenario '{}': {:+.2}, 95% from {:+.2} to {:+.2}, {}{}",
+                spread.name,
+                spread.seeds,
+                value.scenario,
+                change.mean,
+                change.low_95,
+                change.high_95,
+                if change.p_value < 0.001 {
+                    "p < 0.001".to_string()
+                } else {
+                    format!("p = {:.3}", change.p_value)
+                },
+                if change.significant {
+                    ""
+                } else {
+                    " (not significant)"
+                },
+            );
+        }
     }
 }
 
@@ -414,10 +444,16 @@ pub(crate) enum ScenarioCommand {
         #[arg(long)]
         edges: bool,
     },
-    /// Make a planner document from an overlay, a scenario batch or a study.
+    /// Make a planner document from an overlay, a scenario batch, a study or
+    /// a simulation scenario.
     Convert {
-        /// Overlay file, `scenario-batch` request or `experiment` study.
+        /// Overlay file, `scenario-batch` request, `experiment` study or
+        /// simulation scenario.
         file: PathBuf,
+        /// A simulation scenario that becomes a scenario of the plan, with
+        /// what it changes of the first file. Repeat it for more.
+        #[arg(long = "variant")]
+        variants: Vec<PathBuf>,
         /// Profile id for the analyses of a scenario batch.
         #[arg(long)]
         profile_id: Option<String>,
@@ -428,7 +464,7 @@ pub(crate) enum ScenarioCommand {
 }
 
 /// Opens the store without a dataset.
-fn documents(paths: &WorkspacePaths) -> Result<Service> {
+fn documents_service(paths: &WorkspacePaths) -> Result<Service> {
     Service::open(&ServiceOptions {
         root: paths.root.clone(),
         ..Default::default()
@@ -453,7 +489,7 @@ fn uri(kind: KindArg, id: &str) -> Result<String> {
 pub(crate) fn scenario_command(paths: &WorkspacePaths, command: ScenarioCommand) -> Result<()> {
     match command {
         ScenarioCommand::List { kind } => {
-            let service = documents(paths)?;
+            let service = documents_service(paths)?;
             let kinds = match kind {
                 Some(kind) => vec![kind],
                 None => vec![KindArg::Part, KindArg::Scenario, KindArg::Plan],
@@ -476,7 +512,7 @@ pub(crate) fn scenario_command(paths: &WorkspacePaths, command: ScenarioCommand)
             Ok(())
         }
         ScenarioCommand::Show { id, kind } => {
-            let service = documents(paths)?;
+            let service = documents_service(paths)?;
             print_json(&call_json(&service, "GET", &uri(kind, &id)?, None)?)
         }
         ScenarioCommand::Save {
@@ -492,7 +528,7 @@ pub(crate) fn scenario_command(paths: &WorkspacePaths, command: ScenarioCommand)
                 .context("the file has no planner `schema`, such as \"netweevil.scenario/1\"")?;
             let service = match &dataset {
                 Some(dataset) => open(paths, dataset, &profile, None)?,
-                None => documents(paths)?,
+                None => documents_service(paths)?,
             };
             let body = json!({
                 "document": document, "expected_version": expected_version,
@@ -510,7 +546,7 @@ pub(crate) fn scenario_command(paths: &WorkspacePaths, command: ScenarioCommand)
         }
         ScenarioCommand::Delete { id, kind, force } => {
             let uri = format!("{}?force={force}", uri(kind, &id)?);
-            call(&documents(paths)?, "DELETE", &uri, None)?;
+            call(&documents_service(paths)?, "DELETE", &uri, None)?;
             println!("deleted {} '{id}'", kind.kind().singular());
             Ok(())
         }
@@ -520,14 +556,14 @@ pub(crate) fn scenario_command(paths: &WorkspacePaths, command: ScenarioCommand)
                 Some((path, query)) => format!("{path}/export?{query}"),
                 None => format!("{uri}/export"),
             };
-            let bundle = call_json(&documents(paths)?, "GET", &uri, None)?;
+            let bundle = call_json(&documents_service(paths)?, "GET", &uri, None)?;
             write_json(&out, &bundle)?;
             println!("planner bundle written to {}", out.display());
             Ok(())
         }
         ScenarioCommand::Import { file } => {
             let bundle = read_file(&file)?;
-            let service = documents(paths)?;
+            let service = documents_service(paths)?;
             let imported = call_json(&service, "POST", "/v1/planner/import", Some(&bundle))?;
             for document in imported["documents"].as_array().into_iter().flatten() {
                 println!(
@@ -594,10 +630,11 @@ pub(crate) fn scenario_command(paths: &WorkspacePaths, command: ScenarioCommand)
         }
         ScenarioCommand::Convert {
             file,
+            variants,
             profile_id,
             out,
         } => {
-            let converted = convert(paths, &file, profile_id.as_deref())?;
+            let converted = convert(paths, &file, &variants, profile_id.as_deref())?;
             write_json(&out, &converted)?;
             println!("planner document written to {}", out.display());
             Ok(())
@@ -610,7 +647,22 @@ fn read_file(path: &Path) -> Result<Value> {
     read_document(path)
 }
 
-fn convert(paths: &WorkspacePaths, file: &Path, profile_id: Option<&str>) -> Result<Value> {
+fn convert(
+    paths: &WorkspacePaths,
+    file: &Path,
+    variants: &[PathBuf],
+    profile_id: Option<&str>,
+) -> Result<Value> {
+    // A simulation scenario is the only one of these with fleets.
+    if !variants.is_empty() || std::fs::read_to_string(file)?.contains("fleet_id") {
+        let files = std::iter::once(file).chain(variants.iter().map(PathBuf::as_path));
+        let documents = files
+            .map(|file| anyhow::Ok(serde_json::to_value(load_scenario(file)?)?))
+            .collect::<Result<Vec<_>>>()?;
+        let body = json!({ "simulations": documents });
+        let service = documents_service(paths)?;
+        return call_json(&service, "POST", "/v1/planner/convert", Some(&body));
+    }
     if file.extension().is_some_and(|e| e == "toml") {
         return study(file);
     }
@@ -626,11 +678,11 @@ fn convert(paths: &WorkspacePaths, file: &Path, profile_id: Option<&str>) -> Res
         json!({ "overlay": document })
     } else {
         bail!(
-            "{} is not an overlay, a scenario batch or a study",
+            "{} is not an overlay, a scenario batch, a study or a simulation scenario",
             file.display()
         );
     };
-    let service = documents(paths)?;
+    let service = documents_service(paths)?;
     let mut converted = call_json(&service, "POST", "/v1/planner/convert", Some(&body))?;
     if converted["id"].as_str().is_none_or(str::is_empty) {
         let stem = file.file_stem().and_then(|stem| stem.to_str());
@@ -691,7 +743,12 @@ pub(crate) enum PlanCommand {
 #[derive(Args, Debug)]
 pub(crate) struct PlanRunArgs {
     /// Id of a stored plan, or a plan file (JSON/YAML).
-    plan: PathBuf,
+    #[arg(required_unless_present = "resume")]
+    plan: Option<PathBuf>,
+    /// Go on with a run that stopped: the name of its directory in
+    /// `.netweevil/runs`. Analyses and simulations that are done stay.
+    #[arg(long, value_name = "RUN_ID", conflicts_with_all = ["plan", "analysis", "request"])]
+    resume: Option<String>,
     #[command(flatten)]
     dataset: DatasetArgs,
     /// Id of an imported traffic set.
@@ -709,18 +766,30 @@ pub(crate) struct PlanRunArgs {
 pub(crate) fn plan_command(paths: &WorkspacePaths, command: PlanCommand) -> Result<()> {
     let PlanCommand::Run(args) = command;
     let dataset = &args.dataset;
-    let mut body = json!({ "plan": read_document(&args.plan)? });
+    let mut body = match (&args.resume, &args.plan) {
+        (Some(run_id), _) => json!({ "resume": run_id }),
+        (None, Some(plan)) => json!({ "plan": read_document(plan)? }),
+        (None, None) => bail!("give a plan or --resume"),
+    };
     if let (Some(analysis), Some(request)) = (&args.analysis, &args.request) {
         body["analysis"] = analysis.as_str().into();
         body["request"] = read_file(request)?;
     }
     let service = open(paths, &dataset.dataset, &dataset.profile, args.traffic)?;
-    let started = call_json(&service, "POST", "/v1/plans/run", Some(&body))?;
+    run_job(&service, &body)?;
+    Ok(())
+}
+
+/// Runs a plan as a job and prints its figures. Returns the run id.
+pub(crate) fn run_job(service: &Service, body: &Value) -> Result<String> {
+    let started = call_json(service, "POST", "/v1/plans/run", Some(body))?;
+    let run_id = started["run_id"].as_str().unwrap_or_default();
+    eprintln!("plan run {run_id}");
     let job_id = started["job_id"].as_str().context("the job has no id")?;
     let uri = format!("/v1/workspace/jobs/{job_id}");
     let mut last = String::new();
     let job = loop {
-        let job = call_json(&service, "GET", &uri, None)?;
+        let job = call_json(service, "GET", &uri, None)?;
         if job["state"] != "running" {
             break job;
         }
@@ -752,5 +821,5 @@ pub(crate) fn plan_command(paths: &WorkspacePaths, command: PlanCommand) -> Resu
         }
         println!("plan result written to {path}");
     }
-    Ok(())
+    Ok(run_id.to_string())
 }
