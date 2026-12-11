@@ -187,6 +187,7 @@ pub struct FeedOverlay {
     pub(crate) trips: Vec<TransitTrip>,
     pub(crate) shapes: Vec<TransitShape>,
     pub(crate) changed_routes: BTreeMap<u32, TransitRoute>,
+    pub(crate) fares: OverlayFares,
     /// Added and replaced runs, by departure.
     pub(crate) connections: Vec<TransitConnection>,
     /// Scheduled `(departure, arrival)` per connection, `NONE` without them.
@@ -198,6 +199,31 @@ pub struct FeedOverlay {
     runs: BTreeMap<u32, NewRun>,
     added_runs: u32,
     pub(crate) max_ride_s: u32,
+}
+
+/// Fare data of added routes and stops. Without it they have no agency, zone,
+/// network or area, and the fare rules of the feed do not price them.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct OverlayFares {
+    /// Route number to the base route with the same agency and network.
+    pub routes_like: BTreeMap<u32, u32>,
+    /// Stop number to the base stop with the same zone and areas.
+    pub stops_like: BTreeMap<u32, u32>,
+    /// Route number to a price of its own for each ride.
+    pub route_prices: BTreeMap<u32, RoutePrice>,
+}
+
+impl OverlayFares {
+    pub fn is_empty(&self) -> bool {
+        self.routes_like.is_empty() && self.stops_like.is_empty() && self.route_prices.is_empty()
+    }
+}
+
+/// The price of one ride.
+#[derive(Debug, Clone, PartialEq)]
+pub struct RoutePrice {
+    pub amount: f64,
+    pub currency: String,
 }
 
 /// How much the base has.
@@ -276,6 +302,24 @@ impl FeedOverlay {
 
     pub fn added_run_count(&self) -> u32 {
         self.added_runs
+    }
+
+    pub fn added_routes(&self) -> &[TransitRoute] {
+        &self.routes
+    }
+
+    pub fn added_trips(&self) -> &[TransitTrip] {
+        &self.trips
+    }
+
+    /// Base routes with another mode or other names.
+    pub fn changed_routes(&self) -> &BTreeMap<u32, TransitRoute> {
+        &self.changed_routes
+    }
+
+    /// Fare data of the added routes and stops.
+    pub fn fares(&self) -> &OverlayFares {
+        &self.fares
     }
 
     pub fn stop(&self, stop: u32) -> &TransitStop {
@@ -357,6 +401,7 @@ pub struct OverlayBuilder {
     trips: Vec<TransitTrip>,
     shapes: Vec<TransitShape>,
     changed_routes: BTreeMap<u32, TransitRoute>,
+    fares: OverlayFares,
     runs: BTreeMap<u32, NewRun>,
     added_runs: u32,
 }
@@ -373,6 +418,7 @@ impl OverlayBuilder {
             trips: Vec::new(),
             shapes: Vec::new(),
             changed_routes: BTreeMap::new(),
+            fares: OverlayFares::default(),
             runs: BTreeMap::new(),
             added_runs: 0,
         }
@@ -394,6 +440,7 @@ impl OverlayBuilder {
             trips: lower.trips.clone(),
             shapes: lower.shapes.clone(),
             changed_routes: lower.changed_routes.clone(),
+            fares: lower.fares.clone(),
             runs: lower.runs.clone(),
             added_runs: lower.added_runs,
         })
@@ -437,6 +484,11 @@ impl OverlayBuilder {
             self.changed_routes.insert(route, changed);
         }
         Ok(())
+    }
+
+    /// Sets the fare data of added routes and stops.
+    pub fn set_fares(&mut self, fares: OverlayFares) {
+        self.fares = fares;
     }
 
     /// Takes a run out: a base run, or one of this overlay.
@@ -573,6 +625,7 @@ impl OverlayBuilder {
             trips: self.trips,
             shapes: self.shapes,
             changed_routes: self.changed_routes,
+            fares: self.fares,
             runs: self.runs,
             added_runs: self.added_runs,
         })
@@ -741,7 +794,7 @@ impl RunLookup {
 }
 
 /// The scheduled calls of a run from one of its connections on.
-pub(crate) fn calls_from(router: &PreparedTransitRouter, connection: u32) -> Vec<RunCall> {
+pub fn calls_from(router: &PreparedTransitRouter, connection: u32) -> Vec<RunCall> {
     let connections = &router.bundle().connections;
     let next = &router.departure_index().next_connection;
     let mut calls = Vec::<RunCall>::new();

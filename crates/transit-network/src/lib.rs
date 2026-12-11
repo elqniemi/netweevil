@@ -15,6 +15,7 @@ mod bounds;
 mod duplicates;
 mod fares;
 mod links;
+mod merge;
 mod network;
 mod network_time;
 mod numbers;
@@ -23,19 +24,24 @@ pub mod realtime;
 mod router;
 mod selection;
 mod store;
+mod walks;
 
 pub use links::{
     LINK_CORRECTIONS_SCHEMA_VERSION, LinkCorrection, LinkCorrections, LinkStop, PairTable,
 };
 pub use network::{StopLink, TransitNetwork};
-pub use overlay::{FeedOverlay, NewRun, OverlayBuilder, RunCall, RunLookup, RunRef, RunSet};
+pub use overlay::{
+    FeedOverlay, NewRun, OverlayBuilder, OverlayFares, RoutePrice, RunCall, RunLookup, RunRef,
+    RunSet,
+};
 pub use router::{
     DuplicateRuns, LiveFeed, NetworkFeed, NetworkOptions, NetworkReport, NetworkView,
     RealtimeUnavailable, TransitNetworks,
 };
 
-pub use selection::{FeedSelection, is_catalog_reference};
+pub use selection::{EditSource, EditUse, FeedSelection, is_catalog_reference};
 pub use store::{FeedSet, LinkTableEntry, LinkTableFeed, NetworkStore, RealtimeSources};
+pub use walks::AddedStopWalks;
 
 #[cfg(test)]
 use netweevil_transit::*;

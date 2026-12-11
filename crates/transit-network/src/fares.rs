@@ -13,14 +13,15 @@ use netweevil_transit::internals::{
     RidePricing, StepDetail, from_milli, haversine_m, ride_of_leg, street_distance_m, to_milli,
 };
 use netweevil_transit::{
-    AccessMode, FARE_NONE, TransitBundle, TransitCurrencyFare, TransitFareComponent,
-    TransitFareComponentKind, TransitFareOptions, TransitFareSource, TransitJourneyFare,
-    TransitLeg, TransitLegType, TransitModeOptions,
+    AccessMode, FARE_NONE, TransitBundle, TransitCurrencyFare, TransitFareAttribute,
+    TransitFareComponent, TransitFareComponentKind, TransitFareLegRule, TransitFareOptions,
+    TransitFareProduct, TransitFareRule, TransitFareSource, TransitFares, TransitFaresV1,
+    TransitJourneyFare, TransitLeg, TransitLegType, TransitModeOptions,
 };
 
 use crate::network::TransitNetwork;
 use crate::numbers::Numbering;
-use crate::overlay::NONE;
+use crate::overlay::{FeedOverlay, NONE};
 
 /// Open tickets a label holds at the same time.
 const OPEN_TICKETS: usize = 4;
@@ -54,7 +55,11 @@ impl FareRules {
         for feed in 0..network.feed_count() {
             let bundle = network.bundle(feed);
             let own = options.for_feed(&bundle.feed_id);
-            if !has_rules(bundle, &own) {
+            let priced = network
+                .overlay(feed)
+                .is_some_and(|overlay| !overlay.fares.route_prices.is_empty());
+            // An edit can bring the only prices that a feed has.
+            if !has_rules(bundle, &own) && !(priced && own.source == TransitFareSource::Auto) {
                 engines.push(None);
                 continue;
             }
@@ -152,6 +157,92 @@ fn has_rules(bundle: &TransitBundle, options: &TransitFareOptions) -> bool {
     }
 }
 
+/// Gives added routes and stops the fare data that the overlay names for
+/// them. `fares` has a place for each route and stop.
+pub(crate) fn add_overlay_fares(
+    fares: &mut TransitFares,
+    overlay: &FeedOverlay,
+    route_count: usize,
+) {
+    let copy = |values: &mut Vec<u32>, to: u32, from: u32| {
+        if let Some(value) = values.get(from as usize).copied()
+            && let Some(place) = values.get_mut(to as usize)
+        {
+            *place = value;
+        }
+    };
+    for (&route, &like) in &overlay.fares.routes_like {
+        copy(&mut fares.route_agency, route, like);
+        if let Some(v2) = &mut fares.v2 {
+            copy(&mut v2.route_network, route, like);
+        }
+    }
+    for (&stop, &like) in &overlay.fares.stops_like {
+        copy(&mut fares.stop_zone, stop, like);
+        if let Some(v2) = &mut fares.v2
+            && let Some(areas) = v2.stop_areas.get(like as usize).cloned()
+            && let Some(place) = v2.stop_areas.get_mut(stop as usize)
+        {
+            *place = areas;
+        }
+    }
+    if overlay.fares.route_prices.is_empty() {
+        return;
+    }
+    if !fares.has_fare_rules() {
+        fares.v1 = Some(TransitFaresV1::default());
+        fares.route_agency.resize(route_count, FARE_NONE);
+    }
+    for (&route, price) in &overlay.fares.route_prices {
+        let id = format!("edit:{}", overlay.route(route).route_id);
+        if let Some(v1) = &mut fares.v1 {
+            let fare = v1.fares.len() as u32;
+            v1.fares.push(TransitFareAttribute {
+                fare_id: id.clone(),
+                amount: to_milli(price.amount),
+                currency: price.currency.clone(),
+                payment_method: 0,
+                transfers: Some(0),
+                transfer_duration_s: None,
+                agency: None,
+            });
+            v1.rules.push(TransitFareRule {
+                fare,
+                route: Some(route),
+                origin_zone: None,
+                destination_zone: None,
+                contains_zone: None,
+            });
+        }
+        if let Some(v2) = &mut fares.v2 {
+            let network = v2.networks.len() as u32;
+            v2.networks.push(id.clone());
+            if let Some(place) = v2.route_network.get_mut(route as usize) {
+                *place = network;
+            }
+            v2.products.push(TransitFareProduct {
+                product_id: id.clone(),
+                name: String::new(),
+                amount: to_milli(price.amount),
+                currency: price.currency.clone(),
+                fare_media_id: None,
+                rider_category_id: None,
+            });
+            v2.leg_rules.push(TransitFareLegRule {
+                leg_group: None,
+                network: Some(network),
+                from_area: None,
+                to_area: None,
+                product_id: id,
+                from_timeframe: None,
+                to_timeframe: None,
+                rule_priority: None,
+                transfer_only: false,
+            });
+        }
+    }
+}
+
 /// The routes, stops and fares of a feed with those of its overlay.
 fn extended_bundle(network: &TransitNetwork, feed: usize) -> TransitBundle {
     let bundle = network.bundle(feed);
@@ -164,6 +255,13 @@ fn extended_bundle(network: &TransitNetwork, feed: usize) -> TransitBundle {
         routes.extend(overlay.routes.iter().cloned());
         stops.extend(overlay.stops.iter().cloned());
     }
+    let mut fares = bundle
+        .fares
+        .clone()
+        .map(|fares| fares.resized(stops.len(), routes.len()));
+    if let Some(overlay) = network.overlay(feed).filter(|o| !o.fares.is_empty()) {
+        add_overlay_fares(fares.get_or_insert_default(), overlay, routes.len());
+    }
     TransitBundle {
         schema_version: bundle.schema_version,
         feed_id: bundle.feed_id.clone(),
@@ -171,10 +269,7 @@ fn extended_bundle(network: &TransitNetwork, feed: usize) -> TransitBundle {
         service_dates: Vec::new(),
         agency_timezone: bundle.agency_timezone.clone(),
         time_origin_unix_s: bundle.time_origin_unix_s,
-        fares: bundle
-            .fares
-            .clone()
-            .map(|fares| fares.resized(stops.len(), routes.len())),
+        fares,
         stops,
         routes,
         trips: Vec::new(),

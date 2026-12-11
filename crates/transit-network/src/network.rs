@@ -26,6 +26,7 @@ use crate::links::{
 };
 use crate::numbers::Numbering;
 use crate::overlay::{FeedOverlay, NONE, RunSet};
+use crate::walks::AddedStopWalks;
 
 /// A connection with the numbers of the network.
 pub struct NetworkConnection(TransitConnection);
@@ -358,7 +359,7 @@ pub struct StopLink {
 pub struct TransitNetwork {
     pub(crate) base: Arc<NetworkBase>,
     pub(crate) layers: Vec<Layer>,
-    stops: Numbering,
+    pub(crate) stops: Numbering,
     routes: Numbering,
     trips: Numbering,
     shapes: Numbering,
@@ -744,8 +745,7 @@ impl TransitNetwork {
             let here = self.stop(stop);
             let row = walks.entry(stop).or_default();
             row.push(StopCandidate::straight_line(stop, 0.0));
-            // A routed transfer profile has no walk for a stop that was not
-            // there when its table was built.
+            // With a transfer profile the walks are routed: see `parts`.
             if modes.transfer_profile_id.is_some() {
                 continue;
             }
@@ -798,6 +798,7 @@ impl TransitNetwork {
         &self,
         modes: &TransitModeOptions,
         arrive_by: bool,
+        routed: Option<&Arc<AddedStopWalks>>,
     ) -> Result<NetworkParts> {
         let feeds = self
             .base
@@ -810,11 +811,18 @@ impl TransitNetwork {
             })
             .collect::<Result<Vec<_>>>()?;
         let (links, problems) = self.base.links(modes)?;
+        let mut added_walks = self.added_walks(modes);
+        let routed_walks =
+            routed.filter(|walks| modes.transfer_profile_id.as_deref() == Some(walks.profile_id()));
+        let added_walks_back = routed_walks.map(|walks| walks.add_to(self, &mut added_walks));
+        let routed_walks = routed_walks.cloned();
         Ok(NetworkParts {
             feeds,
             links,
             problems,
-            added_walks: self.added_walks(modes),
+            added_walks,
+            added_walks_back,
+            routed_walks,
         })
     }
 
@@ -882,6 +890,11 @@ pub(crate) struct NetworkParts {
     links: Arc<LinkRows>,
     problems: Arc<Vec<String>>,
     added_walks: HashMap<u32, Vec<StopCandidate>>,
+    /// The same walks by the stop where they end. Absent for straight lines,
+    /// which are the same both ways.
+    added_walks_back: Option<HashMap<u32, Vec<StopCandidate>>>,
+    /// The paths of the walks to and from added stops.
+    routed_walks: Option<Arc<AddedStopWalks>>,
 }
 
 /// A network as one request sees it.
@@ -946,6 +959,14 @@ impl<'a> NetworkRuntime<'a> {
         self.parts.added_walks.get(&stop).map_or(&[], Vec::as_slice)
     }
 
+    /// Walks of added stops that end at `stop`; `stop_index` is the start.
+    fn added_walks_to(&self, stop: u32) -> &[StopCandidate] {
+        match &self.parts.added_walks_back {
+            Some(rows) => rows.get(&stop).map_or(&[], Vec::as_slice),
+            None => self.added_walks(stop),
+        }
+    }
+
     /// Visits `(stop, seconds)` for the walks that start at `stop`, in no
     /// useful order.
     #[inline]
@@ -988,7 +1009,7 @@ impl<'a> NetworkRuntime<'a> {
             .links
             .reaching(stop)
             .iter()
-            .chain(self.added_walks(stop))
+            .chain(self.added_walks_to(stop))
         {
             if walk.distance_m <= modes.max_transfer_distance_m && walk.stop_index != stop {
                 visit(walk.stop_index, walk.walk_s(modes.walk_speed_kph));
@@ -1259,7 +1280,7 @@ impl<'a> SearchNetwork for NetworkRuntime<'a> {
         own.chain(
             links
                 .iter()
-                .chain(self.added_walks(stop_index))
+                .chain(self.added_walks_to(stop_index))
                 .filter(move |walk| {
                     walk.distance_m <= max_distance_m && walk.stop_index != stop_index
                 })
@@ -1280,6 +1301,11 @@ impl<'a> SearchNetwork for NetworkRuntime<'a> {
         let Some(transfer) = network_transfer else {
             return Ok(None);
         };
+        if from_stop_index.max(to_stop_index) >= self.network.stops.base_len()
+            && let Some(walks) = &self.parts.routed_walks
+        {
+            return walks.path(transfer).map(Some);
+        }
         let (feed, from) = self.network.local_stop(from_stop_index);
         let (to_feed, to) = self.network.local_stop(to_stop_index);
         if feed == to_feed {

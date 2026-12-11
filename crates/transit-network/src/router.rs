@@ -23,6 +23,7 @@ use crate::network::{Layer, LinkInputs, NetworkBase, PairCache, StopLink, Transi
 use crate::network_time::utc;
 use crate::overlay::FeedOverlay;
 use crate::realtime::{DEFAULT_MAX_AGE_S, RealtimeSnapshot};
+use crate::walks::AddedStopWalks;
 
 /// One feed of a request.
 #[derive(Clone)]
@@ -215,10 +216,17 @@ impl TransitNetworks {
 
     /// The feeds of a request as one network. It is a fixed view: live data
     /// that comes later does not change it.
-    pub fn view(
+    pub fn view(&self, feeds: Vec<NetworkFeed>, options: &NetworkOptions) -> Result<NetworkView> {
+        self.view_with_walks(feeds, options, None)
+    }
+
+    /// Like [`TransitNetworks::view`], with routed walks for the stops that
+    /// the edits add.
+    pub fn view_with_walks(
         &self,
         mut feeds: Vec<NetworkFeed>,
         options: &NetworkOptions,
+        added_walks: Option<Arc<AddedStopWalks>>,
     ) -> Result<NetworkView> {
         feeds.sort_by(|a, b| a.router.bundle().feed_id.cmp(&b.router.bundle().feed_id));
         let base = self.base(feeds.iter().map(|feed| Arc::clone(&feed.router)).collect())?;
@@ -276,6 +284,7 @@ impl TransitNetworks {
             network,
             live,
             options: *options,
+            added_walks,
         })
     }
 }
@@ -343,6 +352,7 @@ pub struct NetworkView {
     /// In the order of the feeds of the network.
     live: Vec<LiveState>,
     options: NetworkOptions,
+    added_walks: Option<Arc<AddedStopWalks>>,
 }
 
 impl NetworkView {
@@ -380,7 +390,9 @@ impl NetworkView {
         estimator: Option<&dyn StreetTimeEstimator>,
         run: impl FnOnce(&crate::network::NetworkRuntime<'_>) -> Result<T>,
     ) -> Result<T> {
-        let parts = self.network.parts(modes, arrive_by)?;
+        let parts = self
+            .network
+            .parts(modes, arrive_by, self.added_walks.as_ref())?;
         let rules = fares
             .map(|options| self.network.fare_rules(options))
             .transpose()?;
