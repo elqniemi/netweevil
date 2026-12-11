@@ -188,6 +188,26 @@ fn keys_come_from_the_feed_or_host_table_and_stay_out_of_public_forms() {
     assert!(!error.contains("s3cret"), "{error}");
 }
 
+#[test]
+fn keys_written_by_a_host_read_back_the_same() {
+    let mut keys = Credentials::parse("[\"host:rail.example\"]\nkey = \"host key\"\n").unwrap();
+    keys.set("xx/q", Some("X-Api-Key"), "a \"quoted\" value");
+    keys.set("xx/other", None, "k2");
+    let text = keys.to_toml();
+    let again = Credentials::parse(&text).unwrap();
+    assert_eq!(again.to_toml(), text);
+    assert_eq!(
+        again.feed_parts(),
+        [
+            ("xx/other".to_string(), vec!["key".to_string()]),
+            ("xx/q".to_string(), vec!["x-api-key".to_string()]),
+        ]
+    );
+    let mut again = again;
+    assert!(again.remove("xx/q") && !again.remove("xx/q"));
+    assert!(!again.to_toml().contains("quoted") && again.to_toml().contains("host key"));
+}
+
 #[cfg(unix)]
 #[test]
 fn a_credentials_file_that_others_can_read_is_refused() {

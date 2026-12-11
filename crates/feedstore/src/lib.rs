@@ -13,6 +13,7 @@ mod download;
 mod import;
 mod realtime;
 mod reference;
+pub mod relay;
 
 use std::fs::{self, File};
 use std::path::PathBuf;
@@ -64,17 +65,27 @@ impl FeedStore {
         }
     }
 
-    /// A store that downloads over sockets; in the browser build, one
-    /// without a transport.
+    /// A store that downloads over sockets; in the browser build, one whose
+    /// requests the page makes ([`relay::Relay`]).
     pub fn online(paths: &WorkspacePaths) -> Self {
         #[cfg(not(target_family = "wasm"))]
         let transport = Some(Arc::new(netweevil_fetch::NativeTransport::new(
             netweevil_fetch::USER_AGENT,
             netweevil_fetch::Timeouts::default(),
         )) as Arc<dyn HttpTransport>);
+        #[cfg(not(target_family = "wasm"))]
+        return Self::new(paths, transport);
+        // The page makes the requests; it reports a failure and retries on
+        // its own, so the engine never waits for a second try.
         #[cfg(target_family = "wasm")]
-        let transport = None;
-        Self::new(paths, transport)
+        Self::new(
+            paths,
+            Some(Arc::clone(relay::relay()) as Arc<dyn HttpTransport>),
+        )
+        .with_retries(RetryPolicy {
+            attempts: 1,
+            ..RetryPolicy::default()
+        })
     }
 
     /// A store that never uses the network.

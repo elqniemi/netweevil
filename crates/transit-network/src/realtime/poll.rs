@@ -196,6 +196,19 @@ impl LiveData {
         due
     }
 
+    /// One source and what is known of its last answer, for a host that
+    /// makes the request itself before [`LiveData::poll`].
+    pub fn source(
+        &self,
+        feed_id: &str,
+        index: usize,
+    ) -> Option<(Arc<dyn RealtimeSource>, Conditional)> {
+        let feed = self.feed(feed_id)?;
+        let source = feed.sources.get(index)?;
+        let known = lock(&source.state).known.clone();
+        Some((Arc::clone(&source.source), known))
+    }
+
     /// Gives back a source from [`LiveData::due`] without getting it.
     pub fn release(&self, feed_id: &str, index: usize) {
         if let Some(source) = self

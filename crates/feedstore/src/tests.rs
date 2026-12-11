@@ -895,3 +895,127 @@ fn a_catalogue_feed_brings_its_live_data_sources() {
             .is_err()
     );
 }
+
+#[test]
+fn the_relay_asks_the_host_for_each_request_and_keeps_keys_on_their_host() {
+    use crate::relay::{Relay, RelayAnswer, RelayBody, is_not_relayed};
+    let paths = workspace("relay");
+    let relay = Arc::new(Relay::default());
+    let mut credentials = Credentials::default();
+    credentials.set("xx/keyed", None, "s3cret-key-value");
+    let store = FeedStore::new(&paths, Some(Arc::clone(&relay) as Arc<dyn HttpTransport>))
+        .with_credentials(credentials)
+        .with_retries(RetryPolicy {
+            attempts: 1,
+            ..RetryPolicy::default()
+        });
+    let feed = with_key(
+        feed("xx/keyed", "https://feeds.example/f.zip".to_string()),
+        AuthPlace::Header,
+        "X-Key",
+    );
+    let revision = CatalogRevision::default();
+
+    // Without an answer the download fails, and the request waits for the host.
+    let error = store
+        .fetch_feed(&feed, &revision, &options(&paths))
+        .unwrap_err();
+    assert!(is_not_relayed(&error), "{error:#}");
+    let wanted = relay.take_wanted().unwrap();
+    assert_eq!(wanted.url, "https://feeds.example/f.zip");
+    let key = wanted.headers.iter().find(|h| h.name == "X-Key").unwrap();
+    assert!(key.same_host_only && key.value == "s3cret-key-value");
+    assert!(relay.take_wanted().is_none());
+
+    // A redirect that the host did not follow goes back through the engine's
+    // rules: the key does not follow it to another host.
+    let moved = |location: &str| RelayAnswer {
+        status: 302,
+        headers: vec![("location".to_string(), location.to_string())],
+        body: RelayBody::Bytes(Arc::from(&b""[..])),
+    };
+    relay.answer(&wanted.url, Ok(moved("https://cdn.example/f.zip")));
+    let error = store
+        .fetch_feed(&feed, &revision, &options(&paths))
+        .unwrap_err();
+    assert!(is_not_relayed(&error), "{error:#}");
+    let next = relay.take_wanted().unwrap();
+    assert_eq!(next.url, "https://cdn.example/f.zip");
+    assert!(next.headers.iter().all(|header| header.name != "X-Key"));
+
+    // The answer can be a file of the host; a failure of the host is an error without the key.
+    let file = paths.root.join("answer.zip");
+    std::fs::write(&file, gtfs(&["a", "b"])).unwrap();
+    relay.answer(
+        &next.url,
+        Ok(RelayAnswer {
+            status: 200,
+            headers: vec![(
+                "last-modified".to_string(),
+                "Wed, 01 Jan 2030 00:00:00 GMT".to_string(),
+            )],
+            body: RelayBody::File(file),
+        }),
+    );
+    let fetched = store
+        .fetch_feed(&feed, &revision, &options(&paths))
+        .unwrap();
+    assert_eq!(fetched.state, FetchState::Downloaded);
+    assert!(fetched.record.has_file());
+    relay.clear();
+    relay.answer(
+        &wanted.url,
+        Err("the browser could not reach feeds.example".to_string()),
+    );
+    let error = format!(
+        "{:#}",
+        store
+            .fetch_feed(
+                &feed,
+                &revision,
+                &FetchOptions {
+                    force: true,
+                    ..options(&paths)
+                }
+            )
+            .unwrap_err()
+    );
+    assert!(
+        error.contains("could not reach") && !error.contains("s3cret"),
+        "{error}"
+    );
+}
+
+#[test]
+fn a_live_data_source_asks_the_host_through_the_relay() {
+    use crate::relay::{Relay, RelayAnswer, RelayBody, is_not_relayed};
+    use netweevil_transit_network::realtime::{
+        Conditional, HttpSource, HttpSourceLimits, RealtimeSource, RealtimeSourceConfig,
+        SourceResponse,
+    };
+    let relay = Arc::new(Relay::default());
+    let config = RealtimeSourceConfig {
+        url: "https://live.example/rt".to_string(),
+        headers: Default::default(),
+    };
+    let source = HttpSource::new(
+        &config,
+        HttpSourceLimits::default(),
+        Arc::clone(&relay) as Arc<dyn HttpTransport>,
+    )
+    .unwrap();
+    // The first try names the request that the page must make; the error
+    // says so under the context that the transport adds.
+    let error = source.fetch(&Conditional::default()).err().unwrap();
+    assert!(is_not_relayed(&error), "{error:#}");
+    assert_eq!(relay.take_wanted().unwrap().url, "https://live.example/rt");
+    relay.answer_next(Ok(RelayAnswer {
+        status: 200,
+        headers: Vec::new(),
+        body: RelayBody::Bytes(Arc::from(&b"\x0a\x00"[..])),
+    }));
+    assert!(matches!(
+        source.fetch(&Conditional::default()).unwrap(),
+        SourceResponse::Data { .. }
+    ));
+}

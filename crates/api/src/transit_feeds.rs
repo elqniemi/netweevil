@@ -206,9 +206,11 @@ impl TransitHost {
         edits: Option<&Arc<FeedOverlay>>,
     ) -> LiveFeed {
         if self.interval.get().is_none() {
-            return LiveFeed::Missing(
-                "the server does not get live data; start it with --transit-realtime".to_owned(),
-            );
+            #[cfg(target_family = "wasm")]
+            let reason = "live data is off; turn it on under Live data in the page";
+            #[cfg(not(target_family = "wasm"))]
+            let reason = "the server does not get live data; start it with --transit-realtime";
+            return LiveFeed::Missing(reason.to_owned());
         }
         self.live.live_feed(router, edits, now_unix_s())
     }
@@ -219,11 +221,9 @@ impl TransitHost {
 /// that a slow one holds up nothing else.
 #[cfg(not(target_family = "wasm"))]
 pub(crate) fn start_polling(workspace: &Arc<Workspace>, interval: Duration) {
-    let interval = interval.max(netweevil_transit_network::realtime::MIN_POLL_INTERVAL);
-    if workspace.transit.interval.set(interval).is_err() {
+    let Some(interval) = enable_live_data(workspace, interval) else {
         return;
-    }
-    workspace.transit_feeds_changed();
+    };
     let feed_ids = workspace.transit.live.feed_ids();
     if feed_ids.is_empty() {
         warn!(
@@ -248,8 +248,26 @@ pub(crate) fn start_polling(workspace: &Arc<Workspace>, interval: Duration) {
     });
 }
 
-#[cfg(not(target_family = "wasm"))]
-fn poll(workspace: &Workspace, feed_id: &str, index: usize, interval: Duration) {
+/// Turns on live data and reads the sources of the loaded feeds. `None` when
+/// it was on already. The caller polls.
+pub(crate) fn enable_live_data(workspace: &Workspace, interval: Duration) -> Option<Duration> {
+    let interval = interval.max(netweevil_transit_network::realtime::MIN_POLL_INTERVAL);
+    workspace.transit.interval.set(interval).ok()?;
+    workspace.transit_feeds_changed();
+    Some(interval)
+}
+
+impl TransitHost {
+    pub(crate) fn live_data(&self) -> &LiveData {
+        &self.live
+    }
+
+    pub(crate) fn live_interval(&self) -> Option<Duration> {
+        self.interval.get().copied()
+    }
+}
+
+pub(crate) fn poll(workspace: &Workspace, feed_id: &str, index: usize, interval: Duration) {
     let live = &workspace.transit.live;
     let feed = workspace
         .runtime()

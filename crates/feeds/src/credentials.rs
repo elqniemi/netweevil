@@ -186,6 +186,44 @@ impl Credentials {
         );
     }
 
+    /// Removes the keys of one feed. True when it had some.
+    pub fn remove(&mut self, feed_id: &str) -> bool {
+        self.feeds.remove(feed_id).is_some()
+    }
+
+    /// The feeds that have keys, with the names of the parts. The values
+    /// are not given.
+    pub fn feed_parts(&self) -> Vec<(String, Vec<String>)> {
+        self.feeds
+            .iter()
+            .map(|(feed_id, values)| (feed_id.clone(), values.keys().cloned().collect()))
+            .collect()
+    }
+
+    /// The keys of the feeds and hosts in the form that [`Self::parse`]
+    /// reads. The keys of the environment are left out. For a host that
+    /// keeps the file itself, such as the browser app.
+    pub fn to_toml(&self) -> String {
+        let mut document = toml::Table::new();
+        let tables = self
+            .feeds
+            .iter()
+            .map(|(name, values)| (name.clone(), values))
+            .chain(
+                self.hosts
+                    .iter()
+                    .map(|(host, values)| (format!("host:{host}"), values)),
+            );
+        for (name, values) in tables {
+            let table = values
+                .iter()
+                .map(|(field, value)| (field.clone(), toml::Value::String(value.clone())))
+                .collect();
+            document.insert(name, toml::Value::Table(table));
+        }
+        document.to_string()
+    }
+
     fn find(
         &self,
         feed_id: &str,
