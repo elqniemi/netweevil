@@ -615,16 +615,15 @@ All notable changes to NetWeevil are in this file.
   app the same feed imports whole, with a peak of 755 MB; it ran out of
   memory before. Bundles and results are unchanged; feeds do not have to be
   imported again.
-- Transit: journeys over several feeds, and journeys with live data or an
-  edited timetable, take 20 to 40 percent of the time they took, and service
-  areas over several feeds 55 to 80 percent. Median of a
-  journey over Groningen in three feeds: 0.46 ms, was 1.40 ms (one feed:
-  0.32 ms); over the Netherlands and two more feeds: 1.74 ms, was 6.04 ms
-  (one feed: 1.42 ms); over the Netherlands with 24,122 late runs: 1.66 ms,
-  was 8.64 ms (rebuilt timetable: 1.44 ms). The first journey over several
-  feeds builds a list of walks, which took 97 ms and 31 MB in the second
-  case. Searches on one feed take 3 to 25 percent less time. Results do not
-  change. See "Scale" in the transit feeds concept page.
+- Transit: a journey over several feeds, or with live data or an edited
+  timetable, costs about as much as one over a single feed. Median of a
+  journey over Groningen in three feeds: 0.46 ms (one feed: 0.32 ms); over
+  the Netherlands and two more feeds: 1.74 ms (one feed: 1.42 ms); over the
+  Netherlands with 24,122 late runs: 1.66 ms (rebuilt timetable: 1.44 ms).
+  The first journey over several feeds builds a list of walks, which took
+  97 ms and 31 MB in the second case. Searches on one feed take 3 to 25
+  percent less time. Results do not change. See "Scale" in the transit feeds
+  concept page.
 - Transit: the live data poller waits as long as a server asks for with
   `Retry-After`, up to one day.
 - API: activating a dataset again keeps the transit feeds whose files did
