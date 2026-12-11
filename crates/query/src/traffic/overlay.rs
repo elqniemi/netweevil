@@ -100,8 +100,8 @@ pub(crate) struct BoundOverlay {
 
 impl BoundOverlay {
     /// `old` and `new` are the profile metrics of the loaded and of the
-    /// changed network; `changed` lists the edges that can differ, all when
-    /// `None`.
+    /// changed network, `topology` the one of the changed network; `changed`
+    /// lists the edges that can differ, all when `None`.
     pub(super) fn new(
         overlay: Arc<TrafficOverlay>,
         topology: &TopologyBundle,
@@ -122,7 +122,11 @@ impl BoundOverlay {
         };
         let limit = |edge: u32| {
             let index = edge as usize;
-            let (before, after) = (old[index].travel_time_s()?, new[index].travel_time_s()?);
+            // A new edge has no measured speed to limit.
+            let (before, after) = (
+                old.get(index)?.travel_time_s()?,
+                new[index].travel_time_s()?,
+            );
             // The part of the change that is a traffic rule does not limit
             // a measured speed: the rule applies to it.
             let factor = bound.rules(edge).filter(|(_, rule)| rule.in_profile).fold(

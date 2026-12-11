@@ -489,3 +489,100 @@ async fn one_scenario_combines_the_kinds_and_the_baseline_stays_plain() {
         );
     }
 }
+
+/// Traffic on a network with a new road, a removed street and a signal at
+/// the end of the new road. With no historical speeds a departure changes
+/// nothing, so the route with a departure equals the one without.
+#[tokio::test]
+async fn traffic_changes_hold_on_an_edited_network_with_signals() {
+    let state = with_traffic();
+    let (path, mut request) = requests().swap_remove(0);
+    // Past the junction at the end of the new road.
+    request["request"]["destination"]["lat"] = (53.2 + 2.5 * 0.001).into();
+    request["request"]["destination"]["lon"] = (6.5 + 5.0 * 0.001).into();
+    let mut rush = request.clone();
+    rush["request"]["departure_time"] = "2026-12-14T08:00:00+01:00".into();
+    let first_new = grid().len() as u64;
+    let along = (0..grid().len()).filter(|&edge| grid()[edge].source_way_id == 102);
+    // A deleted edge takes its opposite with it.
+    let removed = along
+        .step_by(2)
+        .map(|edge| json!({"op": "delete_edge", "edge": edge}));
+    let mut operations = vec![json!({
+        "id": "road", "op": "add_edge", "points": [{"node": 12}, {"node": 17}],
+        "set": {"highway": "primary", "max_speed_kph": 70}
+    })];
+    operations.extend(removed);
+    let edit = json!({"kind": "network_edit", "operations": operations});
+    let signal = json!({"kind": "signals", "where": {"nodes": [17]}, "control": "signals",
+                        "plan": {"cycle_s": 120, "green_share": 0.5}});
+    let slow = json!({"kind": "traffic", "factor": 0.5});
+    let time = |body: &Value| {
+        body["result"]["summary"]["total_travel_time_s"]
+            .as_f64()
+            .unwrap_or_else(|| panic!("{body}"))
+    };
+    let uses_road = |body: &Value| {
+        let path = body["result"]["edge_path"].as_array().unwrap();
+        path.contains(&json!(first_new))
+    };
+    let routed = async |changes: Value, asked: &Value| {
+        let scenario = scenario(changes);
+        result(&state, path, &with(asked, "scenario", scenario)).await
+    };
+
+    let plain = time(&result(&state, path, &rush).await);
+    let edited = routed(json!([edit]), &rush).await;
+    assert!(uses_road(&edited), "{edited}");
+    let signalled = routed(json!([edit, signal]), &rush).await;
+    assert_ne!(time(&edited), plain);
+    assert!(time(&signalled) > time(&edited), "{signalled}");
+    let without = routed(json!([edit, signal]), &request).await;
+    assert_eq!(time(&signalled), time(&without));
+
+    let slowed = routed(json!([edit, signal, slow]), &rush).await;
+    let slowed_without = routed(json!([edit, signal, slow]), &request).await;
+    assert_eq!(time(&slowed), time(&slowed_without));
+    assert!(time(&slowed) > time(&signalled) * 1.5, "{slowed}");
+    // A closure of the new road in the rush hour sends the route elsewhere.
+    let closed = json!({"kind": "traffic", "where": {"refs": ["road"]}, "closed": true,
+                        "when": {"hours": ["07:00-09:00"]}});
+    let detour = routed(json!([edit, signal, closed]), &rush).await;
+    assert!(time(&detour) > time(&signalled), "{detour}");
+    assert!(!uses_road(&detour), "{detour}");
+}
+
+/// A candidate on a new street, with more demand: location-allocation sees
+/// the new street, the candidate and the demand of one scenario.
+#[tokio::test]
+async fn location_allocation_takes_a_new_street_with_demand_and_places() {
+    let state = api(&grid(), Vec::new());
+    let path = "/v1/location-allocation";
+    let street = json!({"kind": "network_edit", "operations": [{
+        "op": "add_edge", "points": [{"node": 29}, [6.508, 53.206]],
+        "set": {"highway": "residential"}
+    }]});
+    let site = json!({"kind": "places", "layer": "candidates", "remove": ["west", "east"],
+                      "add": [{"id": "suburb", "lon": 6.508, "lat": 53.206}]});
+    let demand = json!({"kind": "demand", "where": {"near": {"lon": 6.505, "lat": 53.204, "radius_m": 40}}, "factor": 10});
+    let summary = |body: &Value| body["result"]["solution"]["summary"].clone();
+    let planned = async |changes: Value| {
+        let request = with(&siting(), "scenario", scenario(changes));
+        call(&state, "POST", path, &request).await
+    };
+
+    let built = planned(json!([street, site])).await;
+    let built = built.json();
+    assert_eq!(
+        built["result"]["solution"]["facilities"][0]["id"], "suburb",
+        "{built}"
+    );
+    assert_eq!(summary(&built)["unserved_weight"], 0.0, "{built}");
+    let more = planned(json!([street, site, demand])).await.json();
+    let served = |body: &Value| summary(body)["served_weight"].as_f64().unwrap();
+    assert_eq!(served(&more), served(&built) + 36.0, "{more}");
+    // Without the street the candidate is off the network.
+    let unbuilt = planned(json!([site, demand])).await;
+    let unbuilt = unbuilt.json();
+    assert!(summary(&unbuilt)["unserved_weight"] != 0.0, "{unbuilt}");
+}

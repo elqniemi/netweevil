@@ -469,13 +469,16 @@ impl TrafficRouter {
         let mut router = parent.on_engine(engine, cache_entries, always_exact);
         let overlay = BoundOverlay::new(
             changes.overlay,
-            &parent.shared.topology,
+            router.base.topology(),
             router.base.metrics().mode.access_bit(),
             &parent.base.metrics().edge_metrics,
             &router.base.metrics().edge_metrics,
             changes.edges,
         );
-        let changed = changes.edges.map(|edges| {
+        // The bucket of the parent can be patched only on the same edges;
+        // a network with new edges customizes its own.
+        let same_edges = router.base.topology().edge_count() == parent.base.topology().edge_count();
+        let changed = changes.edges.filter(|_| same_edges).map(|edges| {
             let mut edges = [edges, &overlay.edges()].concat();
             edges.sort_unstable();
             edges.dedup();
@@ -649,8 +652,11 @@ impl TrafficRouter {
             &unrestricted
         };
         let historical = self.shared.historical.as_deref();
+        // The topology of the engine: on a changed network it can have more
+        // edges than the one of the speeds.
+        let topology = self.base.topology();
         let mut edge_metrics = bucket_edge_metrics(
-            self.shared.topology.as_ref(),
+            topology,
             base,
             historical,
             key.bucket_class,
@@ -661,7 +667,7 @@ impl TrafficRouter {
         if let Some(scenario) = &self.scenario {
             scenario.overlay.apply(
                 &mut edge_metrics,
-                self.shared.topology.as_ref(),
+                topology,
                 &base.edge_metrics,
                 base.turn_costs.cost_time_weight,
                 self.policy,
