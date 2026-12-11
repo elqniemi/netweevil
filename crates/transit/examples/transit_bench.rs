@@ -7,6 +7,7 @@
 //!     run <bundle> <local datetime> <queries> [--out results.jsonl] [--arrive-by]
 //!     [--window-s N] [--alternatives N] [--repeat N] [--only <index>]
 //!     [--patch '<json merged into every request>']
+//!     [--service-area <max travel time in seconds>]
 //! ```
 //!
 //! `run` draws seeded origin/destination pairs from the feed's stops, times
@@ -20,8 +21,8 @@ use std::time::Instant;
 use anyhow::{Context, Result, bail};
 use netweevil_transit::{
     DEFAULT_CLIP_BUFFER_M, GtfsClipOptions, GtfsRegion, PreparedTransitRouter,
-    TransitImportOptions, TransitRouteRequest, import_gtfs, import_gtfs_clipped,
-    read_transit_bundle, write_transit_bundle,
+    TransitImportOptions, TransitOutcome, TransitRouteRequest, TransitServiceAreaRequest,
+    import_gtfs, import_gtfs_clipped, read_transit_bundle, write_transit_bundle,
 };
 
 fn main() -> Result<()> {
@@ -156,10 +157,24 @@ fn run(args: &[String]) -> Result<()> {
         seed ^= seed << 17;
         seed
     };
+    let service_area: Option<u32> = flag(args, "--service-area").map(str::parse).transpose()?;
+    let mut areas: Vec<TransitServiceAreaRequest> = Vec::new();
     let mut requests = Vec::with_capacity(count);
     for index in 0..count {
         let from = &bundle.stops[served[next() as usize % served.len()]];
         let to = &bundle.stops[served[next() as usize % served.len()]];
+        if let Some(max_travel_time_s) = service_area {
+            let mut request = serde_json::json!({
+                "analysis_id": format!("q{index}"),
+                "origins": [{"id": "o", "lon": from.lon + 0.0007, "lat": from.lat + 0.0005}],
+                "time": {"datetime": args[1], "arrive_by": arrive_by, "search_window_s": window_s},
+                "max_travel_time_s": max_travel_time_s,
+                "returns": {"include_stops": true, "include_stop_segments": true, "include_geometry": true},
+            });
+            merge(&mut request, &patch);
+            areas.push(serde_json::from_value(request)?);
+            continue;
+        }
         let mut request = serde_json::json!({
             "route_id": format!("q{index}"),
             "origin": {"id": "o", "lon": from.lon + 0.0007, "lat": from.lat + 0.0005},
@@ -174,33 +189,22 @@ fn run(args: &[String]) -> Result<()> {
         }
     }
 
-    // Warm the per-radius transfer cache outside the timed loop.
-    let _ = router.execute_route(&requests[0])?;
     let mut out = flag(args, "--out")
         .map(std::fs::File::create)
         .transpose()?
         .map(std::io::BufWriter::new);
-    let mut latencies = Vec::with_capacity(count);
-    let mut scheduled = 0_usize;
-    for request in &requests {
-        let mut best = f64::INFINITY;
-        let mut result = None;
-        for _ in 0..repeat {
-            let started = Instant::now();
-            let current = router.execute_route(request)?;
-            best = best.min(started.elapsed().as_secs_f64() * 1e3);
-            result = Some(current);
-        }
-        let result = result.expect("repeat is at least one");
-        if matches!(result.outcome, netweevil_transit::TransitOutcome::Scheduled) {
-            scheduled += 1;
-        }
-        latencies.push(best);
-        if let Some(out) = out.as_mut() {
-            serde_json::to_writer(&mut *out, &result)?;
-            out.write_all(b"\n")?;
-        }
-    }
+    let scheduled = |outcome| matches!(outcome, TransitOutcome::Scheduled);
+    let (mut latencies, scheduled) = if service_area.is_some() {
+        time_queries(&areas, repeat, out.as_mut(), |request| {
+            let result = router.execute_service_area(request)?;
+            Ok((scheduled(result.outcome), result))
+        })?
+    } else {
+        time_queries(&requests, repeat, out.as_mut(), |request| {
+            let result = router.execute_route(request)?;
+            Ok((scheduled(result.outcome), result))
+        })?
+    };
     latencies.sort_by(f64::total_cmp);
     let pick = |q: f64| latencies[((latencies.len() - 1) as f64 * q) as usize];
     let count = latencies.len();
@@ -215,4 +219,37 @@ fn run(args: &[String]) -> Result<()> {
     );
     print_memory("queries");
     Ok(())
+}
+
+/// The best time of each query in milliseconds, and how many found a service.
+fn time_queries<Q, R: serde::Serialize>(
+    requests: &[Q],
+    repeat: usize,
+    mut out: Option<&mut std::io::BufWriter<std::fs::File>>,
+    execute: impl Fn(&Q) -> Result<(bool, R)>,
+) -> Result<(Vec<f64>, usize)> {
+    // Warm the per-radius transfer cache outside the timed loop.
+    if let Some(first) = requests.first() {
+        execute(first)?;
+    }
+    let mut latencies = Vec::with_capacity(requests.len());
+    let mut scheduled = 0_usize;
+    for request in requests {
+        let mut best = f64::INFINITY;
+        let mut last = None;
+        for _ in 0..repeat.max(1) {
+            let started = Instant::now();
+            let current = execute(request)?;
+            best = best.min(started.elapsed().as_secs_f64() * 1e3);
+            last = Some(current);
+        }
+        let (found, result) = last.expect("repeat is at least one");
+        scheduled += usize::from(found);
+        latencies.push(best);
+        if let Some(out) = out.as_deref_mut() {
+            serde_json::to_writer(&mut *out, &result)?;
+            out.write_all(b"\n")?;
+        }
+    }
+    Ok((latencies, scheduled))
 }
