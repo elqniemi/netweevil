@@ -31,6 +31,13 @@ pub struct OsmExport {
     pub not_exported: Vec<String>,
 }
 
+impl OsmExport {
+    /// The text of the change file.
+    pub fn to_xml(&self) -> String {
+        netweevil_ingest::network_edit::write_osm_change(&self.objects)
+    }
+}
+
 /// Attributes of a street in both directions, without travel time.
 #[derive(Clone, Default)]
 pub(super) struct State {

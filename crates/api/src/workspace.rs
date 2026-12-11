@@ -19,7 +19,7 @@ use netweevil_ingest::{
     CompactionOptions, DEFAULT_MAX_FILL_GROWTH, DatasetImportOptions, DatasetUpdateInput,
     DatasetUpdateOptions, DemImportOptions, ReorderPolicy, import_dataset, update_dataset,
 };
-use netweevil_persist::manifest::now_rfc3339;
+use netweevil_persist::manifest::{DatasetManifest, now_rfc3339};
 use netweevil_persist::{
     WorkspaceConfig, WorkspaceLocation, WorkspacePaths, list_json_files,
     read_compiled_profile_manifests, read_dataset_manifests, read_json, read_workspace_config,
@@ -39,7 +39,7 @@ use tokio::io::AsyncWriteExt;
 use tracing::info;
 
 use crate::error::ApiError;
-use crate::jobs::{JobRecord, spawn_job};
+use crate::jobs::{JobHandle, JobRecord, spawn_job};
 use crate::state::{ApiState, Workspace, load_service_runtime};
 
 // --- Overview -------------------------------------------------------------
@@ -748,7 +748,7 @@ fn remove_dataset(paths: &WorkspacePaths, dataset_id: &str) -> Result<()> {
         bail!("'{dataset_id}' is not a valid dataset id");
     }
     let manifest_path = paths.datasets_dir.join(format!("{dataset_id}.json"));
-    let manifest: netweevil_persist::manifest::DatasetManifest = read_json(&manifest_path)
+    let manifest: DatasetManifest = read_json(&manifest_path)
         .with_context(|| format!("dataset '{dataset_id}' was not found"))?;
     for bundle in [
         manifest.topology_bundle.as_ref(),
@@ -1385,7 +1385,7 @@ pub(crate) async fn activate(
 /// Job kinds that replace the loaded runtime; only one runs at a time.
 const RUNTIME_JOB_KINDS: [&str; 2] = ["activate", "dataset-update"];
 
-fn ensure_no_runtime_job(workspace: &Workspace) -> Result<(), ApiError> {
+pub(crate) fn ensure_no_runtime_job(workspace: &Workspace) -> Result<(), ApiError> {
     if RUNTIME_JOB_KINDS
         .iter()
         .any(|kind| workspace.jobs.is_running(kind))
@@ -1428,6 +1428,87 @@ pub(crate) fn reload_runtime(
     workspace.set_runtime(Some(Arc::new(runtime)));
     info!(dataset_id = %selection.dataset_id, "runtime swapped in");
     Ok(summary)
+}
+
+/// Loads a dataset again when it is the loaded one; `null` otherwise.
+pub(crate) fn reload_if_loaded(
+    workspace: &Workspace,
+    dataset_id: &str,
+    job: &JobHandle,
+) -> Result<Value> {
+    let selection = workspace
+        .runtime()
+        .map(|runtime| runtime.active.clone())
+        .filter(|active| active.dataset_id == dataset_id);
+    match selection {
+        Some(selection) => reload_runtime(workspace, &selection, |message| {
+            job.progress("Reload", message, None)
+        }),
+        None => Ok(Value::Null),
+    }
+}
+
+/// `GET /v1/workspace/datasets/{dataset_id}/states`: the states that the
+/// dataset had before edits were applied to it.
+pub(crate) async fn list_dataset_states(
+    State(state): State<ApiState>,
+    AxumPath(dataset_id): AxumPath<String>,
+) -> Result<Json<Value>, ApiError> {
+    validate_identifier(&dataset_id)?;
+    let paths = &state.workspace.paths;
+    let failed = |error: anyhow::Error| ApiError::internal(format!("{error:#}"));
+    let present = netweevil_persist::read_dataset_manifest(paths, &dataset_id)
+        .map_err(|_| ApiError::not_found(format!("dataset '{dataset_id}' does not exist")))?;
+    let topology = |manifest: &DatasetManifest| {
+        let bundle = manifest.topology_bundle.as_ref();
+        bundle.map(|bundle| bundle.bundle_id.0.clone())
+    };
+    let states = netweevil_persist::dataset_states(paths, &dataset_id).map_err(failed)?;
+    let states = states
+        .iter()
+        .map(|known| {
+            json!({
+                "state": known.state,
+                "saved_at": known.saved_at,
+                "reason": known.reason,
+                "topology": topology(&known.manifest),
+                "present": topology(&known.manifest) == topology(&present),
+            })
+        })
+        .collect::<Vec<_>>();
+    Ok(Json(json!({
+        "dataset_id": dataset_id, "topology": topology(&present), "states": states,
+    })))
+}
+
+/// `POST /v1/workspace/datasets/{dataset_id}/states/{state}/restore`: makes
+/// a saved state the present one and loads it.
+pub(crate) async fn restore_dataset_state_handler(
+    State(state): State<ApiState>,
+    AxumPath((dataset_id, number)): AxumPath<(String, u32)>,
+) -> Result<Json<JobStarted>, ApiError> {
+    validate_identifier(&dataset_id)?;
+    let known = netweevil_persist::dataset_states(&state.workspace.paths, &dataset_id)
+        .map_err(|error| ApiError::internal(format!("{error:#}")))?;
+    if !known.iter().any(|known| known.state == number) {
+        return Err(ApiError::not_found(format!(
+            "dataset '{dataset_id}' has no state {number}"
+        )));
+    }
+    ensure_no_runtime_job(&state.workspace)?;
+    let workspace = Arc::clone(&state.workspace);
+    let label = format!("Restore state {number} of dataset '{dataset_id}'");
+    let job_id = spawn_job(
+        Arc::clone(&state.workspace),
+        "dataset-update",
+        &label,
+        move |job| {
+            netweevil_persist::restore_dataset_state(&workspace.paths, &dataset_id, number)?;
+            let reloaded = reload_if_loaded(&workspace, &dataset_id, &job)?;
+            Ok(json!({"dataset_id": dataset_id, "state": number, "reloaded": reloaded}))
+        },
+    );
+    Ok(Json(JobStarted { job_id }))
 }
 
 /// Reloads the loaded selection (or the saved one) from disk, picking up a
@@ -1555,16 +1636,7 @@ pub(crate) async fn update_dataset_handler(
                 },
                 |event| job.progress(event.stage.label(), &event.message, event.stage_percent),
             )?;
-            let loaded_selection = workspace
-                .runtime()
-                .map(|runtime| runtime.active.clone())
-                .filter(|active| active.dataset_id == dataset_id);
-            let reloaded = match loaded_selection {
-                Some(selection) => Some(reload_runtime(&workspace, &selection, |message| {
-                    job.progress("Reload", message, None)
-                })?),
-                None => None,
-            };
+            let reloaded = reload_if_loaded(&workspace, &dataset_id, &job)?;
             Ok(json!({
                 "dataset_id": dataset_id,
                 "last_update": report.manifest.last_update,

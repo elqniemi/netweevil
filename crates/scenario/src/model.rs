@@ -617,7 +617,7 @@ pub struct ProfileChange {
 }
 
 /// Street geometry: new, moved, split and deleted edges and nodes.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct NetworkEditChange {
     /// An edit log, `id` or `id@version`. Its operations come first.

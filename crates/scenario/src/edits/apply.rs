@@ -186,6 +186,17 @@ impl Edited {
         Some(*index.expect("an id above the dataset is a new edge") as usize)
     }
 
+    /// The number of a node among the points that an operation made, when it
+    /// made several.
+    pub(crate) fn point_number(&self, id: &str, node: u32) -> Option<usize> {
+        let place = |made: &Made| made.points.iter().position(|(own, _)| *own == Some(node));
+        let found = self.refs.get(id)?.iter();
+        let (points, number) = found
+            .filter_map(|made| Some((made.points.len(), place(made)?)))
+            .next()?;
+        (points > 1).then_some(number + 1)
+    }
+
     /// Edge names with those of the new edges.
     pub(crate) fn edge_names(&self, base: &EdgeNameBundle) -> EdgeNameBundle {
         let mut names = base.clone();

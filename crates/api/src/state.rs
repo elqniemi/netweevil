@@ -175,7 +175,11 @@ impl ServiceRuntime {
             active: self.active.clone(),
             dataset_manifest: self.dataset_manifest.clone(),
             topology,
-            edge_names: Arc::clone(&self.edge_names),
+            edge_names: match scenario.street.patch.extends_network() {
+                // New edges have names of their own, made on first use.
+                true => Arc::default(),
+                false => Arc::clone(&self.edge_names),
+            },
             routing_workers: Arc::clone(&self.routing_workers),
             default_profile_id: self.default_profile_id.clone(),
             profiles,
@@ -850,6 +854,14 @@ pub(crate) fn load_edge_names(service: &ServiceRuntime) -> Result<Arc<EdgeNameBu
     if let Some(edge_names) = service.edge_names.get() {
         return Ok(edge_names.clone());
     }
+    if let Some(network) = service.scenario.as_ref()
+        && let Some(dataset) = network.dataset_names.get()
+    {
+        let names = network.street.edge_names(dataset);
+        let names = names.map_or_else(|| Arc::clone(dataset), Arc::new);
+        let _ = service.edge_names.set(Arc::clone(&names));
+        return Ok(names);
+    }
 
     let Some(bundle_ref) = service.dataset_manifest.edge_name_bundle.as_ref() else {
         return Err(ApiError::internal(format!(
@@ -865,6 +877,9 @@ pub(crate) fn load_edge_names(service: &ServiceRuntime) -> Result<Arc<EdgeNameBu
                 bundle_ref.path
             ))
         })?;
+        let scenario = service.scenario.as_ref();
+        let edited = scenario.and_then(|network| network.street.edge_names(&bundle));
+        let bundle = edited.unwrap_or(bundle);
         if !bundle.edge_guidance.is_empty()
             && bundle.edge_guidance.len() != service.topology.edge_count()
         {

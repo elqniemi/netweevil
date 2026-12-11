@@ -364,8 +364,91 @@ async fn engines_without_scenarios_say_so() {
     assert_eq!(refused.json()["engine"], "transit");
 
     let (path, request) = requests().swap_remove(0);
-    let edit = json!({"id": "x", "changes": [{"kind": "network_edit", "operations": []}]});
+    let edit = json!({"id": "x", "changes": [{"kind": "signals", "where": {"nodes": [1]}}]});
     let refused = call(&state, "POST", path, &with(&request, "scenario", edit)).await;
     assert_eq!(refused.status, StatusCode::NOT_IMPLEMENTED);
-    assert_eq!(refused.json()["change_kind"], "network_edit");
+    assert_eq!(refused.json()["change_kind"], "signals");
+}
+
+/// What a map editor does: edits one by one, undo, names, comparison, and
+/// an analysis on the log at once.
+#[tokio::test]
+async fn an_edit_log_serves_a_map_editor() {
+    let state = api(&grid(), Vec::new());
+    let url = |action: &str| format!("/v1/planner/edits/work-{}/{action}", std::process::id());
+    let id = format!("work-{}", std::process::id());
+    let route = json!({"request": {
+        "route_id": "r",
+        "origin": {"id": "o", "lon": 6.5, "lat": 53.2},
+        "destination": {"id": "d", "lon": 6.505, "lat": 53.204},
+        "returns": {"segment_rows": true}
+    }});
+    let base = call(&state, "POST", "/v1/route", &route).await;
+
+    // A fast diagonal road over the grid.
+    let add = json!({"expected_version": 0, "author": "ann", "operations": [{
+        "op": "add_edge", "name": "Diagonal", "points": [[6.5, 53.2], [6.505, 53.204]],
+        "set": {"highway": "primary", "max_speed_kph": 100}
+    }]});
+    let dry = with(&add, "dry_run", true.into());
+    let dry = call(&state, "POST", &url("changes"), &dry).await.json();
+    assert_eq!(
+        (&dry["stored"], &dry["version"]),
+        (&json!(false), &json!(0)),
+        "{dry}"
+    );
+    let made = call(&state, "POST", &url("changes"), &add).await.json();
+    assert_eq!(made["version"], 1, "{made}");
+    assert_eq!(made["operation_ids"], json!(["e1-1"]));
+    assert_eq!(made["difference"]["edges"]["added"], 2);
+    assert_eq!(made["operations"][0]["snapped"][0]["to"], "node");
+    let stale = call(&state, "POST", &url("changes"), &add).await;
+    assert_eq!(stale.status, StatusCode::CONFLICT);
+
+    let change = json!({"kind": "network_edit", "edits": id});
+    let edited = json!({"id": "s", "changes": [change]});
+    let edited = with(&route, "scenario", edited);
+    let fast = call(&state, "POST", "/v1/route", &edited).await.json();
+    let time = |answer: &Value| answer["result"]["summary"]["total_travel_time_s"].as_f64();
+    assert!(time(&fast).unwrap() < time(&base.json()).unwrap(), "{fast}");
+    assert!(fast.to_string().contains("Diagonal"), "{fast}");
+
+    let near = json!({"lon": 6.5025, "lat": 53.2020});
+    let near = call(&state, "POST", &url("snap"), &near).await.json();
+    let street = near["edges"].as_array().unwrap().iter();
+    let street = street.filter(|edge| edge["ref"] == "e1-1").count();
+    assert_eq!(street, 1, "{near}");
+
+    let wrong =
+        json!({"operations": [{"op": "delete_edge", "edge": 0}, {"op": "delete_edge", "edge": 0}]});
+    let wrong = call(&state, "POST", &url("changes"), &wrong).await;
+    assert_eq!(wrong.status, StatusCode::BAD_REQUEST);
+    assert_eq!(wrong.json()["operation"], 3, "its place in the whole state");
+
+    let named = call(&state, "POST", &url("names"), &json!({"name": "road"})).await;
+    assert_eq!(named.status, StatusCode::OK);
+    let undone = call(&state, "POST", &url("undo"), &json!({})).await.json();
+    assert_eq!(undone["difference"]["edges"]["removed"], 2, "{undone}");
+    let again = call(&state, "POST", "/v1/route", &edited).await.json();
+    assert_eq!(
+        again["result"],
+        base.json()["result"],
+        "undone edits cost nothing"
+    );
+    let compare = format!("{}?to=road&format=geojson", url("compare"));
+    let compare = call(&state, "GET", &compare, &Value::Null).await.json();
+    assert_eq!(compare["features"].as_array().unwrap().len(), 2);
+    let file = format!("{}?state=road&format=geojson", url("file"));
+    let file = call(&state, "GET", &file, &Value::Null).await.json();
+    let read = json!({"format": "geojson", "document": file});
+    let read = call(&state, "POST", &url("file"), &read).await.json();
+    assert_eq!(read["difference"]["edges"]["added"], 2, "{read}");
+    let history = call(&state, "GET", &url("history"), &Value::Null)
+        .await
+        .json();
+    assert_eq!(history["entries"].as_array().unwrap().len(), 4, "{history}");
+
+    let path = format!("/v1/planner/edits/{id}");
+    let deleted = call(&state, "DELETE", &path, &Value::Null).await;
+    assert_eq!(deleted.status, StatusCode::NO_CONTENT);
 }

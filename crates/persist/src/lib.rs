@@ -6,6 +6,7 @@
 //! edge-transition arrays cost no load time and stay file-backed.
 
 mod codec;
+mod dataset_states;
 pub mod indoor;
 pub mod manifest;
 mod sectioned;
@@ -26,6 +27,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::manifest::{CompiledProfileManifest, DatasetManifest, RunManifest};
 
+pub use dataset_states::{DatasetState, dataset_states, restore_dataset_state, save_dataset_state};
 pub use traffic::{
     TrafficManifest, read_traffic_bundle, read_traffic_manifest, read_traffic_manifests,
     traffic_bundle_path, traffic_manifest_dir, write_traffic_bundle, write_traffic_manifest,
@@ -634,7 +636,10 @@ pub fn prune_bundle_cache(paths: &WorkspacePaths, dry_run: bool) -> Result<Cache
             }
         }
     }
-    for dataset in datasets.values() {
+    // Saved states of datasets can come back, so their bundles stay too.
+    let states = dataset_states::all_dataset_states(paths)?;
+    let states = states.iter().map(|state| &state.manifest);
+    for dataset in datasets.values().chain(states) {
         for bundle in [
             &dataset.topology_bundle,
             &dataset.edge_name_bundle,

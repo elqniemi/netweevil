@@ -10,10 +10,11 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Instant;
 
 use anyhow::{Context, Result, bail};
+use netweevil_ingest::network_edit::GroundHeights;
 use netweevil_persist::manifest::DatasetManifest;
 use netweevil_profile::ProfileDocument;
 use netweevil_query::{PreparedRoutingEngine, TrafficRouter};
-use netweevil_scenario::{ScenarioError, StreetChanges, StreetState};
+use netweevil_scenario::{ChangeKind, ScenarioError, StreetChanges, StreetContext, StreetState};
 use serde_json::Value;
 use tokio::sync::OnceCell;
 use tracing::info;
@@ -25,6 +26,8 @@ use crate::state::{LoadedProfile, ProfileEngine, ServiceRuntime, load_edge_names
 /// What a scenario changes about the streets, shared by its engines.
 pub(crate) struct ScenarioNetwork {
     pub(crate) street: StreetState,
+    /// Street names of the dataset, when they were read.
+    pub(crate) dataset_names: Arc<OnceLock<Arc<netweevil_core::EdgeNameBundle>>>,
     /// Traffic routers on the engines of this network, by profile.
     routers: Mutex<BTreeMap<String, Arc<TrafficRouter>>>,
 }
@@ -138,21 +141,47 @@ impl ScenarioEngine {
     }
 }
 
+/// Calls `work` with what the evaluation of changes reads beside the
+/// network. Street names load on first use, with `named`.
+pub(super) fn with_context<T>(
+    runtime: &ServiceRuntime,
+    named: bool,
+    work: impl FnOnce(StreetContext<'_>) -> Result<T, ApiError>,
+) -> Result<T, ApiError> {
+    let names = named.then(|| load_edge_names(runtime)).transpose()?;
+    let dem = runtime.topology.elevation.dem.as_ref();
+    let spacing = dem.map(|dem| dem.sample_spacing_m);
+    let sampler = match spacing {
+        Some(_) => runtime.elevation_sampler().map_err(ApiError::internal)?,
+        None => None,
+    };
+    work(StreetContext {
+        names: names.as_ref().map(|names| names.names.as_slice()),
+        heights: sampler
+            .as_deref()
+            .zip(spacing)
+            .map(|(sampler, spacing_m)| GroundHeights { sampler, spacing_m }),
+    })
+}
+
 /// Makes the network of a scenario. The engines follow on first use.
 fn derive(runtime: &ServiceRuntime, changes: &StreetChanges) -> Result<ServiceRuntime, ApiError> {
-    let names = changes
-        .key
-        .contains("\"names\"")
-        .then(|| load_edge_names(runtime))
-        .transpose()?;
-    let street = StreetState::prepare(
-        &runtime.topology,
-        names.as_ref().map(|names| names.names.as_slice()),
-        changes,
-    )?;
+    let edits = changes
+        .changes
+        .iter()
+        .any(|change| matches!(change.kind, ChangeKind::NetworkEdit(_)));
+    let named = edits || changes.key.contains("\"names\"");
+    let street = with_context(runtime, named, |context| {
+        Ok(StreetState::prepare_with(
+            &runtime.topology,
+            &context,
+            changes,
+        )?)
+    })?;
     let documents = changed_profiles(runtime, &street)?;
     let network = Arc::new(ScenarioNetwork {
         street,
+        dataset_names: Arc::clone(&runtime.edge_names),
         routers: Mutex::default(),
     });
     let profiles = runtime

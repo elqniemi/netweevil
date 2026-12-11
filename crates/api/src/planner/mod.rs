@@ -7,6 +7,7 @@
 //! (`plan`). The handlers do not know about scenarios.
 
 mod documents;
+mod edits;
 mod network;
 mod plan;
 #[cfg(test)]

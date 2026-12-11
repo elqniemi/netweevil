@@ -333,6 +333,14 @@ fn router(state: ApiState, console_dir: Option<&Path>) -> Router {
             post(workspace::update_dataset_handler),
         )
         .route(
+            "/v1/workspace/datasets/{dataset_id}/states",
+            get(workspace::list_dataset_states),
+        )
+        .route(
+            "/v1/workspace/datasets/{dataset_id}/states/{state}/restore",
+            post(workspace::restore_dataset_state_handler),
+        )
+        .route(
             "/v1/workspace/profile-templates",
             get(workspace::profile_templates),
         )

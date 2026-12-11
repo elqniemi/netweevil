@@ -153,7 +153,12 @@ pub enum Step {
         name: String,
         state: Option<String>,
     },
-    Apply(AppliedTo),
+    /// The state of entry `version` is in the dataset now. Edits that came
+    /// after it stay.
+    Apply {
+        version: u32,
+        applied: AppliedTo,
+    },
 }
 
 /// A state of a log.
@@ -388,11 +393,12 @@ impl EditLog<'_> {
                 entry.name = Some(name.clone());
                 entry.entry = Some(target);
             }
-            Step::Apply(applied) => {
+            Step::Apply { version, applied } => {
                 entry.action = EditAction::Apply;
-                entry.holds.clear();
+                let done = self.entry(*version)?.groups();
+                entry.holds.retain(|group| !done.contains(group));
                 entry.applied = Some(applied.clone());
-                entry.entry = Some(latest.info.version);
+                entry.entry = Some(*version);
             }
         }
         Ok(entry)

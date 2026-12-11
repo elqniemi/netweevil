@@ -48,6 +48,7 @@ pub(crate) fn routes() -> Router<ApiState> {
             "/v1/plans/runs/{run_id}/{analysis_id}",
             get(get_plan_result),
         )
+        .merge(super::edits::routes())
 }
 
 fn kind_of(name: &str) -> Result<DocumentKind, ApiError> {
@@ -56,7 +57,7 @@ fn kind_of(name: &str) -> Result<DocumentKind, ApiError> {
         .find(|kind| kind.plural() == name)
         .ok_or_else(|| {
             ApiError::not_found(format!(
-                "unknown document kind '{name}': use parts, scenarios or plans"
+                "unknown document kind '{name}': use parts, scenarios, plans or edits"
             ))
         })
 }
@@ -337,6 +338,12 @@ async fn resolve_document(
             let network = network.and_then(|network| network.scenario.as_ref());
             let edges = network.map(|network| changed_edges(&network.street.patch));
             value["edges"] = json!(edges.unwrap_or_default());
+        }
+        let network = prepared.network.as_ref();
+        if let Some(network) = network.and_then(|network| network.scenario.as_ref())
+            && !network.street.operations.is_empty()
+        {
+            value["operations"] = json!(network.street.operations);
         }
         resolved.push(value);
     }

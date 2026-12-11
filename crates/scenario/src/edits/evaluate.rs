@@ -17,7 +17,7 @@ use crate::{ModeList, Result, ScenarioError};
 
 /// A grade above this on a new street at ground level gets a warning.
 const STEEP_PERMILLE: u16 = 350;
-const MAX_SNAP_M: f64 = 1000.0;
+pub(super) const MAX_SNAP_M: f64 = 1000.0;
 
 /// What one operation did, with the final ids of edges and nodes.
 #[derive(Debug, Clone, Default, PartialEq, Serialize)]
@@ -70,7 +70,7 @@ fn invalid(message: impl Into<String>) -> ScenarioError {
     ScenarioError::invalid(message)
 }
 
-fn check_position([lon, lat]: [f64; 2]) -> Result<()> {
+pub(super) fn check_position([lon, lat]: [f64; 2]) -> Result<()> {
     if (-180.0..=180.0).contains(&lon) && (-90.0..=90.0).contains(&lat) {
         Ok(())
     } else {
