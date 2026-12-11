@@ -77,6 +77,11 @@ pub(crate) enum TransitCommand {
         #[command(subcommand)]
         command: crate::transit_network::FeedSetCommand,
     },
+    /// Change timetables with small documents, without a new import.
+    Edit {
+        #[command(subcommand)]
+        command: crate::transit_edits::EditCommand,
+    },
     /// Inspect, route and correct the transfers between stops of different
     /// feeds.
     Links {

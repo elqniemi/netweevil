@@ -29,6 +29,7 @@ impl Workspace {
         };
         match command {
             TransitCommand::Import(args) => transit_import(&self.0, args),
+            TransitCommand::Edit { command } => crate::transit_edits::edit(&self.0, command),
             TransitCommand::FeedSet { command } => feed_set(&self.0, command),
             TransitCommand::Links { command } => links(&self.0, command),
             TransitCommand::Realtime { command } => realtime(&self.0, command),
@@ -105,7 +106,9 @@ fn feed_sets_links_and_live_data_reach_the_analysis() {
     workspace.import("west", [("C", 6.0201), ("D", 6.04)], 20);
 
     // One feed keeps its own router; two are one network.
-    let one = feeds(&["--feed", "east"]).open(&workspace.0, &[]).unwrap();
+    let one = feeds(&["--feed", "east"])
+        .open(&workspace.0, &[], None)
+        .unwrap();
     assert!(matches!(*one, CliFeeds::One(_)));
     assert_eq!(one.label, "east");
     workspace
@@ -114,7 +117,7 @@ fn feed_sets_links_and_live_data_reach_the_analysis() {
         ])
         .unwrap();
     let both = feeds(&["--feed-set", "both"]);
-    let network = both.open(&workspace.0, &[]).unwrap();
+    let network = both.open(&workspace.0, &[], None).unwrap();
     assert_eq!(network.label, "both");
     assert_eq!(network.stops().len(), 4);
     let result = network.execute_route(&journey(), None).unwrap();
@@ -155,7 +158,7 @@ fn feed_sets_links_and_live_data_reach_the_analysis() {
     };
     let answer = |feeds: &TransitFeedArgs| {
         feeds
-            .open(&workspace.0, &[])
+            .open(&workspace.0, &[], None)
             .and_then(|feeds| feeds.execute_route(&request, None))
     };
     assert!(answer(&required).is_err());
@@ -216,4 +219,51 @@ fn feed_sets_links_and_live_data_reach_the_analysis() {
     assert!(server.join().unwrap().contains("x-key: secret"));
     workspace.run(&["realtime", "remove", "east"]).unwrap();
     assert!(workspace.run(&["realtime", "check", "east"]).is_err());
+}
+
+#[test]
+fn an_edit_is_stored_used_and_built() {
+    let workspace = Workspace::new("transit-edits");
+    workspace.import("east", [("A", 6.0), ("B", 6.02)], 5);
+    let file = |name: &str| workspace.0.root.join(name).display().to_string();
+    let document = file("edit.json");
+    fs::write(
+        &document,
+        r#"{"base": {"feed_ids": ["east"]}, "changes": [{"op": "extend_line",
+            "select": {"route_ids": ["r"]}, "at_stop_id": "B",
+            "stops": [{"stop_id": "E", "name": "East end", "lon": 6.04, "lat": 53.0, "travel_s": 120}]
+        }]}"#,
+    )
+    .unwrap();
+    let edit = |args: &[&str]| workspace.run(&[&["edit"], args].concat());
+    assert!(edit(&["save", &document]).is_err(), "the edit has no id");
+    edit(&["save", &document, "--id", "longer"]).unwrap();
+    edit(&["list"]).unwrap();
+    edit(&["show", "longer@1"]).unwrap();
+    edit(&["check", "longer", "--map", &file("map.geojson")]).unwrap();
+    edit(&["fleet", &document]).unwrap();
+    edit(&["export", "longer", "--out", &file("edited.zip")]).unwrap();
+    edit(&["build", "longer", "--output-feed", "east_longer"]).unwrap();
+    edit(&["build", "longer", "--output-feed", "east"]).unwrap_err();
+    edit(&[
+        "compare",
+        "east",
+        "east_longer",
+        "--out",
+        &file("again.json"),
+    ])
+    .unwrap();
+
+    let arrival = |args: &[&str]| {
+        let feeds = feeds(args).open(&workspace.0, &[], None).unwrap();
+        let result = feeds.execute_route(&journey(), None).unwrap();
+        (result.summary.arrival_s, feeds.stops().len())
+    };
+    let stored = arrival(&["--edit", "longer"]);
+    assert!(stored.0.is_some());
+    assert_eq!(stored.1, 3);
+    assert_eq!(stored, arrival(&["--feed", "east", "--edit", &document]));
+    assert_eq!(stored, arrival(&["--feed", "east_longer"]));
+    assert_eq!(stored, arrival(&["--edit", &file("again.json")]));
+    edit(&["remove", "longer"]).unwrap();
 }

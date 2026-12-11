@@ -19,9 +19,11 @@ use netweevil_siting::{
     PointColumns, SitingHost, SitingOutcome, SitingRequest, StopNetwork, StreetEngine, Table,
     demand_from_rows, points_from_file, sites_from_rows,
 };
-use netweevil_transit::{PreparedTransitRouter, TransitFeedManifest};
+use netweevil_transit::{PreparedTransitRouter, TransitFeedManifest, TransitModeOptions};
+use netweevil_transit_edits::{EditHost, StreetHost, unchosen_feeds};
 use netweevil_transit_network::{FeedSelection, NetworkStore};
 
+use crate::transit_edits::{edit_host, edit_use, ready_edits, warn_notes};
 use crate::transit_network::RealtimeArg;
 use serde_json::{Value, json};
 
@@ -93,6 +95,11 @@ pub(crate) struct LocationAllocationArgs {
     /// Live data in the transit modes given by `--mode` [default: off].
     #[arg(long, value_enum, requires = "mode", value_name = "MODE")]
     realtime: Option<RealtimeArg>,
+    /// Timetable edit of the transit modes given by `--mode`, as
+    /// `<edit>[@<version>][:<variant>]` or `<file>.json[:<variant>]`;
+    /// repeatable, the lowest first.
+    #[arg(long, requires = "mode", value_name = "EDIT")]
+    edit: Vec<String>,
     /// Deadline (demand travels to the facility) or departure of transit
     /// modes given by `--mode`, as local `YYYY-MM-DDTHH:MM:SS`.
     #[arg(long)]
@@ -275,6 +282,8 @@ struct LoadedProfile {
 
 /// The workspace on disk as the solver's source of engines and layers.
 struct CliHost {
+    dataset_id: String,
+    edits: EditHost,
     default_profile: String,
     profiles: BTreeMap<String, LoadedProfile>,
     paths: WorkspacePaths,
@@ -307,6 +316,16 @@ impl CliHost {
     }
 }
 
+impl StreetHost for CliHost {
+    fn dataset_id(&self) -> &str {
+        &self.dataset_id
+    }
+
+    fn engine(&self, profile_id: &str) -> Result<Arc<PreparedRoutingEngine>> {
+        Ok(self.street_engine(Some(profile_id))?.engine)
+    }
+}
+
 impl SitingHost for CliHost {
     fn street_engine(&self, profile_id: Option<&str>) -> Result<StreetEngine> {
         let profile_id = profile_id.unwrap_or(&self.default_profile);
@@ -319,8 +338,15 @@ impl SitingHost for CliHost {
         })
     }
 
-    fn stop_network(&self, feeds: &FeedSelection) -> Result<Arc<dyn StopNetwork>> {
+    fn stop_network(
+        &self,
+        feeds: &FeedSelection,
+        modes: &TransitModeOptions,
+    ) -> Result<Arc<dyn StopNetwork>> {
         let store = NetworkStore::new(self.paths.transit_networks_dir());
+        let edits = self.edits.store.choose(&feeds.edits)?;
+        let of_edit = unchosen_feeds(feeds, &edits);
+        let feeds = of_edit.as_ref().unwrap_or(feeds);
         let ids = feeds.resolve(|set| store.feeds_of_set(set), |name| Ok(self.expand(name)))?;
         let routers =
             ids.iter()
@@ -333,7 +359,27 @@ impl SitingHost for CliHost {
         if feeds.is_plain(&ids) {
             return Ok(routers[0].clone());
         }
-        let view = crate::transit_network::join(&self.paths, &store, routers, feeds, self.offline)?;
+        let ready = match edits.is_empty() {
+            true => None,
+            false => Some(ready_edits(
+                &self.edits,
+                &edits,
+                &routers,
+                Some(modes),
+                Some(self),
+            )?),
+        };
+        if let Some(edits) = &ready {
+            warn_notes(&edits.notes);
+        }
+        let view = crate::transit_network::join(
+            &self.paths,
+            &store,
+            routers,
+            feeds,
+            self.offline,
+            ready.as_ref(),
+        )?;
         Ok(Arc::new(view))
     }
 
@@ -408,6 +454,10 @@ fn effective_request(
                     match name.split('+').collect::<Vec<_>>().as_slice() {
                         [feed_id] => mode["feed_id"] = json!(feed_id),
                         feed_ids => mode["feed_ids"] = json!(feed_ids),
+                    }
+                    if !args.edit.is_empty() {
+                        let edits = args.edit.iter().map(|raw| edit_use(raw));
+                        mode["edits"] = serde_json::to_value(edits.collect::<Result<Vec<_>>>()?)?;
                     }
                     if let Some(realtime) = args.realtime {
                         mode["realtime"] = serde_json::to_value(realtime.mode())?;
@@ -521,6 +571,8 @@ pub(super) fn run_location_allocation_analysis(
         manifests.push(manifest);
     }
     let host = CliHost {
+        dataset_id: args.dataset.clone(),
+        edits: edit_host(paths),
         default_profile: profile_ids[0].clone(),
         profiles,
         paths: paths.clone(),

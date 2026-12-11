@@ -18,6 +18,7 @@ use netweevil_transit::{
     TransitRealtimeMode, TransitRouteRequest, TransitRouteResult, TransitServiceAreaRequest,
     TransitServiceAreaResult, TransitStop, TransitTransferBuildOptions,
 };
+use netweevil_transit_edits::{EditBrief, StreetHost, unchosen_feeds};
 use netweevil_transit_network::realtime::{
     DEFAULT_MAX_AGE_S, LiveData, MIN_POLL_INTERVAL, RealtimeSourceConfig,
 };
@@ -34,6 +35,7 @@ use crate::transit::{
     BoundStopTransferEstimator, load_transfer_profile, load_transfer_routing_engine,
     prepare_registered_transit_router, read_transit_manifest,
 };
+use crate::transit_edits::{EditArgs, ReadyEdits, edit_host, ready_edits, warn_notes};
 
 /// The feeds of a transit analysis.
 #[derive(Args, Debug)]
@@ -45,7 +47,7 @@ pub(crate) struct TransitFeedArgs {
     #[arg(
         long,
         value_name = "FEED",
-        required_unless_present = "feed_set",
+        required_unless_present_any = ["feed_set", "edit"],
         conflicts_with = "feed_set"
     )]
     feed: Vec<String>,
@@ -60,6 +62,8 @@ pub(crate) struct TransitFeedArgs {
     /// copy counts.
     #[arg(long)]
     keep_duplicates: bool,
+    #[command(flatten)]
+    edits: EditArgs,
     #[command(flatten)]
     offline: OfflineArgs,
 }
@@ -96,6 +100,9 @@ pub(crate) struct OpenFeeds {
     pub(crate) manifests: Vec<TransitFeedManifest>,
     /// For file names.
     pub(crate) label: String,
+    /// The edits of the analysis, for its result.
+    pub(crate) edits: Option<EditBrief>,
+    added_stops: Vec<TransitStop>,
 }
 
 impl std::ops::Deref for OpenFeeds {
@@ -107,21 +114,33 @@ impl std::ops::Deref for OpenFeeds {
 }
 
 impl TransitFeedArgs {
-    fn selection(&self) -> FeedSelection {
-        FeedSelection {
+    fn selection(&self) -> Result<FeedSelection> {
+        Ok(FeedSelection {
+            edits: self.edits.uses()?,
             feed_ids: self.feed.clone(),
             feed_set: self.feed_set.clone(),
             realtime: self.realtime.map(RealtimeArg::mode),
             duplicates: self.keep_duplicates.then_some(DuplicateRuns::Keep),
             ..FeedSelection::default()
-        }
+        })
     }
 
     /// Opens the feeds for requests at `dates`; a catalogue feed that the
-    /// workspace does not have for these dates is fetched first.
-    pub(crate) fn open(&self, paths: &WorkspacePaths, dates: &[&str]) -> Result<OpenFeeds> {
+    /// workspace does not have for these dates is fetched first. `modes` are
+    /// those of the requests.
+    pub(crate) fn open(
+        &self,
+        paths: &WorkspacePaths,
+        dates: &[&str],
+        modes: Option<&TransitModeOptions>,
+    ) -> Result<OpenFeeds> {
         let store = NetworkStore::new(paths.transit_networks_dir());
-        let selection = self.selection();
+        let mut selection = self.selection()?;
+        let host = edit_host(paths);
+        let edits = host.store.choose(&selection.edits)?;
+        if let Some(of_edit) = unchosen_feeds(&selection, &edits) {
+            selection = of_edit;
+        }
         let ids = selection.resolve(
             |set| store.feeds_of_set(set),
             |name| self.offline.resolve_all(paths, &[name.to_owned()], dates),
@@ -130,6 +149,7 @@ impl TransitFeedArgs {
             .iter()
             .map(|feed_id| read_transit_manifest(paths, feed_id))
             .collect::<Result<Vec<_>>>()?;
+        let mut ready = None;
         let feeds = if selection.is_plain(&ids) {
             CliFeeds::One(prepare_registered_transit_router(&manifests[0])?)
         } else {
@@ -137,29 +157,68 @@ impl TransitFeedArgs {
                 .iter()
                 .map(|manifest| {
                     prepare_registered_transit_router(manifest)?
-                        .connections("several feeds or live data")
+                        .connections("several feeds, live data or edits")
                         .cloned()
                 })
-                .collect::<Result<_>>()?;
-            let view = join(paths, &store, routers, &selection, self.offline)?;
+                .collect::<Result<Vec<_>>>()?;
+            if !edits.is_empty() {
+                let streets = self.edits.streets.open(paths)?;
+                let streets = streets.as_ref().map(|streets| streets as &dyn StreetHost);
+                let edits = ready_edits(&host, &edits, &routers, modes, streets)?;
+                warn_notes(&edits.notes);
+                ready = Some(edits);
+            }
+            let view = join(
+                paths,
+                &store,
+                routers,
+                &selection,
+                self.offline,
+                ready.as_ref(),
+            )?;
             CliFeeds::Network(Box::new(view))
         };
         let label = match (&self.feed_set, ids.as_slice()) {
             (Some(set), _) => set.clone(),
             (None, [feed_id]) => feed_id.clone(),
             (None, _) => {
-                let names = self.feed.iter().map(|name| {
+                let names = match self.feed.is_empty() {
+                    true => &ids,
+                    false => &self.feed,
+                };
+                let names = names.iter().map(|name| {
                     let name = name.strip_prefix("catalog:").unwrap_or(name);
                     name.replace('/', "_")
                 });
                 names.collect::<Vec<_>>().join("+")
             }
         };
+        let added_stops = ready.iter().flat_map(|edits| {
+            let overlays = edits
+                .prepared
+                .feeds
+                .iter()
+                .filter_map(|feed| feed.overlay.as_ref());
+            overlays.flat_map(|overlay| overlay.added_stops().to_vec())
+        });
         Ok(OpenFeeds {
             feeds,
             manifests,
             label,
+            added_stops: added_stops.collect(),
+            edits: ready.map(|edits| edits.brief),
         })
+    }
+}
+
+impl OpenFeeds {
+    /// The stops of all feeds, with those that edits add.
+    pub(crate) fn stops(&self) -> Cow<'_, [TransitStop]> {
+        let mut stops = self.feeds.stops();
+        if !self.added_stops.is_empty() {
+            stops.to_mut().extend_from_slice(&self.added_stops);
+        }
+        stops
     }
 }
 
@@ -224,14 +283,15 @@ impl CliFeeds {
     }
 }
 
-/// Joins feeds with the links of the workspace, and gets their live data when
-/// the selection asks for it.
+/// Joins feeds with the links of the workspace and their edits, and gets their
+/// live data when the selection asks for it.
 pub(crate) fn join(
     paths: &WorkspacePaths,
     store: &NetworkStore,
     routers: Vec<Arc<PreparedTransitRouter>>,
     selection: &FeedSelection,
     offline: OfflineArgs,
+    edits: Option<&ReadyEdits>,
 ) -> Result<NetworkView> {
     let imported_at = |feed_id: &str| {
         read_transit_manifest(paths, feed_id)
@@ -274,17 +334,23 @@ pub(crate) fn join(
         .transpose()?;
     let feeds = routers
         .into_iter()
-        .map(|router| {
+        .enumerate()
+        .map(|(index, router)| {
             let mut feed = NetworkFeed::scheduled(router);
+            feed.edits = edits.and_then(|edits| edits.prepared.feeds[index].overlay.clone());
             if let Some(live) = &live {
-                feed.live = live.live_feed(&feed.router, None, options.now_unix_s);
+                feed.live = live.live_feed(&feed.router, feed.edits.as_ref(), options.now_unix_s);
             } else if wanted {
                 feed.live = LiveFeed::Missing("--offline allows no request for live data".into());
             }
             feed
         })
         .collect();
-    networks.view(feeds, &options)
+    let Some(edits) = edits else {
+        return networks.view(feeds, &options);
+    };
+    let view = networks.view_with_walks(feeds, &options, edits.walks.clone())?;
+    Ok(view.with_notes(edits.notes.clone()))
 }
 
 fn now_unix_s() -> i64 {
@@ -521,6 +587,7 @@ fn list_links(paths: &WorkspacePaths, store: &NetworkStore, args: LinksListArgs)
         routers,
         &FeedSelection::default(),
         args.feeds.offline,
+        None,
     )?;
     let mut modes = TransitModeOptions {
         transfer_profile_id: args.transfer_profile,

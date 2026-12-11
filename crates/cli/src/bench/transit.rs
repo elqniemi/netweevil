@@ -72,7 +72,7 @@ struct TransitBenchRow {
 
 pub(crate) fn bench_transit(paths: &WorkspacePaths, args: BenchTransitArgs) -> Result<()> {
     let started = Instant::now();
-    let feeds = args.feeds.open(paths, &[&args.datetime])?;
+    let feeds = args.feeds.open(paths, &[&args.datetime], None)?;
     let open_ms = started.elapsed().as_secs_f64() * 1_000.0;
     let stops = feeds.served_stops();
     ensure!(!stops.is_empty(), "the feeds have no departures");
