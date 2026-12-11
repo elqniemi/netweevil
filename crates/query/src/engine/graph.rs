@@ -279,12 +279,14 @@ impl AccelerationGraph {
         }
         let (cell, metric) = self.deferred_cell(metric_kind)?;
         cell.get_or_init(|| {
-            netweevil_profile::customize_service_area_metric(
-                topology,
-                &self.metrics,
-                &self.source,
-                metric,
-            )
+            build_detached(|| {
+                netweevil_profile::customize_service_area_metric(
+                    topology,
+                    &self.metrics,
+                    &self.source,
+                    metric,
+                )
+            })
         })
         .as_ref()
         .map(|(upward, downward)| (upward.as_slice(), downward.as_slice()))

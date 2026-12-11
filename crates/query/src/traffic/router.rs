@@ -971,7 +971,7 @@ impl EngineCache {
     fn get_or_build(
         &self,
         key: MetricKey,
-        build: impl FnOnce() -> Result<PreparedRoutingEngine>,
+        build: impl FnOnce() -> Result<PreparedRoutingEngine> + Send,
     ) -> Result<(Arc<PreparedRoutingEngine>, bool)> {
         let (slot, evicted) = {
             let mut entries = self.entries.lock().unwrap_or_else(|e| e.into_inner());
@@ -994,7 +994,9 @@ impl EngineCache {
         let mut built = false;
         let result = slot.get_or_init(|| {
             built = true;
-            build().map(Arc::new).map_err(|error| format!("{error:#}"))
+            crate::build_detached(build)
+                .map(Arc::new)
+                .map_err(|error| format!("{error:#}"))
         });
         match result {
             Ok(engine) => Ok((engine.clone(), !built)),

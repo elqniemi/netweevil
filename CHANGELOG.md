@@ -411,6 +411,14 @@ All notable changes to NetWeevil are in this file.
 
 ### Fixed
 
+- Parallel requests no longer stop for good when they need an engine part
+  that is built on first use. A service-area request with several origins
+  could hang: one worker built the weights of the profile, and while it
+  waited for a part of that work it started another origin that waited for
+  the same weights. The same held for batches that need an engine for
+  avoided edges, a vehicle, a cost model, live traffic, time-dependent
+  bounds or a fallback. These builds now run on threads of their own.
+
 - Web console: Setup, Load did not tick the profiles that `api serve` was
   started with under **Also load these profiles** when their paths were
   written in another way than the console lists them (a relative path on
