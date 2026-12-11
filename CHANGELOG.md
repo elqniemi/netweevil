@@ -6,6 +6,20 @@ All notable changes to NetWeevil are in this file.
 
 ### Added
 
+- Scenario planner for transit. A `transit` change applies timetable edits
+  (stored, with a version and a variant, or written in place), a GTFS editor
+  scenario or other fare members; a `feeds` change adds and removes feeds or
+  names a feed set. `/v1/transit-route`, the new `/v1/transit-batch`,
+  `/v1/transit-directions`, `/v1/transit-service-area` and location-allocation
+  with a transit mode take `scenario` and `plan`; so do `analyze
+  transit-route` and `analyze transit-batch`. Street changes of a scenario
+  reach access and egress walks and the routed transfers of a feed. Plans
+  compare journeys by route and stops by origin, with fares by currency and
+  the vehicles, kilometres and hours of the edits. Documents record the
+  feeds and edit versions they use, and `POST /v1/planner/check` reports
+  re-imported feeds and newer edits. Exports of planner documents carry the
+  timetable edits they name. `netweevil plan run --transit-feed` loads
+  feeds for a plan.
 - Scenario planner for the street analyses. Parts, scenarios and plans are
   versioned documents under `.netweevil/planner/`. A change closes streets,
   sets attributes (speed limit, class, surface, access by mode, direction),

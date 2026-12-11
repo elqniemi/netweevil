@@ -148,6 +148,11 @@ with its anchors. An import writes the documents. A document that exists with
 the same content is kept. A document that exists with other content gets a new
 version, and the references inside the imported documents follow it.
 
+The file also holds the stored timetable edits that `transit` changes name,
+in `timetable_edits`. An import stores them first. A reference with a version
+moves to the version of the edit in the workspace; a reference without one
+uses the newest.
+
 ## Changes
 
 Every change has these members:
@@ -337,12 +342,41 @@ search as closures of the query. The indoor graph is not built again, so the
 cost follows the size of the change. With closures, the costs from the
 entrances of a site use one search for each entrance.
 
-### Kinds for later work
+### Transit and feeds
 
-| Kind | Members | Affects | Status |
-| --- | --- | --- | --- |
-| `transit` | `feed_id`, `operations` (stops, lines, trips, frequencies) or `document` (a GTFS editor document id) | transit, door to door | Stored |
-| `feeds` | `add`, `remove`, `replace`: the set of feeds in use | transit, door to door | Stored |
+| Kind | Members | Affects |
+| --- | --- | --- |
+| `transit` | `edits`, `variant`, `feed_id` with `operations`, `document`, `fares` | Transit analyses |
+| `feeds` | `feed_set`, `replace`, `add`, `remove` | Transit analyses |
+
+The transit analyses are `transit-route`, `transit-batch`,
+`transit-directions`, `transit-service-area`, and `location-allocation` with a
+`transit` mode.
+
+A `transit` change changes the timetable with
+[timetable edits](transit-edits.md):
+
+- `edits` is a list as in a request: `"<edit>[@<version>][:<variant>]"`,
+  `{"edit_id": "", "version": 2, "variant": ""}`, or
+  `{"edit": {...}, "variant": ""}` with the whole document.
+- `variant` is the variant for the entries that name none.
+- `feed_id` with `operations` is an edit of one feed, written in place:
+  `operations` are the `changes` of an edit document.
+- `document` is a scenario of the GTFS editor, or its id. It becomes an edit
+  as `POST /v1/transit-edits/convert/scenario` makes it.
+- `fares` are members of the fare model of the request (`request.fares`),
+  such as `{"fare_model": {...}}` or `{"source": "custom"}`. They replace the
+  members of the same name.
+
+A `feeds` change chooses the feeds. `feed_set` names a saved feed set and
+`replace` gives the list; then `remove` and `add` change it. The request
+then has `feed_id` for one feed and `feed_ids` for several.
+
+The planner writes the changes into the request: the edits of the scenario
+come after those of the request, in the order of the changes. So a scenario
+with a timetable change gives the result of the request with the same
+`edits`, byte for byte. In `location-allocation` each `transit` mode gets
+them. A batch gives each of its requests the fare members.
 
 A change that does not affect the engine of a request is left out and listed
 in the response under `not_applicable`. Thus one scenario can hold streets,
@@ -767,15 +801,49 @@ of the exports, and H3 cells. They have not been compared between platforms.
 
 | Engine | How a scenario will apply | Status |
 | --- | --- | --- |
-| Transit | Street changes through the engines of access and egress, with new transfer tables for changed areas; timetable changes as a patched feed, shared by line | Not supported yet |
-| Door to door | The street and indoor shares of the scenario; the transit share is missing | Works without transit changes |
+| Transit | Timetable changes as edits of the request; street changes through the engines of access, egress and routed transfers | Works; routed links between feeds keep the base streets |
+| Door to door | The street and indoor shares of the scenario. A transit route with an indoor end is the door-to-door route with transit | Works |
 | Indoor | Closures of the query | Works |
-| Location-allocation with a transit mode | Demand and candidates of the scenario; street changes need the transit share | Works for demand and places |
+| Location-allocation with a transit mode | Demand, candidates, streets and timetable of the scenario | Works |
+
+### Transit
+
+The base timetable is loaded one time. A scenario does not build a feed:
+
+- A timetable change is an edit of the request. The overlays of edits are
+  kept in a cache, by the edits, the feeds and the street state. Scenarios
+  with equal timetable changes share one overlay, and the base feed is
+  shared by all of them.
+- The street changes of a scenario reach the access and egress legs with
+  `modes.street_access: network`: these legs use the engines of the
+  scenario network. Straight-line legs do not use streets.
+- A feed with routed transfers (`transfer_profile_id`) gets new transfer
+  tables on the scenario network, one time for each network. Only the stops
+  near a changed edge are routed again: a stop counts when a changed edge
+  is closer than its longest transfer walk at 2 m/s, or than the transfer
+  distance of the table. The other stops keep their transfers. The result is
+  the table of a new build for the routed stops.
+- Lines of an edit that follow the streets (`follow: streets`), and the
+  walks of added stops, use the scenario network. Their cache key is the
+  street state: `<dataset>#scenario-<key>`.
+- Routed links between feeds (`transit links build`) are made for the base
+  streets. A scenario keeps them.
+- `realtime` takes the live data of the base feed, as it does for a request
+  with `edits`.
+
+A plan with a timetable change adds three indicators: `vehicles_needed`,
+`service_km` and `vehicle_hours`. They come from the fleet report of the
+edits (`POST /v1/transit-edits/apply/fleet`) on the date of the request. Each
+side counts the routes that any scenario changes: a route that a side does
+not change counts as it is in the feed. Fares are indicators by currency
+(`mean_fare` with `category` and `unit` the currency); amounts of two
+currencies are never added.
 
 ## Requests
 
-Every street analysis of the API, and `POST /v1/simulation/run`, takes two members at the top level of the
-request body, next to `request` and `profile_id`:
+Every street analysis of the API, every transit analysis, and `POST
+/v1/simulation/run` take two members at the top level of the request body,
+next to `request` and `profile_id`:
 
 | Member | Value |
 | --- | --- |
@@ -787,7 +855,9 @@ A request gives one of the two. `GET` endpoints and Arrow endpoints take
 references in the query: `?scenario=` and `?plan=`. In the CLI they are
 `--scenario` and `--plan`, with a reference or a file. `analyze
 location-allocation` uses `--network-scenario`, because its `--scenario`
-names a demand scenario.
+names a demand scenario. `analyze transit-route` and `analyze transit-batch`
+run with `--scenario` or `--plan` through the API in the process, on the
+street dataset and the profile of `--street-dataset` and `--street-profile`.
 
 `request.scenario` inside a request is the older overlay member. It keeps its
 meaning: an overlay for the time-dependent engine.
@@ -891,8 +961,13 @@ their result.
 - An indicator has `category` (a category of places, a threshold) and `group`
   where they apply.
 
-Transit has no indicators yet. Its names are in
-`netweevil_scenario::weighted::reserved`, next to those of the simulation.
+A transit route, directions or batch lists each journey by `route_id`, with
+`travel_time_s`, `transfers`, `wait_time_s`, `access_egress_time_s` and a
+`fare_<currency>` value for each currency of a fare. A transit service area
+lists each stop by `origin_id` and `stop_id` (`<feed>:<stop>` with several
+feeds), with `travel_time_s` and `transfers`. With `population`, it gives
+`people_in_catchment` as a service area does. Plans with a timetable change
+add the vehicle figures of [Transit](#transit).
 
 An analysis of a plan can have a `label`. The result has it as
 `plan.analysis_label`, and the report shows it in place of the endpoint.
@@ -970,7 +1045,7 @@ area and class need no migration.
 | `network_edit` | The edge and node ids in its operations. One missing edge breaks the change |
 | `demand`, `places`, `simulation` | Always `ok`. They count on the data of a request |
 | `indoor` | The elements and spaces that the site does not have |
-| `transit`, `feeds` | `not_supported_yet` |
+| `transit`, `feeds` | The feeds, feed sets and stored edits it names, see below |
 
 An update of a dataset (`netweevil dataset update`, or `POST
 /v1/workspace/datasets/{id}/update`) checks the newest version of each stored
@@ -993,6 +1068,22 @@ A document of another build that names no ids applies, with a warning. Edit
 logs of another build are refused also for `compare`, `file`, `snap` and dry
 runs.
 
+A document with a `transit` or `feeds` change records in `base.transit`
+the feeds with their `imported_at`, and the stored edits with the version
+that a reference without a version used. The check reports in the list
+`transit` of the change:
+
+| Issue | Status |
+| --- | --- |
+| `feed_imported_again`: the feed has another `imported_at` | `changed` |
+| `edit_newer`: a reference without a version would use a newer version | `changed` |
+| `feed_missing`, `feed_set_missing`, `edit_missing` | `broken` |
+| `edit_problem`: the edit does not apply to the loaded feeds: a conflict, an error of its report, or a changed base | `broken` |
+
+`changed` means that the change applies and that results can differ from
+those before. The check after an update of a dataset does not check
+timetables; `POST /v1/planner/check` does.
+
 ## Older documents
 
 | Document | In the planner |
@@ -1000,7 +1091,7 @@ runs.
 | Overlay (`features` with `force_closed`, `rules`, `speed_factor`) | A scenario with `close`, `schedule` and `adjust` changes |
 | `POST /v1/scenario-batch` | A plan with one scenario per overlay and one analysis per request |
 | `netweevil experiment run` study file | A plan with one analysis per study scenario |
-| GTFS editor document | A `transit` change with `document` |
+| GTFS editor scenario | A scenario with one `transit` change. `POST /v1/planner/convert` with `gtfs_scenario` (the document or its id) makes the edit document of the scenario; a `transit` change with `document` reads it at each run |
 | Simulation scenarios | A plan with the analysis `simulation/run`. The first document is the baseline, each other document is a scenario with a `simulation` change |
 
 The older endpoints, requests and commands keep working with the same results.
@@ -1025,13 +1116,16 @@ The code has these parts:
 | `crates/scenario/src/street/traffic.rs` | The traffic share: rules for `TrafficOverlay` and `TrafficRouter::on_scenario` |
 | `crates/scenario/src/street/timed.rs` | Conflicts of changes with time limits |
 | `crates/scenario/src/data.rs` | The data share: `DataChanges` rewrites a request, changes cell layers and gives indoor closures |
+| `crates/scenario/src/transit.rs` | The transit share: `TransitChanges` writes edits, feeds and fares into a request |
+| `crates/transit/src/fusion.rs` | `reroute_transfers_near`: routed transfers of the stops near changed edges |
+| `crates/api/src/planner/transit.rs` | Feed sets, stored edits and GTFS scenarios for the transit share, the base checks of timetables, and the vehicle figures of a plan |
 | `crates/scenario/src/compare.rs` | `Analysis`, result tables, differences and plain indicators |
 | `crates/scenario/src/weighted.rs` | Indicators of people, trips and opportunities, and the reserved names |
 | `crates/scenario/src/charts.rs` | Chart data |
 | `crates/report/src/plan.rs` | `PlanResult`, `render_plan_html` and `write_plan` |
 | `crates/query/src/engine/network_patch.rs` | `NetworkPatchBuilder` and `PreparedRoutingEngine::with_network_patch` |
 | `crates/api/src/planner/network.rs` | `ScenarioNetwork`, the prepared state, and `ScenarioCache` |
-| `crates/api/src/planner/mod.rs` | `planned`, `not_planned`, and the choice of the profiles to prepare |
+| `crates/api/src/planner/mod.rs` | `planned`, and the choice of the profiles to prepare |
 | `crates/api/src/planner/data.rs` | `ScenarioData`: the layers and sites of a scenario, read through `ApiState` |
 | `crates/api/src/planner/plan.rs` | The run of a plan |
 | `crates/api/src/planner/simulation.rs` | Simulations of a plan: seeds, shared runs, files and resume |
@@ -1052,8 +1146,7 @@ To add an engine:
 2. Add the state to `ScenarioNetwork`, and the key to the key of the cache.
 3. Add the analysis to `Analysis`, with its `engines`, its path and its rows
    in `compare.rs`, and to `endpoint` in `planner/mod.rs`.
-4. Replace `not_planned(...)` by `planned(...)` for the route in
-   `crates/api/src/lib.rs`.
+4. Use `planned(...)` for the route in `crates/api/src/lib.rs`.
 
 ## Related pages
 

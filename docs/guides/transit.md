@@ -1317,7 +1317,10 @@ Exported archives are `<id>.gtfs.zip` in the same folder.
 
 A scenario can be opened as a [timetable edit](transit-edits.md), with the same
 trips: `netweevil transit edit from-scenario` or
-`POST /v1/transit-edits/convert/scenario`.
+`POST /v1/transit-edits/convert/scenario`. `netweevil scenario convert` and
+`POST /v1/planner/convert` with `gtfs_scenario` make a planner scenario of
+it. The transit endpoints take `scenario` and `plan` of the
+[scenario planner](scenario-planner.md#change-the-timetable).
 
 ## Related pages
 

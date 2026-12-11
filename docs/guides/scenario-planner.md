@@ -309,6 +309,73 @@ response lists changes that found no data in the request. See
 [Demand and places](../concepts/scenarios.md#demand-and-places) for the lists of
 each analysis.
 
+## Change the timetable
+
+A `transit` change applies [timetable edits](transit-edits.md) for the
+transit analyses: `transit-route`, `transit-batch`, `transit-directions`,
+`transit-service-area`, and `location-allocation` with a transit mode. A
+`feeds` change chooses the feeds. Street analyses leave both out.
+
+| Aim | Change |
+| --- | --- |
+| The stored edit `lelylijn` in the variant `direct` | `{"kind": "transit", "edits": ["lelylijn:direct"]}` |
+| A fixed version of an edit | `{"kind": "transit", "edits": ["lelylijn@3"]}` |
+| An edit written in place | `{"kind": "transit", "edits": [{"edit": {"base": {"feed_ids": ["gtfs_nl"]}, "changes": [...]}}]}` |
+| A scenario of the GTFS editor | `{"kind": "transit", "document": "tram"}` |
+| Another fare model | `{"kind": "transit", "fares": {"fare_model": {...}}}` |
+| A saved feed set | `{"kind": "feeds", "feed_set": "north"}` |
+| One more feed | `{"kind": "feeds", "add": ["flixbus"]}` |
+
+The result of a transit request with a scenario is the result of the same
+request with the edits in `edits`. With `modes.street_access: network`, the
+walks to and from the stops use the streets of the scenario. A feed with
+routed transfers gets the transfers of the changed streets.
+
+```bash
+netweevil transit edit save examples/transit-edits/lelylijn.json
+curl -s localhost:8080/v1/transit-route -H 'content-type: application/json' -d '{
+  "feed_id": "gtfs_nl",
+  "request": {"route_id": "r1",
+    "origin": {"id": "a", "lon": 6.5646, "lat": 53.2107},
+    "destination": {"id": "b", "lon": 5.4731, "lat": 52.508},
+    "time": {"datetime": "2026-12-14T07:30:00"}},
+  "scenario": {"id": "direct", "changes": [{"kind": "transit", "edits": ["lelylijn:direct"]}]}
+}'
+```
+
+In the CLI, `analyze transit-route` and `analyze transit-batch` take
+`--scenario` and `--plan`. They need `--street-dataset` and
+`--street-profile`, because the scenario runs on a street network:
+
+```bash
+netweevil analyze transit-batch --feed gtfs_nl --requests journeys.json \
+  --street-dataset groningen --street-profile examples/profiles/pedestrian_research_v1.yml \
+  --plan examples/scenarios/lelylijn_plan.json --out lelylijn.json
+```
+
+A plan with a timetable change gets three more indicators: `vehicles_needed`,
+`service_km` and `vehicle_hours`. They count the routes that any scenario
+changes, on the date of the request. Fares are indicators by currency.
+
+### Example: the Lelylijn
+
+`examples/scenarios/lelylijn_plan.json` compares the two alignments of the
+Lelylijn, three headways of bus line 1 in Groningen, and the direct alignment
+with a closed Herebrug. Sweeps make the scenarios: `variant` and
+`headway_min` take the parameters `${alignment}` and `${headway}`.
+
+```bash
+netweevil transit import gtfs-nl.zip --name gtfs_nl --service-start 2026-12-14 --service-days 2
+netweevil transit edit save examples/transit-edits/lelylijn.json
+netweevil scenario save examples/scenarios/herebrug_closed.yml
+netweevil plan run examples/scenarios/lelylijn_plan.json --dataset groningen \
+  --profile examples/profiles/pedestrian_research_v1.yml --transit-feed gtfs_nl \
+  --report lelylijn.html
+```
+
+This plan has not been run on the full Dutch feed yet, so this page shows no
+result table for it.
+
 ## Make a report
 
 The file `examples/scenarios/groningen_report_plan.yml` holds two scenarios and
@@ -536,8 +603,10 @@ you store it, so that `check --migrate` can find the edges again.
 ## Open older documents
 
 `netweevil scenario convert` makes a planner document from a street overlay, a
-`scenario-batch` request, an `experiment` study or simulation documents. The
-older commands and endpoints still work.
+`scenario-batch` request, an `experiment` study, simulation documents or a
+scenario of the GTFS editor. The older commands and endpoints still work. A
+GTFS editor scenario becomes a scenario with one `transit` change that holds
+it as a timetable edit.
 
 ```bash
 netweevil scenario convert batch.json --profile-id car_research_v1 --out plan.json
@@ -554,11 +623,12 @@ netweevil scenario convert base.yml --variant more_cars.yml --out plan.json
 
 ## Limits
 
-- Transit requests do not take a scenario yet. Door-to-door routes take one
-  without transit changes. A location-allocation with a transit mode takes
-  changes of demand and places only. Other requests
-  answer `501` with the code `not_supported_yet`. The same holds for a street
-  analysis with a change of another kind.
+- Routed links between feeds (`transit links build`) keep the streets of the
+  dataset in a scenario. Transfers inside a feed, access and egress use the
+  scenario streets.
+- Requests that do not take a scenario answer `501` with the code
+  `not_supported_yet`. The same holds for a street analysis with a change of
+  another kind.
 - `edits apply` and osmChange files need a dataset that was imported from OSM
   data. Costs on a street have no place in OSM data.
 - Edge ids of new streets change with each edit. Name a street by the `id` of

@@ -149,6 +149,13 @@ netweevil transit edit from-scenario .netweevil/gtfs_scenarios/tram.json --out t
 `netweevil transit edit build more_buses --output-feed groningen_more_buses` stores the feed with the
 edit as a feed of its own, for tools that take a feed id and no edits.
 
+## Edits in scenarios and plans
+
+A `transit` change of the [scenario planner](scenario-planner.md#change-the-timetable) names
+edits as `edits` of a request does. A plan compares variants, headways and street changes in one
+run, with the vehicles and kilometres of each scenario. An export of a scenario or a plan holds the
+stored edits that it names, and an import stores them.
+
 ## A new version of the feed
 
 Import the new feed under the same id. The edits stay. The next `check` says that the base has changed,

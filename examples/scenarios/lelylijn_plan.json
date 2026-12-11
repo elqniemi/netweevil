@@ -1,0 +1,122 @@
+{
+  "schema": "netweevil.plan/1",
+  "id": "lelylijn_groningen",
+  "label": "Lelylijn alignments, bus line 1 headways and a closed Herebrug",
+  "description": "Store examples/transit-edits/lelylijn.json as the timetable edit 'lelylijn' and examples/scenarios/herebrug_closed.yml first. The feed is the national GTFS feed imported as 'gtfs_nl'. The alignments, speeds and headways are assumptions.",
+  "scenarios": [
+    {
+      "id": "direct_bridge_closed",
+      "label": "Lelylijn direct, Herebrug closed for everyone",
+      "based_on": "herebrug_closed",
+      "changes": [
+        {"id": "lelylijn", "kind": "transit", "edits": ["lelylijn:direct"]},
+        {"id": "deck", "kind": "close", "where": {"names": ["Herebrug"], "required": true},
+         "note": "Works on the deck: people on foot do not pass either."}
+      ]
+    }
+  ],
+  "sweeps": [
+    {
+      "id": "alignment",
+      "scenario": {
+        "id": "lelylijn",
+        "parts": [
+          {
+            "schema": "netweevil.part/1",
+            "id": "lelylijn_line",
+            "label": "Lelylijn",
+            "parameters": {"alignment": {"default": "via_heerenveen"}},
+            "changes": [
+              {"id": "line", "kind": "transit", "edits": ["lelylijn"], "variant": "${alignment}"}
+            ]
+          }
+        ]
+      },
+      "parameters": {"alignment": ["via_heerenveen", "direct"]}
+    },
+    {
+      "id": "line_1",
+      "scenario": {
+        "id": "line_1",
+        "parts": [
+          {
+            "schema": "netweevil.part/1",
+            "id": "line_1_headway",
+            "label": "Bus line 1 in the morning peak",
+            "parameters": {"headway": {"default": 10, "unit": "min"}},
+            "changes": [
+              {
+                "id": "headway",
+                "kind": "transit",
+                "edits": [
+                  {
+                    "edit": {
+                      "label": "Line 1 every ${headway} minutes",
+                      "base": {"feed_ids": ["gtfs_nl"]},
+                      "changes": [
+                        {
+                          "id": "peak",
+                          "op": "set_headway",
+                          "select": {"route_ids": ["152021"]},
+                          "windows": [{"start": "07:00", "end": "09:00", "headway_min": "${headway}"}]
+                        }
+                      ]
+                    }
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      "parameters": {"headway": [5, 10, 15]}
+    }
+  ],
+  "analyses": [
+    {
+      "id": "journeys",
+      "label": "Morning journeys to and from Groningen",
+      "analysis": "transit-batch",
+      "request": {
+        "feed_id": "gtfs_nl",
+        "requests": [
+          {
+            "route_id": "groningen_lelystad",
+            "origin": {"id": "groningen_station", "lon": 6.5646, "lat": 53.2107},
+            "destination": {"id": "lelystad_centrum", "lon": 5.4731, "lat": 52.508},
+            "time": {"datetime": "2026-12-14T07:30:00", "search_window_s": 3600},
+            "modes": {"max_access_distance_m": 1200, "max_egress_distance_m": 1200, "max_transfers": 3}
+          },
+          {
+            "route_id": "drachten_groningen",
+            "origin": {"id": "drachten", "lon": 6.088, "lat": 53.096},
+            "destination": {"id": "groningen_station", "lon": 6.5646, "lat": 53.2107},
+            "time": {"datetime": "2026-12-14T07:30:00", "search_window_s": 3600},
+            "modes": {"max_access_distance_m": 1200, "max_egress_distance_m": 1200, "max_transfers": 3}
+          },
+          {
+            "route_id": "heerenveen_groningen",
+            "origin": {"id": "heerenveen", "lon": 5.9158, "lat": 52.9606},
+            "destination": {"id": "groningen_station", "lon": 6.5646, "lat": 53.2107},
+            "time": {"datetime": "2026-12-14T07:30:00", "search_window_s": 3600},
+            "modes": {"max_access_distance_m": 1200, "max_egress_distance_m": 1200, "max_transfers": 3}
+          },
+          {
+            "route_id": "station_zernike",
+            "origin": {"id": "groningen_station", "lon": 6.5646, "lat": 53.2107},
+            "destination": {"id": "zernike", "lon": 6.5363, "lat": 53.2403},
+            "time": {"datetime": "2026-12-14T07:45:00", "search_window_s": 3600},
+            "modes": {"street_access": "network", "max_access_distance_m": 1200, "max_egress_distance_m": 1200, "max_transfers": 3}
+          },
+          {
+            "route_id": "helpman_zernike",
+            "origin": {"id": "helpman", "lon": 6.58, "lat": 53.1975},
+            "destination": {"id": "zernike", "lon": 6.5363, "lat": 53.2403},
+            "time": {"datetime": "2026-12-14T07:45:00", "search_window_s": 3600},
+            "modes": {"street_access": "network", "max_access_distance_m": 1200, "max_egress_distance_m": 1200, "max_transfers": 3}
+          }
+        ]
+      }
+    }
+  ]
+}
