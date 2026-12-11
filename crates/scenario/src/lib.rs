@@ -1,0 +1,35 @@
+//! The scenario planner: documents of changes to a network, and what they
+//! mean for the engines.
+//!
+//! - [`Part`], [`Scenario`] and [`Plan`] are the documents, with
+//!   [`ChangeKind`] for the kinds of change.
+//! - [`PlannerStore`] keeps their versions ([`store`]), [`bundle`] moves
+//!   them between workspaces, [`base`] links them to a dataset.
+//! - [`resolve_scenario`] and [`resolve_plan`] give flat lists of changes.
+//! - [`StreetChanges`] and [`StreetState`] apply the street share.
+//! - [`compare`] matches results by identity and calculates indicators.
+//!
+//! The crate does not know the API or the CLI. `docs/concepts/scenarios.md`
+//! is the design.
+
+pub mod base;
+pub mod bundle;
+pub mod compare;
+pub mod convert;
+mod error;
+mod model;
+mod params;
+mod resolve;
+pub mod store;
+mod street;
+#[cfg(test)]
+mod tests;
+mod time;
+
+pub use error::{Engine, Result, ScenarioError};
+pub use model::*;
+pub use resolve::{ResolvedChange, ResolvedPlan, ResolvedScenario, resolve_plan, resolve_scenario};
+pub use store::{DocumentKind, FileStore, MemoryStore, PlannerStore, Reference};
+pub use street::{
+    AppliedChange, Conflict, StreetChange, StreetChanges, StreetState, key_hash, select,
+};

@@ -1403,6 +1403,7 @@ dependencies = [
  "anyhow",
  "axum",
  "futures-util",
+ "memchr",
  "mime_guess",
  "mvt",
  "netweevil-client",
@@ -1416,6 +1417,7 @@ dependencies = [
  "netweevil-persist",
  "netweevil-profile",
  "netweevil-query",
+ "netweevil-scenario",
  "netweevil-simulate",
  "netweevil-site",
  "netweevil-siting",
@@ -1454,6 +1456,7 @@ dependencies = [
  "netweevil-profile",
  "netweevil-query",
  "netweevil-report",
+ "netweevil-scenario",
  "netweevil-simulate",
  "netweevil-site",
  "netweevil-siting",
@@ -1705,6 +1708,21 @@ dependencies = [
  "rusqlite",
  "serde",
  "serde_json",
+]
+
+[[package]]
+name = "netweevil-scenario"
+version = "0.4.0-alpha"
+dependencies = [
+ "anyhow",
+ "netweevil-core",
+ "netweevil-query",
+ "rustc-hash",
+ "serde",
+ "serde_json",
+ "serde_yaml",
+ "time",
+ "twox-hash",
 ]
 
 [[package]]

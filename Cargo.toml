@@ -16,6 +16,7 @@ members = [
     "crates/profile",
     "crates/query",
     "crates/report",
+    "crates/scenario",
     "crates/simulate",
     "crates/site",
     "crates/siting",
