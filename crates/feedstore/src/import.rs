@@ -25,6 +25,7 @@ use time::{Date, OffsetDateTime};
 use crate::FeedStore;
 use crate::clip::TransitClipRequest;
 use crate::download::{DownloadRecord, FetchOptions, FetchState, describe_failure};
+use crate::realtime::has_live_data;
 
 pub const DEFAULT_SERVICE_DAYS: u32 = 7;
 
@@ -41,6 +42,9 @@ pub struct FeedImport {
     pub clip: TransitClipRequest,
     /// Continue the calendar after its last date. Off unless the user asks.
     pub extend_calendar: bool,
+    /// Keep the trip and stop details that live data needs. `None` keeps them
+    /// when the catalogue has live data for the feed.
+    pub realtime_details: Option<bool>,
 }
 
 #[derive(Debug)]
@@ -190,6 +194,10 @@ impl FeedStore {
         );
 
         let is_patterns = import.timetable == TransitTimetableLayout::Patterns;
+        ensure!(
+            !(is_patterns && import.realtime_details == Some(true)),
+            "the details for live data need the default timetable layout; `patterns` has no live data"
+        );
         let service_start = match &import.service_start {
             Some(start) => Some(parse_date(start)?.to_string()),
             None if is_patterns => None,
@@ -243,7 +251,9 @@ impl FeedStore {
                 source_label: feed.id.clone(),
                 service_start_date: service_start.unwrap_or_default(),
                 service_days: import.service_days.unwrap_or(DEFAULT_SERVICE_DAYS),
-                realtime_details: false,
+                realtime_details: import
+                    .realtime_details
+                    .unwrap_or_else(|| has_live_data(feed)),
             };
             let (mut bundle, report) = match &clip {
                 Some(clip) => import_gtfs_clipped(source, options, clip)
@@ -330,6 +340,7 @@ impl FeedStore {
                 .transpose()?,
             extend_calendar: import.extend_calendar,
             whole_calendar: is_patterns && import.service_start.is_none(),
+            realtime_details: import.realtime_details,
         });
         for table in previous
             .iter()
@@ -367,6 +378,7 @@ impl FeedStore {
             timetable: manifest.timetable,
             clip,
             extend_calendar: origin.is_some_and(|origin| origin.extend_calendar),
+            realtime_details: origin.and_then(|origin| origin.realtime_details),
         })
     }
 

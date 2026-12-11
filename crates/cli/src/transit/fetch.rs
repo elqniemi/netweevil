@@ -75,6 +75,13 @@ pub(crate) struct TransitFetchArgs {
     /// days are not from the publisher.
     #[arg(long, requires = "import")]
     extend_calendar: bool,
+    /// Keep the trip and stop details that live data needs [default: when the
+    /// catalogue has live data for the feed].
+    #[arg(long, requires = "import")]
+    realtime: bool,
+    /// Leave out the details that live data needs, for a smaller feed.
+    #[arg(long, requires = "import", conflicts_with = "realtime")]
+    no_realtime: bool,
     #[command(flatten)]
     clip: TransitClipArgs,
 }
@@ -205,6 +212,11 @@ pub(crate) fn transit_fetch(paths: &WorkspacePaths, args: TransitFetchArgs) -> R
             },
             clip: clip.clone(),
             extend_calendar: args.extend_calendar,
+            realtime_details: match (args.realtime, args.no_realtime) {
+                (true, _) => Some(true),
+                (_, true) => Some(false),
+                _ => None,
+            },
         };
         match store.import_feed(feed, &fetched.record, &import, None) {
             Ok(imported) => print_import(&imported),

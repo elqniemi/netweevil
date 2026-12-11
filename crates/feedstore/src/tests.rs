@@ -774,3 +774,124 @@ fn a_catalogue_update_is_atomic_and_conditional() {
     let loaded = store.catalog().unwrap();
     assert!(!loaded.updated && loaded.note.is_some());
 }
+
+/// Live data of the catalogue: the details are imported for it, the user's
+/// key is read when the source is asked, and no text has the key.
+#[test]
+fn a_catalogue_feed_brings_its_live_data_sources() {
+    let body = gtfs(&["a", "b"]);
+    let server = Server::start(Box::new(move |path, headers| match path {
+        "/f.zip" => reply(200, body.clone()),
+        "/alerts.pb" => reply(200, "alerts"),
+        _ if path.contains("s3cret-key") => match headers.contains_key("x-client") {
+            true => reply(200, "updates"),
+            false => reply(400, ""),
+        },
+        _ => reply(403, ""),
+    }));
+    let live = |path: &str| RealtimeSource {
+        endpoint: Endpoint {
+            url: Some(server.url(path)),
+            ..Endpoint::default()
+        },
+        ..RealtimeSource::default()
+    };
+    let mut city = feed("xx/city", server.url("/f.zip"));
+    let mut updates = live("/trip-updates.pb");
+    updates.endpoint.headers = vec![CatalogHeader {
+        name: "X-Client".to_string(),
+        value: "netweevil".to_string(),
+    }];
+    updates.endpoint.auth = with_key(feed("xx/key", String::new()), AuthPlace::Query, "key")
+        .endpoint
+        .auth;
+    city.realtime = vec![updates, live("/alerts.pb"), live("/vehicle-positions.pb")];
+    let paths = workspace("live");
+    store_catalog(
+        &paths,
+        &catalog_of(vec![city.clone(), feed("xx/plain", server.url("/f.zip"))]),
+    );
+    let resolve = |id: &str| {
+        let day = ResolveOptions::at("2030-05-06").unwrap();
+        let id = store(&paths).resolve_one(id, &day, &|_| {}).unwrap();
+        let manifest = store(&paths).manifest(&id).unwrap();
+        let bundle = netweevil_transit::read_transit_bundle(&manifest.bundle_path).unwrap();
+        (manifest, bundle.details.is_some())
+    };
+    let (manifest, details) = resolve("catalog:xx/city");
+    assert!(details);
+    assert!(!resolve("catalog:xx/plain").1);
+
+    // The user's choice is kept for later imports.
+    let record = store(&paths).download_record("xx/city").unwrap();
+    let import = FeedImport {
+        name: Some("small".to_string()),
+        service_start: Some("2030-05-06".to_string()),
+        realtime_details: Some(false),
+        ..FeedImport::default()
+    };
+    let small = store(&paths)
+        .import_feed(&city, &record, &import, None)
+        .unwrap()
+        .manifest;
+    let saved = FeedStore::saved_import(&small).unwrap();
+    assert_eq!(saved.realtime_details, Some(false));
+
+    let sources = |store: FeedStore| {
+        let mut found = store.realtime_sources([&manifest]).unwrap();
+        assert_eq!(found.problems, Vec::<String>::new());
+        found.sources.remove("xx_city").unwrap()
+    };
+    let known = netweevil_transit_network::realtime::Conditional::default();
+    let without_key = sources(store(&paths));
+    let labels = without_key.iter().map(|s| s.label()).collect::<Vec<_>>();
+    assert_eq!(
+        labels,
+        [server.url("/trip-updates.pb"), server.url("/alerts.pb")]
+    );
+    assert!(without_key[1].fetch(&known).is_ok());
+    let asked = server.requests().len();
+    let error = format!("{:#}", without_key[0].fetch(&known).unwrap_err());
+    assert!(
+        error.contains("xx/city") && error.contains("https://keys.example/signup"),
+        "{error}"
+    );
+    assert_eq!(server.requests().len(), asked);
+
+    let with = |value: &str| {
+        let mut keys = Credentials::default();
+        keys.set("xx/city", None, value);
+        sources(store(&paths).with_credentials(keys))
+    };
+    assert!(with("s3cret-key")[0].fetch(&known).is_ok());
+    let refused = &with("wr0ng-key")[0];
+    let error = format!(
+        "{:#} {}",
+        refused.fetch(&known).unwrap_err(),
+        refused.label()
+    );
+    assert!(error.contains("403") && !error.contains("wr0ng"), "{error}");
+
+    // An address that the user added takes the place of the catalogue's.
+    let networks = netweevil_transit_network::NetworkStore::new(paths.transit_networks_dir());
+    let mut own = netweevil_transit_network::RealtimeSources::default();
+    let config = |path: &str| {
+        netweevil_transit_network::realtime::RealtimeSourceConfig::new(server.url(path))
+    };
+    own.feeds.insert(
+        "xx_city".to_string(),
+        vec![config("/trip-updates.pb"), config("/own.pb?token=abcdefgh")],
+    );
+    networks.write_realtime_sources(&own).unwrap();
+    let labels = sources(store(&paths))
+        .iter()
+        .map(|s| s.label())
+        .collect::<Vec<_>>();
+    let expected = ["/trip-updates.pb", "/own.pb", "/alerts.pb"].map(|path| server.url(path));
+    assert_eq!(labels, expected);
+    assert!(
+        FeedStore::offline(&paths)
+            .realtime_sources([&manifest])
+            .is_err()
+    );
+}

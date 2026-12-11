@@ -19,6 +19,7 @@ netweevil-feeds = { path = "../feeds" }
 netweevil-fetch = { path = "../fetch" }
 netweevil-persist = { path = "../persist" }
 netweevil-transit = { path = "../transit" }
+netweevil-transit-network = { path = "../transit-network" }
 netweevil-transit-patterns = { path = "../transit-patterns" }
 serde.workspace = true
 serde_json.workspace = true

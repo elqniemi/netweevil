@@ -9,7 +9,9 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 use anyhow::{Context, Result, anyhow, bail, ensure};
-use netweevil_feeds::{CatalogFeed, CatalogRevision, MissingKey, ReadyRequest, local_feed_id};
+use netweevil_feeds::{
+    CatalogFeed, CatalogRevision, Credentials, Endpoint, MissingKey, ReadyRequest, local_feed_id,
+};
 use netweevil_fetch::{
     HttpRequest, Progress, Secrets, copy_body, parse_content_range, with_suffix,
 };
@@ -123,16 +125,50 @@ struct Address {
 
 impl Address {
     fn request(&self, head: bool) -> HttpRequest {
-        let mut request = if head {
-            HttpRequest::head(&self.ready.url)
-        } else {
-            HttpRequest::get(&self.ready.url)
-        };
-        for (name, value) in &self.ready.headers {
-            request = request.host_header(name, value);
-        }
-        request
+        host_request(&self.ready, head)
     }
+}
+
+/// The request for an address of the catalogue. Its headers stay on its host.
+pub(crate) fn host_request(ready: &ReadyRequest, head: bool) -> HttpRequest {
+    let mut request = if head {
+        HttpRequest::head(&ready.url)
+    } else {
+        HttpRequest::get(&ready.url)
+    };
+    for (name, value) in &ready.headers {
+        request = request.host_header(name, value);
+    }
+    request
+}
+
+/// An endpoint of a feed, the timetable or live data, with the user's key. A
+/// missing key names the feed and the page to get one.
+pub(crate) fn ready_request(
+    credentials: &Credentials,
+    feed: &CatalogFeed,
+    endpoint: &Endpoint,
+) -> Result<(ReadyRequest, Secrets)> {
+    let ready = credentials
+        .request_for(&feed.id, endpoint)
+        .map_err(|error| match error.downcast::<MissingKey>() {
+            Ok(mut missing) => {
+                if missing.info_url.is_none() {
+                    let of_feed = feed.endpoint.auth.as_ref();
+                    missing.info_url = of_feed
+                        .and_then(|auth| auth.info_url.clone())
+                        .or_else(|| feed.license.url.clone())
+                        .or_else(|| feed.license.publisher.as_ref()?.url.clone());
+                }
+                missing.into()
+            }
+            Err(error) => error,
+        })?;
+    let mut secrets = Secrets::new();
+    for value in &ready.secrets {
+        secrets.add(value);
+    }
+    Ok((ready, secrets))
 }
 
 impl FeedStore {
@@ -165,26 +201,7 @@ impl FeedStore {
         if let Some(reason) = feed.why_not_usable() {
             bail!("{}: {reason}", feed.id);
         }
-        let ready = self
-            .credentials()?
-            .request_for(&feed.id, &feed.endpoint)
-            .map_err(|error| match error.downcast::<MissingKey>() {
-                Ok(mut missing) => {
-                    if missing.info_url.is_none() {
-                        missing.info_url = feed
-                            .license
-                            .url
-                            .clone()
-                            .or_else(|| feed.license.publisher.as_ref()?.url.clone());
-                    }
-                    missing.into()
-                }
-                Err(error) => error,
-            })?;
-        let mut secrets = Secrets::new();
-        for value in &ready.secrets {
-            secrets.add(value);
-        }
+        let (ready, secrets) = ready_request(&self.credentials()?, feed, &feed.endpoint)?;
         Ok(Address {
             ready,
             secrets,

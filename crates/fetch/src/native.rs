@@ -51,6 +51,9 @@ impl HttpTransport for NativeTransport {
             HttpMethod::Get => self.agent.get(&request.url),
             HttpMethod::Head => self.agent.head(&request.url),
         };
+        if request.timeout.is_some() {
+            builder = builder.config().timeout_global(request.timeout).build();
+        }
         for header in &request.headers {
             builder = builder.header(&header.name, &header.value);
         }

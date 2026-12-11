@@ -2,6 +2,7 @@
 
 use std::fmt;
 use std::io::Read;
+use std::time::Duration;
 
 use anyhow::{Context, Result, bail, ensure};
 use url::{Host, Url};
@@ -46,6 +47,9 @@ pub struct HttpRequest {
     /// Follow a redirect from a public host to a local address too. For
     /// addresses that the user typed, and never for a catalogue address.
     pub local_redirects: bool,
+    /// For one exchange, from the connection to the last byte of the body.
+    /// `None` leaves the limits to the transport.
+    pub timeout: Option<Duration>,
 }
 
 impl HttpRequest {
@@ -55,6 +59,7 @@ impl HttpRequest {
             url: url.into(),
             headers: Vec::new(),
             local_redirects: false,
+            timeout: None,
         }
     }
 
@@ -135,6 +140,10 @@ impl HttpResponse {
 /// cannot stop at a redirect, such as one on the browser's `fetch`, must ask
 /// for `redirect: "error"` when a header has `same_host_only`. A status that
 /// is not 2xx is an answer and not an error.
+///
+/// The body must be the one that the server sent: a transport does not ask for
+/// a compressed answer on its own. [`HttpRequest::timeout`] ends an exchange
+/// that takes longer.
 ///
 /// An error text must not contain the URL or a header value.
 pub trait HttpTransport: Send + Sync {

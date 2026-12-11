@@ -75,8 +75,8 @@ pub enum SourceResponse {
     },
 }
 
-/// Gives the bytes of one source. The host implements it with its own network
-/// code; this crate has none.
+/// Gives the bytes of one source. [`super::HttpSource`] does it over the
+/// transport of the host.
 pub trait RealtimeSource: Send + Sync {
     /// Gets the data, unless it is still the copy that `known` describes.
     fn fetch(&self, known: &Conditional) -> Result<SourceResponse>;

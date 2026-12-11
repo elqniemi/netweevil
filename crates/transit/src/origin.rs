@@ -117,6 +117,10 @@ pub struct TransitFeedOrigin {
     /// user gave.
     #[serde(default, skip_serializing_if = "is_false")]
     pub whole_calendar: bool,
+    /// What the user chose for the details that live data needs; absent when
+    /// the catalogue decided.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub realtime_details: Option<bool>,
 }
 
 #[cfg(test)]

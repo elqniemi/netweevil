@@ -3,7 +3,6 @@
 //! options of the transit analyses.
 
 use std::borrow::Cow;
-use std::collections::BTreeMap;
 use std::fs;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -11,7 +10,7 @@ use std::sync::Arc;
 use anyhow::{Context, Result, bail, ensure};
 use clap::{Args, Subcommand, ValueEnum};
 use netweevil_feeds::CatalogReference;
-use netweevil_feedstore::FeedStore;
+use netweevil_feedstore::{FeedStore, find_catalog_feed, read_feed_manifests};
 use netweevil_persist::WorkspacePaths;
 use netweevil_persist::manifest::now_rfc3339;
 use netweevil_transit::{
@@ -20,12 +19,12 @@ use netweevil_transit::{
     TransitServiceAreaResult, TransitStop, TransitTransferBuildOptions,
 };
 use netweevil_transit_network::realtime::{
-    DEFAULT_MAX_AGE_S, HttpSource, HttpSourceLimits, LiveData, MIN_POLL_INTERVAL, RealtimeSource,
-    RealtimeSourceConfig,
+    DEFAULT_MAX_AGE_S, LiveData, MIN_POLL_INTERVAL, RealtimeSourceConfig,
 };
 use netweevil_transit_network::{
     DuplicateRuns, FeedSelection, FeedSet, LinkCorrections, LinkTableEntry, LinkTableFeed,
-    NetworkFeed, NetworkOptions, NetworkStore, NetworkView, PairTable, TransitNetworks,
+    LiveFeed, NetworkFeed, NetworkOptions, NetworkStore, NetworkView, PairTable, RealtimeSources,
+    TransitNetworks,
 };
 use netweevil_transit_patterns::TransitFeedRouter;
 use time::OffsetDateTime;
@@ -263,8 +262,15 @@ pub(crate) fn join(
     let mut options = NetworkOptions::new(now_unix_s());
     options.realtime = selection.realtime();
     options.duplicates = selection.duplicates.unwrap_or_default();
-    let live = (options.realtime != TransitRealtimeMode::Off)
-        .then(|| fetch_live(store, &routers))
+    let wanted = options.realtime != TransitRealtimeMode::Off;
+    let live = (wanted && !offline.offline)
+        .then(|| {
+            let manifests = routers
+                .iter()
+                .map(|router| read_transit_manifest(paths, &router.bundle().feed_id))
+                .collect::<Result<Vec<_>>>()?;
+            fetch_live(paths, &manifests, &routers)
+        })
         .transpose()?;
     let feeds = routers
         .into_iter()
@@ -272,6 +278,8 @@ pub(crate) fn join(
             let mut feed = NetworkFeed::scheduled(router);
             if let Some(live) = &live {
                 feed.live = live.live_feed(&feed.router, None, options.now_unix_s);
+            } else if wanted {
+                feed.live = LiveFeed::Missing("--offline allows no request for live data".into());
             }
             feed
         })
@@ -283,26 +291,20 @@ fn now_unix_s() -> i64 {
     OffsetDateTime::now_utc().unix_timestamp()
 }
 
-/// Gets every source of the feeds once, all at the same time. A source that
-/// fails leaves its feed without live data.
-fn fetch_live(store: &NetworkStore, routers: &[Arc<PreparedTransitRouter>]) -> Result<LiveData> {
-    let mut configured = store.realtime_sources()?.feeds;
+/// Gets every source of the feeds once, all at the same time: those of the
+/// feed catalogue and those that the user added. A source that fails leaves
+/// its feed without live data.
+fn fetch_live(
+    paths: &WorkspacePaths,
+    manifests: &[TransitFeedManifest],
+    routers: &[Arc<PreparedTransitRouter>],
+) -> Result<LiveData> {
     let live = LiveData::new(DEFAULT_MAX_AGE_S);
-    let mut sources = BTreeMap::new();
-    for router in routers {
-        let feed_id = &router.bundle().feed_id;
-        if let Some(configs) = configured.remove(feed_id) {
-            let own = configs
-                .into_iter()
-                .map(|config| {
-                    let source = HttpSource::new(config, HttpSourceLimits::default())?;
-                    Ok(Arc::new(source) as Arc<dyn RealtimeSource>)
-                })
-                .collect::<Result<Vec<_>>>()?;
-            sources.insert(feed_id.clone(), own);
-        }
+    let found = FeedStore::online(paths).realtime_sources(manifests)?;
+    for problem in found.problems {
+        eprintln!("warning: {problem}");
     }
-    live.set_sources(sources);
+    live.set_sources(found.sources);
     std::thread::scope(|scope| {
         for (feed_id, index) in live.due(now_unix_s()) {
             let live = &live;
@@ -690,11 +692,62 @@ fn parse_header(raw: &str) -> Result<(String, String)> {
     Ok((name.trim().to_owned(), value.trim().to_owned()))
 }
 
+/// The id of a feed that the workspace has, from an id or a catalogue
+/// reference.
+fn stored_feed(paths: &WorkspacePaths, feed: String) -> Result<String> {
+    let id = match CatalogReference::parse(&feed) {
+        None => return Ok(feed),
+        Some(CatalogReference::Feed(id)) => id,
+        Some(CatalogReference::Region(_)) => bail!("'{feed}' is a region; name one feed"),
+    };
+    let manifest = find_catalog_feed(paths, &id)?.with_context(|| {
+        format!(
+            "{feed} is not in the workspace; get it with `netweevil transit fetch {id} --import`"
+        )
+    })?;
+    Ok(manifest.feed_id)
+}
+
+/// The sources that stored feeds have from the catalogue.
+fn list_catalog_sources(paths: &WorkspacePaths, own: &RealtimeSources) -> Result<()> {
+    let manifests = read_feed_manifests(paths)?;
+    if manifests.iter().all(|manifest| manifest.origin.is_none()) {
+        return Ok(());
+    }
+    let loaded = load_catalog(&FeedStore::offline(paths))?;
+    for manifest in &manifests {
+        let Some(origin) = &manifest.origin else {
+            continue;
+        };
+        for source in loaded.catalog.realtime_sources(&origin.catalog_id) {
+            let url = source.endpoint.url.as_deref();
+            let added = own
+                .feeds
+                .get(&manifest.feed_id)
+                .is_some_and(|own| own.iter().any(|own| Some(own.url.as_str()) == url));
+            if !source.is_usable() || added {
+                continue;
+            }
+            let key = match source.endpoint.auth {
+                Some(_) => "; needs your own key",
+                None => "",
+            };
+            println!(
+                "{}\t{}\tfrom the catalogue{key}",
+                manifest.feed_id,
+                url.unwrap_or("address not public")
+            );
+        }
+    }
+    Ok(())
+}
+
 pub(crate) fn realtime(paths: &WorkspacePaths, command: RealtimeCommand) -> Result<()> {
     let store = NetworkStore::new(paths.transit_networks_dir());
     let mut sources = store.realtime_sources()?;
     match command {
         RealtimeCommand::Add { feed, url, headers } => {
+            let feed = stored_feed(paths, feed)?;
             let router = prepare_registered_transit_router(&read_transit_manifest(paths, &feed)?)?;
             if router.connections("realtime")?.bundle().details.is_none() {
                 eprintln!(
@@ -714,6 +767,7 @@ pub(crate) fn realtime(paths: &WorkspacePaths, command: RealtimeCommand) -> Resu
             println!("feed '{feed}' has the realtime source {label}");
         }
         RealtimeCommand::Remove { feed, url } => {
+            let feed = stored_feed(paths, feed)?;
             let own = sources.feeds.entry(feed.clone()).or_default();
             let before = own.len();
             own.retain(|known| url.as_ref().is_some_and(|url| known.url != *url));
@@ -732,14 +786,17 @@ pub(crate) fn realtime(paths: &WorkspacePaths, command: RealtimeCommand) -> Resu
                     println!("{feed_id}\t{}\t{}", source.label(), headers.join(","));
                 }
             }
+            list_catalog_sources(paths, &sources)?;
         }
         RealtimeCommand::Check { feed } => {
-            if !sources.feeds.contains_key(&feed) {
+            let feed = stored_feed(paths, feed)?;
+            let manifest = read_transit_manifest(paths, &feed)?;
+            let router = prepare_registered_transit_router(&manifest)?;
+            let router = Arc::clone(router.connections("realtime")?);
+            let live = fetch_live(paths, &[manifest], &[router])?;
+            if live.feed_ids().is_empty() {
                 bail!("feed '{feed}' has no realtime source; add one with `transit realtime add`");
             }
-            let router = prepare_registered_transit_router(&read_transit_manifest(paths, &feed)?)?;
-            let router = Arc::clone(router.connections("realtime")?);
-            let live = fetch_live(&store, &[router])?;
             let status = live.status(now_unix_s());
             println!("{}", serde_json::to_string_pretty(&status)?);
         }

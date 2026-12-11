@@ -319,6 +319,10 @@ pub(crate) struct CatalogImportRequest {
     clip: Option<TransitClipRequest>,
     #[serde(default)]
     extend_calendar: bool,
+    /// Keep the details that live data needs. Default: when the catalogue has
+    /// live data for the feed.
+    #[serde(default)]
+    realtime_details: Option<bool>,
     /// Allow the copy of the Transitous project when the publisher fails.
     #[serde(default)]
     mirror: bool,
@@ -338,6 +342,13 @@ pub(crate) async fn import_catalog_feeds(
     }
     if payload.name.is_some() && payload.feeds.len() > 1 {
         return Err(ApiError::bad_request("`name` is for one feed"));
+    }
+    if payload.timetable == TransitTimetableLayout::Patterns
+        && payload.realtime_details == Some(true)
+    {
+        return Err(ApiError::bad_request(
+            "`realtime_details` is for the default timetable layout; `timetable: patterns` has no live data",
+        ));
     }
     let store = FeedStore::online(&state.workspace.paths);
     if store.is_offline() {
@@ -400,6 +411,7 @@ pub(crate) async fn import_catalog_feeds(
         timetable: payload.timetable,
         clip,
         extend_calendar: payload.extend_calendar,
+        realtime_details: payload.realtime_details,
     };
     let options = FetchOptions {
         out_dir: store.files_dir(),

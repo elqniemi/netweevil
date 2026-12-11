@@ -14,14 +14,12 @@ use anyhow::{Result, ensure};
 use axum::Json;
 use axum::extract::{Path, State};
 use netweevil_feeds::CatalogReference;
-use netweevil_feedstore::stored_region_feeds;
+use netweevil_feedstore::{FeedStore, stored_region_feeds};
 use netweevil_persist::WorkspacePaths;
 use netweevil_transit::{
     PreparedTransitRouter, TransitModeOptions, TransitNamedCredit, TransitRealtimeMode, TransitStop,
 };
-use netweevil_transit_network::realtime::{
-    DEFAULT_MAX_AGE_S, LiveData, LiveFeedStatus, RealtimeSource, RealtimeSourceConfig,
-};
+use netweevil_transit_network::realtime::{DEFAULT_MAX_AGE_S, LiveData, LiveFeedStatus};
 use netweevil_transit_network::{
     FeedSelection, FeedSet, LinkCorrections, LiveFeed, NetworkFeed, NetworkOptions, NetworkStore,
     NetworkView, RealtimeUnavailable, StopLink, TransitNetworks, is_catalog_reference,
@@ -41,6 +39,8 @@ pub(crate) struct TransitHost {
     networks: TransitNetworks,
     live: LiveData,
     store: NetworkStore,
+    /// The sources of live data, and the transport to them.
+    feeds: FeedStore,
     /// Time between two requests to a source. Absent while nothing polls.
     interval: OnceLock<Duration>,
     /// The routers that the links and the live data were last set for.
@@ -59,6 +59,7 @@ impl TransitHost {
             networks: TransitNetworks::new(),
             live: LiveData::new(DEFAULT_MAX_AGE_S),
             store: NetworkStore::new(paths.transit_networks_dir()),
+            feeds: FeedStore::online(paths),
             interval: OnceLock::new(),
             known: Mutex::default(),
             link_problems: RwLock::default(),
@@ -102,7 +103,7 @@ impl TransitHost {
             self.load_links(runtime, &feeds);
         }
         if self.interval.get().is_some() {
-            self.load_sources(&routers);
+            self.load_sources(&feeds);
             let now_unix_s = now_unix_s();
             for feed_id in &changed {
                 if let Some(router) = routers.get(feed_id) {
@@ -172,29 +173,22 @@ impl TransitHost {
         self.networks.set_links(corrections, tables);
     }
 
-    fn load_sources(&self, routers: &BTreeMap<String, Arc<PreparedTransitRouter>>) {
-        let configured = self.store.realtime_sources().unwrap_or_else(|error| {
-            warn!(error = %format!("{error:#}"), "realtime sources cannot be read");
-            Default::default()
-        });
-        let mut sources = BTreeMap::new();
-        for (feed_id, configs) in configured.feeds {
-            if !routers.contains_key(&feed_id) {
-                continue;
+    /// Sets the sources of the loaded feeds: those of the feed catalogue and
+    /// those that the user added.
+    fn load_sources(&self, feeds: &[Arc<LoadedTransitFeed>]) {
+        let manifests = feeds
+            .iter()
+            .filter(|feed| feed.router.connections("realtime").is_ok())
+            .map(|feed| &feed.manifest);
+        match self.feeds.realtime_sources(manifests) {
+            Ok(live) => {
+                for problem in live.problems {
+                    warn!(%problem, "realtime source left out");
+                }
+                self.live.set_sources(live.sources);
             }
-            let own = configs
-                .into_iter()
-                .filter_map(|config| match native_source(config) {
-                    Ok(source) => Some(source),
-                    Err(error) => {
-                        warn!(feed_id, error = %format!("{error:#}"), "realtime source left out");
-                        None
-                    }
-                })
-                .collect();
-            sources.insert(feed_id, own);
+            Err(error) => warn!(error = %format!("{error:#}"), "no realtime sources"),
         }
-        self.live.set_sources(sources);
     }
 
     fn live_feed(&self, router: &Arc<PreparedTransitRouter>) -> LiveFeed {
@@ -205,18 +199,6 @@ impl TransitHost {
         }
         self.live.live_feed(router, None, now_unix_s())
     }
-}
-
-#[cfg(not(target_family = "wasm"))]
-fn native_source(config: RealtimeSourceConfig) -> Result<Arc<dyn RealtimeSource>> {
-    use netweevil_transit_network::realtime::HttpSource;
-    Ok(Arc::new(HttpSource::new(config, Default::default())?))
-}
-
-/// The browser build has no worker that could poll.
-#[cfg(target_family = "wasm")]
-fn native_source(_: RealtimeSourceConfig) -> Result<Arc<dyn RealtimeSource>> {
-    anyhow::bail!("this build has no network access")
 }
 
 /// Starts to poll the realtime sources of the loaded feeds. The worker ends
@@ -541,7 +523,7 @@ pub(crate) async fn put_feed_set(
         .collect::<Vec<_>>();
     if !references.is_empty() {
         crate::transit_catalog::with_catalog(&state.workspace, move |workspace, loaded| {
-            let store = netweevil_feedstore::FeedStore::offline(&workspace.paths);
+            let store = FeedStore::offline(&workspace.paths);
             for reference in &references {
                 store
                     .feeds_of(&loaded.catalog, reference, true)

@@ -6,6 +6,7 @@ use axum::http::{Request, StatusCode};
 use netweevil_query::testing::{edge, topology};
 use netweevil_transit::{TransitImportOptions, import_gtfs};
 use netweevil_transit_network::RealtimeSources;
+use netweevil_transit_network::realtime::RealtimeSourceConfig;
 use netweevil_transit_network::realtime::proto::{
     FeedEntity, FeedMessage, StopTimeEvent, StopTimeUpdate, TripDescriptor, TripUpdate,
 };
@@ -342,4 +343,153 @@ async fn polled_live_data_is_used_and_required_fails_without_it() {
         error.contains("'west'") && !error.contains("'east'"),
         "{error}"
     );
+}
+
+/// Catalogue references in requests and feed sets, the credit of each feed,
+/// and live data from the sources of the catalogue.
+#[tokio::test(flavor = "multi_thread")]
+async fn catalogue_feeds_are_named_credited_and_polled() {
+    use netweevil_feeds::{
+        CATALOG_SCHEMA_VERSION, Catalog, CatalogFeed, Endpoint, FeedLicense, RealtimeSource,
+        Region, encode_catalog,
+    };
+    let api = Api::new();
+    let workspace = &api.state.workspace;
+    let path = "/v1/transit-route";
+    let feed = |name: &str, live: Option<String>| CatalogFeed {
+        id: format!("xx/{name}"),
+        region: "xx".into(),
+        name: name.into(),
+        endpoint: Endpoint {
+            url: Some("https://example.test/gtfs.zip".into()),
+            ..Endpoint::default()
+        },
+        realtime: live
+            .into_iter()
+            .map(|url| RealtimeSource {
+                endpoint: Endpoint {
+                    url: Some(url),
+                    ..Endpoint::default()
+                },
+                ..RealtimeSource::default()
+            })
+            .collect(),
+        license: FeedLicense {
+            spdx: Some("CC-BY-4.0".into()),
+            ..FeedLicense::default()
+        },
+        ..CatalogFeed::default()
+    };
+    let catalog = Catalog {
+        schema_version: CATALOG_SCHEMA_VERSION,
+        revision: netweevil_feeds::CatalogRevision {
+            date: "2999-01-01".into(),
+            ..Default::default()
+        },
+        regions: vec![
+            Region {
+                code: "xx".into(),
+                ..Region::default()
+            },
+            Region {
+                code: "yy".into(),
+                ..Region::default()
+            },
+        ],
+        feeds: vec![
+            feed("east", Some(serve(vec![update(120)]))),
+            feed("north", None),
+            feed("west", None),
+        ],
+        diagnostics: Vec::new(),
+    };
+    let file = workspace.paths.transit_catalog_dir.join("catalog.json.gz");
+    std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+    std::fs::write(file, encode_catalog(&catalog).unwrap()).unwrap();
+    let runtime = workspace.runtime().unwrap();
+    for name in ["east", "west"] {
+        let file = workspace
+            .paths
+            .transit_feeds_dir
+            .join(format!("{name}.json"));
+        let mut manifest: netweevil_transit::TransitFeedManifest =
+            netweevil_persist::read_json(&file).unwrap();
+        manifest.origin = Some(netweevil_transit::TransitFeedOrigin {
+            catalog_id: format!("xx/{name}"),
+            license: "CC-BY-4.0".into(),
+            ..Default::default()
+        });
+        netweevil_persist::write_json(&file, &manifest).unwrap();
+        let loaded = crate::state::load_transit_feed(
+            &workspace.paths,
+            "test",
+            &runtime.profiles,
+            name,
+            None,
+        );
+        runtime.insert_transit_feed(loaded.unwrap());
+    }
+    workspace.transit_feeds_changed();
+
+    // One feed by its id and by its catalogue id is the same request.
+    let one = api
+        .ok("POST", path, journey(6.02, json!({"feed_id": "east"})))
+        .await;
+    assert_eq!(one["service"]["credit"]["catalog_id"], "xx/east");
+    let also = journey(6.02, json!({"feed_ids": ["catalog:xx/east"]}));
+    assert_eq!(one, api.ok("POST", path, also).await);
+
+    // A region and a set with references are the loaded feeds.
+    let region = api
+        .ok(
+            "POST",
+            path,
+            journey(6.04, json!({"feed_ids": ["catalog:xx"]})),
+        )
+        .await;
+    assert_eq!(region["service"]["feed_ids"], json!(["east", "west"]));
+    assert_eq!(region["service"]["feeds_not_loaded"], json!(["xx/north"]));
+    let credits = region["service"]["credits"].as_array().unwrap();
+    assert_eq!(credits.len(), 2);
+    assert_eq!(credits[1]["feed_id"], "west");
+    assert_eq!(credits[1]["license"], "CC-BY-4.0");
+    let set = json!({"feed_ids": ["catalog:xx/west", "east", "catalog:xx/east"]});
+    api.ok("PUT", "/v1/transit-feed-sets/all", set).await;
+    let by_set = api
+        .ok("POST", path, journey(6.04, json!({"feed_set": "all"})))
+        .await;
+    assert_eq!(by_set["result"], region["result"]);
+    let wrong = json!({"feed_ids": ["catalog:xx/south"]});
+    let (status, _) = api.call("PUT", "/v1/transit-feed-sets/bad", wrong).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+
+    // A feed that is not loaded: 404 with the request that gets it.
+    for name in ["catalog:xx/north", "catalog:yy"] {
+        let names = json!({"feed_ids": ["east", name]});
+        let (status, error) = api.call("POST", path, journey(6.04, names)).await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{error}");
+        assert!(
+            error.to_string().contains("/v1/transit-catalog/import"),
+            "{error}"
+        );
+    }
+
+    start_polling(workspace, Duration::from_secs(30));
+    let live = journey(
+        6.02,
+        json!({"feed_id": "catalog:xx/east", "realtime": "required"}),
+    );
+    let mut answer = (StatusCode::OK, Value::Null);
+    for _ in 0..200 {
+        answer = api.call("POST", path, live.clone()).await;
+        if answer.0 == StatusCode::OK {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    let (status, answer) = answer;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    assert_eq!(answer["service"]["credit"]["catalog_id"], "xx/east");
+    let leg = &answer["result"]["legs"][1];
+    assert_eq!(leg["realtime"]["departure_delay_s"], 120);
 }

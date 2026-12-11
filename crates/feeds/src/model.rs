@@ -248,12 +248,28 @@ impl RealtimeSource {
     /// False for a source that the feed list leaves out, and for one that
     /// only has vehicle positions.
     pub fn is_usable(&self) -> bool {
-        self.skip.is_none()
-            && (self.entities.is_empty()
-                || self
-                    .entities
-                    .iter()
-                    .any(|entity| *entity != RealtimeEntity::VehiclePositions))
+        self.skip.is_none() && !self.has_only_vehicle_positions()
+    }
+
+    /// Most entries do not say what they contain. Then the address tells,
+    /// when its path names vehicle positions and nothing else: to ask for
+    /// them would be a useless load for the publisher.
+    fn has_only_vehicle_positions(&self) -> bool {
+        if !self.entities.is_empty() {
+            let mut entities = self.entities.iter();
+            return entities.all(|entity| *entity == RealtimeEntity::VehiclePositions);
+        }
+        let url = self.endpoint.url.as_deref().unwrap_or_default();
+        let path = url.split('?').next().unwrap_or_default();
+        let path = path
+            .chars()
+            .filter(char::is_ascii_alphanumeric)
+            .collect::<String>()
+            .to_ascii_lowercase();
+        path.contains("vehicleposition")
+            && !["trip", "update", "alert"]
+                .iter()
+                .any(|word| path.contains(word))
     }
 }
 
