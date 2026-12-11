@@ -105,7 +105,7 @@ function placeholderOf(spec: ScalarSpec): string | undefined {
 }
 
 /** One control without its label: used in fields and in table cells. */
-function ScalarInput({ spec, value, onChange, invalid, label, compact }: { spec: ScalarSpec; value: unknown; onChange: (next: unknown) => void; invalid: boolean; label: string; compact?: boolean }) {
+export function ScalarInput({ spec, value, onChange, invalid, label, compact }: { spec: ScalarSpec; value: unknown; onChange: (next: unknown) => void; invalid: boolean; label: string; compact?: boolean }) {
   const { context } = useContext(Environment);
   const [text, edit] = useBuffer(spec, value, onChange);
   if (spec.kind === "check") {
@@ -696,11 +696,11 @@ export function SchemaFields({ specs, value, onChange, base, tag, elsewhere }: {
   );
 }
 
-export function SchemaForm({ specs, value, onChange, context, issues, controls, scope, pickRoad }: { specs: Spec[]; value: Obj; onChange: (next: Obj) => void; context: EditorContext; issues: Issue[]; controls?: CustomControls; scope: string; pickRoad?: RoadPicker }) {
+export function SchemaForm({ specs, value, onChange, context, issues, controls, scope, pickRoad, base = "", elsewhere }: { specs: Spec[]; value: Obj; onChange: (next: Obj) => void; context: EditorContext; issues: Issue[]; controls?: CustomControls; scope: string; pickRoad?: RoadPicker; /** Path of the value in the document, when the form shows a part of it. */ base?: string; elsewhere?: ReadonlySet<string> }) {
   const environment = useMemo(() => ({ context, issues, controls: controls ?? {}, scope, pickRoad }), [context, issues, controls, scope, pickRoad]);
   return (
     <Environment.Provider value={environment}>
-      <SchemaFields specs={specs} value={value} onChange={onChange} base="" />
+      <SchemaFields specs={specs} value={value} onChange={onChange} base={base} elsewhere={elsewhere} />
     </Environment.Provider>
   );
 }
