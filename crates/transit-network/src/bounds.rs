@@ -103,15 +103,20 @@ impl<'a> Stream<'a> {
             let visible = self.visible.expect("some rows are hidden");
             for word in start / 64..end.div_ceil(64) {
                 let mut bits = visible.word(word, start, end);
+                // Most rows are visible: take them in groups that touch.
                 while bits != 0 {
-                    let position = word * 64 + bits.trailing_zeros() as usize;
-                    bits &= bits - 1;
-                    let row = &self.rows[position];
-                    if row.departure_s >= until_s {
-                        return Some(position);
-                    }
-                    if !step(position, row) {
-                        return None;
+                    let first = bits.trailing_zeros();
+                    let last = first + (!(bits >> first)).trailing_zeros();
+                    bits &= (!0_u64).checked_shl(last).unwrap_or(0);
+                    let first = word * 64 + first as usize;
+                    let rows = &self.rows[first..word * 64 + last as usize];
+                    for (offset, row) in rows.iter().enumerate() {
+                        if row.departure_s >= until_s {
+                            return Some(first + offset);
+                        }
+                        if !step(first + offset, row) {
+                            return None;
+                        }
                     }
                 }
             }
@@ -142,14 +147,17 @@ impl<'a> Stream<'a> {
             for word in (start / 64..end.div_ceil(64)).rev() {
                 let mut bits = visible.word(word, start, end);
                 while bits != 0 {
-                    let bit = 63 - bits.leading_zeros();
-                    bits ^= 1 << bit;
-                    let position = word * 64 + bit as usize;
-                    let row = &self.rows[position];
-                    if row.departure_s < from_s {
-                        return position + 1;
+                    let last = 64 - bits.leading_zeros();
+                    let first = last - (!(bits << (64 - last))).leading_zeros();
+                    bits &= !((!0_u64) << first);
+                    let first = word * 64 + first as usize;
+                    let rows = &self.rows[first..word * 64 + last as usize];
+                    for (offset, row) in rows.iter().enumerate().rev() {
+                        if row.departure_s < from_s {
+                            return first + offset + 1;
+                        }
+                        step(first + offset, row);
                     }
-                    step(position, row);
                 }
             }
         } else {
