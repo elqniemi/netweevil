@@ -12,9 +12,11 @@ import { AreaBanner, CommandPalette, HoverCard, JobsPanel, Settings, TopBar, use
 import { ToolPanel, runCurrentTool } from "./ui/ToolPanel";
 import { getState } from "./state/store";
 import { useProfilesOpen } from "./editors/profile/host";
+import { useTimetableOpen } from "./editors/timetable/host";
 
 // Loaded when first opened, so it stays out of the first paint.
 const ProfileCreatorPanel = lazy(() => import("./panels/ProfileCreatorPanel").then((m) => ({ default: m.ProfileCreatorPanel })));
+const TimetablePanel = lazy(() => import("./panels/TimetablePanel").then((m) => ({ default: m.TimetablePanel })));
 
 function Sidebar() {
   const panel = useStore((s) => s.panel);
@@ -158,6 +160,7 @@ export function App() {
   const dropping = useFileDrop();
   const updateReady = useStore((s) => s.updateReady);
   const profilesOpen = useProfilesOpen();
+  const timetableOpen = useTimetableOpen();
   return (
     <div className="app">
       <a className="skip-link" href="#panel">
@@ -169,6 +172,10 @@ export function App() {
           {profilesOpen ? (
             <Suspense fallback={null}>
               <ProfileCreatorPanel />
+            </Suspense>
+          ) : timetableOpen ? (
+            <Suspense fallback={null}>
+              <TimetablePanel />
             </Suspense>
           ) : (
             <Sidebar />

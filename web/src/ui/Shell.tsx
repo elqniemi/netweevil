@@ -1,4 +1,5 @@
 import { closeProfiles, openProfiles, profilesOpen } from "../editors/profile/host";
+import { closeTimetable, openTimetable, timetableOpen } from "../editors/timetable/host";
 import { setCellBrush, useCellBrush } from "../state/cellBrush";
 import { clickTarget, setClickTarget, useMapEdit } from "../state/mapEdit";
 import { useEffect, useMemo, useRef, useState } from "react";
@@ -44,7 +45,7 @@ export function TopBar() {
   const [copied, setCopied] = useState(false);
   return (
     <header className="topbar">
-      <button type="button" className="icon-btn" aria-label={sidebarOpen ? "Hide the side panel" : "Show the side panel"} aria-pressed={sidebarOpen} onClick={() => (profilesOpen() ? closeProfiles() : setState({ sidebarOpen: !sidebarOpen }))}>
+      <button type="button" className="icon-btn" aria-label={sidebarOpen ? "Hide the side panel" : "Show the side panel"} aria-pressed={sidebarOpen} onClick={() => (profilesOpen() ? closeProfiles() : timetableOpen() ? closeTimetable() : setState({ sidebarOpen: !sidebarOpen }))}>
         <Icon name="panel" />
       </button>
       <span className="wordmark">NetWeevil</span>
@@ -135,6 +136,7 @@ function commands(): Command[] {
   const action = (id: string, label: string, run: () => void) => list.push({ id, label, group: "Actions", run });
   action("data", "Open stored data and imports", () => setState({ panel: "data", sidebarOpen: true }));
   action("profiles", "Create or edit travel profiles", () => openProfiles());
+  action("timetable", "Edit timetables: new lines, frequencies, variants", () => (closeProfiles(), openTimetable({ kind: "list" })));
   action("jobs", "Show jobs", () => setState({ jobsOpen: true }));
   action("settings", "Open settings", () => setState({ settingsOpen: true }));
   action("clear", "Remove all points and the result", clearAll);

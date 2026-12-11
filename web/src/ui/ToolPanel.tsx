@@ -29,6 +29,9 @@ import { formatClock, parseClock, stopLetter } from "../tools/clock";
 import { fieldDefaults, type Field, type SlotDef, type ToolDef } from "../tools/registry";
 import { selectedModes } from "../state/transitModes";
 import { EDITORS } from "../editors/defs";
+import { EditsPicker } from "../editors/timetable/EditsPicker";
+import { listEdits, setEditsLister } from "../editors/timetable/host";
+import type { EditSummary } from "../editors/timetable/model";
 import { fmtNumber } from "./format";
 import { StructuredField } from "./StructuredField";
 import { VrpImport, type InstanceSource } from "./VrpImport";
@@ -38,6 +41,9 @@ import { TrafficStatus } from "../panels/TrafficStatus";
 import { IndoorPicker } from "../panels/IndoorPicker";
 import { CellsPanel } from "../panels/CellsPanel";
 import { GtfsEditorPanel } from "../panels/GtfsEditorPanel";
+
+// The edit pickers of the transit tools and forms read the stored edits from the engine.
+setEditsLister(async () => (await engine().call<EditSummary[]>("GET", "/v1/transit-edits")).data);
 
 function coordinate(point: InputPoint, digits = 5): string {
   return `${point.lat.toFixed(digits)}, ${point.lon.toFixed(digits)}`;
@@ -101,6 +107,15 @@ function FieldControl({ tool, field, value, service }: { tool: ToolDef; field: F
         </select>
         {hint}
       </label>
+    );
+  }
+  if (field.type === "edits") {
+    return (
+      <div className="field field-wide">
+        <span>{field.label}</span>
+        <EditsPicker value={value} onChange={set} list={listEdits} />
+        {hint}
+      </div>
     );
   }
   if (field.type === "clock") {

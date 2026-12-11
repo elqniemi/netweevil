@@ -64,7 +64,7 @@ cargo build -p netweevil-wasm --lib --target wasm32-wasip1 --profile wasm-releas
 
 OUT="web/public/engine"
 mkdir -p "$OUT"
-BUILT="target/wasm32-wasip1/wasm-release/netweevil_wasm.wasm"
+BUILT="${CARGO_TARGET_DIR:-target}/wasm32-wasip1/wasm-release/netweevil_wasm.wasm"
 WASM_OPT="web/node_modules/.bin/wasm-opt"
 if [[ -x "$WASM_OPT" && "${NETWEEVIL_SKIP_WASM_OPT:-0}" != "1" ]]; then
   "$WASM_OPT" -O3 --enable-simd --enable-bulk-memory --enable-nontrapping-float-to-int \
