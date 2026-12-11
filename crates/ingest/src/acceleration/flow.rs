@@ -2,8 +2,11 @@
 
 use anyhow::Result;
 
-use super::dissection::{Cell, CutBound, ROLE_INNER, ROLE_SINK, ROLE_SOURCE, Split};
+use super::dissection::{Cell, CutBound, Projection, ROLE_INNER, ROLE_SINK, ROLE_SOURCE, Split};
 use crate::topology::checked_u32;
+
+// Rows are short, so positions within a row are stored in one byte. Rows
+// longer than that fall back to searching, or to their own order.
 
 /// Vertex-capacity flow network of one cell, shared by all projection
 /// directions and read straight from the cell adjacency.
@@ -16,9 +19,13 @@ use crate::topology::checked_u32;
 /// the internal arc of node `v` is link `heads.len() + v`.
 pub(super) struct FlowGraph<'a> {
     cell: &'a Cell,
-    /// Index of the opposite cell arc `w -> v` of every cell arc `v -> w`.
-    rev: Vec<u32>,
+    /// Position of the opposite cell arc `w -> v` in the row of `w`, for
+    /// every cell arc `v -> w`; [`FAR_POSITION`] when it does not fit.
+    back: Vec<u8>,
 }
+
+/// Marks positions from which on a row is searched instead.
+const FAR_POSITION: u8 = u8::MAX;
 
 fn entry(node: usize) -> usize {
     2 * node
@@ -38,21 +45,41 @@ impl<'a> FlowGraph<'a> {
         // Rows are sorted and the adjacency is symmetric, so the lower
         // neighbours of `w` are met in ascending order while scanning the
         // nodes in ascending order.
-        let mut rev = vec![0_u32; cell.heads.len()];
+        let mut back = vec![0_u8; cell.heads.len()];
+        let position_of = |arc: usize, row: usize| {
+            u8::try_from(arc - cell.first_out[row] as usize).unwrap_or(FAR_POSITION)
+        };
         let mut cursor = cell.first_out[..cell.len()].to_vec();
         for node in 0..cell.len() {
             for arc in cell.first_out[node] as usize..cell.first_out[node + 1] as usize {
                 let neighbour = cell.heads[arc] as usize;
                 if neighbour > node {
-                    let back = cursor[neighbour] as usize;
+                    let opposite = cursor[neighbour] as usize;
                     cursor[neighbour] += 1;
-                    debug_assert_eq!(cell.heads[back] as usize, node);
-                    rev[arc] = back as u32;
-                    rev[back] = arc as u32;
+                    debug_assert_eq!(cell.heads[opposite] as usize, node);
+                    back[arc] = position_of(opposite, neighbour);
+                    back[opposite] = position_of(arc, node);
                 }
             }
         }
-        Ok(Self { cell, rev })
+        Ok(Self { cell, back })
+    }
+
+    /// Index of the opposite arc `head -> node` of the cell arc `arc`, which
+    /// is `node -> head`.
+    fn opposite(&self, arc: usize, node: usize, head: usize) -> usize {
+        let first = self.cell.first_out[head] as usize;
+        match self.back[arc] {
+            FAR_POSITION => {
+                first
+                    + self
+                        .cell
+                        .neighbours(head)
+                        .binary_search(&(node as u32))
+                        .expect("cell adjacency is symmetric")
+            }
+            position => first + usize::from(position),
+        }
     }
 
     fn internal_link(&self, node: usize) -> u32 {
@@ -78,7 +105,7 @@ impl FlowGraph<'_> {
         if is_exit(flow_node) {
             (entry(neighbour), arc as u32)
         } else {
-            (exit(neighbour), self.rev[arc])
+            (exit(neighbour), self.opposite(arc, node, neighbour) as u32)
         }
     }
 }
@@ -93,9 +120,9 @@ struct FlowState<'a> {
     graph: &'a FlowGraph<'a>,
     role: &'a [u8],
     /// Flow through the internal arc of every cell node.
-    through: Vec<bool>,
+    through: BitSet,
     /// Flow on every cell arc.
-    flow: Vec<bool>,
+    flow: BitSet,
 }
 
 impl<'a> FlowState<'a> {
@@ -116,21 +143,21 @@ impl<'a> FlowState<'a> {
         Some(Self {
             graph,
             role,
-            through: vec![false; cell.len()],
-            flow: vec![false; cell.heads.len()],
+            through: BitSet::new(cell.len()),
+            flow: BitSet::new(cell.heads.len()),
         })
     }
 
     /// Whether `link` has residual capacity leaving `from`.
     fn residual(&self, link: u32, from: usize) -> bool {
         let link = link as usize;
-        let cell_arcs = self.flow.len();
+        let cell_arcs = self.graph.cell.heads.len();
         if link >= cell_arcs {
             // Entry to exit while unused, exit to entry while used.
-            self.through[link - cell_arcs] == (is_exit(from))
+            self.through.contains(link - cell_arcs) == is_exit(from)
         } else {
             // Exit to entry is unbounded; entry to exit undoes flow.
-            is_exit(from) || self.flow[link]
+            is_exit(from) || self.flow.contains(link)
         }
     }
 
@@ -138,15 +165,15 @@ impl<'a> FlowState<'a> {
     fn push(&mut self, link: u32, from: usize) {
         debug_assert!(self.residual(link, from), "augmenting arcs keep capacity");
         let link = link as usize;
-        let cell_arcs = self.flow.len();
+        let cell_arcs = self.graph.cell.heads.len();
         if link >= cell_arcs {
-            self.through[link - cell_arcs] = !is_exit(from);
+            self.through.set(link - cell_arcs, !is_exit(from));
         } else {
             debug_assert!(
-                self.flow[link] != (is_exit(from)),
+                self.flow.contains(link) != is_exit(from),
                 "cell arcs carry at most one unit"
             );
-            self.flow[link] = is_exit(from);
+            self.flow.set(link, is_exit(from));
         }
     }
 }
@@ -160,15 +187,15 @@ struct Frame {
     next: u32,
 }
 
-/// A set of flow nodes as one bit each.
-struct FlowNodeSet {
+/// A set of small integers as one bit each.
+pub(super) struct BitSet {
     words: Vec<u64>,
 }
 
-impl FlowNodeSet {
-    fn new(flow_nodes: usize) -> Self {
+impl BitSet {
+    fn new(len: usize) -> Self {
         Self {
-            words: vec![0; flow_nodes.div_ceil(64)],
+            words: vec![0; len.div_ceil(64)],
         }
     }
 
@@ -176,14 +203,20 @@ impl FlowNodeSet {
         self.words.fill(0);
     }
 
-    fn contains(&self, flow_node: usize) -> bool {
-        self.words[flow_node / 64] & (1 << (flow_node % 64)) != 0
+    fn contains(&self, index: usize) -> bool {
+        self.words[index / 64] & (1 << (index % 64)) != 0
     }
 
-    /// Adds `flow_node` and returns whether it was absent.
-    fn insert(&mut self, flow_node: usize) -> bool {
-        let word = &mut self.words[flow_node / 64];
-        let bit = 1 << (flow_node % 64);
+    fn set(&mut self, index: usize, present: bool) {
+        let word = &mut self.words[index / 64];
+        let bit = 1 << (index % 64);
+        *word = if present { *word | bit } else { *word & !bit };
+    }
+
+    /// Adds `index` and returns whether it was absent.
+    fn insert(&mut self, index: usize) -> bool {
+        let word = &mut self.words[index / 64];
+        let bit = 1 << (index % 64);
         let absent = *word & bit == 0;
         *word |= bit;
         absent
@@ -191,18 +224,19 @@ impl FlowNodeSet {
 }
 
 /// The cell arcs of every row sorted by the neighbour's projection,
-/// farthest first, as positions within the row. Rows too long for 16-bit
-/// positions keep their own order.
+/// farthest first, as positions within the row. Rows too long for 8-bit
+/// positions keep their own order; the order only steers the search, the
+/// cut it finds is the same.
 struct NeighbourOrder {
-    position: Vec<u16>,
+    position: Vec<u8>,
 }
 
 impl NeighbourOrder {
-    fn new(cell: &Cell, projection: &[f32]) -> Self {
-        let mut position = vec![0_u16; cell.heads.len()];
+    fn new(cell: &Cell, projection: Projection<'_>) -> Self {
+        let mut position = vec![0_u8; cell.heads.len()];
         for node in 0..cell.len() {
             let row = cell.neighbours(node);
-            let Ok(degree) = u16::try_from(row.len()) else {
+            let Ok(degree) = u8::try_from(row.len()) else {
                 continue;
             };
             let slots =
@@ -211,8 +245,9 @@ impl NeighbourOrder {
                 *slot = index;
             }
             slots.sort_by(|&left, &right| {
-                projection[row[right as usize] as usize]
-                    .total_cmp(&projection[row[left as usize] as usize])
+                projection
+                    .at(row[right as usize] as usize)
+                    .total_cmp(&projection.at(row[left as usize] as usize))
             });
         }
         Self { position }
@@ -226,7 +261,7 @@ impl NeighbourOrder {
         }
         let node = flow_node / 2;
         let degree = (cell.first_out[node + 1] - cell.first_out[node]) as usize;
-        if degree > usize::from(u16::MAX) {
+        if degree > usize::from(u8::MAX) {
             return rank;
         }
         usize::from(self.position[cell.first_out[node] as usize + rank - 1]) + 1
@@ -247,9 +282,9 @@ impl NeighbourOrder {
 /// cut is at least that flow, so it can no longer win.
 fn max_flow(
     state: &mut FlowState<'_>,
-    projection: &[f32],
+    projection: Projection<'_>,
     bound: CutBound<'_>,
-) -> Option<FlowNodeSet> {
+) -> Option<BitSet> {
     if !bound.admits(0) {
         return None;
     }
@@ -267,10 +302,10 @@ fn max_flow(
         })
         .map(exit)
         .collect::<Vec<_>>();
-    sources.sort_by(|&left, &right| projection[right / 2].total_cmp(&projection[left / 2]));
+    sources.sort_by(|&left, &right| projection.at(right / 2).total_cmp(&projection.at(left / 2)));
     let order = NeighbourOrder::new(cell, projection);
 
-    let mut visited = FlowNodeSet::new(2 * cell.len());
+    let mut visited = BitSet::new(2 * cell.len());
     let mut stack = Vec::<Frame>::new();
     let mut flow = 0_u32;
     loop {
@@ -335,32 +370,62 @@ fn max_flow(
     }
 }
 
-/// Splits a cell along one source/sink assignment with a minimum vertex cut.
-pub(super) fn flow_split(
+/// A minimum vertex cut of a cell for one source/sink assignment.
+pub(super) struct Cut {
+    role: Vec<u8>,
+    /// Flow nodes on the source side.
+    in_source: BitSet,
+    /// Number of cell nodes in the separator.
+    pub(super) size: u32,
+}
+
+impl Cut {
+    fn in_separator(&self, node: usize) -> bool {
+        self.role[node] == ROLE_INNER
+            && self.in_source.contains(entry(node))
+            && !self.in_source.contains(exit(node))
+    }
+
+    /// The two sides and the separator as lists of cell nodes.
+    pub(super) fn into_split(self) -> Split {
+        let mut split = Split {
+            side_a: Vec::new(),
+            side_b: Vec::new(),
+            separator: Vec::with_capacity(self.size as usize),
+        };
+        for (node, &role) in self.role.iter().enumerate() {
+            let part = if self.in_separator(node) {
+                &mut split.separator
+            } else if role == ROLE_SOURCE
+                || role == ROLE_INNER && self.in_source.contains(exit(node))
+            {
+                &mut split.side_a
+            } else {
+                &mut split.side_b
+            };
+            part.push(node as u32);
+        }
+        split
+    }
+}
+
+/// Cuts a cell along one source/sink assignment with a minimum vertex cut.
+pub(super) fn flow_cut(
     graph: &FlowGraph<'_>,
-    role: &[u8],
-    projection: &[f32],
+    role: Vec<u8>,
+    projection: Projection<'_>,
     bound: CutBound<'_>,
-) -> Option<Split> {
-    let mut state = FlowState::new(graph, role)?;
+) -> Option<Cut> {
+    let mut state = FlowState::new(graph, &role)?;
     let in_source = max_flow(&mut state, projection, bound)?;
     drop(state);
-
-    let mut side_a = Vec::new();
-    let mut side_b = Vec::new();
-    let mut separator = Vec::new();
-    for (node, &node_role) in role.iter().enumerate() {
-        match node_role {
-            ROLE_SOURCE => side_a.push(node as u32),
-            ROLE_SINK => side_b.push(node as u32),
-            _ if in_source.contains(exit(node)) => side_a.push(node as u32),
-            _ if in_source.contains(entry(node)) => separator.push(node as u32),
-            _ => side_b.push(node as u32),
-        }
-    }
-    Some(Split {
-        side_a,
-        side_b,
-        separator,
-    })
+    let mut cut = Cut {
+        role,
+        in_source,
+        size: 0,
+    };
+    cut.size = (0..cut.role.len())
+        .filter(|&node| cut.in_separator(node))
+        .count() as u32;
+    Some(cut)
 }

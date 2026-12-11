@@ -29,7 +29,7 @@ use netweevil_persist::{
 use rustc_hash::FxHashMap;
 
 use crate::acceleration::{
-    PatchedOrder, build_with_order, nested_dissection_order, patch_edge_order,
+    PatchedOrder, RoadStates, build_with_order, nested_dissection_order, patch_edge_order,
 };
 use crate::compact::{CompactionOptions, ShapeNodeRemoval};
 use crate::dem::DemRaster;
@@ -264,11 +264,10 @@ where
     state.write_snapshot(
         Path::new(&refs.source.path),
         refs.topology.bundle_id.clone(),
-        &topology_node_ids,
+        topology_node_ids.clone(),
         &enrichment,
     )?;
-    let scan = state.into_scan_output(&source_node_ids, enrichment.admin_boundaries.is_none());
-    drop(source_node_ids);
+    let scan = state.into_scan_output(source_node_ids, enrichment.admin_boundaries.is_none());
     timer.lap("write source snapshot");
     let ordering = manifest.acceleration_ordering.clone().unwrap_or_else(|| {
         // Datasets without an ordering record measure against the build
@@ -427,8 +426,9 @@ pub(crate) fn rebuild_dataset(
     let (topology, names, meta, dem) = (built.bundle, built.names, built.meta, built.dem);
     timer.lap("build topology");
 
+    let states = RoadStates::new(&topology);
     let patched = patch_edge_order(
-        &topology,
+        &states,
         &previous_ranks(previous, &topology, topology_node_ids),
     )?;
     timer.lap("patch order");
@@ -442,7 +442,7 @@ pub(crate) fn rebuild_dataset(
         ),
     );
     let mut acceleration = build_with_order(
-        &topology,
+        &states.graph,
         topology_bundle_id.clone(),
         patched.order.clone(),
         progress,
@@ -465,9 +465,12 @@ pub(crate) fn rebuild_dataset(
                 topology.edge_count()
             ),
         );
-        let order = nested_dissection_order(&topology)?;
+        // The patched hierarchy is replaced; release it first.
+        drop(acceleration);
+        let RoadStates { graph, midpoints } = states;
+        let order = nested_dissection_order(&graph, midpoints)?;
         timer.lap("reorder");
-        acceleration = build_with_order(&topology, topology_bundle_id, order, progress)?;
+        acceleration = build_with_order(&graph, topology_bundle_id, order, progress)?;
         timer.lap("contract reordered");
     }
     Ok(RebuiltDataset {

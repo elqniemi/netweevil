@@ -82,15 +82,11 @@ impl DatasetAccelerationBundle {
     ) -> Result<Self, String> {
         let states = edge_order.len();
         check_state_count(states)?;
-        let mut edge_rank = vec![u32::MAX; states];
-        for (rank, &edge) in edge_order.iter().enumerate() {
-            match edge_rank.get_mut(edge as usize) {
-                Some(slot) if *slot == u32::MAX => *slot = rank as u32,
-                _ => return Err("CCH edge order is not a permutation".to_string()),
-            }
-        }
-        let ranked = |arcs: &[(u32, u32)], upward: bool| -> Result<Vec<(u32, u32)>, String> {
-            arcs.iter()
+        let edge_rank = ranks_of(&edge_order)?;
+        // Rows of one direction by the lower-ranked endpoint, sorted.
+        let rows = |arcs: &[(u32, u32)], upward: bool| -> Result<_, String> {
+            let mut pairs = arcs
+                .iter()
                 .map(|&(tail, head)| {
                     let rank = |edge: u32| {
                         edge_rank
@@ -102,44 +98,44 @@ impl DatasetAccelerationBundle {
                     if (tail < head) != upward || tail == head {
                         return Err("CCH arc points against its rank direction".to_string());
                     }
-                    Ok((tail, head))
+                    Ok(if upward { (tail, head) } else { (head, tail) })
                 })
-                .collect()
+                .collect::<Result<Vec<_>, _>>()?;
+            pairs.sort_unstable();
+            let mut counts = vec![0_u32; states + 1];
+            for &(row, _) in &pairs {
+                counts[row as usize + 1] += 1;
+            }
+            let entries = pairs.into_iter().map(|(_, entry)| entry).collect();
+            Ok((CsrOffsets::from_shifted_counts(counts), entries))
         };
-        let upward = ranked(upward, true)?;
-        let downward = ranked(downward, false)?;
-        // Rows of `(row, entry)` pairs, entries in the order `key` sorts.
-        let csr = |pairs: &[(u32, u32)], key: &dyn Fn(u32) -> u32| {
-            let mut first = vec![0_u64; states + 1];
-            for &(row, _) in pairs {
-                first[row as usize + 1] += 1;
-            }
-            for row in 0..states {
-                first[row + 1] += first[row];
-            }
-            let mut cursor = first[..states].to_vec();
-            let mut entries = vec![0_u32; pairs.len()];
-            for &(row, entry) in pairs {
-                let slot = &mut cursor[row as usize];
-                entries[*slot as usize] = entry;
-                *slot += 1;
-            }
-            for row in 0..states {
-                entries[first[row] as usize..first[row + 1] as usize]
-                    .sort_unstable_by_key(|&entry| key(entry));
-            }
-            (first, entries)
-        };
-        let by_rank = |rank: u32| rank;
-        let by_edge = |rank: u32| edge_order[rank as usize];
-        let (upward_first_out, upward_head) = csr(&upward, &by_rank);
-        let inverted = downward
-            .iter()
-            .map(|&(tail, head)| (head, tail))
-            .collect::<Vec<_>>();
-        let (downward_first_in, downward_tail) = csr(&inverted, &by_rank);
-        drop(inverted);
-        let (downward_first_out, downward_head) = csr(&downward, &by_edge);
+        let (upward_first_out, upward_head) = rows(upward, true)?;
+        let (downward_first_in, downward_tail) = rows(downward, false)?;
+        Self::from_ranked_rows(
+            source_topology_bundle_id,
+            stats,
+            edge_order,
+            edge_rank,
+            (upward_first_out, upward_head),
+            (downward_first_in, downward_tail),
+        )
+    }
+
+    /// The hierarchy over `edge_order` from rows that are already laid out
+    /// as the bundle stores them: the head ranks of the upward arcs by tail
+    /// rank and the tail ranks of the downward arcs by head rank, each row
+    /// ascending. The arrays become the bundle's without a copy.
+    pub fn from_ranked_rows(
+        source_topology_bundle_id: CacheBundleId,
+        stats: AccelerationBundleStats,
+        edge_order: Vec<u32>,
+        edge_rank: Vec<u32>,
+        (upward_first_out, upward_head): (CsrOffsets, Vec<u32>),
+        (downward_first_in, downward_tail): (CsrOffsets, Vec<u32>),
+    ) -> Result<Self, String> {
+        check_state_count(edge_order.len())?;
+        let (downward_first_out, downward_head) =
+            downward_rows_by_tail(&edge_rank, &downward_first_in, &downward_tail);
         let mut bundle = Self {
             schema_version: ACCELERATION_BUNDLE_SCHEMA_VERSION,
             source_topology_bundle_id,
@@ -148,13 +144,14 @@ impl DatasetAccelerationBundle {
             hierarchy_key: 0,
             edge_order: edge_order.into(),
             edge_rank: edge_rank.into(),
-            upward_first_out: CsrOffsets::from_wide(upward_first_out),
+            upward_first_out,
             upward_head: upward_head.into(),
-            downward_first_in: CsrOffsets::from_wide(downward_first_in),
+            downward_first_in,
             downward_tail: downward_tail.into(),
-            downward_first_out: CsrOffsets::from_wide(downward_first_out),
+            downward_first_out,
             downward_head: downward_head.into(),
         };
+        bundle.validate()?;
         bundle.hierarchy_key = bundle.compute_hierarchy_key();
         Ok(bundle)
     }
@@ -268,6 +265,45 @@ impl DatasetAccelerationBundle {
     }
 }
 
+/// The rank of every edge state in `edge_order`, which must be a
+/// permutation.
+fn ranks_of(edge_order: &[u32]) -> Result<Vec<u32>, String> {
+    let mut edge_rank = vec![u32::MAX; edge_order.len()];
+    for (rank, &edge) in edge_order.iter().enumerate() {
+        match edge_rank.get_mut(edge as usize) {
+            Some(slot) if *slot == u32::MAX => *slot = rank as u32,
+            _ => return Err("CCH edge order is not a permutation".to_string()),
+        }
+    }
+    Ok(edge_rank)
+}
+
+/// Downward arcs regrouped by tail rank, the heads of a row ordered by edge
+/// index.
+fn downward_rows_by_tail(
+    edge_rank: &[u32],
+    first_in: &CsrOffsets,
+    tails: &[u32],
+) -> (CsrOffsets, Vec<u32>) {
+    let mut counts = vec![0_u32; edge_rank.len() + 1];
+    for &tail in tails {
+        counts[tail as usize + 1] += 1;
+    }
+    let first_out = CsrOffsets::from_shifted_counts(counts);
+    let mut heads = vec![0_u32; tails.len()];
+    // Entries placed so far per row.
+    let mut placed = vec![0_u32; edge_rank.len()];
+    // Heads are visited by edge index, so every row receives them in order.
+    for &head in edge_rank {
+        for &tail in &tails[first_in.range(head as usize)] {
+            let row = tail as usize;
+            heads[first_out.at(row) + placed[row] as usize] = head;
+            placed[row] += 1;
+        }
+    }
+    (first_out, heads)
+}
+
 /// Row offsets of a CSR array: 32-bit values while the last offset fits in
 /// `u32`, which halves the array, and 64-bit values beyond.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -293,6 +329,29 @@ impl CsrOffsets {
         } else {
             Self::Wide(offsets.into())
         }
+    }
+
+    /// Offsets from row lengths: `counts[row + 1]` is the length of `row`
+    /// and `counts[0]` is zero. Offsets that fit in 32 bits reuse the array.
+    pub fn from_shifted_counts(mut counts: Vec<u32>) -> Self {
+        let total = counts.iter().map(|&count| u64::from(count)).sum::<u64>();
+        if total <= u64::from(u32::MAX) {
+            let mut offset = 0_u32;
+            for count in &mut counts {
+                offset += *count;
+                *count = offset;
+            }
+            return Self::Narrow(counts.into());
+        }
+        Self::Wide(
+            counts
+                .into_iter()
+                .scan(0_u64, |offset, count| {
+                    *offset += u64::from(count);
+                    Some(*offset)
+                })
+                .collect(),
+        )
     }
 
     /// Number of offsets: one more than the number of rows.

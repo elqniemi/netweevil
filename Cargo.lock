@@ -1593,6 +1593,7 @@ dependencies = [
  "csv",
  "flate2",
  "hex",
+ "libc",
  "memmap2",
  "netweevil-core",
  "netweevil-h3",

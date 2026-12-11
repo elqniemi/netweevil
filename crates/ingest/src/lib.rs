@@ -16,6 +16,7 @@ pub mod dem;
 mod elevation;
 mod geopackage;
 mod guidance;
+mod heap;
 mod import;
 pub mod indoor;
 mod mapping;

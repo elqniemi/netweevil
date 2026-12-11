@@ -10,7 +10,7 @@ use netweevil_core::{
 };
 use netweevil_persist::manifest::DatasetCompaction;
 
-use crate::acceleration::build_dataset_acceleration_bundle_with_progress;
+use crate::acceleration::{RoadStates, build_dataset_acceleration_bundle_with_progress};
 use crate::compact::CompactionOptions;
 use crate::import::DatasetImportProgress;
 use crate::pbf::PbfFile;
@@ -63,8 +63,7 @@ pub fn build_network_from_pbf_bytes(
     let removal = options
         .compaction
         .map(|compaction| state.shape_node_removal(compaction));
-    let scan = state.into_scan_output(&source_node_ids, true);
-    drop(source_node_ids);
+    let scan = state.into_scan_output(source_node_ids, true);
     let built = build_enriched_topology(
         label,
         scan,
@@ -77,7 +76,7 @@ pub fn build_network_from_pbf_bytes(
         .acceleration
         .then(|| {
             build_dataset_acceleration_bundle_with_progress(
-                &built.bundle,
+                RoadStates::new(&built.bundle),
                 CacheBundleId::new(MEMORY_TOPOLOGY_BUNDLE_ID),
                 &mut progress,
             )

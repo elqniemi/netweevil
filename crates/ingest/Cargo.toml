@@ -38,6 +38,10 @@ uuid.workspace = true
 tiff.workspace = true
 tzf-rs.workspace = true
 
+# `malloc_trim` between build stages; the GNU C library only.
+[target.'cfg(all(target_os = "linux", target_env = "gnu"))'.dependencies]
+libc = "0.2"
+
 # WASI files cannot be cloned, which the Parquet reader does with a `File`;
 # the wasm build reads the file into memory instead.
 [target.'cfg(target_family = "wasm")'.dependencies]

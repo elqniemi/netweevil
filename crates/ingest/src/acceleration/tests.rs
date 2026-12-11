@@ -1,10 +1,10 @@
 use std::collections::{BTreeSet, HashMap, VecDeque};
 
 use super::contraction::contract_with_subtree_limit;
-use super::dissection::{BestCut, Cell, CutBound, direction_roles, inertial_flow_split};
-use super::flow::{FlowGraph, flow_split};
+use super::dissection::{BestCut, Cell, CutBound, Projection, inertial_flow_split};
+use super::flow::{FlowGraph, flow_cut};
 use super::{
-    build_dataset_acceleration_bundle_with_progress, build_with_order, nested_dissection_order,
+    RoadStates, StateGraph, build_dataset_acceleration_bundle_with_progress, build_with_order,
     patch_edge_order,
 };
 use crate::test_util::{edge, topology};
@@ -15,11 +15,16 @@ use netweevil_core::{
 
 fn build(topology: &TopologyBundle) -> DatasetAccelerationBundle {
     build_dataset_acceleration_bundle_with_progress(
-        topology,
+        RoadStates::new(topology),
         CacheBundleId::new("topology-test"),
         &mut |_| {},
     )
     .expect("CCH builds")
+}
+
+fn nested_dissection_order(topology: &TopologyBundle) -> anyhow::Result<Vec<u32>> {
+    let RoadStates { graph, midpoints } = RoadStates::new(topology);
+    super::nested_dissection_order(&graph, midpoints)
 }
 
 /// Head edges of the upward arcs leaving `edge`, ascending.
@@ -318,7 +323,8 @@ fn patched_order_keeps_previous_ranks_and_places_new_states_by_neighbours() {
         .map(|index| index.map(|index| previous.edge_rank[index]))
         .collect::<Vec<_>>();
 
-    let patched = patch_edge_order(&after, &previous_rank).expect("order patches");
+    let patched =
+        patch_edge_order(&RoadStates::new(&after), &previous_rank).expect("order patches");
 
     let edge_count = after.edge_count();
     assert_eq!(patched.reused + patched.inserted, edge_count);
@@ -362,7 +368,7 @@ fn patched_order_keeps_previous_ranks_and_places_new_states_by_neighbours() {
     }
 
     let bundle = build_with_order(
-        &after,
+        &StateGraph::new(&after),
         CacheBundleId::new("topology-test"),
         patched.order,
         &mut |_| {},
@@ -382,7 +388,8 @@ fn patched_order_without_changes_is_the_previous_order() {
         .map(Some)
         .collect::<Vec<_>>();
 
-    let patched = patch_edge_order(&topology, &previous_rank).expect("order patches");
+    let patched =
+        patch_edge_order(&RoadStates::new(&topology), &previous_rank).expect("order patches");
 
     assert_eq!(patched.order, previous.edge_order);
     assert_eq!(
@@ -528,11 +535,62 @@ fn reference_hierarchy(topology: &TopologyBundle, order: &[u32]) -> ReferenceHie
     }
 }
 
-fn rows(first_out: &[u32], heads: &[u32]) -> Vec<Vec<u32>> {
-    first_out
-        .windows(2)
-        .map(|range| heads[range[0] as usize..range[1] as usize].to_vec())
-        .collect()
+/// `irregular_topology` with loops, parallel edges and a separate node
+/// whose only edges are two loops.
+fn looped_topology(side: u32, seed: u64) -> TopologyBundle {
+    let plain = irregular_topology(side, seed);
+    let mut nodes = plain
+        .nodes
+        .iter()
+        .map(|node| (node.lon(), node.lat(), node.z()))
+        .collect::<Vec<_>>();
+    nodes.push((1.0, 1.0, 0.0));
+    let alone = nodes.len() as u32 - 1;
+    let mut edges = (0..plain.edge_count())
+        .map(|index| plain.edge(index))
+        .collect::<Vec<_>>();
+    for (from, to) in [
+        (5, 5),
+        (5, 6),
+        (5, 6),
+        (6, 5),
+        (9, 9),
+        (alone, alone),
+        (alone, alone),
+    ] {
+        edges.push(edge(edges.len() as u32, from, to, 1));
+    }
+    topology(&nodes, &edges)
+}
+
+#[test]
+fn the_state_graph_holds_every_transition_both_ways() {
+    for topology in fixture_topologies() {
+        let graph = StateGraph::new(&topology);
+        let transitions = &topology.edge_based_topology;
+        let mut neighbours = vec![BTreeSet::new(); graph.len()];
+        let mut predecessors = vec![Vec::new(); graph.len()];
+        let mut arcs = 0;
+        for edge in 0..graph.len() {
+            let range = transitions.edge_transition_first_out[edge] as usize
+                ..transitions.edge_transition_first_out[edge + 1] as usize;
+            let next = &transitions.edge_transition_edges[range];
+            assert_eq!(graph.successors(edge), next);
+            for &next in next {
+                predecessors[next as usize].push(edge as u32);
+                if next as usize != edge {
+                    arcs += 1;
+                    neighbours[edge].insert(next);
+                    neighbours[next as usize].insert(edge as u32);
+                }
+            }
+        }
+        assert_eq!(graph.arc_count(), arcs);
+        for edge in 0..graph.len() {
+            assert_eq!(graph.predecessors(edge), predecessors[edge]);
+            assert!(graph.neighbours(edge).eq(neighbours[edge].iter().copied()));
+        }
+    }
 }
 
 fn fixture_topologies() -> Vec<TopologyBundle> {
@@ -541,6 +599,7 @@ fn fixture_topologies() -> Vec<TopologyBundle> {
         edited_grid(&grid_topology(6)).0,
         irregular_topology(9, 7),
         irregular_topology(12, 11),
+        looped_topology(8, 3),
     ]
 }
 
@@ -566,6 +625,7 @@ fn parallel_contraction_matches_the_serial_elimination_game() {
     for (index, topology) in fixture_topologies().iter().enumerate() {
         for order in fixture_orders(topology, index as u64) {
             let reference = reference_hierarchy(topology, &order);
+            let graph = StateGraph::new(topology);
             let mut rank = vec![0_u32; order.len()];
             for (position, &state) in order.iter().enumerate() {
                 rank[state as usize] = position as u32;
@@ -580,7 +640,7 @@ fn parallel_contraction_matches_the_serial_elimination_game() {
                     let contraction = pool
                         .install(|| {
                             contract_with_subtree_limit(
-                                topology,
+                                &graph,
                                 &order,
                                 &rank,
                                 subtree_limit,
@@ -590,14 +650,26 @@ fn parallel_contraction_matches_the_serial_elimination_game() {
                         .expect("contracts");
                     assert_eq!(contraction.base_arc_count, reference.base_arc_count);
                     assert_eq!(contraction.shortcut_arc_count, reference.shortcut_arc_count);
-                    assert_eq!(
-                        rows(&contraction.upward_first_out, &contraction.upward_head),
-                        reference.upward
-                    );
-                    assert_eq!(
-                        rows(&contraction.downward_first_out, &contraction.downward_head),
-                        reference.downward
-                    );
+                    let mut upward = vec![Vec::new(); order.len()];
+                    let mut downward = vec![Vec::new(); order.len()];
+                    for (position, &state) in order.iter().enumerate() {
+                        let heads =
+                            &contraction.upward_head[contraction.upward_first_out.range(position)];
+                        assert!(heads.is_sorted(), "upward rows ascend by rank");
+                        upward[state as usize] =
+                            heads.iter().map(|&head| order[head as usize]).collect();
+                        let tails = &contraction.downward_tail
+                            [contraction.downward_first_in.range(position)];
+                        assert!(tails.is_sorted(), "downward rows ascend by rank");
+                        for &tail in tails {
+                            downward[order[tail as usize] as usize].push(state);
+                        }
+                    }
+                    for row in upward.iter_mut().chain(&mut downward) {
+                        row.sort_unstable();
+                    }
+                    assert_eq!(upward, reference.upward);
+                    assert_eq!(downward, reference.downward);
                 }
             }
         }
@@ -707,17 +779,19 @@ fn flow_split_finds_the_cut_closest_to_the_source() {
         let cell = holey_grid_cell(14, seed);
         let graph = FlowGraph::new(&cell).expect("flow graph builds");
         for direction in 0..4 {
-            let (projection, role) = direction_roles(&cell, direction, cell.len() / 4);
+            let projection = Projection::new(&cell, direction);
+            let role = projection.roles(cell.len() / 4);
             let best = BestCut::new();
-            let split = flow_split(
+            let split = flow_cut(
                 &graph,
-                &role,
-                &projection,
+                role.clone(),
+                projection,
                 CutBound {
                     best: &best,
                     direction,
                 },
-            );
+            )
+            .map(|cut| cut.into_split());
             let expected = reference_split(&cell, &role);
             assert_eq!(
                 split.map(|split| [split.side_a, split.side_b, split.separator]),
@@ -740,7 +814,7 @@ fn inertial_flow_takes_the_smallest_cut_of_the_first_direction() {
         let side = cell.len() / 4;
         let expected = (0..4)
             .filter_map(|direction| {
-                let (_, role) = direction_roles(&cell, direction, side);
+                let role = Projection::new(&cell, direction).roles(side);
                 reference_split(&cell, &role).map(|sides| (sides[2].len(), direction, sides))
             })
             .min_by_key(|&(size, direction, _)| (size, direction))
