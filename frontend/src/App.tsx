@@ -17,10 +17,12 @@ import { Icon } from "./ui/icons";
 import { PlacingBanner } from "./ui/StructuredField";
 import { transitTimeContext } from "./api/time";
 import { ApiError } from "./api/client";
+import { closeProfiles, useProfilesOpen } from "./editors/profile/host";
 import { hongKongTransitDefaults, mergeTransitDefaults, TRANSIT_ANALYSIS_TOOLS } from "./state/transitDefaults";
 
 // Loaded when first shown, so they stay out of the first paint.
 const SetupPanel = lazy(() => import("./ui/SetupPanel").then((m) => ({ default: m.SetupPanel })));
+const ProfileCreatorPanel = lazy(() => import("./ui/ProfileCreatorPanel").then((m) => ({ default: m.ProfileCreatorPanel })));
 const PerfHud = lazy(() => import("./ui/PerfHud").then((m) => ({ default: m.PerfHud })));
 
 let autoOpenedSetup = false;
@@ -30,6 +32,7 @@ export function App() {
   const sidebarOpen = useStore((s) => s.sidebarOpen);
   const sidebarWidth = useStore((s) => s.sidebarWidth);
   const setupOpen = useStore((s) => s.setupOpen);
+  const profilesOpen = useProfilesOpen();
   // Setup stays mounted after its first use, so its step and drafts survive closing it.
   const setupUsed = useRef(false);
   if (setupOpen) setupUsed.current = true;
@@ -121,7 +124,12 @@ export function App() {
             <SetupPanel />
           </Suspense>
         )}
-        {sidebarOpen && (
+        {profilesOpen && (
+          <Suspense fallback={null}>
+            <ProfileCreatorPanel />
+          </Suspense>
+        )}
+        {sidebarOpen && !profilesOpen && (
           <div className="sidebar" style={{ "--sidebar-w": `${sidebarWidth}px` } as React.CSSProperties}>
             <ToolPanel service={info} />
             {!cellsTool && <ResultsPanel />}
@@ -132,12 +140,12 @@ export function App() {
           <MapView service={info} />
           <button
             type="button"
-            className={`sidebar-toggle${sidebarOpen ? " is-open" : ""}`}
-            onClick={() => setState({ sidebarOpen: !sidebarOpen })}
-            title={sidebarOpen ? "Hide panel" : "Show panel"}
-            aria-label={sidebarOpen ? "Hide panel" : "Show panel"}
+            className={`sidebar-toggle${sidebarOpen || profilesOpen ? " is-open" : ""}`}
+            onClick={() => (profilesOpen ? closeProfiles() : setState({ sidebarOpen: !sidebarOpen }))}
+            title={sidebarOpen || profilesOpen ? "Hide panel" : "Show panel"}
+            aria-label={sidebarOpen || profilesOpen ? "Hide panel" : "Show panel"}
           >
-            <Icon name={sidebarOpen ? "chevron-left" : "chevron-right"} />
+            <Icon name={sidebarOpen || profilesOpen ? "chevron-left" : "chevron-right"} />
           </button>
           <HoverCard />
           <MapTools />

@@ -1,4 +1,4 @@
-import { Component, useEffect, useState, type ReactNode } from "react";
+import { Component, Suspense, lazy, useEffect, useState, type ReactNode } from "react";
 import { MapView } from "./map/MapView";
 import { Legend } from "./ui/Legend";
 import { cellBrush, setCellBrush } from "./state/cellBrush";
@@ -11,6 +11,10 @@ import { ResultsPanel } from "./ui/ResultsPanel";
 import { AreaBanner, CommandPalette, HoverCard, JobsPanel, Settings, TopBar, useThemeAttribute } from "./ui/Shell";
 import { ToolPanel, runCurrentTool } from "./ui/ToolPanel";
 import { getState } from "./state/store";
+import { useProfilesOpen } from "./editors/profile/host";
+
+// Loaded when first opened, so it stays out of the first paint.
+const ProfileCreatorPanel = lazy(() => import("./panels/ProfileCreatorPanel").then((m) => ({ default: m.ProfileCreatorPanel })));
 
 function Sidebar() {
   const panel = useStore((s) => s.panel);
@@ -153,6 +157,7 @@ export function App() {
   useShortcuts();
   const dropping = useFileDrop();
   const updateReady = useStore((s) => s.updateReady);
+  const profilesOpen = useProfilesOpen();
   return (
     <div className="app">
       <a className="skip-link" href="#panel">
@@ -161,7 +166,13 @@ export function App() {
       <TopBar />
       <div className="workspace">
         <div id="panel" className="sidebar-slot">
-          <Sidebar />
+          {profilesOpen ? (
+            <Suspense fallback={null}>
+              <ProfileCreatorPanel />
+            </Suspense>
+          ) : (
+            <Sidebar />
+          )}
         </div>
         <main className="stage">
           <MapBoundary>
