@@ -275,8 +275,7 @@ pub fn route_indoor(site: &IndoorSite, request: &IndoorRouteRequest) -> Result<I
 /// The engine route between two locators.
 pub fn route_locs(site: &IndoorSite, profile: &Profile, from: &Loc, to: &Loc) -> Result<Route> {
     let cp = site.router.profile(profile);
-    site.with_ctx(|ctx| site.router.route(ctx, &cp, from, to))
-        .map_err(anyhow::Error::msg)
+    site.route(&cp, from, to).map_err(anyhow::Error::msg)
 }
 
 /// An engine route in WGS84.

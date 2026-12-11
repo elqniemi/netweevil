@@ -17,7 +17,7 @@ use rusqlite::{Connection, OpenFlags, params_from_iter, types::ValueRef};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
-use crate::request::{DemandInput, SitePoint};
+use crate::request::{CandidateSource, DemandInput, DemandSource, SitePoint};
 use crate::result::SitingOutcome;
 
 /// Names of the columns (CSV, GeoPackage) or properties (GeoJSON) that hold
@@ -1053,4 +1053,36 @@ pub fn points_from_geopackage(path: &Path, layer: Option<&str>) -> Result<Vec<Po
         points.push((properties, lon, lat));
     }
     Ok(points)
+}
+
+impl DemandSource {
+    /// The points of a GeoJSON or CSV table; every other source as it is.
+    pub fn read_table(self) -> Result<Self> {
+        let points = match self {
+            Self::Geojson { geojson, columns } => {
+                demand_from_rows(points_from_geojson(&geojson)?, &columns)?
+            }
+            Self::Csv { csv, columns } => {
+                demand_from_rows(points_from_csv(&csv, &columns)?, &columns)?
+            }
+            other => return Ok(other),
+        };
+        Ok(Self::Points { points })
+    }
+}
+
+impl CandidateSource {
+    /// The points of a GeoJSON or CSV table; every other source as it is.
+    pub fn read_table(self) -> Result<Self> {
+        let points = match self {
+            Self::Geojson { geojson, columns } => {
+                sites_from_rows(points_from_geojson(&geojson)?, &columns)?
+            }
+            Self::Csv { csv, columns } => {
+                sites_from_rows(points_from_csv(&csv, &columns)?, &columns)?
+            }
+            other => return Ok(other),
+        };
+        Ok(Self::Points { points })
+    }
 }

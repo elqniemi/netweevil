@@ -263,18 +263,12 @@ fn candidates(
     let locs: Vec<Loc> = entrances.iter().map(|e| entrance_loc(e)).collect();
     let cp = site.router.profile(profile);
     let costs = site
-        .with_ctx(|ctx| {
-            if outbound {
-                site.router.costs_to(ctx, &cp, loc, &locs)
-            } else {
-                site.router.costs_from(ctx, &cp, &locs, loc)
-            }
-        })
+        .durations(&cp, loc, &locs, outbound)
         .map_err(anyhow::Error::msg)?;
     let mut reachable: Vec<(usize, f64)> = costs
         .iter()
         .enumerate()
-        .filter_map(|(i, c)| c.map(|c| (i, c.duration)))
+        .filter_map(|(i, c)| c.map(|c| (i, c)))
         .collect();
     if reachable.is_empty() {
         bail!(
