@@ -83,9 +83,9 @@ async function importFeed(page: Page, path: string) {
   await page.getByLabel("First service day").fill("2026-12-14");
   await page.getByLabel("Days", { exact: true }).fill("7");
   await page.getByRole("button", { name: "Import", exact: true }).click();
-  await expect
-    .poll(() => page.evaluate(async () => ((await (window as unknown as { netweevil: { engine(): { call(m: string, p: string): Promise<{ data: { active: { transit_feeds: string[] } | null } }> } } }).netweevil.engine().call("GET", "/v1/workspace")).data.active?.transit_feeds ?? []), { timeout: 120_000 })
-    .toEqual(["buses"]);
+  const feeds = () =>
+    page.evaluate(`window.netweevil.engine().call("GET", "/v1/workspace").then((reply) => reply.data.active?.transit_feeds ?? [])`) as Promise<string[]>;
+  await expect.poll(feeds, { timeout: 120_000 }).toEqual(["buses"]);
 }
 
 test("a line in two variants and a frequency, checked, saved, read again and exported", async ({ page }) => {
