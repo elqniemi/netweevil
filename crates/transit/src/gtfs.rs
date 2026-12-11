@@ -13,6 +13,7 @@ use crate::model::{
     TRANSIT_BUNDLE_SCHEMA_VERSION, TransitBundle, TransitImportOptions, TransitImportSummary,
     TransitMode, TransitRoute, TransitShape, TransitStop, TransitTransferRule, TransitTrip,
 };
+use crate::shape_points::TransitShapePoints;
 use crate::stop_times::{FrequencyWindow, StopTimes, UNKNOWN, build_connections};
 use crate::timetable_pack::{ConnectionBounds, decode_connections, write_connections};
 
@@ -479,7 +480,7 @@ impl ShapeColumns {
 
 /// The points of one shape in file order.
 struct ShapePoints {
-    points: Vec<[f64; 2]>,
+    points: TransitShapePoints,
     /// `shape_pt_sequence` of the first point.
     first_sequence: u32,
     /// The sequence of each point, kept only when the points are not numbered
@@ -505,11 +506,14 @@ impl ShapePoints {
         self.points.push(point);
     }
 
-    fn into_sorted(self) -> Vec<[f64; 2]> {
+    fn into_sorted(self) -> TransitShapePoints {
         let Some(sequences) = self.sequences.filter(|sequences| !sequences.is_sorted()) else {
             return self.points;
         };
-        let mut rows = sequences.into_iter().zip(self.points).collect::<Vec<_>>();
+        let mut rows = sequences
+            .into_iter()
+            .zip(self.points.iter())
+            .collect::<Vec<_>>();
         rows.sort_by_key(|(sequence, _)| *sequence);
         rows.into_iter().map(|(_, point)| point).collect()
     }
@@ -548,7 +552,7 @@ impl ShapeRows {
                 None => {
                     self.by_id.insert(id.to_string(), self.shapes.len());
                     self.shapes.push(ShapePoints {
-                        points: Vec::new(),
+                        points: TransitShapePoints::default(),
                         first_sequence: 0,
                         sequences: None,
                     });
