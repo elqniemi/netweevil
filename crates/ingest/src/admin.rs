@@ -438,6 +438,9 @@ impl IndexedPolygon {
     }
 }
 
+/// Nodes looked up per parallel batch.
+pub(crate) const NODE_CHUNK: usize = 1 << 18;
+
 /// Country and state polygons for point lookups.
 pub(crate) struct AdminIndex {
     countries: Vec<(IndexedPolygon, usize)>,
@@ -473,15 +476,25 @@ impl AdminIndex {
         self.countries.is_empty() && self.states.is_empty()
     }
 
-    pub(crate) fn lookup(&self, lon: f64, lat: f64) -> Option<AdminArea> {
+    /// The country and the state boundary around a point, by index.
+    fn boundaries_at(&self, lon: f64, lat: f64) -> (Option<u32>, Option<u32>) {
         let find = |polygons: &[(IndexedPolygon, usize)]| {
             polygons
                 .iter()
                 .find(|(polygon, _)| polygon.contains(lon, lat))
-                .map(|(_, index)| &self.boundaries[*index])
+                .map(|(_, index)| *index as u32)
         };
-        let country = find(&self.countries);
-        let state = find(&self.states);
+        (find(&self.countries), find(&self.states))
+    }
+
+    #[cfg(test)]
+    pub(crate) fn lookup(&self, lon: f64, lat: f64) -> Option<AdminArea> {
+        self.area(self.boundaries_at(lon, lat))
+    }
+
+    fn area(&self, (country, state): (Option<u32>, Option<u32>)) -> Option<AdminArea> {
+        let boundary = |index: Option<u32>| index.map(|index| &self.boundaries[index as usize]);
+        let (country, state) = (boundary(country), boundary(state));
         if country.is_none() && state.is_none() {
             return None;
         }
@@ -507,22 +520,28 @@ impl AdminIndex {
 
     /// Interned admin areas and the per-node index into them.
     pub(crate) fn assign(&self, nodes: &[TopologyNode]) -> (Vec<AdminArea>, Vec<u32>) {
-        let areas = nodes
-            .par_iter()
-            .map(|node| self.lookup(node.lon(), node.lat()))
-            .collect::<Vec<_>>();
         let mut table = Vec::new();
         let mut lookup = BTreeMap::new();
-        let indexes = areas
-            .into_iter()
-            .map(|area| match area {
-                None => NO_ADMIN_AREA,
-                Some(area) => *lookup.entry(area.clone()).or_insert_with(|| {
-                    table.push(area);
-                    (table.len() - 1) as u32
-                }),
-            })
-            .collect();
+        // Different boundaries can describe the same area.
+        let mut by_boundaries = BTreeMap::new();
+        let mut indexes = Vec::with_capacity(nodes.len());
+        let mut found = Vec::new();
+        for chunk in nodes.chunks(NODE_CHUNK) {
+            chunk
+                .par_iter()
+                .map(|node| self.boundaries_at(node.lon(), node.lat()))
+                .collect_into_vec(&mut found);
+            indexes.extend(found.iter().map(|&boundaries| {
+                *by_boundaries.entry(boundaries).or_insert_with(|| {
+                    self.area(boundaries).map_or(NO_ADMIN_AREA, |area| {
+                        *lookup.entry(area.clone()).or_insert_with(|| {
+                            table.push(area);
+                            (table.len() - 1) as u32
+                        })
+                    })
+                })
+            }));
+        }
         (table, indexes)
     }
 }

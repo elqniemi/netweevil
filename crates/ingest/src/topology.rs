@@ -4,7 +4,7 @@ use anyhow::{Result, bail};
 use netweevil_core::{
     AdminBoundarySource, CacheBundleId, ConnectedComponentKind, ConnectedComponentsMeta,
     DemImportSummary, DirectedEdge, EDGE_FLAG_ROUNDABOUT, EDGE_FLAG_TARGET_TRAFFIC_SIGNAL,
-    EdgeBasedTopology, EdgeId, EdgeNameBundle, EdgeShapesBuilder, NodeId, ShapePoint,
+    EdgeBasedTopology, EdgeId, EdgeNameBundle, EdgeShapesBuilder, NodeId, RoutingEdge, ShapePoint,
     TOPOLOGY_BUNDLE_SCHEMA_VERSION, TopologyBundle, TopologyBundleMeta, TopologyElevation,
     TopologyNode, VehicleRestriction, VehicleRestrictionTable,
 };
@@ -18,16 +18,19 @@ use crate::compact::{CompactionMode, CompactionOptions, ShapeNodeRemoval};
 use crate::dem::{DemRaster, LonLatBounds};
 use crate::elevation::{DemSampling, SegmentElevation, assign_node_elevations, segment_elevation};
 use crate::guidance::GuidanceInterner;
+use crate::heap::release_freed;
 use crate::import::{
     DatasetImportProgress, DatasetImportStage, DemImportOptions, PercentReporter, emit_progress,
 };
 use crate::pbf::IdIndex;
-use crate::restrictions::build_turn_restrictions;
+use crate::restrictions::{RestrictionEdges, RestrictionWays, build_turn_restrictions};
 use crate::scan::{PendingWay, ScanOutput};
 use crate::source::OsmSourceState;
 use crate::timezones::assign_timezones;
 use netweevil_core::SourceFormat;
 use rayon::prelude::*;
+
+use columns::{EdgeColumnsBuilder, EdgeExtras};
 
 /// Optional inputs that enrich nodes and edges beyond the network source.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -102,11 +105,14 @@ pub(crate) fn build_topology_bundle(
             state.write_snapshot(
                 snapshot.path,
                 snapshot.topology_bundle_id,
-                &topology_node_ids,
+                topology_node_ids,
                 enrichment,
             )?;
             source_snapshot_written = true;
-            state.into_scan_output(&source_node_ids, enrichment.admin_boundaries.is_none())
+            let scan =
+                state.into_scan_output(source_node_ids, enrichment.admin_boundaries.is_none());
+            release_freed();
+            scan
         }
         SourceFormat::OvertureParquet => {
             crate::overture::scan_overture(source_path, source_size_bytes, progress)?
@@ -336,7 +342,7 @@ pub(crate) fn build_topology(
     Option<netweevil_persist::manifest::DatasetCompaction>,
 )> {
     let ScanOutput {
-        mut pending_ways,
+        pending_ways,
         restriction_candidates,
         mut node_coords,
         traffic_signal_nodes,
@@ -383,7 +389,12 @@ pub(crate) fn build_topology(
         index.iter().filter(|index| **index != REMOVED_NODE).count()
     });
     checked_u32(topology_node_count, "nodes")?;
-    let name_lookup = build_name_lookup(&pending_ways);
+    let names = distinct_names(&pending_ways);
+    let routable_way_count = pending_ways.len();
+    let restriction_ways = RestrictionWays::new(&restriction_candidates, &pending_ways, |id| {
+        removal.is_none_or(|removal| !removal.removed.contains(id))
+    });
+    let edge_capacity = directed_edge_bound(&pending_ways, removal);
 
     emit_progress(
         progress,
@@ -391,25 +402,29 @@ pub(crate) fn build_topology(
         Some(0.0),
         format!(
             "Building topology from {} routable ways and {} node coordinates",
-            pending_ways.len(),
-            node_coordinate_count
+            routable_way_count, node_coordinate_count
         ),
     );
     let mut source_edge_count = 0_u64;
 
-    let mut edges = Vec::new();
+    let mut edges = EdgeColumnsBuilder::with_capacity(edge_capacity);
     let mut shapes = EdgeShapesBuilder::new();
     let mut shape_point_count = 0_u64;
-    let mut edge_highways = Vec::new();
     let mut guidance = GuidanceInterner::new();
-    // (destination-only, conditional access) per edge.
-    let mut edge_masks = Vec::new();
     let mut vehicle_restrictions = VehicleRestrictionTableBuilder::default();
-    let mut edge_grades = Vec::new();
+    // Steepest grades per edge (uphill, downhill), with a DEM only.
+    let mut edge_max_uphill_permille = Vec::new();
+    let mut edge_max_downhill_permille = Vec::new();
     let mut skipped_way_count = 0_u64;
     let mut build_reporter = PercentReporter::starting_at_zero();
     let mut way_index = 0;
-    for chunk in pending_ways.chunks(WAY_CHUNK) {
+    let mut remaining_ways = pending_ways.into_iter();
+    loop {
+        // Ways are released chunk by chunk once their edges exist.
+        let chunk = remaining_ways.by_ref().take(WAY_CHUNK).collect::<Vec<_>>();
+        if chunk.is_empty() {
+            break;
+        }
         // Segments are measured in parallel; edges are emitted in way order.
         let chunk_segments = chunk
             .par_iter()
@@ -434,8 +449,8 @@ pub(crate) fn build_topology(
             let name_index = way
                 .name
                 .as_ref()
-                .and_then(|name| name_lookup.get(name))
-                .copied();
+                .and_then(|name| names.binary_search(name).ok())
+                .map(|index| index as u32);
 
             if segments.is_empty() {
                 skipped_way_count += 1;
@@ -483,9 +498,8 @@ pub(crate) fn build_topology(
                     if let Some(row) = shape_row {
                         shapes.set_edge(edge_id as usize, row, false);
                     }
-                    edge_masks.push((way.forward_destination_only, way.forward_conditional_access));
                     vehicle_restrictions.add_edge(edge_id, &way.vehicle_restrictions);
-                    edges.push(DirectedEdge {
+                    let edge = DirectedEdge {
                         edge_id: EdgeId(edge_id),
                         from: from_id,
                         to: to_id,
@@ -506,15 +520,25 @@ pub(crate) fn build_topology(
                         lanes: way.forward_lanes,
                         name_index,
                         flags: forward_flags | way.forward_extra_flags,
-                    });
-                    edge_highways.push(way.highway);
+                    };
+                    edges.push(
+                        &edge,
+                        EdgeExtras {
+                            highway: way.highway,
+                            destination_only: way.forward_destination_only,
+                            conditional_access: way.forward_conditional_access,
+                        },
+                    );
                     guidance.push_edge(
                         way.guidance.as_deref(),
                         true,
                         way.highway,
                         junction_nodes.get(&from_osm_id),
                     );
-                    edge_grades.push(profile);
+                    if dem.is_some() {
+                        edge_max_uphill_permille.push(profile.max_uphill_permille);
+                        edge_max_downhill_permille.push(profile.max_downhill_permille);
+                    }
                 }
 
                 if way.has_reverse_edge() {
@@ -522,9 +546,8 @@ pub(crate) fn build_topology(
                     if let Some(row) = shape_row {
                         shapes.set_edge(edge_id as usize, row, true);
                     }
-                    edge_masks.push((way.reverse_destination_only, way.reverse_conditional_access));
                     vehicle_restrictions.add_edge(edge_id, &way.vehicle_restrictions);
-                    edges.push(DirectedEdge {
+                    let edge = DirectedEdge {
                         edge_id: EdgeId(edge_id),
                         from: to_id,
                         to: from_id,
@@ -545,34 +568,77 @@ pub(crate) fn build_topology(
                         lanes: way.reverse_lanes,
                         name_index,
                         flags: reverse_flags | way.reverse_extra_flags,
-                    });
-                    edge_highways.push(way.highway);
+                    };
+                    edges.push(
+                        &edge,
+                        EdgeExtras {
+                            highway: way.highway,
+                            destination_only: way.reverse_destination_only,
+                            conditional_access: way.reverse_conditional_access,
+                        },
+                    );
                     guidance.push_edge(
                         way.guidance.as_deref(),
                         false,
                         way.highway,
                         junction_nodes.get(&to_osm_id),
                     );
-                    edge_grades.push(profile.reversed());
+                    if dem.is_some() {
+                        let profile = profile.reversed();
+                        edge_max_uphill_permille.push(profile.max_uphill_permille);
+                        edge_max_downhill_permille.push(profile.max_downhill_permille);
+                    }
                 }
             }
 
             build_reporter.emit_if_needed(
                 way_index as u64,
-                pending_ways.len() as u64,
+                routable_way_count as u64,
                 DatasetImportStage::BuildTopology,
                 progress,
                 |percent| {
                     format!(
                         "Building topology {:.0}% ({}/{})",
-                        percent,
-                        way_index,
-                        pending_ways.len()
+                        percent, way_index, routable_way_count
                     )
                 },
             );
         }
     }
+
+    drop(remaining_ways);
+    drop((traffic_signal_nodes, junction_nodes, structure_ways));
+    let edge_name_bundle = guidance.finish(names);
+    let mut edge_layers = edges.finish();
+    edge_layers.vehicle_restrictions = vehicle_restrictions.finish();
+    edge_layers.shapes = shapes.finish();
+    // Topology nodes and their source ids: the source nodes that stay.
+    let (nodes, node_ids) = match (topology_index, removal) {
+        (Some(index), Some(removal)) => {
+            let nodes = source_nodes
+                .into_iter()
+                .zip(index)
+                .filter(|(_, index)| *index != REMOVED_NODE)
+                .map(|(node, _)| node)
+                .collect::<Vec<_>>();
+            (
+                nodes,
+                IdIndex::from_sorted(removal.kept_ids(source_node_ids.ids())),
+            )
+        }
+        _ => (source_nodes, source_node_ids),
+    };
+
+    emit_progress(
+        progress,
+        DatasetImportStage::BuildTopology,
+        Some(100.0),
+        format!(
+            "Building edge-transition topology from {} directed edges",
+            edge_layers.len()
+        ),
+    );
+    let edge_based_topology = build_edge_based_topology(nodes.len(), &edge_layers.routing)?;
 
     emit_progress(
         progress,
@@ -583,60 +649,21 @@ pub(crate) fn build_topology(
             restriction_candidates.len()
         ),
     );
-    // Topology nodes and their source ids: the source nodes that stay.
-    let (nodes, node_ids) = match (&topology_index, removal) {
-        (Some(index), Some(removal)) => {
-            for way in &mut pending_ways {
-                way.node_ids.retain(|id| !removal.removed.contains(*id));
-            }
-            let nodes = source_nodes
-                .iter()
-                .zip(index)
-                .filter(|(_, index)| **index != REMOVED_NODE)
-                .map(|(node, _)| *node)
-                .collect::<Vec<_>>();
-            (
-                nodes,
-                IdIndex::from_sorted(removal.kept_ids(source_node_ids.ids())),
-            )
-        }
-        _ => (source_nodes, source_node_ids),
-    };
-    let spatial_index = build_spatial_index(&nodes);
-    let turn_restrictions =
-        build_turn_restrictions(&restriction_candidates, &pending_ways, &node_ids, &edges);
-
-    let mut names = vec![String::new(); name_lookup.len()];
-    for (name, index) in name_lookup {
-        names[index as usize] = name;
-    }
-
-    let edge_name_bundle = guidance.finish(names);
-
-    emit_progress(
-        progress,
-        DatasetImportStage::BuildTopology,
-        Some(100.0),
-        format!(
-            "Building edge-transition topology from {} directed edges",
-            edges.len()
-        ),
+    let turn_restrictions = build_turn_restrictions(
+        &restriction_candidates,
+        &restriction_ways,
+        &node_ids,
+        &RestrictionEdges {
+            routing: &edge_layers.routing,
+            source_way_ids: &edge_layers.source_way_ids,
+            node_first_out: &edge_based_topology.node_first_out,
+            node_edge_order: &edge_based_topology.node_edge_order,
+        },
     );
-    let edge_based_topology = build_edge_based_topology(nodes.len(), &edges)?;
-    let components = label_weak_components(nodes.len(), &edges);
+    drop((restriction_candidates, restriction_ways, node_ids));
+    let spatial_index = build_spatial_index(&nodes);
+    let components = label_weak_components(nodes.len(), &edge_layers.routing);
 
-    let mut edge_layers = netweevil_core::TopologyEdgeLayers::from_directed_edges(&edges);
-    for (edge_index, (highway, (destination_only, conditional_access))) in
-        edge_highways.into_iter().zip(edge_masks).enumerate()
-    {
-        edge_layers.update_profile(edge_index, |profile| {
-            profile.highway = highway;
-            profile.destination_only = destination_only;
-            profile.conditional_access = conditional_access;
-        });
-    }
-    edge_layers.vehicle_restrictions = vehicle_restrictions.finish();
-    edge_layers.shapes = shapes.finish();
     let bundle = TopologyBundle {
         schema_version: TOPOLOGY_BUNDLE_SCHEMA_VERSION,
         source_path: source_path.display().to_string(),
@@ -646,8 +673,9 @@ pub(crate) fn build_topology(
         names: Vec::new(),
         edge_based_topology,
         spatial_index,
-        node_component_ids: components.node_component_ids.clone(),
-        edge_component_ids: components.edge_component_ids.clone(),
+        node_component_ids: components.node_component_ids,
+        // Every edge has the component of its tail node.
+        edge_component_ids: Vec::new(),
         feature_attributes,
         temporal_rule_sets,
         regions: Default::default(),
@@ -660,14 +688,8 @@ pub(crate) fn build_topology(
                     missing_node_count: stats.missing,
                     structure_node_count: stats.structure,
                 }),
-                edge_max_uphill_permille: edge_grades
-                    .iter()
-                    .map(|grade| grade.max_uphill_permille)
-                    .collect(),
-                edge_max_downhill_permille: edge_grades
-                    .iter()
-                    .map(|grade| grade.max_downhill_permille)
-                    .collect(),
+                edge_max_uphill_permille,
+                edge_max_downhill_permille,
             },
             _ => TopologyElevation::default(),
         },
@@ -685,7 +707,7 @@ pub(crate) fn build_topology(
         source_node_count: counts.nodes,
         source_way_count: counts.ways,
         source_relation_count: counts.relations,
-        routable_way_count: pending_ways.len() as u64,
+        routable_way_count: routable_way_count as u64,
         skipped_way_count,
     };
     let compaction = removal.map(|removal| netweevil_persist::manifest::DatasetCompaction {
@@ -739,7 +761,7 @@ impl VehicleRestrictionTableBuilder {
 /// graph's 32-bit offsets.
 pub(crate) fn build_edge_based_topology(
     node_count: usize,
-    edges: &[DirectedEdge],
+    edges: &[RoutingEdge],
 ) -> Result<EdgeBasedTopology> {
     let mut out_degree = vec![0_u64; node_count];
     for edge in edges {
@@ -763,13 +785,12 @@ pub(crate) fn build_edge_based_topology(
 #[derive(Debug, Clone)]
 struct WeakComponentLabels {
     node_component_ids: Vec<u32>,
-    edge_component_ids: Vec<u32>,
     component_count: u32,
     largest_component_node_count: u64,
     largest_component_edge_count: u64,
 }
 
-fn label_weak_components(node_count: usize, edges: &[DirectedEdge]) -> WeakComponentLabels {
+fn label_weak_components(node_count: usize, edges: &[RoutingEdge]) -> WeakComponentLabels {
     let mut parent = (0..node_count as u32).collect::<Vec<_>>();
     let mut rank = vec![0_u8; node_count];
 
@@ -801,18 +822,12 @@ fn label_weak_components(node_count: usize, edges: &[DirectedEdge]) -> WeakCompo
     }
 
     let mut edge_counts = vec![0_u64; node_counts.len()];
-    let edge_component_ids = edges
-        .iter()
-        .map(|edge| {
-            let component_id = node_component_ids[edge.from.0 as usize];
-            edge_counts[component_id as usize] += 1;
-            component_id
-        })
-        .collect::<Vec<_>>();
+    for edge in edges {
+        edge_counts[node_component_ids[edge.from.0 as usize] as usize] += 1;
+    }
 
     WeakComponentLabels {
         node_component_ids,
-        edge_component_ids,
         component_count: node_counts.len() as u32,
         largest_component_node_count: node_counts.into_iter().max().unwrap_or_default(),
         largest_component_edge_count: edge_counts.into_iter().max().unwrap_or_default(),
@@ -1013,19 +1028,36 @@ pub(crate) fn checked_u32(value: usize, what: &str) -> Result<u32> {
     })
 }
 
-fn build_name_lookup(ways: &[PendingWay]) -> BTreeMap<String, u32> {
-    let mut distinct_names = ways
+/// The distinct way names, sorted. A name's position is its name index.
+fn distinct_names(ways: &[PendingWay]) -> Vec<String> {
+    let mut names = ways
         .iter()
-        .filter_map(|way| way.name.clone())
+        .filter_map(|way| way.name.as_deref())
         .collect::<Vec<_>>();
-    distinct_names.sort_unstable();
-    distinct_names.dedup();
+    names.sort_unstable();
+    names.dedup();
+    names.into_iter().map(str::to_string).collect()
+}
 
-    distinct_names
-        .into_iter()
-        .enumerate()
-        .map(|(index, name)| (name, index as u32))
-        .collect()
+/// An upper bound of the directed edges `ways` become, close enough to
+/// reserve the edge columns once.
+fn directed_edge_bound(ways: &[PendingWay], removal: Option<&ShapeNodeRemoval>) -> usize {
+    ways.par_iter()
+        .with_min_len(WAY_CHUNK / 16)
+        .map(|way| {
+            let nodes = match removal {
+                Some(removal) => way
+                    .node_ids
+                    .iter()
+                    .filter(|id| !removal.removed.contains(**id))
+                    .count(),
+                None => way.node_ids.len(),
+            };
+            let directions =
+                usize::from(way.has_forward_edge()) + usize::from(way.has_reverse_edge());
+            nodes.saturating_sub(1) * directions
+        })
+        .sum()
 }
 
 fn build_spatial_index(nodes: &[TopologyNode]) -> Option<netweevil_core::NodeSpatialIndex> {
@@ -1050,5 +1082,6 @@ fn apportioned_duration_s(
 
 use netweevil_core::geo::{ascent_descent_meters, distance_3d_meters};
 
+mod columns;
 #[cfg(test)]
 mod tests;

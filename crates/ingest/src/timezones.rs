@@ -9,18 +9,21 @@ use netweevil_core::{NO_TIMEZONE, TopologyNode};
 use rayon::prelude::*;
 use tzf_rs::DefaultFinder;
 
+use crate::admin::NODE_CHUNK;
+
 /// Interned zone names and the per-node index into them.
 pub(crate) fn assign_timezones(nodes: &[TopologyNode]) -> (Vec<String>, Vec<u32>) {
     let finder = DefaultFinder::new();
-    let names = nodes
-        .par_iter()
-        .map(|node| finder.get_tz_name(node.lon(), node.lat()))
-        .collect::<Vec<_>>();
     let mut zones = Vec::new();
     let mut lookup = BTreeMap::new();
-    let indexes = names
-        .into_iter()
-        .map(|name| {
+    let mut indexes = Vec::with_capacity(nodes.len());
+    let mut names = Vec::new();
+    for chunk in nodes.chunks(NODE_CHUNK) {
+        chunk
+            .par_iter()
+            .map(|node| finder.get_tz_name(node.lon(), node.lat()))
+            .collect_into_vec(&mut names);
+        indexes.extend(names.iter().map(|&name| {
             if name.is_empty() {
                 return NO_TIMEZONE;
             }
@@ -28,8 +31,8 @@ pub(crate) fn assign_timezones(nodes: &[TopologyNode]) -> (Vec<String>, Vec<u32>
                 zones.push(name.to_string());
                 (zones.len() - 1) as u32
             })
-        })
-        .collect();
+        }));
+    }
     (zones, indexes)
 }
 

@@ -4,6 +4,7 @@ use netweevil_core::{
 };
 use rayon::prelude::*;
 
+use crate::heap::release_freed;
 use crate::import::{DatasetImportProgress, DatasetImportStage, emit_progress};
 use crate::topology::checked_u32;
 
@@ -18,11 +19,12 @@ use dissection::{LEAF_NODES, build_edge_cell, dissect};
 /// which is what makes hierarchy queries exact without any follow-up search
 /// on the base graph.
 pub(crate) fn build_dataset_acceleration_bundle_with_progress(
-    topology: &TopologyBundle,
+    states: RoadStates,
     source_topology_bundle_id: CacheBundleId,
     progress: &mut impl FnMut(DatasetImportProgress),
 ) -> Result<DatasetAccelerationBundle> {
-    let edge_count = topology.edge_count();
+    let RoadStates { graph, midpoints } = states;
+    let edge_count = graph.len();
 
     emit_progress(
         progress,
@@ -31,14 +33,35 @@ pub(crate) fn build_dataset_acceleration_bundle_with_progress(
         format!("Ordering {edge_count} edge states by nested dissection"),
     );
 
-    let edge_order = nested_dissection_order(topology)?;
+    let edge_order = nested_dissection_order(&graph, midpoints)?;
+    release_freed();
 
-    build_with_order(topology, source_topology_bundle_id, edge_order, progress)
+    build_with_order(&graph, source_topology_bundle_id, edge_order, progress)
 }
 
-/// Full nested-dissection elimination order of the topology's edge states.
-pub(crate) fn nested_dissection_order(topology: &TopologyBundle) -> Result<Vec<u32>> {
-    dissect(build_edge_cell(topology)?, LEAF_NODES)
+/// What the hierarchy build reads of a topology: the transitions between
+/// its edge states and where the edges are. A topology that is not needed
+/// after this can be released before the build.
+pub(crate) struct RoadStates {
+    pub(crate) graph: StateGraph,
+    pub(crate) midpoints: Midpoints,
+}
+
+impl RoadStates {
+    pub(crate) fn new(topology: &TopologyBundle) -> Self {
+        Self {
+            graph: StateGraph::new(topology),
+            midpoints: Midpoints::new(topology),
+        }
+    }
+}
+
+/// Full nested-dissection elimination order of the edge states of `graph`.
+pub(crate) fn nested_dissection_order(
+    graph: &StateGraph,
+    midpoints: Midpoints,
+) -> Result<Vec<u32>> {
+    dissect(build_edge_cell(graph, midpoints)?, LEAF_NODES)
 }
 
 /// An elimination order carried over from a previous build of the dataset.
@@ -51,7 +74,7 @@ pub(crate) struct PatchedOrder {
     pub(crate) inserted: usize,
 }
 
-/// Derives an elimination order for `topology` from the ranks its edge
+/// Derives an elimination order for `states` from the ranks its edge
 /// states had in a previous build (`previous_rank[edge]`, `None` for new
 /// states).
 ///
@@ -66,11 +89,12 @@ pub(crate) struct PatchedOrder {
 /// Every permutation yields a complete hierarchy, so the order only affects
 /// shortcut count, never query results.
 pub(crate) fn patch_edge_order(
-    topology: &TopologyBundle,
+    states: &RoadStates,
     previous_rank: &[Option<u32>],
 ) -> Result<PatchedOrder> {
     const UNPLACED: u32 = u32::MAX;
-    let edge_count = topology.edge_count();
+    let graph = &states.graph;
+    let edge_count = graph.len();
     // Edge ids stay below the `UNPLACED` marker.
     checked_u32(edge_count, "edge states")?;
     assert_eq!(
@@ -78,39 +102,7 @@ pub(crate) fn patch_edge_order(
         edge_count,
         "one previous rank per edge"
     );
-    let transitions = &topology.edge_based_topology;
-    let node_count = topology.nodes.len();
-
-    // Outgoing edges of every node come from the topology; incoming ones
-    // are gathered here, so an edge state's neighbours are the edges leaving
-    // its head and the edges entering its tail.
-    let mut incoming_first = vec![0_u32; node_count + 1];
-    for edge in &topology.edge_layers.routing {
-        incoming_first[edge.to.0 as usize + 1] += 1;
-    }
-    for node in 0..node_count {
-        incoming_first[node + 1] += incoming_first[node];
-    }
-    let mut cursor = incoming_first[..node_count].to_vec();
-    let mut incoming_edges = vec![0_u32; edge_count];
-    for (index, edge) in topology.edge_layers.routing.iter().enumerate() {
-        let slot = &mut cursor[edge.to.0 as usize];
-        incoming_edges[*slot as usize] = index as u32;
-        *slot += 1;
-    }
-    let neighbours = |edge: usize| {
-        let routing = &topology.edge_layers.routing[edge];
-        let head = routing.to.0 as usize;
-        let tail = routing.from.0 as usize;
-        transitions.node_edge_order[transitions.node_first_out[head] as usize
-            ..transitions.node_first_out[head + 1] as usize]
-            .iter()
-            .chain(
-                &incoming_edges[incoming_first[tail] as usize..incoming_first[tail + 1] as usize],
-            )
-            .copied()
-            .filter(move |&neighbour| neighbour as usize != edge)
-    };
+    let neighbours = |edge: usize| graph.neighbours(edge);
 
     let mut anchor = previous_rank
         .iter()
@@ -164,7 +156,10 @@ pub(crate) fn patch_edge_order(
     let mut order = if isolated.is_empty() {
         Vec::with_capacity(edge_count)
     } else {
-        dissect(build_edge_cell(topology)?.induced(&isolated), LEAF_NODES)?
+        dissect(
+            build_edge_cell(graph, states.midpoints.clone())?.induced(&isolated),
+            LEAF_NODES,
+        )?
     };
     let mut placed = (0..edge_count as u32)
         .filter(|&edge| anchor[edge as usize] != UNPLACED)
@@ -182,14 +177,14 @@ pub(crate) fn patch_edge_order(
     })
 }
 
-/// Builds the CCH bundle for `topology` contracted in `edge_order`.
+/// Builds the CCH bundle of `graph` contracted in `edge_order`.
 pub(crate) fn build_with_order(
-    topology: &TopologyBundle,
+    graph: &StateGraph,
     source_topology_bundle_id: CacheBundleId,
     edge_order: Vec<u32>,
     progress: &mut impl FnMut(DatasetImportProgress),
 ) -> Result<DatasetAccelerationBundle> {
-    let edge_count = topology.edge_count();
+    let edge_count = graph.len();
     checked_u32(edge_count, "edge states")?;
     let mut edge_rank = vec![0_u32; edge_count];
     for (rank, &edge_index) in edge_order.iter().enumerate() {
@@ -202,7 +197,7 @@ pub(crate) fn build_with_order(
         Some(0.0),
         format!("Building CCH 0% ({edge_count} edge states)"),
     );
-    let contraction = contraction::contract(topology, &edge_order, &edge_rank, progress)?;
+    let contraction = contraction::contract(graph, &edge_order, &edge_rank, progress)?;
     let stats = AccelerationBundleStats {
         base_arc_count: contraction.base_arc_count,
         shortcut_arc_count: contraction.shortcut_arc_count,
@@ -217,35 +212,23 @@ pub(crate) fn build_with_order(
             stats.total_arc_count, stats.base_arc_count, stats.shortcut_arc_count
         ),
     );
-
-    let upward = csr_arcs(&contraction.upward_first_out, &contraction.upward_head);
-    let downward = csr_arcs(&contraction.downward_first_out, &contraction.downward_head);
-    drop(contraction);
-    DatasetAccelerationBundle::from_arcs(
+    DatasetAccelerationBundle::from_ranked_rows(
         source_topology_bundle_id,
         stats,
         edge_order,
-        &upward,
-        &downward,
+        edge_rank,
+        (contraction.upward_first_out, contraction.upward_head),
+        (contraction.downward_first_in, contraction.downward_tail),
     )
     .map_err(anyhow::Error::msg)
 }
 
-/// The `(tail, head)` arcs of a CSR whose rows are tails.
-fn csr_arcs(first_out: &[u32], heads: &[u32]) -> Vec<(u32, u32)> {
-    first_out
-        .par_windows(2)
-        .enumerate()
-        .flat_map_iter(|(tail, range)| {
-            heads[range[0] as usize..range[1] as usize]
-                .iter()
-                .map(move |&head| (tail as u32, head))
-        })
-        .collect()
-}
+pub(crate) use dissection::Midpoints;
+pub(crate) use states::StateGraph;
 
 mod contraction;
 mod dissection;
 mod flow;
+mod states;
 #[cfg(test)]
 mod tests;

@@ -476,6 +476,14 @@ All notable changes to NetWeevil are in this file.
 
 ### Changed
 
+- `dataset import` from OSM needs about a third of the memory and less time.
+  The Netherlands extract peaks at 3.6 GB instead of 11.1 GB and takes 237 s
+  instead of 334 s. The bundles are the same. Topology, names and elevation
+  are written before the CCH build starts and are removed again when it
+  fails. Imports in the browser app peak at about 40 percent of the memory
+  they needed, and the import form's estimate follows.
+- `profile compile` needs 10 to 15 percent less memory. The metric bundle is
+  the same.
 - Topology and acceleration bundles are smaller. The acceleration bundle
   stores the row offsets of the CCH as 32-bit values while the arc count
   allows (new type `CsrOffsets` in `netweevil-core`), and the topology

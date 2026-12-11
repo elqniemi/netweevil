@@ -706,23 +706,11 @@ pub struct CostBaseArcs<'a> {
 impl<'a> CostBaseArcs<'a> {
     pub fn new(topology: &'a TopologyBundle, metrics: &'a CompiledProfileBundle) -> Self {
         let mode_bit = metrics.mode.access_bit();
-        let mut forbidden = topology
-            .turn_restrictions
-            .iter()
-            .filter(|restriction| {
-                restriction.mode_mask.contains(mode_bit)
-                    && restriction.applies_statically()
-                    && restriction.edge_path.len() == 2
-            })
-            .map(|restriction| (restriction.edge_path[0].0, restriction.edge_path[1].0))
-            .collect::<Vec<_>>();
-        forbidden.sort_unstable();
-        forbidden.dedup();
         Self {
             topology,
             metrics,
             mode_bit,
-            forbidden,
+            forbidden: forbidden_turns(topology, mode_bit),
         }
     }
 
@@ -789,21 +777,24 @@ pub fn customize_service_area_metric(
     if !customization_shapes_match(acceleration, topology, edge_metrics) {
         return None;
     }
-    let context = CustomizationContext::new(
-        acceleration,
-        topology,
-        edge_metrics,
-        metrics.mode.access_bit(),
-    );
+    let mode_bit = metrics.mode.access_bit();
     let weights = match metric {
-        ServiceAreaMetric::TravelTime => context.customize(
+        ServiceAreaMetric::TravelTime => customize_once(
+            acceleration,
             topology,
+            edge_metrics,
+            mode_bit,
             time_base_weight(topology, edge_metrics, &metrics.turn_costs),
             |_| {},
         ),
-        ServiceAreaMetric::Distance => {
-            context.customize(topology, distance_base_weight(topology), |_| {})
-        }
+        ServiceAreaMetric::Distance => customize_once(
+            acceleration,
+            topology,
+            edge_metrics,
+            mode_bit,
+            distance_base_weight(topology),
+            |_| {},
+        ),
     };
     representable(weights)
 }
@@ -892,7 +883,7 @@ struct MetricWeights {
     downward: Vec<u32>,
 }
 
-/// A hierarchy arc position in [`CustomizationContext::transition_arc`]:
+/// A hierarchy arc position in [`CustomizationTables::transition_arc`]:
 /// an upward arc position, or a downward one with [`DOWNWARD_ARC`] set.
 /// Positions stay far below the flag bit.
 type ArcRef = u64;
@@ -901,37 +892,25 @@ const NO_ARC: ArcRef = u64::MAX;
 /// Marks a downward arc position in an [`ArcRef`].
 const DOWNWARD_ARC: ArcRef = 1 << 63;
 
-/// Metric-independent lookup tables shared by every customization run.
+/// Metric-independent lookup tables for customizing several metrics.
 struct CustomizationTables {
     /// Hierarchy arc of every static, non-forbidden edge transition,
     /// aligned with `edge_transition_edges`.
     transition_arc: Vec<ArcRef>,
-    /// Independent elimination subtrees (CSR over `task_middles`), each
-    /// listed in rank order. Every lower neighbour of a middle lies in its
+    tasks: EliminationTasks,
+}
+
+/// The elimination order split into parts that relax concurrently.
+struct EliminationTasks {
+    /// Independent elimination subtrees (CSR over `middles`), each listed
+    /// in rank order. Every lower neighbour of a middle lies in its
     /// subtree, so subtrees relax concurrently, each one sequentially.
-    task_first: Vec<u32>,
+    first: Vec<u32>,
     /// Middle ranks of the tasks.
-    task_middles: Vec<u32>,
+    middles: Vec<u32>,
     /// Middle ranks above every task subtree, ascending, relaxed after all
     /// tasks.
     top_middles: Vec<u32>,
-}
-
-/// The tables of one hierarchy with the hierarchy itself.
-struct CustomizationContext<'a> {
-    bundle: &'a DatasetAccelerationBundle,
-    tables: std::borrow::Cow<'a, CustomizationTables>,
-}
-
-impl Clone for CustomizationTables {
-    fn clone(&self) -> Self {
-        Self {
-            transition_arc: self.transition_arc.clone(),
-            task_first: self.task_first.clone(),
-            task_middles: self.task_middles.clone(),
-            top_middles: self.top_middles.clone(),
-        }
-    }
 }
 
 /// Customizes one hierarchy for many metrics over the same traversable
@@ -995,11 +974,8 @@ impl CostCustomizer {
         {
             return None;
         }
-        let context = CustomizationContext {
-            bundle: acceleration,
-            tables: std::borrow::Cow::Borrowed(&self.tables),
-        };
-        let weights = context.customize(
+        let weights = self.tables.customize(
+            acceleration,
             topology,
             cost_base_weight(topology, edge_metrics, &metrics.turn_costs, self.mode_bit),
             |_| {},
@@ -1029,106 +1005,207 @@ fn find_arc(bundle: &DatasetAccelerationBundle, tail: u32, head: u32) -> Option<
     }
 }
 
-/// Hierarchy arc of every static, non-forbidden edge transition, aligned
-/// with `edge_transition_edges`.
-fn transition_arcs(
-    bundle: &DatasetAccelerationBundle,
-    topology: &TopologyBundle,
-    edge_metrics: &[CompiledEdgeMetric],
-    mode_bit: u16,
-) -> Vec<ArcRef> {
-    let edge_count = topology.edge_count();
-    let transitions = &topology.edge_based_topology;
-    let pairwise_forbidden_turns = build_pairwise_forbidden_turn_table(topology, mode_bit);
-    let usable = |edge_index: usize| {
-        edge_metrics[edge_index].generalized_cost().is_some()
-            && is_statically_usable(topology, edge_index, mode_bit)
-    };
-    // Base arcs mirror the exact engine's transition construction: both
-    // endpoint edges traversable and static, the pairwise turn allowed.
-    (0..edge_count)
-        .into_par_iter()
-        .flat_map_iter(|edge_index| {
-            let range = transitions.edge_transition_first_out[edge_index] as usize
-                ..transitions.edge_transition_first_out[edge_index + 1] as usize;
-            let pairwise_forbidden_turns = &pairwise_forbidden_turns;
-            transitions.edge_transition_edges[range]
-                .iter()
-                .map(move |&next_edge| {
-                    let next_index = next_edge as usize;
-                    if next_index == edge_index
-                        || next_index >= edge_count
-                        || !usable(edge_index)
-                        || !usable(next_index)
-                        || pairwise_forbidden_turns[edge_index]
-                            .binary_search(&next_edge)
-                            .is_ok()
-                    {
-                        return NO_ARC;
-                    }
-                    find_arc(
-                        bundle,
-                        bundle.edge_rank[edge_index],
-                        bundle.edge_rank[next_index],
-                    )
-                    .unwrap_or(NO_ARC)
-                })
-        })
-        .collect()
+/// Edges per parallel step of [`TransitionArcs::table`].
+const TABLE_BLOCK: usize = 4096;
+
+/// Finds the hierarchy arcs of the static, non-forbidden edge transitions.
+/// Base arcs mirror the exact engine's transition construction: both
+/// endpoint edges traversable and static, the pairwise turn allowed.
+struct TransitionArcs<'a> {
+    bundle: &'a DatasetAccelerationBundle,
+    /// Bit set of the traversable static edges.
+    usable: Vec<u64>,
+    /// Bit set of the edges that start a forbidden turn.
+    restricted: Vec<u64>,
+    /// Statically forbidden `(from, to)` turns, sorted.
+    forbidden: Vec<(u32, u32)>,
 }
+
+impl<'a> TransitionArcs<'a> {
+    fn new(
+        bundle: &'a DatasetAccelerationBundle,
+        topology: &TopologyBundle,
+        edge_metrics: &[CompiledEdgeMetric],
+        mode_bit: u16,
+    ) -> Self {
+        let mut usable = usable_edge_set(edge_metrics);
+        usable
+            .par_iter_mut()
+            .enumerate()
+            .for_each(|(word_index, word)| {
+                for bit in 0..64 {
+                    if *word & (1 << bit) != 0
+                        && !is_statically_usable(topology, word_index * 64 + bit, mode_bit)
+                    {
+                        *word &= !(1 << bit);
+                    }
+                }
+            });
+        let forbidden = forbidden_turns(topology, mode_bit);
+        let mut restricted = vec![0_u64; usable.len()];
+        for &(from_edge, _) in &forbidden {
+            restricted[from_edge as usize / 64] |= 1 << (from_edge % 64);
+        }
+        Self {
+            bundle,
+            usable,
+            restricted,
+            forbidden,
+        }
+    }
+
+    /// Calls `visit(position, next, arc)` for every transition of
+    /// `edge_index` that has an arc; `position` counts the edge's
+    /// transitions.
+    fn for_each(
+        &self,
+        edge_index: usize,
+        next_edges: &[u32],
+        mut visit: impl FnMut(usize, usize, ArcRef),
+    ) {
+        let contains = |set: &[u64], edge: usize| set[edge / 64] & (1 << (edge % 64)) != 0;
+        if !contains(&self.usable, edge_index) {
+            return;
+        }
+        let edge_count = self.bundle.edge_rank.len();
+        let restricted = contains(&self.restricted, edge_index);
+        let rank = self.bundle.edge_rank[edge_index];
+        for (position, &next_edge) in next_edges.iter().enumerate() {
+            let next_index = next_edge as usize;
+            if next_index == edge_index
+                || next_index >= edge_count
+                || !contains(&self.usable, next_index)
+                || (restricted
+                    && self
+                        .forbidden
+                        .binary_search(&(edge_index as u32, next_edge))
+                        .is_ok())
+            {
+                continue;
+            }
+            if let Some(arc) = find_arc(self.bundle, rank, self.bundle.edge_rank[next_index]) {
+                visit(position, next_index, arc);
+            }
+        }
+    }
+
+    /// Arc of every transition, aligned with `edge_transition_edges`, for
+    /// customizing more than one metric.
+    fn table(&self, topology: &TopologyBundle) -> Vec<ArcRef> {
+        let transitions = &topology.edge_based_topology;
+        let mut arcs = vec![NO_ARC; transitions.edge_transition_edges.len()];
+        let first_out = &transitions.edge_transition_first_out;
+        let mut blocks = Vec::new();
+        let mut rest = arcs.as_mut_slice();
+        for start in (0..topology.edge_count()).step_by(TABLE_BLOCK) {
+            let end = (start + TABLE_BLOCK).min(topology.edge_count());
+            let (block, tail) =
+                rest.split_at_mut(first_out[end] as usize - first_out[start] as usize);
+            blocks.push((start..end, block));
+            rest = tail;
+        }
+        blocks.into_par_iter().for_each(|(edges, block)| {
+            let block_start = first_out[edges.start] as usize;
+            for edge_index in edges {
+                let range = transition_range(topology, edge_index);
+                let row = range.start - block_start;
+                self.for_each(
+                    edge_index,
+                    &transitions.edge_transition_edges[range],
+                    |position, _, arc| block[row + position] = arc,
+                );
+            }
+        });
+        arcs
+    }
+}
+
+/// Positions of the transitions out of `edge_index`.
+fn transition_range(topology: &TopologyBundle, edge_index: usize) -> std::ops::Range<usize> {
+    let first_out = &topology.edge_based_topology.edge_transition_first_out;
+    first_out[edge_index] as usize..first_out[edge_index + 1] as usize
+}
+
+/// Blocks in which [`elimination_tasks`] reads the incoming upward arcs.
+const TREE_BLOCKS: usize = 4;
 
 /// Splits the elimination order into independent subtrees (CSR of middle
 /// ranks in rank order) plus the remaining top middles in rank order.
-fn elimination_tasks(bundle: &DatasetAccelerationBundle) -> (Vec<u32>, Vec<u32>, Vec<u32>) {
+fn elimination_tasks(bundle: &DatasetAccelerationBundle) -> EliminationTasks {
     let states = bundle.state_count();
     // With one or two workers the tree costs more than it saves: run every
     // middle in rank order instead.
     if rayon::current_num_threads() <= 2 {
-        return (vec![0], Vec::new(), (0..states as u32).collect());
+        return EliminationTasks {
+            first: vec![0],
+            middles: Vec::new(),
+            top_middles: (0..states as u32).collect(),
+        };
     }
     // Elimination tree (Liu's algorithm with path compression). Middle
     // `v` reads `x -> v` and `v -> y`, whose lower triangles have middles
     // `u` with `u -> v` upward or `v -> u` downward: `v`'s lower
     // neighbours. Linking every lower neighbour's current root under `v`
     // makes each of them a descendant of `v`.
-    let mut upward_in_first = vec![0_u64; states + 1];
+    //
+    // The upward arcs are stored by tail. Their tails by head are listed
+    // for one block of middles at a time, so the list stays small.
+    let mut upward_in = vec![0_u32; states];
     for &head in bundle.upward_head.iter() {
-        upward_in_first[head as usize + 1] += 1;
+        upward_in[head as usize] += 1;
     }
-    for rank in 0..states {
-        upward_in_first[rank + 1] += upward_in_first[rank];
-    }
-    let mut upward_in_tail = vec![0_u32; bundle.upward_head.len()];
-    let mut write_positions = upward_in_first[..states].to_vec();
-    for tail in 0..states {
-        for &head in &bundle.upward_head[bundle.upward_range(tail)] {
-            let write_index = &mut write_positions[head as usize];
-            upward_in_tail[*write_index as usize] = tail as u32;
-            *write_index += 1;
-        }
-    }
-    drop(write_positions);
+    let block_arcs = (bundle.upward_head.len() / TREE_BLOCKS).clamp(1 << 16, 1 << 30);
+    let mut tails = Vec::new();
     let mut parent = vec![NO_VERTEX; states];
     let mut ancestor = vec![NO_VERTEX; states];
-    for middle in 0..states as u32 {
-        let lower_neighbours = upward_in_tail[upward_in_first[middle as usize] as usize
-            ..upward_in_first[middle as usize + 1] as usize]
-            .iter()
-            .chain(&bundle.downward_head[bundle.downward_out_range(middle as usize)]);
-        for &neighbour in lower_neighbours {
-            let mut root = neighbour;
-            while ancestor[root as usize] != NO_VERTEX && ancestor[root as usize] != middle {
-                let next = ancestor[root as usize];
-                ancestor[root as usize] = middle;
-                root = next;
-            }
-            if ancestor[root as usize] == NO_VERTEX && root != middle {
-                ancestor[root as usize] = middle;
-                parent[root as usize] = middle;
+    let mut start = 0;
+    while start < states {
+        // Turns the counts of the block into row ends; filling the rows
+        // backwards moves them to the row starts.
+        let mut end = start;
+        let mut arcs = 0_usize;
+        while end < states && (end == start || arcs + upward_in[end] as usize <= block_arcs) {
+            arcs += upward_in[end] as usize;
+            upward_in[end] = arcs as u32;
+            end += 1;
+        }
+        tails.clear();
+        tails.resize(arcs, 0_u32);
+        for tail in (0..end).rev() {
+            for &head in &bundle.upward_head[bundle.upward_range(tail)] {
+                if (start..end).contains(&(head as usize)) {
+                    let position = &mut upward_in[head as usize];
+                    *position -= 1;
+                    tails[*position as usize] = tail as u32;
+                }
             }
         }
+        for middle in start..end {
+            let row_end = if middle + 1 < end {
+                upward_in[middle + 1] as usize
+            } else {
+                arcs
+            };
+            let lower_neighbours = tails[upward_in[middle] as usize..row_end]
+                .iter()
+                .chain(&bundle.downward_head[bundle.downward_out_range(middle)]);
+            let middle = middle as u32;
+            for &neighbour in lower_neighbours {
+                let mut root = neighbour;
+                while ancestor[root as usize] != NO_VERTEX && ancestor[root as usize] != middle {
+                    let next = ancestor[root as usize];
+                    ancestor[root as usize] = middle;
+                    root = next;
+                }
+                if ancestor[root as usize] == NO_VERTEX && root != middle {
+                    ancestor[root as usize] = middle;
+                    parent[root as usize] = middle;
+                }
+            }
+        }
+        start = end;
     }
-    drop((ancestor, upward_in_first, upward_in_tail));
+    drop((ancestor, upward_in, tails));
 
     // Cut the tree into subtrees of at most `task_limit` middles.
     let mut subtree_size = vec![1_u32; states];
@@ -1173,7 +1250,11 @@ fn elimination_tasks(bundle: &DatasetAccelerationBundle) -> (Vec<u32>, Vec<u32>,
         }
     }
 
-    (task_first, task_middles, top_middles)
+    EliminationTasks {
+        first: task_first,
+        middles: task_middles,
+        top_middles,
+    }
 }
 
 impl CustomizationTables {
@@ -1184,90 +1265,125 @@ impl CustomizationTables {
         mode_bit: u16,
     ) -> Self {
         let (transition_arc, tasks) = rayon::join(
-            || transition_arcs(bundle, topology, edge_metrics, mode_bit),
+            || TransitionArcs::new(bundle, topology, edge_metrics, mode_bit).table(topology),
             || elimination_tasks(bundle),
         );
-        let (task_first, task_middles, top_middles) = tasks;
         Self {
             transition_arc,
-            task_first,
-            task_middles,
-            top_middles,
+            tasks,
         }
+    }
+
+    /// Basic customization of one metric; see [`customize_once`].
+    fn customize(
+        &self,
+        bundle: &DatasetAccelerationBundle,
+        topology: &TopologyBundle,
+        base_weight: impl Fn(usize, usize) -> f64 + Sync,
+        on_progress: impl FnMut(usize),
+    ) -> MetricWeights {
+        let transitions = &topology.edge_based_topology;
+        let weights = SharedWeights::new(bundle);
+        (0..topology.edge_count())
+            .into_par_iter()
+            .for_each(|edge_index| {
+                for transition in transition_range(topology, edge_index) {
+                    let arc = self.transition_arc[transition];
+                    if arc != NO_ARC {
+                        let next = transitions.edge_transition_edges[transition] as usize;
+                        weights.lower(arc, base_weight(edge_index, next));
+                    }
+                }
+            });
+        weights.relax(bundle, &self.tasks, on_progress)
     }
 }
 
-impl<'a> CustomizationContext<'a> {
-    fn new(
-        bundle: &'a DatasetAccelerationBundle,
-        topology: &TopologyBundle,
-        edge_metrics: &[CompiledEdgeMetric],
-        mode_bit: u16,
-    ) -> Self {
-        Self {
-            bundle,
-            tables: std::borrow::Cow::Owned(CustomizationTables::new(
-                bundle,
-                topology,
-                edge_metrics,
-                mode_bit,
-            )),
-        }
-    }
+/// Basic customization of one metric. Phase 1 gives every base arc the
+/// minimum `base_weight(edge, next)` of its transitions; phase 2 relaxes
+/// the lower triangles ([`SharedWeights::relax`]). Looks the arcs of the
+/// transitions up as it goes; [`CustomizationTables`] keeps them for
+/// further metrics. `on_progress` receives the number of processed middles.
+fn customize_once(
+    bundle: &DatasetAccelerationBundle,
+    topology: &TopologyBundle,
+    edge_metrics: &[CompiledEdgeMetric],
+    mode_bit: u16,
+    base_weight: impl Fn(usize, usize) -> f64 + Sync,
+    on_progress: impl FnMut(usize),
+) -> MetricWeights {
+    let (weights, tasks) = rayon::join(
+        || {
+            let transitions = &topology.edge_based_topology;
+            let arcs = TransitionArcs::new(bundle, topology, edge_metrics, mode_bit);
+            let weights = SharedWeights::new(bundle);
+            (0..topology.edge_count())
+                .into_par_iter()
+                .for_each(|edge_index| {
+                    let range = transition_range(topology, edge_index);
+                    arcs.for_each(
+                        edge_index,
+                        &transitions.edge_transition_edges[range],
+                        |_, next, arc| weights.lower(arc, base_weight(edge_index, next)),
+                    );
+                });
+            weights
+        },
+        || elimination_tasks(bundle),
+    );
+    weights.relax(bundle, &tasks, on_progress)
+}
 
-    /// Basic customization of one metric. Phase 1 gives every base arc the
-    /// minimum `base_weight(edge, next)` of its transitions; phase 2 relaxes
-    /// lower triangles `w(x -> y) = min(w(x -> y), w(x -> v) + w(v -> y))`:
-    /// independent elimination subtrees concurrently (each in rank order),
-    /// then the remaining top middles in rank order. Both child arcs of a
-    /// triangle are final before its middle runs, and `min` is
-    /// order-independent, so the result is identical to a sequential pass
-    /// in rank order.
-    /// `on_progress` receives the number of processed middles.
-    fn customize(
-        &self,
-        topology: &TopologyBundle,
-        base_weight: impl Fn(usize, usize) -> f64 + Sync,
-        mut on_progress: impl FnMut(usize),
-    ) -> MetricWeights {
-        let bundle = self.bundle;
-        let transitions = &topology.edge_based_topology;
+/// Arc weights while several threads lower them.
+struct SharedWeights {
+    upward: Vec<AtomicU32>,
+    downward: Vec<AtomicU32>,
+}
+
+impl SharedWeights {
+    fn new(bundle: &DatasetAccelerationBundle) -> Self {
         let infinite = |len: usize| {
             (0..len)
                 .map(|_| AtomicU32::new(CCH_WEIGHT_INFINITY))
                 .collect::<Vec<_>>()
         };
-        let upward = infinite(bundle.upward_head.len());
-        let downward = infinite(bundle.downward_tail.len());
-        let target = |arc: ArcRef| {
-            if arc & DOWNWARD_ARC != 0 {
-                &downward[(arc & !DOWNWARD_ARC) as usize]
-            } else {
-                &upward[arc as usize]
-            }
-        };
+        Self {
+            upward: infinite(bundle.upward_head.len()),
+            downward: infinite(bundle.downward_tail.len()),
+        }
+    }
 
-        (0..topology.edge_count())
-            .into_par_iter()
-            .for_each(|edge_index| {
-                let start = transitions.edge_transition_first_out[edge_index] as usize;
-                let end = transitions.edge_transition_first_out[edge_index + 1] as usize;
-                for transition in start..end {
-                    let arc = self.tables.transition_arc[transition];
-                    if arc == NO_ARC {
-                        continue;
-                    }
-                    let weight = base_weight(
-                        edge_index,
-                        transitions.edge_transition_edges[transition] as usize,
-                    );
-                    if !weight.is_finite() {
-                        continue;
-                    }
-                    target(arc).fetch_min(encode_cch_weight(weight), Ordering::Relaxed);
-                }
-            });
+    fn arc(&self, arc: ArcRef) -> &AtomicU32 {
+        if arc & DOWNWARD_ARC != 0 {
+            &self.downward[(arc & !DOWNWARD_ARC) as usize]
+        } else {
+            &self.upward[arc as usize]
+        }
+    }
 
+    /// Lowers a base arc to `weight`; a weight that is not finite closes
+    /// the transition.
+    fn lower(&self, arc: ArcRef, weight: f64) {
+        if weight.is_finite() {
+            self.arc(arc)
+                .fetch_min(encode_cch_weight(weight), Ordering::Relaxed);
+        }
+    }
+
+    /// Relaxes lower triangles
+    /// `w(x -> y) = min(w(x -> y), w(x -> v) + w(v -> y))`:
+    /// independent elimination subtrees concurrently (each in rank order),
+    /// then the remaining top middles in rank order. Both child arcs of a
+    /// triangle are final before its middle runs, and `min` is
+    /// order-independent, so the result is identical to a sequential pass
+    /// in rank order.
+    fn relax(
+        self,
+        bundle: &DatasetAccelerationBundle,
+        tasks: &EliminationTasks,
+        mut on_progress: impl FnMut(usize),
+    ) -> MetricWeights {
+        let Self { upward, downward } = &self;
         // Relaxes every triangle `tail -> middle -> head` of one incoming arc.
         let relax_incoming = |incoming_arc: usize, outgoing: std::ops::Range<usize>| {
             let incoming_weight = downward[incoming_arc].load(Ordering::Relaxed);
@@ -1286,7 +1402,7 @@ impl<'a> CustomizationContext<'a> {
                 }
                 let candidate = add_cch_weights(incoming_weight, outgoing_weight);
                 if let Some(arc) = find_arc(bundle, tail, head) {
-                    let target = target(arc);
+                    let target = self.arc(arc);
                     if candidate < target.load(Ordering::Relaxed) {
                         target.fetch_min(candidate, Ordering::Relaxed);
                     }
@@ -1308,8 +1424,8 @@ impl<'a> CustomizationContext<'a> {
             }
         };
         let done = AtomicUsize::new(0);
-        self.tables.task_first.par_windows(2).for_each(|task| {
-            let middles = &self.tables.task_middles[task[0] as usize..task[1] as usize];
+        tasks.first.par_windows(2).for_each(|task| {
+            let middles = &tasks.middles[task[0] as usize..task[1] as usize];
             for &middle in middles {
                 relax_middle(middle, false);
             }
@@ -1318,14 +1434,14 @@ impl<'a> CustomizationContext<'a> {
         let mut done = done.into_inner();
         on_progress(done);
         let parallel = rayon::current_num_threads() > 1;
-        for (index, &middle) in self.tables.top_middles.iter().enumerate() {
+        for (index, &middle) in tasks.top_middles.iter().enumerate() {
             relax_middle(middle, parallel);
             if index % 1024 == 1023 {
                 done += 1024;
                 on_progress(done);
             }
         }
-        on_progress(self.tables.task_middles.len() + self.tables.top_middles.len());
+        on_progress(tasks.middles.len() + tasks.top_middles.len());
         let into_weights = |weights: Vec<AtomicU32>| {
             weights
                 .into_iter()
@@ -1333,8 +1449,8 @@ impl<'a> CustomizationContext<'a> {
                 .collect::<Vec<_>>()
         };
         MetricWeights {
-            upward: into_weights(upward),
-            downward: into_weights(downward),
+            upward: into_weights(self.upward),
+            downward: into_weights(self.downward),
         }
     }
 }
@@ -1383,77 +1499,66 @@ fn compile_acceleration_with_progress(
         format!("Customizing CCH 0% (upward {upward_len} arcs, downward {downward_len} arcs)"),
     );
 
-    let context = CustomizationContext::new(bundle, topology, edge_metrics, mode_bit);
     let mut reporter = PercentReporter::starting_at_zero();
-    #[cfg(not(all(target_family = "wasm", not(target_feature = "atomics"))))]
-    let (cost, time, distance) = std::thread::scope(|scope| {
-        let time = service_area_metrics.then(|| {
-            scope.spawn(|| {
-                representable(context.customize(
-                    topology,
-                    time_base_weight(topology, edge_metrics, turns),
-                    |_| {},
-                ))
-            })
-        });
-        let distance = service_area_metrics.then(|| {
-            scope.spawn(|| {
-                representable(context.customize(topology, distance_base_weight(topology), |_| {}))
-            })
-        });
-        let cost = context.customize(
-            topology,
-            cost_base_weight(topology, edge_metrics, turns, mode_bit),
-            |done| {
-                reporter.emit_if_needed(
-                    done as u64,
-                    edge_count as u64,
-                    ProfileCompileStage::CompileAcceleration,
-                    progress,
-                    |percent| format!("Customizing CCH {percent:.0}% ({done}/{edge_count})"),
-                );
-            },
+    let on_progress = |done: usize| {
+        reporter.emit_if_needed(
+            done as u64,
+            edge_count as u64,
+            ProfileCompileStage::CompileAcceleration,
+            progress,
+            |percent| format!("Customizing CCH {percent:.0}% ({done}/{edge_count})"),
         );
-        let join = |handle: Option<std::thread::ScopedJoinHandle<'_, _>>| {
-            handle
-                .and_then(|handle| handle.join().expect("metric customization panicked"))
-                .unwrap_or_default()
+    };
+    let cost_weight = cost_base_weight(topology, edge_metrics, turns, mode_bit);
+    let (cost, time, distance) = if service_area_metrics {
+        let tables = CustomizationTables::new(bundle, topology, edge_metrics, mode_bit);
+        let customize_time = || {
+            representable(tables.customize(
+                bundle,
+                topology,
+                time_base_weight(topology, edge_metrics, turns),
+                |_| {},
+            ))
+            .unwrap_or_default()
         };
-        (cost, join(time), join(distance))
-    });
-    // Wasm without threads: the same three customizations, one after another.
-    #[cfg(all(target_family = "wasm", not(target_feature = "atomics")))]
-    let (cost, time, distance) = {
-        let time = service_area_metrics
-            .then(|| {
-                representable(context.customize(
-                    topology,
-                    time_base_weight(topology, edge_metrics, turns),
-                    |_| {},
-                ))
-            })
-            .flatten()
-            .unwrap_or_default();
-        let distance = service_area_metrics
-            .then(|| {
-                representable(context.customize(topology, distance_base_weight(topology), |_| {}))
-            })
-            .flatten()
-            .unwrap_or_default();
-        let cost = context.customize(
-            topology,
-            cost_base_weight(topology, edge_metrics, turns, mode_bit),
-            |done| {
-                reporter.emit_if_needed(
-                    done as u64,
-                    edge_count as u64,
-                    ProfileCompileStage::CompileAcceleration,
-                    progress,
-                    |percent| format!("Customizing CCH {percent:.0}% ({done}/{edge_count})"),
-                );
-            },
+        let customize_distance = || {
+            representable(tables.customize(
+                bundle,
+                topology,
+                distance_base_weight(topology),
+                |_| {},
+            ))
+            .unwrap_or_default()
+        };
+        #[cfg(not(all(target_family = "wasm", not(target_feature = "atomics"))))]
+        let metrics = std::thread::scope(|scope| {
+            let time = scope.spawn(customize_time);
+            let distance = scope.spawn(customize_distance);
+            let cost = tables.customize(bundle, topology, cost_weight, on_progress);
+            (
+                cost,
+                time.join().expect("metric customization panicked"),
+                distance.join().expect("metric customization panicked"),
+            )
+        });
+        // Wasm without threads: the same three, one after another.
+        #[cfg(all(target_family = "wasm", not(target_feature = "atomics")))]
+        let metrics = (
+            tables.customize(bundle, topology, cost_weight, on_progress),
+            customize_time(),
+            customize_distance(),
         );
-        (cost, time, distance)
+        metrics
+    } else {
+        let cost = customize_once(
+            bundle,
+            topology,
+            edge_metrics,
+            mode_bit,
+            cost_weight,
+            on_progress,
+        );
+        (cost, Default::default(), Default::default())
     };
 
     emit_compile_progress(
@@ -1496,22 +1601,20 @@ fn traversal_length_m(topology: &TopologyBundle, edge: &netweevil_core::Directed
     )
 }
 
-fn build_pairwise_forbidden_turn_table(topology: &TopologyBundle, mode_bit: u16) -> Vec<Vec<u32>> {
-    let mut forbidden = vec![Vec::new(); topology.edge_count()];
-    for restriction in topology.turn_restrictions.iter().filter(|restriction| {
-        restriction.mode_mask.contains(mode_bit) && restriction.applies_statically()
-    }) {
-        if restriction.edge_path.len() != 2 {
-            continue;
-        }
-        let from_edge = restriction.edge_path[0].0 as usize;
-        let to_edge = restriction.edge_path[1].0;
-        forbidden[from_edge].push(to_edge);
-    }
-    for blocked in &mut forbidden {
-        blocked.sort_unstable();
-        blocked.dedup();
-    }
+/// Statically forbidden `(from, to)` turns of a mode, sorted.
+fn forbidden_turns(topology: &TopologyBundle, mode_bit: u16) -> Vec<(u32, u32)> {
+    let mut forbidden = topology
+        .turn_restrictions
+        .iter()
+        .filter(|restriction| {
+            restriction.mode_mask.contains(mode_bit)
+                && restriction.applies_statically()
+                && restriction.edge_path.len() == 2
+        })
+        .map(|restriction| (restriction.edge_path[0].0, restriction.edge_path[1].0))
+        .collect::<Vec<_>>();
+    forbidden.sort_unstable();
+    forbidden.dedup();
     forbidden
 }
 

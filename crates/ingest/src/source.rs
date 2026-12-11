@@ -29,6 +29,7 @@ use crate::admin::{
 };
 use crate::classify::is_traffic_signal_node;
 use crate::guidance::{JunctionNodeTags, junction_node_tags};
+use crate::heap::release_freed;
 use crate::import::{DatasetImportProgress, DatasetImportStage, PercentReporter, emit_progress};
 use crate::osm_change::{ChangeAction, OsmChange};
 use crate::pbf::{IdIndex, ObjectKind, OsmSource, PbfFile, PbfFingerprint};
@@ -391,6 +392,7 @@ impl OsmSourceState {
         state.counts.nodes = node_count;
         state.set_retained_nodes(found, &needed);
         state.renumber_rule_sets();
+        release_freed();
         Ok((state, conditionals))
     }
 
@@ -782,12 +784,17 @@ impl OsmSourceState {
         &self,
         path: &Path,
         topology_bundle_id: CacheBundleId,
-        topology_node_ids: &[i64],
+        topology_node_ids: Vec<i64>,
         enrichment: &EnrichmentInputs,
     ) -> Result<()> {
         write_source_snapshot_bundle(
             path,
-            &self.to_snapshot(topology_bundle_id, topology_node_ids, enrichment),
+            &self.snapshot_with(
+                topology_bundle_id,
+                topology_node_ids,
+                enrichment,
+                StoredAttributes,
+            ),
         )
     }
 
@@ -844,8 +851,8 @@ impl OsmSourceState {
     /// With `collect_admin`, admin boundaries are assembled from the
     /// retained admin relations and their member ways.
     pub(crate) fn into_scan_output(
-        self,
-        topology_node_ids: &[i64],
+        mut self,
+        topology_node_ids: Vec<i64>,
         collect_admin: bool,
     ) -> ScanOutput {
         let (admin_boundaries, incomplete_admin_relations) = if collect_admin {
@@ -854,19 +861,21 @@ impl OsmSourceState {
             (Vec::new(), Vec::new())
         };
         let mut coords = Vec::with_capacity(topology_node_ids.len());
-        let mut nodes = self.nodes.iter().peekable();
-        for &id in topology_node_ids {
+        let retained = std::mem::take(&mut self.nodes);
+        let mut nodes = retained.iter().peekable();
+        for &id in &topology_node_ids {
             while nodes.next_if(|node| node.id < id).is_some() {}
             let node = nodes.next().expect("topology nodes are retained nodes");
             let (lon, lat) = node.lon_lat();
             coords.push((lon, lat, 0.0));
         }
-        let node_coords = NodeCoords::from_sorted(topology_node_ids.to_vec(), coords);
+        drop(retained);
         let junction_nodes = self
             .junction_nodes
             .into_iter()
             .filter(|(id, _)| topology_node_ids.binary_search(id).is_ok())
             .collect();
+        let node_coords = NodeCoords::from_sorted(topology_node_ids, coords);
         ScanOutput {
             pending_ways: self.ways.into_values().collect(),
             restriction_candidates: self.restrictions.into_values().flatten().collect(),
@@ -888,7 +897,7 @@ impl OsmSourceState {
         let topology_node_ids = self.topology_node_ids();
         let scan = self
             .clone()
-            .into_scan_output(&topology_node_ids, collect_admin);
+            .into_scan_output(topology_node_ids.clone(), collect_admin);
         (scan, topology_node_ids)
     }
 
@@ -945,12 +954,36 @@ impl OsmSourceState {
     /// The persisted form of this state. `topology_node_ids` are the ids
     /// [`Self::topology_node_ids`] returned, and `enrichment` the inputs the
     /// build uses.
+    #[cfg(test)]
     pub(crate) fn to_snapshot(
         &self,
         source_topology_bundle_id: CacheBundleId,
         topology_node_ids: &[i64],
         enrichment: &EnrichmentInputs,
     ) -> OsmSourceSnapshot {
+        self.snapshot_with(
+            source_topology_bundle_id,
+            topology_node_ids.to_vec(),
+            enrichment,
+            |way| PendingWay {
+                osm_way_id: 0,
+                node_ids: Vec::new(),
+                name: None,
+                ..way.clone()
+            },
+        )
+    }
+
+    /// The persisted form of this state with the way attribute records that
+    /// `attributes` makes: the snapshot writer borrows them instead of
+    /// copying every way.
+    fn snapshot_with<'a, W>(
+        &'a self,
+        source_topology_bundle_id: CacheBundleId,
+        topology_node_ids: Vec<i64>,
+        enrichment: &EnrichmentInputs,
+        attributes: impl Fn(&'a PendingWay) -> W,
+    ) -> SourceSnapshot<W, TurnRestrictionCandidate, SnapshotExtras> {
         let other_count = self.nodes.len() - topology_node_ids.len();
         let mut other_node_ids = Vec::with_capacity(other_count);
         let mut other_node_lon_e7 = Vec::with_capacity(other_count);
@@ -969,7 +1002,8 @@ impl OsmSourceState {
         let mut name_lookup = HashMap::<&str, u32>::new();
         let mut way_ids = Vec::with_capacity(self.ways.len());
         let mut way_node_counts = Vec::with_capacity(self.ways.len());
-        let mut way_node_ids = Vec::new();
+        let mut way_node_ids =
+            Vec::with_capacity(self.ways.values().map(|way| way.node_ids.len()).sum());
         let mut way_name_indexes = Vec::with_capacity(self.ways.len());
         let mut way_attributes = Vec::with_capacity(self.ways.len());
         for (&id, way) in &self.ways {
@@ -982,18 +1016,13 @@ impl OsmSourceState {
                     names.len() as u32 - 1
                 })
             }));
-            way_attributes.push(PendingWay {
-                osm_way_id: 0,
-                node_ids: Vec::new(),
-                name: None,
-                ..way.clone()
-            });
+            way_attributes.push(attributes(way));
         }
 
         SourceSnapshot {
             schema_version: SOURCE_SNAPSHOT_SCHEMA_VERSION,
             source_topology_bundle_id,
-            topology_node_ids: topology_node_ids.to_vec(),
+            topology_node_ids,
             other_node_ids,
             other_node_lon_e7,
             other_node_lat_e7,
@@ -1154,6 +1183,76 @@ impl OsmSourceState {
             changed_ways: extras.changed_ways.into_iter().collect(),
             base: extras.base,
         })
+    }
+}
+
+/// A way as the snapshot's attribute records store it: serialized as the
+/// [`PendingWay`] without its id, nodes and name, which have columns of
+/// their own.
+struct StoredAttributes<'a>(&'a PendingWay);
+
+impl Serialize for StoredAttributes<'_> {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        use serde::ser::SerializeStruct;
+        // Naming every field makes a new one fail to compile here.
+        let PendingWay {
+            osm_way_id: _,
+            node_ids: _,
+            road_class,
+            highway,
+            duration_s,
+            surface,
+            smoothness,
+            forward_access_mask,
+            reverse_access_mask,
+            forward_destination_only,
+            reverse_destination_only,
+            forward_conditional_access,
+            reverse_conditional_access,
+            is_toll,
+            is_roundabout,
+            forward_extra_flags,
+            reverse_extra_flags,
+            forward_max_speed_kph,
+            reverse_max_speed_kph,
+            forward_lanes,
+            reverse_lanes,
+            name: _,
+            guidance,
+            feature_row,
+            forward_temporal_rule_id,
+            reverse_temporal_rule_id,
+            vehicle_restrictions,
+        } = self.0;
+        let mut record = serializer.serialize_struct("PendingWay", 27)?;
+        record.serialize_field("osm_way_id", &0_i64)?;
+        record.serialize_field("node_ids", &[0_i64; 0][..])?;
+        record.serialize_field("road_class", road_class)?;
+        record.serialize_field("highway", highway)?;
+        record.serialize_field("duration_s", duration_s)?;
+        record.serialize_field("surface", surface)?;
+        record.serialize_field("smoothness", smoothness)?;
+        record.serialize_field("forward_access_mask", forward_access_mask)?;
+        record.serialize_field("reverse_access_mask", reverse_access_mask)?;
+        record.serialize_field("forward_destination_only", forward_destination_only)?;
+        record.serialize_field("reverse_destination_only", reverse_destination_only)?;
+        record.serialize_field("forward_conditional_access", forward_conditional_access)?;
+        record.serialize_field("reverse_conditional_access", reverse_conditional_access)?;
+        record.serialize_field("is_toll", is_toll)?;
+        record.serialize_field("is_roundabout", is_roundabout)?;
+        record.serialize_field("forward_extra_flags", forward_extra_flags)?;
+        record.serialize_field("reverse_extra_flags", reverse_extra_flags)?;
+        record.serialize_field("forward_max_speed_kph", forward_max_speed_kph)?;
+        record.serialize_field("reverse_max_speed_kph", reverse_max_speed_kph)?;
+        record.serialize_field("forward_lanes", forward_lanes)?;
+        record.serialize_field("reverse_lanes", reverse_lanes)?;
+        record.serialize_field("name", &None::<String>)?;
+        record.serialize_field("guidance", guidance)?;
+        record.serialize_field("feature_row", feature_row)?;
+        record.serialize_field("forward_temporal_rule_id", forward_temporal_rule_id)?;
+        record.serialize_field("reverse_temporal_rule_id", reverse_temporal_rule_id)?;
+        record.serialize_field("vehicle_restrictions", vehicle_restrictions)?;
+        record.end()
     }
 }
 

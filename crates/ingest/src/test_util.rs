@@ -456,6 +456,9 @@ pub(crate) fn edge(edge_id: u32, from: u32, to: u32, source_way_id: i64) -> Dire
 /// Single-component topology over `(lon, lat, z)` nodes with its
 /// edge-based transition graph built from `edges`.
 pub(crate) fn topology(nodes: &[(f64, f64, f64)], edges: &[DirectedEdge]) -> TopologyBundle {
+    let edge_layers = TopologyEdgeLayers::from_directed_edges(edges);
+    let edge_based_topology =
+        build_edge_based_topology(nodes.len(), &edge_layers.routing).expect("transitions fit");
     TopologyBundle {
         schema_version: TOPOLOGY_BUNDLE_SCHEMA_VERSION,
         source_path: "test".to_string(),
@@ -463,11 +466,10 @@ pub(crate) fn topology(nodes: &[(f64, f64, f64)], edges: &[DirectedEdge]) -> Top
             .iter()
             .map(|&(lon, lat, z)| TopologyNode::new(lon, lat, z))
             .collect(),
-        edge_layers: TopologyEdgeLayers::from_directed_edges(edges),
+        edge_layers,
         turn_restrictions: Vec::new(),
         names: Vec::new(),
-        edge_based_topology: build_edge_based_topology(nodes.len(), edges)
-            .expect("transitions fit"),
+        edge_based_topology,
         spatial_index: None,
         node_component_ids: vec![0; nodes.len()],
         edge_component_ids: vec![0; edges.len()],

@@ -6,7 +6,8 @@ use anyhow::Result;
 use netweevil_core::TopologyBundle;
 use rayon::prelude::*;
 
-use super::flow::{FlowGraph, flow_split};
+use super::flow::{FlowGraph, flow_cut};
+use super::states::{StateGraph, fill_rows};
 use crate::topology::checked_u32;
 
 /// Node count below which a cell is ordered directly by minimum degree.
@@ -53,7 +54,11 @@ impl Cell {
         let mut x = Vec::with_capacity(members.len());
         let mut y = Vec::with_capacity(members.len());
         let mut first_out = Vec::with_capacity(members.len() + 1);
-        let mut heads = Vec::new();
+        let arc_bound = members
+            .iter()
+            .map(|&member| self.neighbours(member as usize).len())
+            .sum();
+        let mut heads = Vec::with_capacity(arc_bound);
         first_out.push(0);
         for &member in members {
             let member = member as usize;
@@ -86,49 +91,71 @@ pub(super) struct Split {
     pub(super) separator: Vec<u32>,
 }
 
+/// Equirectangular projection of every edge's midpoint.
+#[derive(Clone)]
+pub(crate) struct Midpoints {
+    x: Vec<f32>,
+    y: Vec<f32>,
+}
+
+impl Midpoints {
+    pub(crate) fn new(topology: &TopologyBundle) -> Self {
+        let mean_lat = if topology.nodes.is_empty() {
+            0.0
+        } else {
+            topology.nodes.iter().map(|node| node.lat()).sum::<f64>() / topology.nodes.len() as f64
+        };
+        let longitude_scale = mean_lat.to_radians().cos().abs().max(0.05);
+        topology
+            .edge_layers
+            .routing
+            .iter()
+            .map(|edge| {
+                let from = &topology.nodes[edge.from.0 as usize];
+                let to = &topology.nodes[edge.to.0 as usize];
+                (
+                    ((from.lon() + to.lon()) * 0.5 * longitude_scale) as f32,
+                    ((from.lat() + to.lat()) * 0.5) as f32,
+                )
+            })
+            .unzip::<_, _, Vec<_>, Vec<_>>()
+            .into()
+    }
+}
+
+impl From<(Vec<f32>, Vec<f32>)> for Midpoints {
+    fn from((x, y): (Vec<f32>, Vec<f32>)) -> Self {
+        Self { x, y }
+    }
+}
+
 /// The undirected transition graph is used only to choose elimination ranks.
 /// Contraction retains every directed transition, including legal u-turns.
-pub(super) fn build_edge_cell(topology: &TopologyBundle) -> Result<Cell> {
-    let edge_count = topology.edge_count();
-    let transitions = &topology.edge_based_topology;
-    let mut pairs = Vec::with_capacity(transitions.edge_transition_edges.len() * 2);
-    if transitions.edge_transition_first_out.len() == edge_count + 1 {
-        for edge in 0..edge_count {
-            let start = transitions.edge_transition_first_out[edge] as usize;
-            let end = transitions.edge_transition_first_out[edge + 1] as usize;
-            for &next in &transitions.edge_transition_edges[start..end] {
-                if next as usize != edge && (next as usize) < edge_count {
-                    pairs.push((edge as u32, next));
-                    pairs.push((next, edge as u32));
-                }
-            }
+pub(super) fn build_edge_cell(graph: &StateGraph, midpoints: Midpoints) -> Result<Cell> {
+    let edge_count = graph.len();
+    let mut first_out = vec![0_u32; edge_count + 1];
+    first_out[1..]
+        .par_iter_mut()
+        .enumerate()
+        .with_min_len(1 << 12)
+        .for_each(|(edge, degree)| *degree = graph.neighbours(edge).count() as u32);
+    let arcs = first_out.par_iter().map(|&degree| degree as usize).sum();
+    checked_u32(arcs, "undirected edge transitions")?;
+    for edge in 0..edge_count {
+        first_out[edge + 1] += first_out[edge];
+    }
+    let mut heads = vec![0_u32; arcs];
+    fill_rows(&first_out, &mut heads, |edge, row| {
+        for (slot, neighbour) in row.iter_mut().zip(graph.neighbours(edge)) {
+            *slot = neighbour;
         }
-    }
-    pairs.par_sort_unstable();
-    pairs.dedup();
-    let (first_out, heads) = arcs_to_csr(&pairs, edge_count, "undirected edge transitions")?;
-    drop(pairs);
-    let mean_lat = if topology.nodes.is_empty() {
-        0.0
-    } else {
-        topology.nodes.iter().map(|node| node.lat()).sum::<f64>() / topology.nodes.len() as f64
-    };
-    let longitude_scale = mean_lat.to_radians().cos().abs().max(0.05);
-    let mut x = Vec::with_capacity(edge_count);
-    let mut y = Vec::with_capacity(edge_count);
-    for index in 0..edge_count {
-        let edge = topology.routing_edge(index);
-        let from = &topology.nodes[edge.from.0 as usize];
-        let to = &topology.nodes[edge.to.0 as usize];
-        x.push(((from.lon() + to.lon()) * 0.5 * longitude_scale) as f32);
-        y.push(((from.lat() + to.lat()) * 0.5) as f32);
-    }
+    });
     Ok(Cell {
         ids: (0..edge_count as u32).collect(),
         first_out,
         heads,
-        x,
-        y,
+        x: midpoints.x,
+        y: midpoints.y,
     })
 }
 
@@ -226,29 +253,52 @@ impl CutBound<'_> {
     }
 }
 
-/// Projects the cell onto `FLOW_DIRECTIONS[direction]` and marks the
-/// `side` lowest nodes as sources and the `side` highest as sinks, ties
-/// broken by topology id.
-pub(super) fn direction_roles(cell: &Cell, direction: usize, side: usize) -> (Vec<f32>, Vec<u8>) {
-    let node_count = cell.len();
-    let (dx, dy) = FLOW_DIRECTIONS[direction];
-    let projection = (0..node_count)
-        .map(|node| dx * cell.x[node] + dy * cell.y[node])
-        .collect::<Vec<_>>();
-    let mut order = (0..node_count as u32).collect::<Vec<_>>();
-    order.sort_unstable_by(|&left, &right| {
-        projection[left as usize]
-            .total_cmp(&projection[right as usize])
-            .then_with(|| cell.ids[left as usize].cmp(&cell.ids[right as usize]))
-    });
-    let mut role = vec![ROLE_INNER; node_count];
-    for &node in &order[..side] {
-        role[node as usize] = ROLE_SOURCE;
+/// The projection of a cell's nodes onto `FLOW_DIRECTIONS[direction]`.
+#[derive(Clone, Copy)]
+pub(super) struct Projection<'a> {
+    cell: &'a Cell,
+    direction: (f32, f32),
+}
+
+impl<'a> Projection<'a> {
+    pub(super) fn new(cell: &'a Cell, direction: usize) -> Self {
+        Self {
+            cell,
+            direction: FLOW_DIRECTIONS[direction],
+        }
     }
-    for &node in &order[node_count - side..] {
-        role[node as usize] = ROLE_SINK;
+
+    pub(super) fn at(self, node: usize) -> f32 {
+        let (dx, dy) = self.direction;
+        dx * self.cell.x[node] + dy * self.cell.y[node]
     }
-    (projection, role)
+
+    /// Marks the `side` lowest nodes as sources and the `side` highest as
+    /// sinks, ties broken by topology id.
+    pub(super) fn roles(self, side: usize) -> Vec<u8> {
+        let node_count = self.cell.len();
+        let ids = &self.cell.ids;
+        let mut order = (0..node_count as u32).collect::<Vec<_>>();
+        let compare = |left: &u32, right: &u32| {
+            let (left, right) = (*left as usize, *right as usize);
+            self.at(left)
+                .total_cmp(&self.at(right))
+                .then_with(|| ids[left].cmp(&ids[right]))
+        };
+        // The order is total, so each end is one set however it is found.
+        let (sources, _, _) = order.select_nth_unstable_by(side, compare);
+        let mut role = vec![ROLE_INNER; node_count];
+        for &node in &*sources {
+            role[node as usize] = ROLE_SOURCE;
+        }
+        let rest = &mut order[side..];
+        let first_sink = rest.len() - side;
+        let (_, first, sinks) = rest.select_nth_unstable_by(first_sink, compare);
+        for &node in std::iter::once(&*first).chain(&*sinks) {
+            role[node as usize] = ROLE_SINK;
+        }
+        role
+    }
 }
 
 /// Node count from which the projection directions of a cell run in
@@ -269,16 +319,16 @@ pub(super) fn inertial_flow_split(cell: &Cell) -> Result<Option<Split>> {
     let graph = FlowGraph::new(cell)?;
     let best = BestCut::new();
     let try_direction = |direction: usize| {
-        let (projection, role) = direction_roles(cell, direction, side);
+        let projection = Projection::new(cell, direction);
         let bound = CutBound {
             best: &best,
             direction,
         };
-        let split = flow_split(&graph, &role, &projection, bound)?;
-        best.offer(split.separator.len() as u32, direction);
-        Some((direction, split))
+        let cut = flow_cut(&graph, projection.roles(side), projection, bound)?;
+        best.offer(cut.size, direction);
+        Some((direction, cut))
     };
-    let splits = if node_count >= PARALLEL_DIRECTION_NODES {
+    let cuts = if node_count >= PARALLEL_DIRECTION_NODES {
         (0..FLOW_DIRECTIONS.len())
             .into_par_iter()
             .filter_map(try_direction)
@@ -288,10 +338,10 @@ pub(super) fn inertial_flow_split(cell: &Cell) -> Result<Option<Split>> {
             .filter_map(try_direction)
             .collect::<Vec<_>>()
     };
-    Ok(splits
+    Ok(cuts
         .into_iter()
-        .min_by_key(|(direction, split)| BestCut::key(split.separator.len() as u32, *direction))
-        .map(|(_, split)| split))
+        .min_by_key(|(direction, cut)| BestCut::key(cut.size, *direction))
+        .map(|(_, cut)| cut.into_split()))
 }
 
 /// Splits a cell at the median of its widest coordinate axis and keeps the
@@ -462,24 +512,4 @@ fn join_if_large<A: Send, B: Send>(
     } else {
         (left(), right())
     }
-}
-
-/// CSR offsets and heads of arcs sorted by tail. `what` names the arcs in
-/// the error for more arcs than 32-bit offsets address.
-fn arcs_to_csr(
-    sorted_arcs: &[(u32, u32)],
-    edge_count: usize,
-    what: &str,
-) -> Result<(Vec<u32>, Vec<u32>)> {
-    checked_u32(sorted_arcs.len(), what)?;
-    let mut first_out = vec![0_u32; edge_count + 1];
-    let mut heads = vec![0_u32; sorted_arcs.len()];
-    for (slot, &(tail, head)) in sorted_arcs.iter().enumerate() {
-        first_out[tail as usize + 1] += 1;
-        heads[slot] = head;
-    }
-    for edge_index in 0..edge_count {
-        first_out[edge_index + 1] += first_out[edge_index];
-    }
-    Ok((first_out, heads))
 }

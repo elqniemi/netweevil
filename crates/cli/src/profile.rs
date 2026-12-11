@@ -96,6 +96,8 @@ pub(crate) fn profile_compile(
             profile.profile.id
         )
     })?;
+    // Writing needs only the compiled metrics.
+    drop((topology, acceleration));
     let compile_id = format!("{dataset}-{}", profile.profile.id);
     let bundle_path = paths
         .metric_bundles_dir
