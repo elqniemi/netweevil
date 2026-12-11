@@ -345,34 +345,43 @@ const lowerLimit = (): boolean => {
   return (budget.totalBytes < device * 0.75 * 1024 ** 3 || device >= 8) && budget.workerBytes < workerLimitBytes;
 };
 
+/**
+ * Whether a job ran out of memory. Most often the worker stops; a read into a
+ * buffer that cannot be made reports an error instead and the worker goes on.
+ */
+export function ranOutOfMemory(error: unknown): boolean {
+  if (error instanceof EngineFailure) return error.kind === "out-of-memory";
+  return error instanceof EngineError && error.status !== 507 && /\bout of memory\b/i.test(error.message);
+}
+
 /** Turns whatever a job threw into what the user reads. */
 export function describeFailure(error: unknown, subject: Subject, context: { cells?: number } = {}): JobProblem {
-  if (error instanceof EngineFailure) {
-    if (error.kind === "cancelled") return { kind: "cancelled", title: "Cancelled.", remedies: [] };
-    if (error.kind === "out-of-memory") {
-      const limit = formatBytes(error.ceilingBytes || currentBudget().workerBytes);
-      const remedies: string[] = [];
-      if (subject === "import") {
-        remedies.push("Import a smaller area: choose \"Only a drawn area\" and draw a rectangle on the map.");
-        remedies.push("Use a smaller extract, such as a city or province instead of a country.");
-      } else if (subject === "load") {
-        remedies.push("Load fewer travel profiles with the dataset; each one adds to the memory it holds.");
-        remedies.push("Import the file again with compact detail: the network has fewer nodes and holds less memory.");
-        remedies.push("Import a smaller area of the same file.");
-      } else {
-        remedies.push("Use fewer origins or destinations, or a shorter time or distance limit.");
-        if (context.cells) remedies.push("Large matrices are written to a file in parts; run it again and it will be split into smaller parts.");
-      }
-      if (lowerLimit()) remedies.push(RAISE_LIMIT);
-      remedies.push(CLOSE_OTHERS);
-      const what = subject === "import" ? "The import" : subject === "load" ? "Loading the dataset" : "The analysis";
-      return {
-        kind: "out-of-memory",
-        title: `${what} needed more than the ${limit} of memory it may use, so it was stopped. Nothing else was affected.`,
-        remedies,
-        detail: error.message,
-      };
+  if (error instanceof EngineFailure && error.kind === "cancelled") return { kind: "cancelled", title: "Cancelled.", remedies: [] };
+  if (ranOutOfMemory(error)) {
+    const limit = formatBytes((error instanceof EngineFailure && error.ceilingBytes) || currentBudget().workerBytes);
+    const remedies: string[] = [];
+    if (subject === "import") {
+      remedies.push("Import a smaller area: choose \"Only a drawn area\" and draw a rectangle on the map.");
+      remedies.push("Use a smaller extract, such as a city or province instead of a country.");
+    } else if (subject === "load") {
+      remedies.push("Load fewer travel profiles with the dataset; each one adds to the memory it holds.");
+      remedies.push("Import the file again with compact detail: the network has fewer nodes and holds less memory.");
+      remedies.push("Import a smaller area of the same file.");
+    } else {
+      remedies.push("Use fewer origins or destinations, or a shorter time or distance limit.");
+      if (context.cells) remedies.push("Large matrices are written to a file in parts; run it again and it will be split into smaller parts.");
     }
+    if (lowerLimit()) remedies.push(RAISE_LIMIT);
+    remedies.push(CLOSE_OTHERS);
+    const what = subject === "import" ? "The import" : subject === "load" ? "Loading the dataset" : "The analysis";
+    return {
+      kind: "out-of-memory",
+      title: `${what} needed more than the ${limit} of memory it may use, so it was stopped. Nothing else was affected.`,
+      remedies,
+      detail: (error as Error).message,
+    };
+  }
+  if (error instanceof EngineFailure) {
     return {
       kind: error.kind,
       title: subject === "import" ? "The import stopped on an internal error." : subject === "load" ? "Loading the dataset stopped on an internal error." : "The analysis stopped on an internal error.",
@@ -683,7 +692,7 @@ export async function importFeed(request: FeedImport): Promise<boolean> {
         // The loaded dataset left this import less than the limit, and the
         // estimate said that was enough. Set the dataset aside and give the
         // import the whole limit before telling the user it does not fit.
-        if (!(error instanceof EngineFailure) || error.kind !== "out-of-memory" || ceiling >= check.ceilingBytes) throw error;
+        if (!ranOutOfMemory(error) || ceiling >= check.ceilingBytes) throw error;
         updateJob(jobId, { stage: "", message: "Starting again with the loaded dataset set aside", percent: null });
         await run(check.ceilingBytes);
       }
