@@ -17,6 +17,7 @@ pub mod bundle;
 pub mod compare;
 pub mod convert;
 mod error;
+mod junctions;
 mod model;
 mod params;
 mod resolve;
@@ -27,6 +28,9 @@ mod tests;
 mod time;
 
 pub use error::{Engine, Result, ScenarioError};
+pub use junctions::{
+    JunctionControl, JunctionSelector, SignalPhase, SignalPlan, SignalsChange, TransitPriority,
+};
 pub use model::*;
 pub use resolve::{ResolvedChange, ResolvedPlan, ResolvedScenario, resolve_plan, resolve_scenario};
 pub use store::{DocumentKind, FileStore, MemoryStore, PlannerStore, Reference};

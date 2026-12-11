@@ -146,6 +146,7 @@ fn is_street_kind(kind: &ChangeKind) -> bool {
             | ChangeKind::Turns(_)
             | ChangeKind::Schedule(_)
             | ChangeKind::Profile(_)
+            | ChangeKind::Signals(_)
     )
 }
 
@@ -244,6 +245,8 @@ enum Property {
     Toll,
     /// Access of the mode with this bit number.
     Access(u8),
+    /// What controls the junction at the end of the edge.
+    JunctionControl,
 }
 
 impl Property {
@@ -255,6 +258,7 @@ impl Property {
             Self::Smoothness => "smoothness".into(),
             Self::Lanes => "lanes".into(),
             Self::Toll => "toll".into(),
+            Self::JunctionControl => "junction_control".into(),
             Self::Access(bit) => {
                 let mode = [
                     "car",
@@ -313,6 +317,18 @@ impl Evaluator<'_> {
                     .push((profile.profile_id.clone(), profile.overrides.clone()));
                 0
             }
+            ChangeKind::Signals(signals) => {
+                no_limits(when, "signals")?;
+                let applied = crate::junctions::apply(&mut self.builder, self.names, signals)?;
+                if applied.junctions == 0 {
+                    self.warnings
+                        .push(format!("change '{}' matches no junction", change.origin));
+                }
+                for &(edge, value) in &applied.approaches {
+                    self.write(index, edge, Property::JunctionControl, value);
+                }
+                applied.approaches.len()
+            }
             other => {
                 return Err(ScenarioError::not_supported(
                     Engine::Street,
@@ -321,7 +337,12 @@ impl Evaluator<'_> {
                 ));
             }
         };
-        if edges == 0 && !matches!(change.kind, ChangeKind::Turns(_) | ChangeKind::Profile(_)) {
+        if edges == 0
+            && !matches!(
+                change.kind,
+                ChangeKind::Turns(_) | ChangeKind::Profile(_) | ChangeKind::Signals(_)
+            )
+        {
             self.warnings
                 .push(format!("change '{}' matches no edge", change.origin));
         }

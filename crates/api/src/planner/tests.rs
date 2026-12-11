@@ -223,6 +223,14 @@ async fn changes_give_the_result_of_a_rebuilt_dataset() {
                 }
             }),
         ),
+        (
+            json!([{"kind": "signals", "where": {"nodes": [13, 14, 15]}, "control": "signals"}]),
+            modify(&|edge| {
+                if [13, 14, 15].contains(&edge.to.0) {
+                    edge.flags |= netweevil_core::EDGE_FLAG_TARGET_TRAFFIC_SIGNAL;
+                }
+            }),
+        ),
     ];
     let base = api(&grid(), Vec::new());
     for (changes, edges) in cases {
