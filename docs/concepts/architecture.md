@@ -18,6 +18,9 @@ the API give the same result for the same request.
 | `crates/h3` | `netweevil-h3` | H3 cell layers: cell sets with mixed resolutions, point aggregation, coverage and network summaries. |
 | `crates/transit` | `netweevil-transit` | GTFS import, street access (walk, bicycle, car) and transit routing. |
 | `crates/transit-patterns` | `netweevil-transit-patterns` | The pattern timetable: a second timetable layout and router for very large feeds. |
+| `crates/feeds` | `netweevil-feeds` | The transit feed catalogue: its sources, the joined catalogue, search and the user's keys. No network code. |
+| `crates/fetch` | `netweevil-fetch` | Downloads: the HTTP transport trait, redirects, retries, resume and redaction. |
+| `crates/feedstore` | `netweevil-feedstore` | Catalogue feeds in a workspace: catalogue updates, downloads, checks, imports and `catalog:` references. |
 | `crates/simulate` | `netweevil-simulate` | Agent-based traffic simulation. |
 | `crates/facility` | `netweevil-facility` | The location-allocation solver: p-median, coverage, p-center, fixed-cost, attendance and market share problems on sparse cost matrices. It has no routing. |
 | `crates/siting` | `netweevil-siting` | Location-allocation on the engines: demand and candidate inputs, street and transit cost layers, mode combination, and tables for GeoJSON, CSV and GeoPackage. |
@@ -49,6 +52,9 @@ graph TD
     profile[netweevil-profile]
     transit[netweevil-transit]
     patterns[netweevil-transit-patterns]
+    feeds[netweevil-feeds]
+    fetch[netweevil-fetch]
+    feedstore[netweevil-feedstore]
     site[netweevil-site]
     indoor[netweevil-indoor]
     h3[netweevil-h3]
@@ -68,6 +74,9 @@ graph TD
     cli --> profile
     cli --> transit
     cli --> patterns
+    cli --> feeds
+    cli --> fetch
+    cli --> feedstore
     cli --> site
     cli --> core
 
@@ -80,6 +89,14 @@ graph TD
     api --> transit
     api --> patterns
     patterns --> transit
+    api --> feeds
+    api --> feedstore
+    feedstore --> feeds
+    feedstore --> fetch
+    feedstore --> persist
+    feedstore --> transit
+    feedstore --> patterns
+    feedstore --> core
     api --> site
     api --> h3
     api --> columnar
@@ -128,7 +145,11 @@ graph TD
 Some properties of the graph:
 
 - `netweevil-core` has no workspace dependencies. All crates except
-  `netweevil-transit` and `netweevil-indoor` use it.
+  `netweevil-transit`, `netweevil-indoor`, `netweevil-feeds` and
+  `netweevil-fetch` use it.
+- `netweevil-feeds` and `netweevil-fetch` have no workspace dependencies.
+  Only `netweevil-fetch` uses the network, and its native transport is not in
+  the browser build.
 - `netweevil-indoor` has no workspace dependencies and works in site metres.
   `netweevil-site` places sites on the globe and joins them to street
   routing; `netweevil-ingest` reads indoor sources into engine input.

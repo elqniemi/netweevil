@@ -723,6 +723,9 @@ the API give the same result for the same request.
 | `crates/h3` | `netweevil-h3` | H3 cell layers: cell sets with mixed resolutions, point aggregation, coverage and network summaries. |
 | `crates/transit` | `netweevil-transit` | GTFS import, street access (walk, bicycle, car) and transit routing. |
 | `crates/transit-patterns` | `netweevil-transit-patterns` | The pattern timetable: a second timetable layout and router for very large feeds. |
+| `crates/feeds` | `netweevil-feeds` | The transit feed catalogue: its sources, the joined catalogue, search and the user's keys. No network code. |
+| `crates/fetch` | `netweevil-fetch` | Downloads: the HTTP transport trait, redirects, retries, resume and redaction. |
+| `crates/feedstore` | `netweevil-feedstore` | Catalogue feeds in a workspace: catalogue updates, downloads, checks, imports and `catalog:` references. |
 | `crates/simulate` | `netweevil-simulate` | Agent-based traffic simulation. |
 | `crates/facility` | `netweevil-facility` | The location-allocation solver: p-median, coverage, p-center, fixed-cost, attendance and market share problems on sparse cost matrices. It has no routing. |
 | `crates/siting` | `netweevil-siting` | Location-allocation on the engines: demand and candidate inputs, street and transit cost layers, mode combination, and tables for GeoJSON, CSV and GeoPackage. |
@@ -754,6 +757,9 @@ graph TD
     profile[netweevil-profile]
     transit[netweevil-transit]
     patterns[netweevil-transit-patterns]
+    feeds[netweevil-feeds]
+    fetch[netweevil-fetch]
+    feedstore[netweevil-feedstore]
     site[netweevil-site]
     indoor[netweevil-indoor]
     h3[netweevil-h3]
@@ -773,6 +779,9 @@ graph TD
     cli --> profile
     cli --> transit
     cli --> patterns
+    cli --> feeds
+    cli --> fetch
+    cli --> feedstore
     cli --> site
     cli --> core
 
@@ -785,6 +794,14 @@ graph TD
     api --> transit
     api --> patterns
     patterns --> transit
+    api --> feeds
+    api --> feedstore
+    feedstore --> feeds
+    feedstore --> fetch
+    feedstore --> persist
+    feedstore --> transit
+    feedstore --> patterns
+    feedstore --> core
     api --> site
     api --> h3
     api --> columnar
@@ -833,7 +850,11 @@ graph TD
 Some properties of the graph:
 
 - `netweevil-core` has no workspace dependencies. All crates except
-  `netweevil-transit` and `netweevil-indoor` use it.
+  `netweevil-transit`, `netweevil-indoor`, `netweevil-feeds` and
+  `netweevil-fetch` use it.
+- `netweevil-feeds` and `netweevil-fetch` have no workspace dependencies.
+  Only `netweevil-fetch` uses the network, and its native transport is not in
+  the browser build.
 - `netweevil-indoor` has no workspace dependencies and works in site metres.
   `netweevil-site` places sites on the globe and joins them to street
   routing; `netweevil-ingest` reads indoor sources into engine input.
@@ -962,6 +983,12 @@ The crate `netweevil-persist` defines the layout. The type
     │   └── <dataset_id>-<profile_id>.json   # Compiled profile manifest
     ├── transit_feeds/
     │   └── <feed_id>.json             # Transit feed manifest
+    ├── transit_catalog/
+    │   ├── catalog.json.gz            # Feed catalogue of transit catalog update
+    │   ├── sources.json               # Revisions of its sources
+    │   ├── credentials.toml           # Your keys, readable only by you
+    │   ├── downloads/<feed_id>.json   # Download record of a catalogue feed
+    │   └── files/<feed_id>.gtfs.zip   # Files for catalog: references and API jobs
     ├── gtfs_scenarios/
     │   ├── <scenario_id>.json         # GTFS editor scenario
     │   └── <scenario_id>.gtfs.zip     # Exported scenario
@@ -1035,6 +1062,7 @@ flowchart LR
 | `compiled_profiles/` | `profile compile` | One manifest for each pair of dataset and profile. It contains the full profile document. |
 | `bundles/metrics/` | `profile compile` | The per-edge metrics, the CCH weights and the search arrays of a compiled profile. |
 | `transit_feeds/`, `bundles/transit/` | `transit import`, `transit transfers build` | Transit feed manifests, timetables and transfer tables. |
+| `transit_catalog/` | `transit catalog update`, `transit fetch`, `catalog:` references | The updated feed catalogue, download records and downloaded files. `transit fetch` keeps its zip files in `datasets/` of the workspace. See [Transit feed catalogue](../guides/transit-catalogue.md). |
 | `traffic/`, `bundles/traffic/` | `traffic import` | Historical traffic speeds. |
 | `cell_layers/` | `h3 layer import`, `h3 layer paint`, the Cells tool | H3 cell layers: one JSON file for each layer with named columns and one value for each cell. |
 | `indoor_sites/`, `bundles/indoor/` | `indoor import` | Indoor site manifests (anchor, levels, entrances), engine inputs in local metres and compiled indoor graphs. |
@@ -1060,6 +1088,22 @@ direction bit, the offsets of the rows, and the points. A point is a longitude a
 degrees, the share of the edge length before it, and a height. Both
 directions of an edge share one row. These sections are empty in a dataset
 without polylines.
+
+## Transit feeds of the catalogue
+
+The manifest of a feed from the [feed catalogue](../guides/transit-catalogue.md)
+has an object `origin`:
+
+| Field | Contents |
+| --- | --- |
+| `catalog_id`, `catalog_revision` | The id in the catalogue and the revisions of the sources |
+| `url`, `source` | The address without keys. `source` is `publisher` or `transitous_mirror` |
+| `downloaded_at`, `etag`, `last_modified`, `sha256`, `size_bytes` | The download |
+| `license`, `attribution` | The licence, or `unknown`, and the text to show with results |
+| `applied_options`, `other_options` | Options of the feed list that the import applied, and those that it did not apply |
+| `clip`, `extend_calendar`, `whole_calendar` | Options of the import, for `transit fetch --update` |
+
+A manifest without `origin` describes a feed from a local file.
 
 ## Transit timetables
 
@@ -5541,6 +5585,12 @@ flowchart LR
 - For network access, egress or transfers: an imported street dataset and a
   compiled foot profile. See [Datasets](datasets.md).
 
+!!! tip
+    NetWeevil knows the addresses of about 2,300 public timetables.
+    `netweevil transit fetch fi/hsl --import` downloads and imports one, and
+    `--feed catalog:fi/hsl` uses one directly. See
+    [Transit feed catalogue](transit-catalogue.md).
+
 ## Import a GTFS feed
 
 1. Choose the first service date and the number of service days.
@@ -6586,11 +6636,288 @@ Exported archives are `<id>.gtfs.zip` in the same folder.
 
 ## Related pages
 
+- [Transit feed catalogue](transit-catalogue.md)
 - [Multilayer and temporal routing](multilayer-temporal-routing.md) for 3D
   pedestrian networks.
 - [Hong Kong tutorial](hong-kong-tutorial.md) for a full transit example.
 - [Service areas](service-areas.md) for street service areas.
 - [HTTP API reference](../api/reference.md) for the full schema.
+
+<!-- netweevil-docs-page: guides/transit-catalogue.md | Transit feed catalogue -->
+
+# Transit feed catalogue
+
+NetWeevil has a catalogue of public transit feeds: about 2,980 feeds in 168
+countries and states, of which about 2,320 are timetables that you can
+import. You find a feed by name, country or area, and you download and import
+it with one command. The catalogue is part of the program and works without a
+network.
+
+Each feed has an id `<region>/<name>`, such as `fi/hsl`. The region is a
+country code (`fi`) or a country and state code (`us-ca`).
+
+## Find a feed
+
+```bash
+netweevil transit catalog list hsl
+netweevil transit catalog list --country FI --realtime
+netweevil transit catalog list --bbox 24.5,60.1,25.3,60.4 --usable
+netweevil transit catalog show fi/hsl
+```
+
+`list` has one line for each feed: the id, the publisher, the licence, and
+marks such as `realtime` and `needs key`. `show` has the address, the source
+of the entry, the licence, the options and the live data.
+
+| Option of `list` | Meaning |
+| --- | --- |
+| `[FILTER]` | Part of the id, the publisher, an operator or the region name |
+| `--country` | ISO 3166-1 code |
+| `--bbox` | Feeds whose known extent meets the box |
+| `--realtime` | Feeds with live data |
+| `--kind` | `gtfs`, `gtfs-flex`, `gbfs`, `siri`, `siri-json`, `netex`, `gtfs-rt` |
+| `--usable` | Timetables that can be downloaded and imported |
+| `--json` | One JSON document |
+
+The catalogue does not know the extent of each feed. With `--bbox` the
+command says how many feeds it left out for that reason. Feeds of other kinds
+than `gtfs` are in the list, but NetWeevil cannot route with them.
+
+## Download and import
+
+```bash
+netweevil transit fetch fi/hsl --import --name hsl --service-start 2026-12-14
+```
+
+The command shows the licence, downloads the file to `datasets/`, checks it
+and imports it. Without `--import` it only keeps the zip file. `--import`
+takes the service window, the timetable layout and the region options of
+[`transit import`](transit.md#import-a-gtfs-feed).
+
+| Option of `fetch` | Meaning |
+| --- | --- |
+| `<FEEDS>...` | Feed ids, or a region such as `fi` for all its usable feeds |
+| `--country` | All usable timetables of a country |
+| `--dry-run` | Show the feeds, licences and sizes, and download nothing |
+| `--out` | Directory for the zip files. Default: `datasets` |
+| `--yes` | Download several feeds without a question |
+| `--import` | Import the downloaded feeds |
+| `--update` | Ask for newer files, and import changed feeds again |
+| `--mirror` | Allow the [copy of Transitous](#the-mirror) |
+| `--force` | Download again, also when the file is current |
+| `--sizes` | Ask for the size of each file, also for more than 50 feeds |
+
+For several feeds, the command first shows the number of feeds and the known
+total size. It then asks for permission. Without a terminal it needs `--yes`.
+A feed that fails does not stop the others. The command ends with a list of
+the failures and a non-zero exit code.
+
+A download continues after an interruption. The old file stays until the new
+one is complete and correct. The check refuses web pages, incomplete
+archives, archives without the GTFS tables, unsafe paths, and archives that
+expand to an unreasonable size. An import that would have no trips fails and
+keeps the old feed.
+
+### Update the feeds
+
+```bash
+netweevil transit fetch --update
+netweevil transit fetch fi/hsl --update --service-start 2027-01-04
+```
+
+Without ids the command asks for all fetched feeds. A server that supports it
+answers only "not changed". A changed feed is imported again with the options
+of its first import. When a new edition does not have stops that a stop
+binding names, NetWeevil leaves these bindings out and tells you. It also
+tells you which transfer tables to build again.
+
+## Use a feed directly
+
+A command that takes `--feed` also takes a feed of the catalogue:
+
+```bash
+netweevil analyze transit-route --feed catalog:fi/hsl --request request.json
+```
+
+The first use downloads the feed and imports 8 service days, from one day
+before the date of the request. Later uses read the stored feed. A request
+for a date outside the stored days imports the file again. NetWeevil prints
+each of these steps.
+
+`--offline` forbids the network. The feed must then be in the workspace, or
+its file must be downloaded.
+
+| Command | With `catalog:<region>/<name>` |
+| --- | --- |
+| `analyze transit-route`, `analyze transit-batch` | The days of the requests |
+| `analyze location-allocation` | The days of the transit modes. `catalog:<region>` gives all feeds of the region. A mode names the feed as `fi_hsl` |
+| `transit bindings apply`, `transit transfers build` | The stored feed, with the days that it has |
+| `api serve --transit-feed` | The days around today, before the service starts. `catalog:<region>` gives all feeds of the region |
+
+Most commands route on one feed. `catalog:fi` with such a command is an error
+that lists the feeds of the region, unless the region has only one.
+
+The id of the stored feed is `<region>_<name>`, such as `fi_hsl`. An id with
+other characters than letters, digits, `-` and `_` gets a short hash at its
+end.
+
+## The API
+
+| Operation | Purpose |
+| --- | --- |
+| `GET /v1/transit-catalog` | Search: `q`, `country`, `region`, `bbox`, `realtime`, `kind`, `usable`, `limit`, `offset` |
+| `GET /v1/transit-catalog/feeds/{region}/{name}` | One feed |
+| `POST /v1/transit-catalog/import` | Start a job that downloads, imports and loads feeds |
+
+```bash
+curl -X POST http://127.0.0.1:8080/v1/transit-catalog/import \
+  -H 'content-type: application/json' \
+  --data @examples/api/transit_catalog_import.json
+```
+
+A request names feeds by id. It cannot give an address or a key. A route
+request never starts a download: a request with `catalog:fi/hsl` gives a 404
+that names the import operation until the feed is loaded. Then both
+`fi_hsl` and `catalog:fi/hsl` work. See the [API reference](../api/index.md).
+
+## Keys
+
+Some publishers give data only with a key of your own. `show` says so and
+names the page where you can get one. Give the key in an environment variable
+or in a file.
+
+```bash
+export NETWEEVIL_FEED_KEY_FI_FINTRAFFIC='your key'
+```
+
+`transit catalog show` prints the name of the variable. A feed with more than
+one value has one variable for each, with two underscores and the name of the
+value at the end.
+
+The file is `.netweevil/transit_catalog/credentials.toml`, or the file that
+`NETWEEVIL_FEED_CREDENTIALS` names. NetWeevil refuses a file that other users
+can read. Set the permissions with `chmod 600`.
+
+```toml
+["fi/fintraffic"]
+key = "your key"
+
+# One key for all feeds of a host.
+["host:api.example.org"]
+key = "your key"
+```
+
+| Where the key goes | Value |
+| --- | --- |
+| A header | The whole header value, for example `Bearer abc` |
+| A part of the address | The value only |
+| A login | `user:password` |
+| An address that is not public | The whole address |
+
+NetWeevil does not write keys to manifests, logs, errors or API results, also
+not when a key is part of an address. It does not send a key to another host
+when the server redirects.
+
+The public lists contain some keys of their maintainers. Some are encrypted;
+NetWeevil cannot read them and never sends the encrypted text. Some are plain
+text; NetWeevil removes them when it builds the catalogue. You need your own
+key for all of these feeds.
+
+## Licences and attribution
+
+Each publisher sets the licence of its feed. You must follow it.
+
+- `list`, `show` and `fetch` show the licence before a download. A licence
+  that the catalogue does not have is `unknown`. Ask the publisher before you
+  use or publish results from such a feed.
+- The manifest of an imported feed has the catalogue id and revision, the
+  address, the time of the download, the SHA-256 of the file, the licence and
+  the attribution.
+- Results have a `credit` with the feed, the licence and the attribution
+  text. The CLI prints it. Show this text with the results that you publish.
+
+The catalogue comes from three projects:
+
+- **Transitous** (<https://transitous.org>): the feed list, which says which
+  feeds exist and how to use them.
+- **Transitland Atlas** (<https://github.com/transitland/transitland-atlas>):
+  addresses and licences of the feeds that the list refers to. Its licence is
+  CC-BY-4.0.
+- **Mobility Database** (<https://mobilitydatabase.org>): addresses, licences
+  and extents of the feeds that the list refers to.
+
+NetWeevil uses the Transitous feed list. These projects do not endorse
+NetWeevil. The file `NOTICE-feed-catalogues.md` in the repository has the
+details.
+
+### The mirror
+
+Transitous keeps copies of the files. NetWeevil downloads from the publisher
+first. It uses the copy only when the publisher fails and you give
+`--mirror`. The manifest says which source the file came from.
+
+!!! warning
+    The operators of Transitous do not allow commercial use of their service.
+    Read their terms before you use `--mirror`, above all for commercial
+    work. Do not copy the whole mirror.
+
+NetWeevil asks the mirror for one file at a time and keeps the files. The
+copies are already filtered for the Transitous service. NetWeevil does not
+apply the options of the list a second time.
+
+## Options of the feed list
+
+The list has import options for some feeds.
+
+| Option | NetWeevil |
+| --- | --- |
+| `drop-agency-names`, `keep-agency-names` | Applied. Other feeds have these agencies, so results have no double trips |
+| `drop-shapes` | Applied |
+| Request headers | Applied |
+| `extend-calendar` | Only with `--extend-calendar`, because the added days are not from the publisher |
+| `fix`, `script`, `function` and others | Not applied. `show` and the import name them |
+
+Feeds that need an FTP download, a POST request or a program of the project
+are in the list but not usable.
+
+## Update the catalogue
+
+```bash
+netweevil transit catalog update
+```
+
+The command downloads the current lists and builds the catalogue on your
+computer. It writes it to `.netweevil/transit_catalog/`. The old catalogue
+stays in use until the new one is complete. Delete
+`.netweevil/transit_catalog/catalog.json.gz` to go back to the catalogue of
+the program.
+
+The ids are stable. When a region has several feeds of one name, the first
+timetable in use has the plain id, and the others have `~2`, `~3` and so on
+in the order of the list. Live data belongs to the timetable of the same name
+in the same region.
+
+## Design choices
+
+- `crates/feeds` has the catalogue and no network code. `crates/fetch` has
+  the HTTP code behind the trait `HttpTransport`, so another host can give
+  its own. `crates/feedstore` joins them to the workspace.
+- Maintainers rebuild the embedded catalogue with
+  `scripts/build_feed_catalog.sh`. The same sources give the same bytes. The
+  file has 342 kB.
+- A download asks a server again only after the interval that the list gives,
+  if it gives one. `--force` ignores it.
+- NetWeevil downloads at most four feeds at a time and one from each host. It
+  tries a failed request four times and follows `Retry-After`.
+- A first use with `catalog:` stores 8 days, because most feeds are small and
+  a second request for the same week must not download again. When a new date
+  is near the stored days, the stored window grows to hold both, up to 21
+  days. A request file may span up to 62 days.
+
+## Related pages
+
+- [Transit](transit.md)
+- [State directory](../concepts/state-layout.md)
 
 <!-- netweevil-docs-page: guides/multilayer-temporal-routing.md | Multilayer and temporal routing -->
 
@@ -14416,6 +14743,8 @@ Import GTFS feeds and prepare them for transit routing
 Usage: netweevil transit [OPTIONS] <COMMAND>
 
 Commands:
+  catalog    Find public transit feeds in the feed catalogue
+  fetch      Download feeds of the catalogue, and import them
   import     Import a GTFS feed for a window of service days
   clip       Write a part of a GTFS feed to a new GTFS zip file
   bindings   Bind transit stops to exact network nodes or edges
@@ -14426,6 +14755,191 @@ Commands:
 Options:
       --output <OUTPUT>  Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
   -h, --help             Print help
+```
+
+#### `netweevil transit catalog`
+
+```text
+Find public transit feeds in the feed catalogue
+
+Usage: netweevil transit catalog [OPTIONS] <COMMAND>
+
+Commands:
+  list    List the feeds of the catalogue. Works without a network
+  show    Show the address, licence, options and live data of one feed
+  update  Download the current sources of the catalogue and rebuild it
+  help    Print this message or the help of the given subcommand(s)
+
+Options:
+      --output <OUTPUT>  Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
+  -h, --help             Print help
+```
+
+##### `netweevil transit catalog list`
+
+```text
+List the feeds of the catalogue. Works without a network
+
+Usage: netweevil transit catalog list [OPTIONS] [FILTER]
+
+Arguments:
+  [FILTER]  Part of the feed id, the publisher, an operator or the region name
+
+Options:
+      --country <CODE>   Only feeds of this country (ISO 3166-1 code, such as `FI`)
+      --output <OUTPUT>  Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
+      --bbox <W,S,E,N>   Only feeds whose known extent meets this box: `west,south,east,north`
+      --realtime         Only feeds with live data sources
+      --kind <KIND>      Only feeds of this kind: `gtfs`, `gtfs-flex`, `gbfs`, `siri`, `netex`
+      --usable           Only timetables that can be downloaded and imported
+      --json             Print JSON
+  -h, --help             Print help
+```
+
+##### `netweevil transit catalog show`
+
+```text
+Show the address, licence, options and live data of one feed
+
+Usage: netweevil transit catalog show [OPTIONS] <FEED>
+
+Arguments:
+  <FEED>  Feed id, such as `fi/hsl`
+
+Options:
+      --json             Print JSON
+      --output <OUTPUT>  Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
+  -h, --help             Print help
+```
+
+##### `netweevil transit catalog update`
+
+```text
+Download the current sources of the catalogue and rebuild it.
+
+The old catalogue stays in use until the new one is complete.
+
+Usage: netweevil transit catalog update [OPTIONS]
+
+Options:
+      --output <OUTPUT>
+          Output on stdout: `text`, or `json` for one JSON document when the command ends
+
+          [default: text]
+          [possible values: text, json]
+
+  -h, --help
+          Print help (see a summary with '-h')
+```
+
+#### `netweevil transit fetch`
+
+```text
+Download feeds of the catalogue, and import them.
+
+The zip files stay in `datasets/`. The command shows the licence of each feed first. Keys come from environment variables or from a credentials file; `transit catalog show` names the variable.
+
+Usage: netweevil transit fetch [OPTIONS] [FEEDS]...
+
+Arguments:
+  [FEEDS]...
+          Catalogue ids such as `fi/hsl`, or a region such as `fi`
+
+Options:
+      --country <CODE>
+          Every usable timetable of this country (ISO 3166-1 code)
+
+      --output <OUTPUT>
+          Output on stdout: `text`, or `json` for one JSON document when the command ends
+
+          [default: text]
+          [possible values: text, json]
+
+      --dry-run
+          Show the feeds, their licences and sizes, and download nothing
+
+      --out <OUT>
+          Directory for the zip files
+
+          [default: datasets]
+
+      --update
+          Ask for newer files of the fetched feeds, and import the changed ones again with their saved options. Without ids: all fetched feeds
+
+      --mirror
+          Use the copy of the Transitous project when the publisher does not give the file. Read its terms first; commercial use is not allowed
+
+      --force
+          Download again even when the local file is current
+
+      --yes
+          Download several feeds without a question
+
+      --sizes
+          Ask every server for the size of its file, also for more than 50 feeds
+
+      --import
+          Import the downloaded feeds
+
+      --name <NAME>
+          Id of the imported feed [default: made from the catalogue id]
+
+      --service-start <SERVICE_START>
+          First service date to import (YYYY-MM-DD) [default: today, or the start of the calendar with `--timetable patterns`]. With `--update` it moves the window of the imported feeds
+
+      --service-days <SERVICE_DAYS>
+          Number of service days to import [default: 7]
+
+      --timetable <LAYOUT>
+          How to store the timetable. `patterns` is for very large feeds
+
+          Possible values:
+          - connections: One record per ride and service date, held in memory. Supports every feature
+          - patterns:    Trip patterns with each time stored once for the whole calendar, read from the file. Without fares, alternatives and the GTFS editor
+
+          [default: connections]
+
+      --extend-calendar
+          Continue the weekly calendar after its last date. The added service days are not from the publisher
+
+  -h, --help
+          Print help (see a summary with '-h')
+
+Region and filters:
+      --clip-dataset <DATASET>
+          Keep the trips that call in the area of this imported street dataset
+
+      --clip-admin-area <AREA>
+          With `--clip-dataset`: use only the part of the dataset in this country or state. An ISO code (`NL`, `NL-GR`) or a name
+
+      --bbox <W,S,E,N>
+          Keep the trips that call in this box: `west,south,east,north`
+
+      --polygon <FILE>
+          Keep the trips that call in the polygons of this GeoJSON file
+
+      --buffer-m <METRES>
+          Margin around the region in metres [default: 2000]
+
+      --trips <POLICY>
+          Which stop times of a trip in the region stay [default: touching]
+
+          Possible values:
+          - touching: From the first call in the region to the last, with the calls outside the region between them and `--outside-stops` calls on each side
+          - inside:   Only the calls in the region
+          - whole:    All calls of a trip that calls in the region
+
+      --outside-stops <COUNT>
+          With `--trips touching`: calls kept outside the region on each side of a trip [default: 1]
+
+      --agency <AGENCY_ID>
+          Keep only this `agency_id`. Repeat the flag for more agencies
+
+      --route-type <TYPE>
+          Keep only this GTFS `route_type` (0 tram, 1 metro, 2 rail, 3 bus, 4 ferry). Repeat the flag for more types
+
+      --route <ROUTE_ID>
+          Keep only this `route_id`. Repeat the flag for more routes
 ```
 
 #### `netweevil transit import`
@@ -14612,13 +15126,16 @@ Arguments:
 
 Options:
       --feed <FEED>
-          Imported transit feed identifier
+          Imported transit feed identifier, or `catalog:<region>/<name>`
 
       --output <OUTPUT>
           Output on stdout: `text`, or `json` for one JSON document when the command ends
 
           [default: text]
           [possible values: text, json]
+
+      --offline
+          Never use the network: a `catalog:` feed must be in the workspace, or its file must be downloaded already
 
   -h, --help
           Print help (see a summary with '-h')
@@ -14651,13 +15168,16 @@ Usage: netweevil transit transfers build [OPTIONS] --feed <FEED> --dataset <DATA
 
 Options:
       --feed <FEED>
-          Imported transit feed identifier
+          Imported transit feed identifier, or `catalog:<region>/<name>`
 
       --output <OUTPUT>
           Output on stdout: `text`, or `json` for one JSON document when the command ends
 
           [default: text]
           [possible values: text, json]
+
+      --offline
+          Never use the network: a `catalog:` feed must be in the workspace, or its file must be downloaded already
 
       --dataset <DATASET>
           Street/indoor dataset containing the bound stops
@@ -15972,13 +16492,16 @@ Usage: netweevil analyze transit-route [OPTIONS] --feed <FEED> --request <REQUES
 
 Options:
       --feed <FEED>
-          Id of an imported transit feed
+          Id of an imported transit feed, or `catalog:<region>/<name>` for a feed of the catalogue, which is fetched on first use
 
       --output <OUTPUT>
           Output on stdout: `text`, or `json` for one JSON document when the command ends
 
           [default: text]
           [possible values: text, json]
+
+      --offline
+          Never use the network: a `catalog:` feed must be in the workspace, or its file must be downloaded already
 
       --request <REQUEST>
           Transit route request (JSON)
@@ -16037,13 +16560,16 @@ Usage: netweevil analyze transit-batch [OPTIONS] --feed <FEED> --requests <REQUE
 
 Options:
       --feed <FEED>
-          Id of an imported transit feed
+          Id of an imported transit feed, or `catalog:<region>/<name>` for a feed of the catalogue, which is fetched on first use
 
       --output <OUTPUT>
           Output on stdout: `text`, or `json` for one JSON document when the command ends
 
           [default: text]
           [possible values: text, json]
+
+      --offline
+          Never use the network: a `catalog:` feed must be in the workspace, or its file must be downloaded already
 
       --requests <REQUESTS>
           Transit batch file (JSON) with a `requests` list
@@ -16126,7 +16652,10 @@ Options:
           Routing profile file (YAML or TOML). Repeat it for every street mode; a mode names a profile by its id and the first is the default
 
       --feed <FEED>
-          Id of an imported transit feed. Repeat it for every feed a transit mode uses
+          Id of an imported transit feed. Repeat it for every feed a transit mode uses. `catalog:<region>/<name>` fetches a feed of the catalogue on first use, and `catalog:<region>` all feeds of a region; a mode then names the feed as `fi_hsl` for `fi/hsl`
+
+      --offline
+          Never use the network: a `catalog:` feed must be in the workspace, or its file must be downloaded already
 
       --request <REQUEST>
           Location-allocation request (.json, .yml or .yaml), as the `request` of `POST /v1/location-allocation` or the whole payload. The flags below replace parts of it
@@ -17414,10 +17943,13 @@ Options:
           Additional routing profile file to load; repeatable
 
       --transit-feed <TRANSIT_FEEDS>
-          Id of an imported transit feed to load; repeatable
+          Id of an imported transit feed to load, `catalog:<region>/<name>` for a feed of the catalogue, or `catalog:<region>` for all feeds of a region; repeatable
 
       --traffic <TRAFFIC>
           Historical traffic set (`netweevil traffic import`) for departure times; live updates work without one
+
+      --offline
+          Never use the network: a `catalog:` feed must be in the workspace, or its file must be downloaded already
 
       --console-dir <CONSOLE_DIR>
           Built web console (`frontend/dist`) to serve at `/`; auto-detected

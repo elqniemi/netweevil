@@ -6,6 +6,18 @@ All notable changes to NetWeevil are in this file.
 
 ### Added
 
+- Transit feed catalogue: the program knows about 2,980 public feeds from the
+  Transitous feed list, the Transitland Atlas and the Mobility Database.
+  `transit catalog list`, `show` and `update` search it; `transit fetch`
+  downloads feeds with resume, conditional requests and a check of the
+  archive, imports them with `--import`, and refreshes them with `--update`.
+  The commands that take `--feed`, and `api serve --transit-feed`, accept
+  `catalog:<region>/<name>` and fetch the feed on first use; `--offline`
+  forbids that. Keys come from the environment or a credentials file.
+- API: `GET /v1/transit-catalog`, `GET
+  /v1/transit-catalog/feeds/{region}/{name}` and `POST
+  /v1/transit-catalog/import`. Transit results of a catalogue feed have a
+  `credit` with the licence and the attribution.
 - Transit: a second timetable layout for very large feeds and long
   calendars. `transit import --timetable patterns`, or `timetable:
   patterns` in `POST /v1/workspace/transit/import` and the console, stores

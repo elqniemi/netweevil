@@ -23,6 +23,9 @@ The main production surfaces are:
 - `crates/h3`: H3 cell layers: mixed-resolution cell sets, point aggregation, coverage, network summaries. Cells resolve at import or setup time only.
 - `crates/transit`: GTFS import and street-access (walk/bicycle/car) plus transit routing.
 - `crates/transit-patterns`: the alternative timetable layout and router for very large feeds. It is a crate of its own so that it does not change how the compiler optimizes the engine in `crates/transit`.
+- `crates/feeds`: the transit feed catalogue: typed sources, the joined catalogue with an embedded copy, search, live data links and the user's keys. It has no network code.
+- `crates/fetch`: downloads for all crates: the HTTP transport trait, redirects, retries, resume and redaction.
+- `crates/feedstore`: catalogue feeds in a workspace: catalogue updates, feed downloads, the zip check, imports and `catalog:` references.
 - `crates/simulate`: agent-based traffic simulation.
 - `crates/facility`: the location-allocation solver: p-median, coverage, p-center, fixed-cost, attendance and market share problems on sparse cost matrices. It has no routing.
 - `crates/siting`: location-allocation on the engines: demand and candidate inputs, street and transit cost layers, mode combination, and tables for GeoJSON, CSV and GeoPackage.

@@ -25,6 +25,12 @@ The crate `netweevil-persist` defines the layout. The type
     │   └── <dataset_id>-<profile_id>.json   # Compiled profile manifest
     ├── transit_feeds/
     │   └── <feed_id>.json             # Transit feed manifest
+    ├── transit_catalog/
+    │   ├── catalog.json.gz            # Feed catalogue of transit catalog update
+    │   ├── sources.json               # Revisions of its sources
+    │   ├── credentials.toml           # Your keys, readable only by you
+    │   ├── downloads/<feed_id>.json   # Download record of a catalogue feed
+    │   └── files/<feed_id>.gtfs.zip   # Files for catalog: references and API jobs
     ├── gtfs_scenarios/
     │   ├── <scenario_id>.json         # GTFS editor scenario
     │   └── <scenario_id>.gtfs.zip     # Exported scenario
@@ -98,6 +104,7 @@ flowchart LR
 | `compiled_profiles/` | `profile compile` | One manifest for each pair of dataset and profile. It contains the full profile document. |
 | `bundles/metrics/` | `profile compile` | The per-edge metrics, the CCH weights and the search arrays of a compiled profile. |
 | `transit_feeds/`, `bundles/transit/` | `transit import`, `transit transfers build` | Transit feed manifests, timetables and transfer tables. |
+| `transit_catalog/` | `transit catalog update`, `transit fetch`, `catalog:` references | The updated feed catalogue, download records and downloaded files. `transit fetch` keeps its zip files in `datasets/` of the workspace. See [Transit feed catalogue](../guides/transit-catalogue.md). |
 | `traffic/`, `bundles/traffic/` | `traffic import` | Historical traffic speeds. |
 | `cell_layers/` | `h3 layer import`, `h3 layer paint`, the Cells tool | H3 cell layers: one JSON file for each layer with named columns and one value for each cell. |
 | `indoor_sites/`, `bundles/indoor/` | `indoor import` | Indoor site manifests (anchor, levels, entrances), engine inputs in local metres and compiled indoor graphs. |
@@ -123,6 +130,22 @@ direction bit, the offsets of the rows, and the points. A point is a longitude a
 degrees, the share of the edge length before it, and a height. Both
 directions of an edge share one row. These sections are empty in a dataset
 without polylines.
+
+## Transit feeds of the catalogue
+
+The manifest of a feed from the [feed catalogue](../guides/transit-catalogue.md)
+has an object `origin`:
+
+| Field | Contents |
+| --- | --- |
+| `catalog_id`, `catalog_revision` | The id in the catalogue and the revisions of the sources |
+| `url`, `source` | The address without keys. `source` is `publisher` or `transitous_mirror` |
+| `downloaded_at`, `etag`, `last_modified`, `sha256`, `size_bytes` | The download |
+| `license`, `attribution` | The licence, or `unknown`, and the text to show with results |
+| `applied_options`, `other_options` | Options of the feed list that the import applied, and those that it did not apply |
+| `clip`, `extend_calendar`, `whole_calendar` | Options of the import, for `transit fetch --update` |
+
+A manifest without `origin` describes a feed from a local file.
 
 ## Transit timetables
 

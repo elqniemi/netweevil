@@ -27,6 +27,12 @@ flowchart LR
 - For network access, egress or transfers: an imported street dataset and a
   compiled foot profile. See [Datasets](datasets.md).
 
+!!! tip
+    NetWeevil knows the addresses of about 2,300 public timetables.
+    `netweevil transit fetch fi/hsl --import` downloads and imports one, and
+    `--feed catalog:fi/hsl` uses one directly. See
+    [Transit feed catalogue](transit-catalogue.md).
+
 ## Import a GTFS feed
 
 1. Choose the first service date and the number of service days.
@@ -1072,6 +1078,7 @@ Exported archives are `<id>.gtfs.zip` in the same folder.
 
 ## Related pages
 
+- [Transit feed catalogue](transit-catalogue.md)
 - [Multilayer and temporal routing](multilayer-temporal-routing.md) for 3D
   pedestrian networks.
 - [Hong Kong tutorial](hong-kong-tutorial.md) for a full transit example.
