@@ -43,6 +43,10 @@ pub(crate) struct RoutingGraph {
     pub(crate) transition_costs: Column<f64>,
     pub(super) reverse_transition_first_out: Column<u32>,
     pub(super) reverse_transition_end: Column<u32>,
+    /// Every row of the four arrays above ends where the next one starts, as
+    /// in a graph that no network patch changed. Searches then read the end
+    /// from the start array, next to the start, and not from a second array.
+    pub(super) full_rows: bool,
     pub(crate) reverse_transition_edges: Column<u32>,
     /// Forward transition of each reverse transition, so reverse searches
     /// read the forward costs instead of a permuted copy.
@@ -175,13 +179,21 @@ impl RoutingGraph {
 
     pub(crate) fn outgoing_edges(&self, node_index: usize) -> &[u32] {
         let start = self.first_out[node_index] as usize;
-        let end = self.row_end[node_index] as usize;
+        let end = if self.full_rows {
+            self.first_out[node_index + 1]
+        } else {
+            self.row_end[node_index]
+        } as usize;
         &self.edge_order[start..end]
     }
 
     pub(crate) fn incoming_edges(&self, node_index: usize) -> &[u32] {
         let start = self.incoming_first_out[node_index] as usize;
-        let end = self.incoming_end[node_index] as usize;
+        let end = if self.full_rows {
+            self.incoming_first_out[node_index + 1]
+        } else {
+            self.incoming_end[node_index]
+        } as usize;
         &self.incoming_edge_order[start..end]
     }
 
@@ -190,7 +202,12 @@ impl RoutingGraph {
     }
 
     pub(crate) fn transition_range(&self, edge_index: usize) -> std::ops::Range<usize> {
-        self.transition_first_out[edge_index] as usize..self.transition_end[edge_index] as usize
+        let end = if self.full_rows {
+            self.transition_first_out[edge_index + 1]
+        } else {
+            self.transition_end[edge_index]
+        };
+        self.transition_first_out[edge_index] as usize..end as usize
     }
 
     /// Cost of the reverse transition at `reverse_index`: the cost of its
@@ -200,8 +217,12 @@ impl RoutingGraph {
     }
 
     pub(crate) fn reverse_transition_range(&self, edge_index: usize) -> std::ops::Range<usize> {
-        self.reverse_transition_first_out[edge_index] as usize
-            ..self.reverse_transition_end[edge_index] as usize
+        let end = if self.full_rows {
+            self.reverse_transition_first_out[edge_index + 1]
+        } else {
+            self.reverse_transition_end[edge_index]
+        };
+        self.reverse_transition_first_out[edge_index] as usize..end as usize
     }
 
     #[cfg(test)]
@@ -609,6 +630,7 @@ pub(crate) fn build_routing_graph_with_weights(
         transition_edges: shared.transition_edges,
         transition_costs: shared.transition_costs,
         reverse_transition_end: row_ends(&shared.reverse_transition_first_out),
+        full_rows: true,
         reverse_transition_first_out: shared.reverse_transition_first_out,
         reverse_transition_edges: shared.reverse_transition_edges,
         reverse_transition_forward: shared.reverse_transition_forward,
@@ -758,6 +780,7 @@ impl RoutingGraph {
             transition_costs: self.transition_costs.clone(),
             reverse_transition_first_out: self.reverse_transition_first_out.clone(),
             reverse_transition_end: self.reverse_transition_end.clone(),
+            full_rows: self.full_rows,
             reverse_transition_edges: self.reverse_transition_edges.clone(),
             reverse_transition_forward: self.reverse_transition_forward.clone(),
             acceleration: self.acceleration.clone(),
@@ -869,6 +892,7 @@ impl RoutingGraph {
             transition_costs: Column::share(transition_costs),
             reverse_transition_first_out: self.reverse_transition_first_out.clone(),
             reverse_transition_end: self.reverse_transition_end.clone(),
+            full_rows: self.full_rows,
             reverse_transition_edges: self.reverse_transition_edges.clone(),
             reverse_transition_forward: self.reverse_transition_forward.clone(),
             acceleration,
@@ -1081,6 +1105,7 @@ impl RoutingGraph {
             transition_edges: shared.transition_edges,
             transition_costs: shared.transition_costs,
             reverse_transition_end: row_ends(&shared.reverse_transition_first_out),
+            full_rows: true,
             reverse_transition_first_out: shared.reverse_transition_first_out,
             reverse_transition_edges: shared.reverse_transition_edges,
             reverse_transition_forward: shared.reverse_transition_forward,

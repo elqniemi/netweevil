@@ -328,6 +328,7 @@ impl RoutingGraph {
             transition_costs: costs.freeze(),
             reverse_transition_first_out: reverse.first,
             reverse_transition_end: reverse.end,
+            full_rows: false,
             reverse_transition_edges: reverse.items,
             reverse_transition_forward: reverse_forward.freeze(),
             turn_seconds: classes.map(|classes| {
@@ -383,6 +384,7 @@ impl RoutingGraph {
             transition_edges: arrays.transition_edges.values.into_shared(),
             transition_costs: arrays.transition_costs.values.into_shared(),
             reverse_transition_end: row_ends(&reverse_transition_first_out),
+            full_rows: true,
             reverse_transition_first_out,
             reverse_transition_edges: arrays.reverse_transition_edges.values.into_shared(),
             reverse_transition_forward: arrays.reverse_transition_forward.values.into_shared(),
