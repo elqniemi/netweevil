@@ -6,24 +6,6 @@ All notable changes to NetWeevil are in this file.
 
 ### Added
 
-- Web console and browser app: a transit feeds panel. It searches the feed
-  catalogue, shows the licence before a download, imports feeds as a job
-  with progress, lists loaded feeds with their origin and credit, keeps
-  named feed sets, shows the links between feeds on the map with their
-  corrections, shows the status of live sources, and credits the three
-  catalogues. The transit tools choose several feeds or a feed set, keep or
-  merge runs that several feeds have, and set live data to `off`, `auto` or
-  `required`; their results show the feeds used, planned and expected times,
-  cancelled runs, alerts and credits. Requests have the new fields only when
-  these choices are changed.
-- Browser app: the catalogue loads as a static file on first use. The page
-  downloads feeds from the publisher's server into the browser's storage and
-  imports them, and reads live data from the page. Keys stay in the
-  browser's storage and go only to the publisher's host. When a server
-  refuses requests from other sites, the panel offers a file that you
-  downloaded or `scripts/feed_proxy.py`, a proxy that you run on your own
-  computer.
-
 - Transit feed catalogue: the program knows about 2,980 public feeds from the
   Transitous feed list, the Transitland Atlas and the Mobility Database.
   `transit catalog list`, `show` and `update` search it; `transit fetch`
@@ -78,6 +60,25 @@ All notable changes to NetWeevil are in this file.
   or only the changes as GTFS, make an edit from two feeds or from a GTFS
   scenario, and build a feed of its own. A request without an edit gives the
   same bytes as before. See the guide "Edit a timetable".
+- `netweevil bench transit`: latency and a result digest of transit routes
+  and service areas.
+- Web console and browser app: a transit feeds panel. It searches the feed
+  catalogue, shows the licence before a download, imports feeds as a job
+  with progress, lists loaded feeds with their origin and credit, keeps
+  named feed sets, shows the links between feeds on the map with their
+  corrections, shows the status of live sources, and credits the three
+  catalogues. The transit tools choose several feeds or a feed set, keep or
+  merge runs that several feeds have, and set live data to `off`, `auto` or
+  `required`; their results show the feeds used, planned and expected times,
+  cancelled runs, alerts and credits. Requests have the new fields only when
+  these choices are changed.
+- Browser app: the catalogue loads as a static file on first use. The page
+  downloads feeds from the publisher's server into the browser's storage and
+  imports them, and reads live data from the page. Keys stay in the
+  browser's storage and go only to the publisher's host. When a server
+  refuses requests from other sites, the panel offers a file that you
+  downloaded or `scripts/feed_proxy.py`, a proxy that you run on your own
+  computer.
 - Timetable editor in the web console and the browser app, for the edit
   documents of `/v1/transit-edits`. New lines are drawn on the map, copied
   from a route (also as an express copy) or read from GeoJSON; the 22
@@ -90,12 +91,12 @@ All notable changes to NetWeevil are in this file.
   a copy), exports the edit and GTFS, imports edits, GTFS editor scenarios
   and the difference of two feeds, and builds a separate feed. Transit
   route, directions, reach and the transit modes of location-allocation
-  have a field for the edits; requests without one do not change.
+  have a field for the edits; it offers the edits made for the chosen feed,
+  feeds or feed set. One request can carry a feed set, edits and live data
+  together. Requests without an edit do not change.
 - API: `POST /v1/workspace/rail-tracks` takes an optional `source`, an
   upload with the OSM file of the dataset, for the browser app, which does
   not keep the file after the import.
-- `netweevil bench transit`: latency and a result digest of transit routes
-  and service areas.
 - Web console and browser app: a profile creator. It has a form for every
   part of a profile, next to the YAML, and either side can be edited. It
   starts from a template, an existing profile, an empty one or a YAML file,

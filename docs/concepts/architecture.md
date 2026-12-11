@@ -94,29 +94,33 @@ graph TD
     api --> profile
     api --> transit
     api --> patterns
-    api --> network
-    api --> edits
-    edits --> network
-    edits --> transit
-    edits --> query
-    edits --> profile
-    edits --> ingest
-    network --> transit
-    patterns --> transit
     api --> feeds
     api --> feedstore
+    api --> network
+    api --> edits
+    api --> site
+    api --> h3
+    api --> columnar
+    api --> core
+
+    patterns --> transit
+
     feedstore --> feeds
     feedstore --> fetch
     feedstore --> persist
     feedstore --> transit
     feedstore --> patterns
     feedstore --> network
-    network --> fetch
     feedstore --> core
-    api --> site
-    api --> h3
-    api --> columnar
-    api --> core
+
+    network --> transit
+    network --> fetch
+
+    edits --> network
+    edits --> transit
+    edits --> query
+    edits --> profile
+    edits --> ingest
 
     mcp --> persist
     client --> columnar

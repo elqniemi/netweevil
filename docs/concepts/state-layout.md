@@ -31,6 +31,12 @@ The crate `netweevil-persist` defines the layout. The type
     │   ├── credentials.toml           # Your keys, readable only by you
     │   ├── downloads/<feed_id>.json   # Download record of a catalogue feed
     │   └── files/<feed_id>.gtfs.zip   # Files for catalog: references and API jobs
+    ├── transit-networks/
+    │   ├── feed-sets.json             # Named feed sets
+    │   ├── realtime-sources.json      # GTFS Realtime sources, readable only by you
+    │   ├── link-corrections.json      # Corrections of the links between feeds
+    │   ├── link-tables.json           # Index of the routed link tables
+    │   └── links-<dataset>-<profile>-<feed>-<feed>.bin  # Routed walks between two feeds
     ├── transit_edits/
     │   └── <edit_id>/<version>.json   # Timetable edit, one file for each version
     ├── gtfs_scenarios/
@@ -108,6 +114,7 @@ flowchart LR
 | `bundles/metrics/` | `profile compile` | The per-edge metrics, the CCH weights and the search arrays of a compiled profile. |
 | `transit_feeds/`, `bundles/transit/` | `transit import`, `transit transfers build` | Transit feed manifests, timetables and transfer tables. |
 | `transit_catalog/` | `transit catalog update`, `transit fetch`, `catalog:` references | The updated feed catalogue, download records and downloaded files. `transit fetch` keeps its zip files in `datasets/` of the workspace. See [Transit feed catalogue](../guides/transit-catalogue.md). |
+| `transit-networks/` | `transit feed-set`, `transit realtime add`, `transit links correct`, `transit links build`, the feed sets and links of the API | Feed sets, live data sources, link corrections and routed link tables for journeys over several feeds. Each file is absent until it is needed. See [Transit feeds](transit-feeds.md). |
 | `transit_edits/` | `transit edit save`, `PUT /v1/transit-edits/{edit_id}` | Timetable edits. A stored version does not change. See [Timetable edits](transit-edits.md#storage). |
 | `bundles/tracks/` | `transit edit tracks` | Rail tracks of a dataset, for new lines that follow rail. |
 | `traffic/`, `bundles/traffic/` | `traffic import` | Historical traffic speeds. |
