@@ -773,6 +773,25 @@ impl OsmSourceState {
         Ok(())
     }
 
+    /// Position of a retained node in degrees.
+    pub(crate) fn node_position(&self, id: i64) -> Option<[f64; 2]> {
+        self.node(id).map(|node| node.lon_lat().into())
+    }
+
+    pub(crate) fn way(&self, id: i64) -> Option<&PendingWay> {
+        self.ways.get(&id)
+    }
+
+    /// The least id of all retained objects.
+    pub(crate) fn least_id(&self) -> i64 {
+        let nodes = self.nodes.first().map(|node| node.id);
+        let ways = self.ways.first_key_value().map(|(&id, _)| id);
+        let relations = self.restrictions.first_key_value().map(|(&id, _)| id);
+        let changed = self.changed_nodes.first_key_value().map(|(&id, _)| id);
+        let ids = [nodes, ways, relations, changed].into_iter().flatten();
+        ids.min().unwrap_or(0)
+    }
+
     /// The extract the state was read from.
     pub(crate) fn base(&self) -> Option<&PbfFingerprint> {
         self.base.as_ref()

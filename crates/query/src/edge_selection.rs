@@ -2,7 +2,7 @@
 //! at every edge of the dataset, also at those no profile can use, in one
 //! parallel pass over the node and edge columns. They keep no index.
 
-use netweevil_core::{TopologyBundle, TopologyNode, geo::EARTH_RADIUS_M};
+use netweevil_core::{LONG_EDGE_M, TopologyBundle, TopologyNode, geo::EARTH_RADIUS_M};
 use rayon::prelude::*;
 
 use crate::avoid::{point_segment_distance_m, segment_touches_polygon};
@@ -78,6 +78,40 @@ pub fn edges_near(topology: &TopologyBundle, lon: f64, lat: f64, radius_m: f64) 
             .windows(2)
             .any(|piece| point_segment_distance_m(lon, lat, &piece[0], &piece[1]) <= radius_m)
     })
+}
+
+/// The edges whose bounds overlap `[west, south, east, north]`, ascending.
+/// It looks at the streets around the box and not at the whole network, so
+/// it suits small boxes; [`edges_near`] and [`edges_in_polygons`] scan.
+pub fn edges_in_box(topology: &TopologyBundle, area: [f64; 4]) -> Vec<u32> {
+    let inside = |edge: u32| {
+        let points = topology.edge_points(edge as usize);
+        overlap(bounds(points.map(|p| [p.lon, p.lat])), area)
+    };
+    let Some(index) = &topology.spatial_index else {
+        return select_edges(topology, |edge| inside(edge as u32));
+    };
+    // An edge that enters the box has a node no farther from it than the
+    // edge is long.
+    let lat_reach = f64::from(LONG_EDGE_M + 1) / METERS_PER_DEGREE * 1.01;
+    let widest = area[1].abs().max(area[3].abs()) + lat_reach;
+    let lon_reach = lat_reach / widest.to_radians().cos().abs().max(0.01);
+    let reach = [
+        area[0] - lon_reach,
+        area[1] - lat_reach,
+        area[2] + lon_reach,
+        area[3] + lat_reach,
+    ];
+    let mut edges = index
+        .nodes_around(reach)
+        .flat_map(|node| topology.edges_from(node))
+        .chain(topology.long_edges())
+        .copied()
+        .filter(|&edge| inside(edge))
+        .collect::<Vec<_>>();
+    edges.sort_unstable();
+    edges.dedup();
+    edges
 }
 
 /// Distance in metres from a position to the straight line between two

@@ -12,6 +12,7 @@ categories.workspace = true
 [dependencies]
 anyhow.workspace = true
 netweevil-core = { path = "../core" }
+netweevil-ingest = { path = "../ingest" }
 netweevil-query = { path = "../query" }
 rustc-hash.workspace = true
 serde.workspace = true
@@ -21,6 +22,8 @@ time = { workspace = true, features = ["macros"] }
 twox-hash.workspace = true
 
 [dev-dependencies]
+netweevil-persist = { path = "../persist" }
+netweevil-profile = { path = "../profile" }
 netweevil-query = { path = "../query", features = ["test-fixtures"] }
 
 [lints]

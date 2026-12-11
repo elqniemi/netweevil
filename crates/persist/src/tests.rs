@@ -582,6 +582,7 @@ fn prune_keeps_the_newest_compile_and_referenced_bundles() {
             source_snapshot_bundle: Some(bundle(&paths.source_bundles_dir, "source-a.bin")),
             acceleration_ordering: None,
             last_update: None,
+            change_files: Vec::new(),
             compaction: None,
         },
     )

@@ -933,6 +933,22 @@ impl NodeSpatialIndex {
             + along(lon, self.bounds.min_lon, self.cell_width_deg, self.columns)
     }
 
+    /// The nodes of the cells that `[west, south, east, north]` touches.
+    pub fn nodes_around(&self, [west, south, east, north]: [f64; 4]) -> impl Iterator<Item = u32> {
+        let (first, last) = (self.cell_at(west, south), self.cell_at(east, north));
+        let columns = self.columns as usize;
+        let cells = (first / columns..=last / columns).flat_map(move |row| {
+            (first % columns..=last % columns).map(move |c| row * columns + c)
+        });
+        cells.flat_map(|cell| {
+            let cell = &self.cells[cell];
+            let start = cell.node_start as usize;
+            self.node_ids[start..start + cell.node_len as usize]
+                .iter()
+                .copied()
+        })
+    }
+
     /// Uniform grid of roughly 750 m cells over the node bounds; each cell
     /// lists its node ids in node order.
     pub fn build(nodes: &[TopologyNode]) -> Option<Self> {

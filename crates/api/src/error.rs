@@ -22,6 +22,14 @@ struct ErrorDetail {
     engine: Option<netweevil_scenario::Engine>,
     #[serde(skip_serializing_if = "Option::is_none")]
     change_kind: Option<&'static str>,
+    /// The change of a network edit and the position of the operation in it,
+    /// from 1.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    change_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    operation: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    operation_id: Option<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -35,7 +43,9 @@ pub(crate) struct ApiError {
 impl From<ScenarioError> for ApiError {
     fn from(error: ScenarioError) -> Self {
         let (status, engine, change_kind) = match &error {
-            ScenarioError::Invalid(_) => (StatusCode::BAD_REQUEST, None, None),
+            ScenarioError::Invalid(_) | ScenarioError::Operation { .. } => {
+                (StatusCode::BAD_REQUEST, None, None)
+            }
             ScenarioError::NotFound(_) => (StatusCode::NOT_FOUND, None, None),
             ScenarioError::Conflict(_) | ScenarioError::ConflictingChanges(_) => {
                 (StatusCode::CONFLICT, None, None)
@@ -45,6 +55,15 @@ impl From<ScenarioError> for ApiError {
             }
             ScenarioError::Internal(_) => (StatusCode::INTERNAL_SERVER_ERROR, None, None),
         };
+        let (change_id, operation, operation_id) = match &error {
+            ScenarioError::Operation {
+                change,
+                operation,
+                id,
+                ..
+            } => (Some(change.clone()), Some(*operation), id.clone()),
+            _ => (None, None, None),
+        };
         Self {
             status,
             message: error.to_string(),
@@ -53,6 +72,9 @@ impl From<ScenarioError> for ApiError {
                 code: error.code(),
                 engine,
                 change_kind,
+                change_id,
+                operation,
+                operation_id,
             }),
         }
     }

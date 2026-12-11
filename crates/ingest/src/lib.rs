@@ -21,6 +21,7 @@ mod import;
 pub mod indoor;
 mod mapping;
 mod memory;
+pub mod network_edit;
 mod opening_hours;
 mod osm_change;
 mod osm_features;

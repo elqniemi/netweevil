@@ -18,6 +18,9 @@ use crate::{
     NO_FEATURE_ROW, NO_TIMEZONE, RoutingEdge, TopologyBundle, TopologyNode, VehicleRestriction,
 };
 
+/// Length above which [`TopologyBundle::long_edges`] lists an edge.
+pub const LONG_EDGE_M: u32 = 400;
+
 /// A node that the imported network does not have.
 #[derive(Debug, Clone, Copy)]
 pub struct AddedNode {
@@ -84,6 +87,7 @@ pub struct AdjacencyRows {
     /// Edges by head node, of the edges that the arrays cover.
     incoming: Arc<OnceLock<IncomingEdges>>,
     contiguous: Arc<OnceLock<Box<EdgeBasedTopology>>>,
+    long_edges: Arc<OnceLock<Vec<u32>>>,
 }
 
 impl PartialEq for AdjacencyRows {
@@ -220,6 +224,19 @@ impl TopologyBundle {
             })
     }
 
+    /// The edges of more than [`LONG_EDGE_M`] metres, ascending. A search by
+    /// the nodes around a place misses them. The first call for a dataset
+    /// reads every edge once.
+    pub fn long_edges(&self) -> &[u32] {
+        self.edge_based_topology.rows.long_edges.get_or_init(|| {
+            let edges = self.edge_layers.routing.iter().enumerate();
+            edges
+                .filter(|(_, edge)| edge.length_m > LONG_EDGE_M)
+                .map(|(edge, _)| edge as u32)
+                .collect()
+        })
+    }
+
     /// Whether an edge was deleted after the import.
     #[inline]
     pub fn edge_is_deleted(&self, edge: usize) -> bool {
@@ -280,6 +297,7 @@ impl TopologyBundle {
         topology.regions.node_timezone = of_near(&self.regions.node_timezone, NO_TIMEZONE);
         self.extend_node_index(&mut topology, extension);
         self.extend_edges(&mut topology, extension);
+        topology.edge_based_topology.rows.long_edges = Arc::default();
         self.extend_adjacency(&mut topology, extension);
         topology.connect_components(extension, base_nodes, self);
         topology
@@ -476,7 +494,7 @@ impl TopologyBundle {
         topology.edge_based_topology.rows = AdjacencyRows {
             changed: Some(Arc::new(changed)),
             incoming: self.edge_based_topology.rows.incoming.clone(),
-            contiguous: Arc::default(),
+            ..Default::default()
         };
     }
 

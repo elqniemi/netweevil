@@ -136,6 +136,19 @@ impl NetworkPatchBuilder {
         self.adjustments.push(adjustment);
     }
 
+    /// The adjustments of one edge so far.
+    pub fn adjustments_of(&self, edge: u32) -> Vec<EdgeAdjustment> {
+        let of_edge = |adjustment: &&EdgeAdjustment| adjustment.edge == edge;
+        self.adjustments.iter().filter(of_edge).copied().collect()
+    }
+
+    /// The turn restrictions as they are now.
+    pub fn turn_restrictions_now(&self) -> &[TurnRestriction] {
+        self.restrictions
+            .as_deref()
+            .unwrap_or(&self.base.turn_restrictions)
+    }
+
     /// The turn restrictions, for changes.
     pub fn turn_restrictions(&mut self) -> &mut Vec<TurnRestriction> {
         self.restrictions

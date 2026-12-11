@@ -49,6 +49,14 @@ pub enum ScenarioError {
         kind: Option<&'static str>,
         message: String,
     },
+    /// An operation of a network edit cannot be applied.
+    Operation {
+        change: String,
+        /// Position in the list of operations, from 1.
+        operation: usize,
+        id: Option<String>,
+        message: String,
+    },
     /// Reading or writing a document failed, or an engine could not be made.
     Internal(String),
 }
@@ -89,7 +97,24 @@ impl ScenarioError {
             Self::Conflict(_) => "version_conflict",
             Self::ConflictingChanges(_) => "conflicting_changes",
             Self::NotSupportedYet { .. } => "not_supported_yet",
+            Self::Operation { .. } => "invalid_edit",
             Self::Internal(_) => "scenario_failed",
+        }
+    }
+
+    /// Names the operation of a network edit that a mistake is in.
+    pub fn at_operation(self, change: &str, operation: usize, id: Option<&str>) -> Self {
+        match self {
+            Self::Invalid(message) => Self::Operation {
+                change: change.to_string(),
+                operation,
+                id: id.map(str::to_string),
+                message: match id {
+                    Some(id) => format!("operation {operation} ('{id}'): {message}"),
+                    None => format!("operation {operation}: {message}"),
+                },
+            },
+            other => other,
         }
     }
 
@@ -102,6 +127,17 @@ impl ScenarioError {
             Self::Conflict(message) => Self::Conflict(add(message)),
             Self::ConflictingChanges(message) => Self::ConflictingChanges(add(message)),
             Self::Internal(message) => Self::Internal(add(message)),
+            Self::Operation {
+                change,
+                operation,
+                id,
+                message,
+            } => Self::Operation {
+                change,
+                operation,
+                id,
+                message: add(message),
+            },
             Self::NotSupportedYet {
                 engine,
                 kind,
@@ -123,6 +159,7 @@ impl fmt::Display for ScenarioError {
             | Self::Conflict(message)
             | Self::ConflictingChanges(message)
             | Self::Internal(message)
+            | Self::Operation { message, .. }
             | Self::NotSupportedYet { message, .. } => formatter.write_str(message),
         }
     }

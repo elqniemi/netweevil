@@ -9,8 +9,8 @@ use std::sync::Arc;
 
 use netweevil_core::{
     AccessMask, EDGE_FLAG_INFERRED_BICYCLE_CONTRAFLOW, EDGE_FLAG_INFERRED_FOOT_REVERSE_ONEWAY,
-    EDGE_FLAG_TEMPORAL_MATERIALIZED_DIRECTION, EdgeId, TemporalEffect, TopologyBundle,
-    TurnRestriction, TurnRestrictionKind,
+    EDGE_FLAG_TEMPORAL_MATERIALIZED_DIRECTION, EdgeId, EdgeNameBundle, TemporalEffect,
+    TopologyBundle, TurnRestriction, TurnRestrictionKind,
 };
 use netweevil_query::{
     EdgeAdjustment, NetworkPatch, NetworkPatchBuilder, edges_in_polygons, edges_near, select_edges,
@@ -19,6 +19,9 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use serde::Serialize;
 use serde_json::{Map, Value};
 
+use netweevil_ingest::network_edit::GroundHeights;
+
+use crate::edits::{Edited, OperationReport, Progress, edited};
 use crate::time::{parse_holidays, parse_moment};
 use crate::{
     AccessValue, AdjustChange, ChangeKind, CloseChange, DirectionValue, EdgeValues, Engine, Near,
@@ -146,6 +149,7 @@ fn is_street_kind(kind: &ChangeKind) -> bool {
             | ChangeKind::Turns(_)
             | ChangeKind::Schedule(_)
             | ChangeKind::Profile(_)
+            | ChangeKind::NetworkEdit(_)
     )
 }
 
@@ -186,6 +190,19 @@ pub struct StreetState {
     pub applied: Vec<AppliedChange>,
     pub conflicts: Vec<Conflict>,
     pub warnings: Vec<String>,
+    /// What each operation of the network edits did.
+    pub operations: Vec<OperationReport>,
+    pub(crate) edited: Edited,
+}
+
+/// What the evaluation of changes reads beside the network.
+#[derive(Clone, Copy, Default)]
+pub struct StreetContext<'a> {
+    /// Street names that `TopologyBundle::edge_name_index` points into.
+    /// Selectors by name and new streets with a name need them.
+    pub names: Option<&'a [String]>,
+    /// Ground heights, for a dataset that was imported with a DEM.
+    pub heights: Option<GroundHeights<'a>>,
 }
 
 impl StreetState {
@@ -196,10 +213,65 @@ impl StreetState {
         names: Option<&[String]>,
         changes: &StreetChanges,
     ) -> Result<Self> {
-        let mut evaluator = Evaluator {
-            topology: topology.clone(),
+        let context = StreetContext {
             names,
-            builder: NetworkPatchBuilder::new(topology.clone()),
+            heights: None,
+        };
+        Self::prepare_with(topology, &context, changes)
+    }
+
+    /// Applies `changes` to the network.
+    pub fn prepare_with(
+        topology: &Arc<TopologyBundle>,
+        context: &StreetContext<'_>,
+        changes: &StreetChanges,
+    ) -> Result<Self> {
+        // A `direction` of a `set_edges` change can need edges that only its
+        // selector finds. They join the geometry and the changes run again.
+        let mut reverse = Vec::new();
+        loop {
+            let mut needed = Vec::new();
+            match Self::evaluate(topology, context, changes, &reverse, &mut needed) {
+                Err(_) if !needed.is_empty() && reverse.len() <= changes.changes.len() => {
+                    reverse.append(&mut needed);
+                }
+                result => return result,
+            }
+        }
+    }
+
+    fn evaluate(
+        base: &Arc<TopologyBundle>,
+        context: &StreetContext<'_>,
+        changes: &StreetChanges,
+        reverse: &[(usize, Vec<u32>)],
+        needed: &mut Vec<(usize, Vec<u32>)>,
+    ) -> Result<Self> {
+        let edits = changes
+            .changes
+            .iter()
+            .any(|change| matches!(change.kind, ChangeKind::NetworkEdit(_)));
+        let (extension, edited) = if edits || !reverse.is_empty() {
+            let names = context.names.map_or(0, <[String]>::len) as u32;
+            edited(base, context.heights, names, &changes.changes, reverse)?
+        } else {
+            Default::default()
+        };
+        let builder = NetworkPatchBuilder::extended(base.clone(), &extension);
+        let all_names = (!edited.names.is_empty()).then(|| {
+            let known = context.names.unwrap_or_default().iter();
+            known.chain(&edited.names).cloned().collect::<Vec<_>>()
+        });
+        let mut evaluator = Evaluator {
+            base: base.clone(),
+            topology: builder.topology().clone(),
+            names: context.names,
+            all_names,
+            builder,
+            edited,
+            progress: Progress::default(),
+            index: 0,
+            reverse_needed: Vec::new(),
             writes: FxHashMap::default(),
             conflicts: BTreeMap::new(),
             profiles: Vec::new(),
@@ -208,11 +280,16 @@ impl StreetState {
             warnings: Vec::new(),
         };
         for (index, change) in changes.changes.iter().enumerate() {
-            evaluator
-                .apply(index as u32, change)
-                .map_err(|error| error.within(format!("change '{}'", change.origin)))?;
+            evaluator.index = index as u32;
+            let applied = evaluator.apply(index as u32, change);
+            if !evaluator.reverse_needed.is_empty() {
+                needed.push((index, std::mem::take(&mut evaluator.reverse_needed)));
+            }
+            applied.map_err(|error| error.within(format!("change '{}'", change.origin)))?;
         }
         let origin = |index: u32| changes.changes[index as usize].origin.clone();
+        let mut edited = evaluator.edited;
+        edited.pieces = evaluator.progress.pieces;
         Ok(Self {
             patch: evaluator.builder.build().map_err(ScenarioError::internal)?,
             profiles: evaluator.profiles,
@@ -229,7 +306,17 @@ impl StreetState {
                 })
                 .collect(),
             warnings: evaluator.warnings,
+            operations: std::mem::take(&mut edited.reports),
+            edited,
         })
+    }
+
+    /// The names and guidance of the changed network, or `None` when those
+    /// of the dataset serve.
+    pub fn edge_names(&self, dataset: &EdgeNameBundle) -> Option<EdgeNameBundle> {
+        self.patch
+            .extends_network()
+            .then(|| self.edited.edge_names(dataset))
     }
 }
 
@@ -272,16 +359,26 @@ impl Property {
     }
 }
 
-struct Evaluator<'a> {
-    topology: Arc<TopologyBundle>,
-    names: Option<&'a [String]>,
-    builder: NetworkPatchBuilder,
+pub(crate) struct Evaluator<'a> {
+    pub(crate) base: Arc<TopologyBundle>,
+    /// The dataset with the new nodes and edges of all changes.
+    pub(crate) topology: Arc<TopologyBundle>,
+    pub(crate) names: Option<&'a [String]>,
+    /// `names` with those of new streets, when there are any.
+    pub(crate) all_names: Option<Vec<String>>,
+    pub(crate) builder: NetworkPatchBuilder,
+    pub(crate) edited: Edited,
+    pub(crate) progress: Progress,
+    /// The change that runs.
+    pub(crate) index: u32,
+    /// Edges that need an opposite edge before the change can run.
+    reverse_needed: Vec<u32>,
     /// The last change of each property and the value it set.
     writes: FxHashMap<(u32, Property), (u32, u32)>,
     /// `(winner, loser, property)` and the number of edges.
     conflicts: BTreeMap<(u32, u32, Property), usize>,
     profiles: Vec<(Option<String>, Map<String, Value>)>,
-    has_time_rules: bool,
+    pub(crate) has_time_rules: bool,
     applied: Vec<AppliedChange>,
     warnings: Vec<String>,
 }
@@ -289,8 +386,16 @@ struct Evaluator<'a> {
 impl Evaluator<'_> {
     fn apply(&mut self, index: u32, change: &StreetChange) -> Result<()> {
         let when = change.when.as_ref();
-        let mut turns = 0;
+        let (made, mut turns) = match &change.kind {
+            ChangeKind::NetworkEdit(_) => {
+                no_limits(when, "network_edit")?;
+                self.run_events(index, &change.origin)?
+            }
+            _ if self.has_edits() => (self.run_events(index, &change.origin)?.0, 0),
+            _ => (0, 0),
+        };
         let edges = match &change.kind {
+            ChangeKind::NetworkEdit(_) => made,
             ChangeKind::Close(close) => self.close(index, close, when)?,
             ChangeKind::SetEdges(set) => self.set_edges(index, set, when)?,
             ChangeKind::Adjust(adjust) => self.adjust(adjust, when)?,
@@ -321,7 +426,11 @@ impl Evaluator<'_> {
                 ));
             }
         };
-        if edges == 0 && !matches!(change.kind, ChangeKind::Turns(_) | ChangeKind::Profile(_)) {
+        let silent = matches!(
+            change.kind,
+            ChangeKind::Turns(_) | ChangeKind::Profile(_) | ChangeKind::NetworkEdit(_)
+        );
+        if edges == 0 && !silent {
             self.warnings
                 .push(format!("change '{}' matches no edge", change.origin));
         }
@@ -332,10 +441,6 @@ impl Evaluator<'_> {
             turns,
         });
         Ok(())
-    }
-
-    fn select(&self, selector: &Selector) -> Result<Vec<u32>> {
-        select(&self.topology, self.names, selector)
     }
 
     /// Notes that change `index` sets a property, to find conflicts.
@@ -357,7 +462,7 @@ impl Evaluator<'_> {
                 self.write(index, edge, Property::Access(bit), value as u32);
             }
         }
-        let edit = self.builder.edge(edge);
+        let edit = self.edit(edge);
         let set = |mask: &mut AccessMask, on: bool| {
             mask.0 = if on { mask.0 | modes } else { mask.0 & !modes };
         };
@@ -388,7 +493,7 @@ impl Evaluator<'_> {
     ) -> Result<()> {
         let rules = when.rules(effect, modes)?;
         self.has_time_rules = true;
-        self.builder.edge(edge).rules.extend(rules);
+        self.edit(edge).rules.extend(rules);
         Ok(())
     }
 
@@ -423,45 +528,54 @@ impl Evaluator<'_> {
         let edges = self.select(&change.selector)?;
         match when {
             Some(when) => self.set_edges_timed(&edges, set, when)?,
-            None => {
-                for &edge in &edges {
-                    self.set_attributes(index, edge, set);
-                }
-                if let Some(direction) = set.direction {
-                    let modes = set.direction_modes.bits_or(AccessMask::VEHICLES);
-                    self.set_direction(index, &edges, direction, modes)?;
-                }
-            }
+            None => self.set_values(index, &edges, set)?,
         }
         Ok(edges.len())
+    }
+
+    pub(crate) fn set_values(&mut self, index: u32, edges: &[u32], set: &EdgeValues) -> Result<()> {
+        if set
+            .max_speed_kph
+            .is_some_and(|speed| !speed.is_finite() || speed <= 0.0)
+        {
+            return Err(ScenarioError::invalid("'max_speed_kph' must be above 0"));
+        }
+        for &edge in edges {
+            self.set_attributes(index, edge, set);
+        }
+        if let Some(direction) = set.direction {
+            let modes = set.direction_modes.bits_or(AccessMask::VEHICLES);
+            self.set_direction(index, edges, direction, modes)?;
+        }
+        Ok(())
     }
 
     fn set_attributes(&mut self, index: u32, edge: u32, set: &EdgeValues) {
         if let Some(speed) = set.max_speed_kph {
             self.write(index, edge, Property::MaxSpeed, speed.to_bits());
-            self.builder.edge(edge).attributes.max_speed_kph = Some(speed);
+            self.edit(edge).attributes.max_speed_kph = Some(speed);
         }
         if let Some(highway) = set.highway {
             self.write(index, edge, Property::Highway, highway as u32);
-            let attributes = &mut self.builder.edge(edge).attributes;
+            let attributes = &mut self.edit(edge).attributes;
             attributes.highway = highway;
             attributes.road_class = highway.road_class();
         }
         if let Some(surface) = set.surface {
             self.write(index, edge, Property::Surface, surface as u32);
-            self.builder.edge(edge).attributes.surface = surface;
+            self.edit(edge).attributes.surface = surface;
         }
         if let Some(smoothness) = set.smoothness {
             self.write(index, edge, Property::Smoothness, smoothness as u32);
-            self.builder.edge(edge).attributes.smoothness = smoothness;
+            self.edit(edge).attributes.smoothness = smoothness;
         }
         if let Some(lanes) = set.lanes {
             self.write(index, edge, Property::Lanes, lanes.into());
-            self.builder.edge(edge).attributes.lanes = Some(lanes);
+            self.edit(edge).attributes.lanes = Some(lanes);
         }
         if let Some(toll) = set.toll {
             self.write(index, edge, Property::Toll, toll.into());
-            self.builder.edge(edge).attributes.is_toll = toll;
+            self.edit(edge).attributes.is_toll = toll;
         }
         for (&mode, &value) in &set.access {
             self.set_access(index, edge, mode.bits(), value);
@@ -498,11 +612,11 @@ impl Evaluator<'_> {
                     continue;
                 }
                 // Only the modes that the edge denies at other times.
-                let attributes = &self.builder.edge(edge).attributes;
+                let attributes = &self.edit(edge).attributes;
                 let denied = mode.bits() & !attributes.access_mask.0;
                 if denied != 0 {
                     self.add_rules(edge, when, TemporalEffect::OpenOnly, denied)?;
-                    let edit = self.builder.edge(edge);
+                    let edit = self.edit(edge);
                     edit.attributes.conditional_access.0 |= denied;
                 }
             }
@@ -532,11 +646,11 @@ impl Evaluator<'_> {
         streets.extend(twins.values());
         streets.sort_unstable();
         streets.dedup();
-        let mut missing = 0;
+        let mut missing = Vec::new();
         let before = streets
             .iter()
             .map(|&edge| {
-                let attributes = &self.builder.edge(edge).attributes;
+                let attributes = &self.edit(edge).attributes;
                 (
                     edge,
                     (attributes.access_mask.0, attributes.destination_only.0),
@@ -544,7 +658,7 @@ impl Evaluator<'_> {
             })
             .collect::<FxHashMap<_, _>>();
         for &edge in &streets {
-            let forward = self.topology.edge_source_direction(edge as usize) >= 0;
+            let forward = self.source_direction(edge) >= 0;
             let wanted = match direction {
                 DirectionValue::Both => true,
                 DirectionValue::Forward => forward,
@@ -554,13 +668,15 @@ impl Evaluator<'_> {
                 let denied = modes & before[&edge].0;
                 // The last direction of a street cannot go away unseen.
                 if denied != 0 && !twins.contains_key(&edge) {
-                    missing += 1;
+                    missing.push(edge);
                 }
                 self.set_access(index, edge, modes, AccessValue::No);
                 continue;
             }
             let Some(twin) = twins.get(&edge) else {
-                missing += usize::from(direction == DirectionValue::Both);
+                if direction == DirectionValue::Both {
+                    missing.push(edge);
+                }
                 continue;
             };
             let (access, destination) = before[twin];
@@ -573,54 +689,20 @@ impl Evaluator<'_> {
                 self.set_access(index, edge, limited, AccessValue::Destination);
             }
         }
-        if missing > 0 {
-            return Err(ScenarioError::not_supported(
-                Engine::Street,
-                Some("set_edges"),
-                &format!(
-                    "{missing} edges have no edge in the other direction, and only a \
-                     'network_edit' change can add one"
-                ),
-            ));
+        if !missing.is_empty() {
+            let message = format!("{} edges have no opposite edge", missing.len());
+            let edges = missing.iter().map(|&edge| self.edited.draft_id(edge));
+            self.reverse_needed = edges.collect();
+            return Err(ScenarioError::internal(message));
         }
         Ok(())
     }
 
     /// The opposite edge of each edge of `edges`, for both edges of a pair.
     fn twins(&self, edges: &[u32]) -> FxHashMap<u32, u32> {
-        let topology = &self.topology;
-        let ends = |edge: u32| {
-            let routing = topology.routing_edge(edge as usize);
-            (routing.from.0, routing.to.0)
-        };
-        let features = edges
-            .iter()
-            .map(|&edge| topology.edge_source_way_id(edge as usize))
-            .collect::<FxHashSet<_>>();
-        let mut by_ends = FxHashMap::<(i64, u32, u32), Vec<u32>>::default();
-        for edge in select_edges(topology, |edge| {
-            features.contains(&topology.edge_source_way_id(edge))
-        }) {
-            let (from, to) = ends(edge);
-            let feature = topology.edge_source_way_id(edge as usize);
-            by_ends.entry((feature, from, to)).or_default().push(edge);
-        }
         let mut twins = FxHashMap::default();
         for &edge in edges {
-            let (from, to) = ends(edge);
-            let feature = topology.edge_source_way_id(edge as usize);
-            let direction = topology.edge_source_direction(edge as usize);
-            let length = |edge: u32| topology.routing_edge(edge as usize).length_m;
-            let twin = by_ends.get(&(feature, to, from)).and_then(|found| {
-                found
-                    .iter()
-                    .copied()
-                    .filter(|&other| {
-                        other != edge && topology.edge_source_direction(other as usize) != direction
-                    })
-                    .min_by_key(|&other| length(other).abs_diff(length(edge)))
-            });
-            if let Some(twin) = twin {
+            if let Some(twin) = self.twin(edge) {
                 twins.insert(edge, twin);
                 twins.insert(twin, edge);
             }
@@ -651,7 +733,7 @@ impl Evaluator<'_> {
                 Some(when) => {
                     self.add_rules(edge, when, TemporalEffect::SpeedFactor(speed as f32), modes)?;
                 }
-                None => self.builder.adjust(EdgeAdjustment {
+                None => self.adjust_edge(EdgeAdjustment {
                     edge,
                     modes,
                     speed_factor: speed,
@@ -668,7 +750,7 @@ impl Evaluator<'_> {
         let edges = self.select(&change.selector)?;
         self.has_time_rules |= !edges.is_empty();
         for &edge in &edges {
-            let edit = self.builder.edge(edge);
+            let edit = self.edit(edge);
             if change.replace || change.open {
                 edit.rules.clear();
             }
@@ -792,6 +874,11 @@ pub fn select(
     names: Option<&[String]>,
     selector: &Selector,
 ) -> Result<Vec<u32>> {
+    if !selector.refs.is_empty() {
+        return Err(ScenarioError::invalid(
+            "'refs' name edges of a 'network_edit' change, and the scenario has none",
+        ));
+    }
     let anchored = selector.all
         || !selector.edges.is_empty()
         || !selector.features.is_empty()
@@ -802,7 +889,7 @@ pub fn select(
         || selector.near.is_some();
     if !anchored {
         return Err(ScenarioError::invalid(
-            "'where' needs one of edges, features, area, within, near, names, attributes or all: true",
+            "'where' needs one of edges, refs, features, area, within, near, names, attributes or all: true",
         ));
     }
     if let Some(unknown) = selector

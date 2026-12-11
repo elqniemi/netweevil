@@ -776,6 +776,10 @@ pub struct Selector {
     pub all: bool,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub edges: Vec<u32>,
+    /// Edges that operations of a `network_edit` change made, by the `id` of
+    /// the operation (`bridge`) or one of its edges (`bridge/2`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub refs: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub features: Vec<i64>,
     /// GeoJSON Polygon or MultiPolygon.

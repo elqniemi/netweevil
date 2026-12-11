@@ -45,7 +45,9 @@ pub use elevation::{
     DemFormat, DemImportSummary, DemSourceInfo, ELEVATION_RASTER_SCHEMA_VERSION,
     ElevationRasterHeader, RasterCrs, RasterGrid, TopologyElevation,
 };
-pub use extension::{AddedEdge, AddedNode, AdjacencyRows, EdgeMeasures, TopologyExtension};
+pub use extension::{
+    AddedEdge, AddedNode, AdjacencyRows, EdgeMeasures, LONG_EDGE_M, TopologyExtension,
+};
 pub use graph::{
     AccessMask, ConnectedComponentKind, ConnectedComponentsMeta, DirectedEdge, EDGE_FLAG_DELETED,
     EDGE_FLAG_INFERRED_BICYCLE_CONTRAFLOW, EDGE_FLAG_INFERRED_FOOT_REVERSE_ONEWAY,

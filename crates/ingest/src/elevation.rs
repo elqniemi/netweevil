@@ -256,14 +256,26 @@ pub(crate) fn segment_elevation(
     to: (f64, f64, f64),
     structure: bool,
 ) -> SegmentElevation {
+    let sample = |lon, lat| sampling.dem.sample(lon, lat);
+    segment_profile(sampling.spacing_m, sample, from, to, structure)
+}
+
+/// [`segment_elevation`] with any source of ground heights.
+pub(crate) fn segment_profile(
+    spacing_m: f64,
+    mut sample: impl FnMut(f64, f64) -> Option<f64>,
+    from: (f64, f64, f64),
+    to: (f64, f64, f64),
+    structure: bool,
+) -> SegmentElevation {
     if !(from.2.is_finite() && to.2.is_finite()) {
         return SegmentElevation::default();
     }
     let horizontal_m = haversine_meters(from.0, from.1, to.0, to.1);
-    let pieces = if structure || horizontal_m <= sampling.spacing_m {
+    let pieces = if structure || horizontal_m <= spacing_m {
         1
     } else {
-        (horizontal_m / sampling.spacing_m).ceil() as usize
+        (horizontal_m / spacing_m).ceil() as usize
     };
     let mut heights = Vec::with_capacity(pieces + 1);
     heights.push(from.2);
@@ -271,12 +283,7 @@ pub(crate) fn segment_elevation(
         let t = piece as f64 / pieces as f64;
         let lon = from.0 + (to.0 - from.0) * t;
         let lat = from.1 + (to.1 - from.1) * t;
-        heights.push(
-            sampling
-                .dem
-                .sample(lon, lat)
-                .unwrap_or(from.2 + (to.2 - from.2) * t),
-        );
+        heights.push(sample(lon, lat).unwrap_or(from.2 + (to.2 - from.2) * t));
     }
     heights.push(to.2);
     let piece_m = horizontal_m / pieces as f64;

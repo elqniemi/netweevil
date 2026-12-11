@@ -16,6 +16,7 @@ pub mod base;
 pub mod bundle;
 pub mod compare;
 pub mod convert;
+pub mod edits;
 mod error;
 mod model;
 mod params;
@@ -31,5 +32,6 @@ pub use model::*;
 pub use resolve::{ResolvedChange, ResolvedPlan, ResolvedScenario, resolve_plan, resolve_scenario};
 pub use store::{DocumentKind, FileStore, MemoryStore, PlannerStore, Reference};
 pub use street::{
-    AppliedChange, Conflict, StreetChange, StreetChanges, StreetState, key_hash, select,
+    AppliedChange, Conflict, StreetChange, StreetChanges, StreetContext, StreetState, key_hash,
+    select,
 };

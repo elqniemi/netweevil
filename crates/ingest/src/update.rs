@@ -334,6 +334,14 @@ where
     manifest.topology_meta = Some(rebuilt.meta);
     manifest.compaction = rebuilt.compaction;
     manifest.acceleration_stats = Some(stats);
+    match kind {
+        "osm_change" => {
+            let files = inputs.iter().map(|path| path.display().to_string());
+            manifest.change_files.extend(files);
+        }
+        "source" => manifest.change_files.clear(),
+        _ => {}
+    }
     manifest.last_update = Some(DatasetUpdateRecord {
         updated_at,
         kind: kind.to_string(),

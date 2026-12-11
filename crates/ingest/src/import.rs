@@ -234,6 +234,7 @@ where
         acceleration_stats: Some(acceleration_stats),
         imported_at,
         last_update: None,
+        change_files: Vec::new(),
         compaction,
     };
 
