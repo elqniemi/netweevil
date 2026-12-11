@@ -14,6 +14,7 @@ use netweevil_transit::{
     PreparedTransitRouter, TransitBundle, TransitConnection, TransitRoute, TransitRunDetails,
     TransitRunStatus, TransitShape, TransitStop, TransitTrip, TransitTripDetail,
 };
+use rayon::prelude::*;
 
 /// What to do with a feed that has no run details.
 pub fn reimport_message(feed_id: &str) -> String {
@@ -95,6 +96,43 @@ impl RunSet {
     }
 }
 
+/// Rows of a timetable, one bit for each.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct RowSet {
+    words: Vec<u64>,
+}
+
+impl RowSet {
+    /// The rows whose runs are not in `hidden`. Empty when `hidden` is.
+    fn visible(rows: &[TransitConnection], hidden: &RunSet) -> Self {
+        if hidden.is_empty() {
+            return Self::default();
+        }
+        let word = |rows: &[TransitConnection]| {
+            rows.iter().enumerate().fold(0, |word, (bit, row)| {
+                word | u64::from(!hidden.contains(row.run_index)) << bit
+            })
+        };
+        Self {
+            words: rows.par_chunks(64).with_min_len(1024).map(word).collect(),
+        }
+    }
+
+    /// The bits of a word that are between `start` and `end`.
+    #[inline]
+    pub(crate) fn word(&self, word: usize, start: usize, end: usize) -> u64 {
+        let first = word * 64;
+        let mut bits = self.words[word];
+        if start > first {
+            bits &= !0 << (start - first);
+        }
+        if end < first + 64 {
+            bits &= !(!0 << (end - first));
+        }
+        bits
+    }
+}
+
 trait CheckedTrailingZeros {
     fn checked_trailing_zeros(self) -> Option<u32>;
 }
@@ -154,6 +192,8 @@ pub struct FeedOverlay {
     pub(crate) sizes: Sizes,
     /// Base runs that are removed or replaced.
     pub(crate) hidden: Arc<RunSet>,
+    /// Base connections of the other runs. Not set when nothing is hidden.
+    pub(crate) visible: RowSet,
     pub(crate) stops: Vec<TransitStop>,
     pub(crate) routes: Vec<TransitRoute>,
     pub(crate) trips: Vec<TransitTrip>,
@@ -323,6 +363,7 @@ impl FeedOverlay {
     pub fn bytes(&self) -> usize {
         let calls = self.runs.values().map(|run| run.calls.len()).sum::<usize>();
         self.hidden.bytes()
+            + self.visible.words.len() * 8
             + self.connections.len() * (size_of::<TransitConnection>() + 8 + 8)
             + self.departures.bytes()
             + self.arrivals.bytes()
@@ -547,6 +588,7 @@ impl OverlayBuilder {
         Arc::new(FeedOverlay {
             departures,
             arrivals,
+            visible: RowSet::visible(&self.base.connections, &self.hidden),
             max_ride_s: connections
                 .iter()
                 .map(|connection| connection.arrival_s.saturating_sub(connection.departure_s))

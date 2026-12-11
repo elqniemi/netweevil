@@ -24,7 +24,7 @@ use crate::links::{
     LinkCorrections, LinkRows, LinkStop, PairLinks, PairSource, PairTable, folded, link_reason,
 };
 use crate::numbers::{ItemNumbers, Numbering};
-use crate::overlay::{FeedOverlay, NONE, RunSet};
+use crate::overlay::{FeedOverlay, NONE, RowSet, RunSet};
 use crate::walks::{ExtraWalks, Nearest, NewlyServed, RouteWalks};
 
 /// A connection with the numbers of the network.
@@ -327,6 +327,12 @@ impl Layer {
     pub(crate) fn hidden(&self) -> Option<&RunSet> {
         let overlay = self.overlay.as_deref()?;
         (!overlay.hidden.is_empty()).then_some(&*overlay.hidden)
+    }
+
+    /// The rows of the other base runs, when some are gone.
+    pub(crate) fn visible(&self) -> Option<&RowSet> {
+        let overlay = self.overlay.as_deref()?;
+        (!overlay.hidden.is_empty()).then_some(&overlay.visible)
     }
 }
 

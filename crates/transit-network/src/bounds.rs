@@ -9,7 +9,8 @@
 //! A pass reads the rows as the feed has them. Most rows fail the first test,
 //! the time at which somebody can be at their stop; only then does it matter
 //! whether the run is hidden and the route allowed. Both hold for a run as a
-//! whole, so the tests are made once, when the run is boarded.
+//! whole, so the test is made once, when the run is boarded. The rows of
+//! hidden runs are passed over without a look at them.
 
 use netweevil_transit::internals::{
     ArrivalEstimate, ReachableStates, ReachedStates, SearchNetwork, StreetCandidate,
@@ -18,12 +19,13 @@ use netweevil_transit::{TransitConnection, TransitModeOptions};
 
 use crate::network::{NetworkRuntime, TransitNetwork};
 use crate::numbers::ItemNumbers;
-use crate::overlay::RunSet;
+use crate::overlay::RowSet;
 
 /// One array of connections in departure order.
 struct Stream<'a> {
     rows: &'a [TransitConnection],
-    hidden: Option<&'a RunSet>,
+    /// The rows whose runs are not hidden, when some are.
+    visible: Option<&'a RowSet>,
     shift_s: u32,
     stops: ItemNumbers,
     routes: ItemNumbers,
@@ -42,10 +44,10 @@ impl<'a> Stream<'a> {
             let base_runs = network.base.routers[feed].timetable_shape().run_count;
             let overlay = layer.overlay.as_deref();
             let added = overlay.map_or(&[][..], |overlay| &overlay.connections);
-            for (rows, hidden, run_count) in [
+            for (rows, visible, run_count) in [
                 (
                     &network.bundle(feed).connections[..],
-                    layer.hidden(),
+                    layer.visible(),
                     base_runs,
                 ),
                 (
@@ -58,7 +60,7 @@ impl<'a> Stream<'a> {
             ] {
                 streams.push(Self {
                     rows,
-                    hidden,
+                    visible,
                     shift_s: network.shift_s(feed),
                     stops: network.stop_numbers(feed),
                     routes: network.route_numbers(feed),
@@ -86,12 +88,76 @@ impl<'a> Stream<'a> {
         (start, self.position_at(to_s.saturating_add(1)).max(start))
     }
 
-    /// Whether riders can use the run of a row at all.
-    #[inline]
-    fn runs(&self, runtime: &NetworkRuntime<'_>, row: &TransitConnection) -> bool {
-        self.hidden
-            .is_none_or(|hidden| !hidden.contains(row.run_index))
-            && runtime.route_allowed(self.routes.global(row.route_index))
+    /// Calls `step` for the rows from `start` to `end` that leave before
+    /// `until_s`, a time of the feed. Returns where it stopped, or `None` when
+    /// `step` returned false.
+    #[inline(always)]
+    fn forward(
+        &self,
+        (start, end): (usize, usize),
+        until_s: u32,
+        mut step: impl FnMut(usize, &TransitConnection) -> bool,
+    ) -> Option<usize> {
+        if let Some(visible) = self.visible {
+            for word in start / 64..end.div_ceil(64) {
+                let mut bits = visible.word(word, start, end);
+                while bits != 0 {
+                    let position = word * 64 + bits.trailing_zeros() as usize;
+                    bits &= bits - 1;
+                    let row = &self.rows[position];
+                    if row.departure_s >= until_s {
+                        return Some(position);
+                    }
+                    if !step(position, row) {
+                        return None;
+                    }
+                }
+            }
+        } else {
+            for (offset, row) in self.rows[start..end].iter().enumerate() {
+                if row.departure_s >= until_s {
+                    return Some(start + offset);
+                }
+                if !step(start + offset, row) {
+                    return None;
+                }
+            }
+        }
+        Some(end)
+    }
+
+    /// Calls `step` for the rows before `end` that leave at or after `from_s`,
+    /// a time of the feed, the last first. Returns the end of the rest.
+    #[inline(always)]
+    fn backward(
+        &self,
+        (start, end): (usize, usize),
+        from_s: u32,
+        mut step: impl FnMut(usize, &TransitConnection),
+    ) -> usize {
+        if let Some(visible) = self.visible {
+            for word in (start / 64..end.div_ceil(64)).rev() {
+                let mut bits = visible.word(word, start, end);
+                while bits != 0 {
+                    let bit = 63 - bits.leading_zeros();
+                    bits ^= 1 << bit;
+                    let position = word * 64 + bit as usize;
+                    let row = &self.rows[position];
+                    if row.departure_s < from_s {
+                        return position + 1;
+                    }
+                    step(position, row);
+                }
+            }
+        } else {
+            for (offset, row) in self.rows[start..end].iter().enumerate().rev() {
+                if row.departure_s < from_s {
+                    return start + offset + 1;
+                }
+                step(start + offset, row);
+            }
+        }
+        start
     }
 }
 
@@ -130,14 +196,12 @@ impl<'a> Marks<'a> {
 }
 
 /// Visits the rows of `ranges` in slices of rising departure times.
-/// `scan(stream, start, end, until_s)` reads the rows from `start` that leave
-/// before `until_s`, a time of the feed, and returns where it stopped, or
-/// `None` to leave the rest of the stream.
+/// `scan(stream, (start, end), until_s)` reads rows like [`Stream::forward`].
 fn in_order(
     streams: &[Stream<'_>],
     ranges: &[(usize, usize)],
     slack_s: u32,
-    mut scan: impl FnMut(usize, usize, usize, u32) -> Option<usize>,
+    mut scan: impl FnMut(usize, (usize, usize), u32) -> Option<usize>,
 ) {
     let mut open = open_streams(ranges);
     while let Some(start_s) = open
@@ -155,7 +219,7 @@ fn in_order(
                     .saturating_add(slack_s)
                     .saturating_sub(streams[*stream].shift_s)
             };
-            match scan(*stream, *position, *end, until_s) {
+            match scan(*stream, (*position, *end), until_s) {
                 Some(next) => {
                     *position = next;
                     next < *end
@@ -166,14 +230,12 @@ fn in_order(
     }
 }
 
-/// The same from the latest departure back. `scan(stream, start, end, from_s)`
-/// reads the rows before `end` that leave at or after `from_s` and returns the
-/// end of the rest.
+/// The same from the latest departure back, with [`Stream::backward`].
 fn in_reverse(
     streams: &[Stream<'_>],
     ranges: &[(usize, usize)],
     slack_s: u32,
-    mut scan: impl FnMut(usize, usize, usize, u32) -> usize,
+    mut scan: impl FnMut(usize, (usize, usize), u32) -> usize,
 ) {
     let mut open = open_streams(ranges);
     while let Some(last_s) = open
@@ -190,7 +252,7 @@ fn in_reverse(
                     (after_s + 1).saturating_sub(streams[*stream].shift_s)
                 })
             };
-            *end = scan(*stream, *start, *end, from_s);
+            *end = scan(*stream, (*start, *end), from_s);
             *start < *end
         });
     }
@@ -246,50 +308,18 @@ pub(crate) fn earliest_arrival_estimate(
         &streams,
         &ranges,
         modes.board_slack_s,
-        |stream, start, end, until_s| {
-            let stream = &streams[stream];
-            for (position, row) in stream.rows[..end].iter().enumerate().skip(start) {
-                if row.departure_s >= until_s {
-                    return Some(position);
-                }
-                let departure_s = row.departure_s.saturating_add(stream.shift_s);
-                if departure_s >= best {
-                    return None;
-                }
-                let run = stream.first_run + row.run_index as usize;
-                if !aboard[run] {
-                    let ready_s = ready[stream.stops.global(row.from_stop_index) as usize];
-                    if ready_s.saturating_add(modes.board_slack_s) > departure_s
-                        || ready_s == u32::MAX
-                        || !row.pickup_allowed
-                        || !stream.runs(runtime, row)
-                    {
-                        continue;
-                    }
-                    aboard[run] = true;
-                }
-                if !row.drop_off_allowed {
-                    continue;
-                }
-                let stop = stream.stops.global(row.to_stop_index);
-                let arrival_s = row.arrival_s.saturating_add(stream.shift_s);
-                let egress_s = egress_s[stop as usize];
-                if egress_s != u32::MAX {
-                    best = best.min(arrival_s.saturating_add(egress_s));
-                }
-                let alighted_s = arrival_s.saturating_add(modes.transfer_slack_s);
-                if alighted_s < alighted[stop as usize] {
-                    alighted[stop as usize] = alighted_s;
-                    earliest(&mut ready[stop as usize], alighted_s);
-                    runtime.walks_from(stop, modes, |to_stop, walk_s| {
-                        earliest(
-                            &mut ready[to_stop as usize],
-                            alighted_s.saturating_add(walk_s),
-                        );
-                    });
-                }
-            }
-            Some(end)
+        |stream, rows, until_s| {
+            scan_estimate(
+                runtime,
+                modes,
+                &streams[stream],
+                rows,
+                until_s,
+                [&mut ready, &mut alighted],
+                &egress_s,
+                &mut aboard,
+                &mut best,
+            )
         },
     );
     if best == u32::MAX {
@@ -297,6 +327,68 @@ pub(crate) fn earliest_arrival_estimate(
     } else {
         ArrivalEstimate::Arrival(best)
     }
+}
+
+// The scans are functions of their own, so that the compiler keeps what they
+// read for each row in registers.
+
+#[allow(clippy::too_many_arguments)]
+#[inline(never)]
+fn scan_estimate(
+    runtime: &NetworkRuntime<'_>,
+    modes: &TransitModeOptions,
+    stream: &Stream<'_>,
+    rows: (usize, usize),
+    until_s: u32,
+    [ready, alighted]: [&mut [u32]; 2],
+    egress_s: &[u32],
+    aboard: &mut [bool],
+    earliest_s: &mut u32,
+) -> Option<usize> {
+    let mut best = *earliest_s;
+    let (shift_s, stops) = (stream.shift_s, stream.stops);
+    let aboard = &mut aboard[stream.first_run..];
+    let next = stream.forward(rows, until_s, |_, row| {
+        let departure_s = row.departure_s.saturating_add(shift_s);
+        if departure_s >= best {
+            return false;
+        }
+        let run = row.run_index as usize;
+        if !aboard[run] {
+            let ready_s = ready[stops.global(row.from_stop_index) as usize];
+            if ready_s.saturating_add(modes.board_slack_s) > departure_s
+                || ready_s == u32::MAX
+                || !row.pickup_allowed
+                || !runtime.route_allowed(stream.routes.global(row.route_index))
+            {
+                return true;
+            }
+            aboard[run] = true;
+        }
+        if !row.drop_off_allowed {
+            return true;
+        }
+        let stop = stops.global(row.to_stop_index);
+        let arrival_s = row.arrival_s.saturating_add(shift_s);
+        let egress_s = egress_s[stop as usize];
+        if egress_s != u32::MAX {
+            best = best.min(arrival_s.saturating_add(egress_s));
+        }
+        let alighted_s = arrival_s.saturating_add(modes.transfer_slack_s);
+        if alighted_s < alighted[stop as usize] {
+            alighted[stop as usize] = alighted_s;
+            earliest(&mut ready[stop as usize], alighted_s);
+            runtime.walks_from(stop, modes, |to_stop, walk_s| {
+                earliest(
+                    &mut ready[to_stop as usize],
+                    alighted_s.saturating_add(walk_s),
+                );
+            });
+        }
+        true
+    });
+    *earliest_s = best;
+    next
 }
 
 /// States that can still arrive by a deadline. Times are plus one; zero is
@@ -371,52 +463,23 @@ pub(crate) fn reachability<'a>(
         &streams,
         &ranges,
         modes.board_slack_s,
-        |index, start, end, from_s| {
-            let stream = &streams[index];
-            let (first, bits) = &mut useful.streams[index];
-            for position in (start..end).rev() {
-                let row = &stream.rows[position];
-                if row.departure_s < from_s {
-                    return position + 1;
-                }
-                let arrival_s = row.arrival_s.saturating_add(stream.shift_s);
-                if arrival_s < min_arrival_s {
-                    continue;
-                }
-                let run = stream.first_run + row.run_index as usize;
-                if !run_useful[run] {
-                    if arrival_s >= latest_alight[stream.stops.global(row.to_stop_index) as usize]
-                        || !row.drop_off_allowed
-                        || !stream.runs(runtime, row)
-                    {
-                        continue;
-                    }
-                    run_useful[run] = true;
-                }
-                let bit = position - *first as usize;
-                bits[bit / 64] |= 1 << (bit % 64);
-                let from_stop = stream.stops.global(row.from_stop_index);
-                let from = from_stop as usize;
-                let departure_s = row.departure_s.saturating_add(stream.shift_s);
-                latest(&mut latest_departure[from], departure_s);
-                // Inside one slice of time a later departure can come second.
-                if row.pickup_allowed
-                    && let Some(on_foot_s) = departure_s.checked_sub(modes.board_slack_s)
-                    && on_foot_s >= latest_on_foot[from]
-                {
-                    latest(&mut latest_on_foot[from], on_foot_s);
-                    let Some(alight_s) = on_foot_s.checked_sub(modes.transfer_slack_s) else {
-                        continue;
-                    };
-                    latest(&mut latest_alight[from], alight_s);
-                    runtime.walks_to(from_stop, modes, |from_stop, walk_s| {
-                        if let Some(alight_s) = alight_s.checked_sub(walk_s) {
-                            latest(&mut latest_alight[from_stop as usize], alight_s);
-                        }
-                    });
-                }
-            }
-            start
+        |stream, rows, from_s| {
+            let (first, bits) = &mut useful.streams[stream];
+            scan_reach(
+                runtime,
+                modes,
+                &streams[stream],
+                rows,
+                from_s,
+                min_arrival_s,
+                [
+                    &mut latest_alight,
+                    &mut latest_on_foot,
+                    &mut latest_departure,
+                ],
+                &mut run_useful,
+                (*first as usize, bits),
+            )
         },
     );
     Some(NetworkReach {
@@ -424,6 +487,61 @@ pub(crate) fn reachability<'a>(
         latest_on_foot,
         latest_departure,
         latest_alight,
+    })
+}
+
+#[allow(clippy::too_many_arguments)]
+#[inline(never)]
+fn scan_reach(
+    runtime: &NetworkRuntime<'_>,
+    modes: &TransitModeOptions,
+    stream: &Stream<'_>,
+    rows: (usize, usize),
+    from_s: u32,
+    min_arrival_s: u32,
+    [latest_alight, latest_on_foot, latest_departure]: [&mut [u32]; 3],
+    run_useful: &mut [bool],
+    (first, useful): (usize, &mut [u64]),
+) -> usize {
+    let (shift_s, stops) = (stream.shift_s, stream.stops);
+    let run_useful = &mut run_useful[stream.first_run..];
+    stream.backward(rows, from_s, |position, row| {
+        let arrival_s = row.arrival_s.saturating_add(shift_s);
+        if arrival_s < min_arrival_s {
+            return;
+        }
+        let run = row.run_index as usize;
+        if !run_useful[run] {
+            if arrival_s >= latest_alight[stops.global(row.to_stop_index) as usize]
+                || !row.drop_off_allowed
+                || !runtime.route_allowed(stream.routes.global(row.route_index))
+            {
+                return;
+            }
+            run_useful[run] = true;
+        }
+        let bit = position - first;
+        useful[bit / 64] |= 1 << (bit % 64);
+        let from_stop = stops.global(row.from_stop_index);
+        let from = from_stop as usize;
+        let departure_s = row.departure_s.saturating_add(shift_s);
+        latest(&mut latest_departure[from], departure_s);
+        // Inside one slice of time a later departure can come second.
+        if row.pickup_allowed
+            && let Some(on_foot_s) = departure_s.checked_sub(modes.board_slack_s)
+            && on_foot_s >= latest_on_foot[from]
+        {
+            latest(&mut latest_on_foot[from], on_foot_s);
+            let Some(alight_s) = on_foot_s.checked_sub(modes.transfer_slack_s) else {
+                return;
+            };
+            latest(&mut latest_alight[from], alight_s);
+            runtime.walks_to(from_stop, modes, |from_stop, walk_s| {
+                if let Some(alight_s) = alight_s.checked_sub(walk_s) {
+                    latest(&mut latest_alight[from_stop as usize], alight_s);
+                }
+            });
+        }
     })
 }
 
@@ -482,55 +600,78 @@ pub(crate) fn forward_reach<'a>(
         &streams,
         &ranges,
         modes.board_slack_s,
-        |index, start, end, until_s| {
-            let stream = &streams[index];
-            let (first, bits) = &mut useful.streams[index];
-            for (position, row) in stream.rows[..end].iter().enumerate().skip(start) {
-                if row.departure_s >= until_s {
-                    return Some(position);
-                }
-                let arrival_s = row.arrival_s.saturating_add(stream.shift_s);
-                if arrival_s < min_arrival_s {
-                    continue;
-                }
-                let run = stream.first_run + row.run_index as usize;
-                if !aboard[run] {
-                    let on_foot_s =
-                        earliest_on_foot[stream.stops.global(row.from_stop_index) as usize];
-                    if on_foot_s.saturating_add(modes.board_slack_s)
-                        > row.departure_s.saturating_add(stream.shift_s)
-                        || on_foot_s == u32::MAX
-                        || !row.pickup_allowed
-                        || !stream.runs(runtime, row)
-                    {
-                        continue;
-                    }
-                    aboard[run] = true;
-                }
-                let bit = position - *first as usize;
-                bits[bit / 64] |= 1 << (bit % 64);
-                if !row.drop_off_allowed {
-                    continue;
-                }
-                let stop = stream.stops.global(row.to_stop_index);
-                if arrival_s < earliest_alight[stop as usize] {
-                    earliest_alight[stop as usize] = arrival_s;
-                    let ready_s = arrival_s.saturating_add(modes.transfer_slack_s);
-                    earliest(&mut earliest_on_foot[stop as usize], ready_s);
-                    runtime.walks_from(stop, modes, |to_stop, walk_s| {
-                        earliest(
-                            &mut earliest_on_foot[to_stop as usize],
-                            ready_s.saturating_add(walk_s),
-                        );
-                    });
-                }
-            }
-            Some(end)
+        |stream, rows, until_s| {
+            let (first, bits) = &mut useful.streams[stream];
+            scan_reached(
+                runtime,
+                modes,
+                &streams[stream],
+                rows,
+                until_s,
+                min_arrival_s,
+                [&mut earliest_on_foot, &mut earliest_alight],
+                &mut aboard,
+                (*first as usize, bits),
+            )
         },
     );
     Some(NetworkReached {
         useful,
         earliest_on_foot,
         earliest_alight,
+    })
+}
+
+#[allow(clippy::too_many_arguments)]
+#[inline(never)]
+fn scan_reached(
+    runtime: &NetworkRuntime<'_>,
+    modes: &TransitModeOptions,
+    stream: &Stream<'_>,
+    rows: (usize, usize),
+    until_s: u32,
+    min_arrival_s: u32,
+    [earliest_on_foot, earliest_alight]: [&mut [u32]; 2],
+    aboard: &mut [bool],
+    (first, useful): (usize, &mut [u64]),
+) -> Option<usize> {
+    let (shift_s, stops) = (stream.shift_s, stream.stops);
+    let aboard = &mut aboard[stream.first_run..];
+    stream.forward(rows, until_s, |position, row| {
+        let arrival_s = row.arrival_s.saturating_add(shift_s);
+        if arrival_s < min_arrival_s {
+            return true;
+        }
+        let run = row.run_index as usize;
+        if !aboard[run] {
+            let on_foot_s = earliest_on_foot[stops.global(row.from_stop_index) as usize];
+            if on_foot_s.saturating_add(modes.board_slack_s)
+                > row.departure_s.saturating_add(shift_s)
+                || on_foot_s == u32::MAX
+                || !row.pickup_allowed
+                || !runtime.route_allowed(stream.routes.global(row.route_index))
+            {
+                return true;
+            }
+            aboard[run] = true;
+        }
+        let bit = position - first;
+        useful[bit / 64] |= 1 << (bit % 64);
+        if !row.drop_off_allowed {
+            return true;
+        }
+        let stop = stops.global(row.to_stop_index);
+        if arrival_s < earliest_alight[stop as usize] {
+            earliest_alight[stop as usize] = arrival_s;
+            let ready_s = arrival_s.saturating_add(modes.transfer_slack_s);
+            earliest(&mut earliest_on_foot[stop as usize], ready_s);
+            runtime.walks_from(stop, modes, |to_stop, walk_s| {
+                earliest(
+                    &mut earliest_on_foot[to_stop as usize],
+                    ready_s.saturating_add(walk_s),
+                );
+            });
+        }
+        true
     })
 }
