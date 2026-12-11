@@ -247,12 +247,12 @@ fn read_gtfs_files(path: &Path) -> Result<GtfsFiles> {
 }
 
 #[derive(Default)]
-pub(crate) struct GtfsFiles {
+pub struct GtfsFiles {
     inner: HashMap<&'static str, String>,
 }
 
 impl GtfsFiles {
-    pub(crate) fn names() -> [&'static str; 19] {
+    pub fn names() -> [&'static str; 19] {
         [
             "agency.txt",
             "stops.txt",
@@ -276,14 +276,14 @@ impl GtfsFiles {
         ]
     }
 
-    pub(crate) fn insert(&mut self, name: &'static str, text: String) {
+    pub fn insert(&mut self, name: &'static str, text: String) {
         // UTF-8 BOMs are common in feeds exported by spreadsheet/database
         // tooling. Strip only a leading marker; embedded U+FEFF is data.
         self.inner
             .insert(name, text.trim_start_matches('\u{feff}').to_string());
     }
 
-    pub(crate) fn get(&self, name: &'static str) -> Option<&str> {
+    pub fn get(&self, name: &'static str) -> Option<&str> {
         self.inner.get(name).map(String::as_str)
     }
 
@@ -296,7 +296,7 @@ impl GtfsFiles {
     }
 }
 
-pub(crate) fn build_bundle_from_files(
+pub fn build_bundle_from_files(
     files: GtfsFiles,
     options: TransitImportOptions,
 ) -> Result<TransitBundle> {
@@ -680,16 +680,16 @@ fn parse_connections(
 }
 
 #[derive(Debug, Clone, Copy)]
-pub(crate) struct StopTimeRow {
-    pub(crate) stop_index: u32,
-    pub(crate) sequence: u32,
-    pub(crate) arrival_s: Option<u32>,
-    pub(crate) departure_s: Option<u32>,
-    pub(crate) pickup_allowed: bool,
-    pub(crate) drop_off_allowed: bool,
+pub struct StopTimeRow {
+    pub stop_index: u32,
+    pub sequence: u32,
+    pub arrival_s: Option<u32>,
+    pub departure_s: Option<u32>,
+    pub pickup_allowed: bool,
+    pub drop_off_allowed: bool,
 }
 
-fn parse_pickup_drop_off(raw: Option<&str>) -> Result<bool> {
+pub fn parse_pickup_drop_off(raw: Option<&str>) -> Result<bool> {
     match raw.unwrap_or_default().trim() {
         "" | "0" => Ok(true),
         // Booking and driver coordination are not represented in requests.
@@ -701,7 +701,7 @@ fn parse_pickup_drop_off(raw: Option<&str>) -> Result<bool> {
 /// Fills GTFS non-timepoint rows by linearly interpolating between successive
 /// timed rows. The HK feed has explicit first/last stop times and blank
 /// interiors; multiple timing points and endpoint dwell times are retained.
-pub(crate) fn interpolate_stop_times(trip_id: &str, rows: &mut [StopTimeRow]) -> Result<()> {
+pub fn interpolate_stop_times(trip_id: &str, rows: &mut [StopTimeRow]) -> Result<()> {
     if rows.is_empty() {
         return Ok(());
     }
@@ -904,7 +904,7 @@ fn service_date_window(start: &str, days: u32) -> Result<Vec<Date>> {
     Ok(dates)
 }
 
-pub(crate) fn parse_iso_date(raw: &str) -> Result<Date> {
+pub fn parse_iso_date(raw: &str) -> Result<Date> {
     let parts = raw
         .split('-')
         .map(str::parse::<i32>)
@@ -920,7 +920,7 @@ pub(crate) fn parse_iso_date(raw: &str) -> Result<Date> {
     .with_context(|| format!("invalid date '{raw}'"))
 }
 
-pub(crate) fn parse_gtfs_date(raw: &str) -> Result<Date> {
+pub fn parse_gtfs_date(raw: &str) -> Result<Date> {
     if raw.len() != 8 {
         bail!("invalid GTFS date '{raw}', expected YYYYMMDD");
     }
@@ -931,7 +931,7 @@ pub(crate) fn parse_gtfs_date(raw: &str) -> Result<Date> {
         .with_context(|| format!("invalid GTFS date '{raw}'"))
 }
 
-pub(crate) fn parse_gtfs_time(raw: &str) -> Result<u32> {
+pub fn parse_gtfs_time(raw: &str) -> Result<u32> {
     let raw = raw.trim();
     let parts = raw
         .split(':')

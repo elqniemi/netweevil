@@ -6,7 +6,7 @@ use crate::model::{TransitBundle, TransitTimeContext};
 
 /// GTFS times are elapsed seconds from local noon minus twelve hours, not
 /// wall-clock times on a daylight-saving transition day.
-pub(crate) fn service_time_basis(
+pub fn service_time_basis(
     agency_timezone: &str,
     service_dates: &[time::Date],
 ) -> Result<(i64, Vec<u32>)> {
@@ -50,7 +50,7 @@ pub(crate) fn service_time_basis(
     Ok((origin, offsets))
 }
 
-pub(crate) fn request_time_seconds(bundle: &TransitBundle, raw: &str) -> Result<u32> {
+pub fn request_time_seconds(bundle: &TransitBundle, raw: &str) -> Result<u32> {
     let unix_s = if let Ok(datetime) = DateTime::parse_from_rfc3339(raw) {
         if datetime.nanosecond() != 0 {
             bail!("transit datetime must use whole-second precision");

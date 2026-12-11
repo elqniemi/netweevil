@@ -221,10 +221,13 @@ impl SitingHost for RuntimeHost {
     }
 
     fn transit_router(&self, feed_id: &str) -> anyhow::Result<Arc<PreparedTransitRouter>> {
-        self.runtime
+        let feed = self
+            .runtime
             .transit_feed(feed_id)
-            .map(|feed| Arc::clone(&feed.router))
-            .ok_or_else(|| anyhow!("transit feed '{feed_id}' is not loaded"))
+            .ok_or_else(|| anyhow!("transit feed '{feed_id}' is not loaded"))?;
+        feed.router
+            .connections("location-allocation with a transit mode")
+            .cloned()
     }
 
     fn cell_layer(&self, layer_id: &str) -> anyhow::Result<CellLayer> {

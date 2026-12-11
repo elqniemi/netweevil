@@ -15,6 +15,8 @@ mod fare_model;
 mod fare_search;
 mod fusion;
 mod gtfs;
+#[doc(hidden)]
+pub mod internals;
 mod legs;
 mod model;
 mod region;
@@ -62,9 +64,10 @@ pub use model::{
     TransitServiceAreaResult, TransitServiceAreaReturnOptions, TransitServiceAreaSegment,
     TransitServiceAreaStop, TransitShape, TransitStop, TransitStopBinding,
     TransitStopBindingSummary, TransitStopBindingTable, TransitStopBindingTarget,
-    TransitStreetAccessModel, TransitStreetPath, TransitTimeContext, TransitTransferBuildOptions,
-    TransitTransferRule, TransitTransferTable, TransitTransferTableManifest, TransitTransferType,
-    TransitTrip, TransitWalkingGeometry, load_transit_request,
+    TransitStreetAccessModel, TransitStreetPath, TransitTimeContext, TransitTimetableLayout,
+    TransitTransferBuildOptions, TransitTransferRule, TransitTransferTable,
+    TransitTransferTableManifest, TransitTransferType, TransitTrip, TransitWalkingGeometry,
+    load_transit_request,
 };
 pub use model::{TransitCatchmentMode, TransitIsochroneFeature};
 pub use region::GtfsRegion;

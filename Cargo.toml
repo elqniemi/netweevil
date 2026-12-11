@@ -20,6 +20,7 @@ members = [
     "crates/site",
     "crates/siting",
     "crates/transit",
+    "crates/transit-patterns",
     "crates/vrp",
     "crates/wasm",
 ]

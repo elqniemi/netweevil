@@ -84,6 +84,8 @@ pub(crate) struct TransitFeedInfo {
     pub(crate) trip_count: u64,
     pub(crate) connection_count: u64,
     pub(crate) bound_stop_count: u64,
+    #[serde(skip_serializing_if = "netweevil_transit::TransitTimetableLayout::is_default")]
+    pub(crate) timetable: netweevil_transit::TransitTimetableLayout,
     pub(crate) transfer_profile_ids: Vec<String>,
 }
 

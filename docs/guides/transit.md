@@ -46,8 +46,9 @@ flowchart LR
 | --- | --- | --- |
 | `<SOURCE>` | required | GTFS zip archive or directory |
 | `--name` | required | Id of the new feed |
-| `--service-start` | required | First service date (`YYYY-MM-DD`) |
-| `--service-days` | 7 | Number of service days to import |
+| `--timetable` | `connections` | How the timetable is stored: `connections` or `patterns`. See [Choose a timetable layout](#choose-a-timetable-layout) |
+| `--service-start` | required | First service date (`YYYY-MM-DD`). Optional with `--timetable patterns` |
+| `--service-days` | 7 | Number of service days to import. With `--timetable patterns`: the rest of the calendar |
 | `--stop-bindings` | none | JSON or CSV stop binding table, applied before the bundle is written |
 
 The import accepts a UTF-8 BOM and stop times after 24:00. It interpolates
@@ -59,8 +60,79 @@ blank intermediate stop times when the trip has timed endpoints.
     bundle and removes its registered transfer tables.
 
 The console import endpoint is `POST /v1/workspace/transit/import` with
-`{source, name, service_start, service_days}`. `source` is the name of a file
+`{source, name, service_start, service_days, timetable}`. `source` is the name of a file
 in `.netweevil/uploads/`. The endpoint starts a job.
+
+### Choose a timetable layout
+
+The default layout, `connections`, has one record for each ride between two
+stops on each service date. All records are in memory. Its size grows with
+the number of service days. It supports every feature.
+
+The layout `patterns` groups the trips that call at the same stops. It has
+each trip one time, with a set of the dates on which the trip runs. The
+router reads the timetable in place from the file, so the operating system
+loads only the parts that queries use. Use it when the feed is very large,
+when you need a long calendar, or when memory is small.
+
+```bash
+netweevil transit import datasets/gtfs-nl.zip \
+  --name nl_year \
+  --timetable patterns
+```
+
+Without `--service-start`, the import takes the whole calendar, up to 1,100
+days. A longer calendar gives an error; set a window for it. The region and
+filter options work with both layouts. The API field is `timetable`. In the
+console, the transit step of Setup has the list "Service days".
+
+Both layouts use the same rules for boarding, slack, transfers, service days
+and street legs. They find the same arrival time (the same departure time
+for arrive-by). When several journeys arrive at that time, `patterns`
+returns one with the fewest transfers. `connections` can return one with
+more transfers, so the legs can differ.
+
+| Feature | `connections` | `patterns` |
+| --- | --- | --- |
+| Depart-after and arrive-by routes, transit directions | Yes | Yes |
+| Straight-line and network street legs, indoor ends | Yes | Yes |
+| Stop bindings and network transfer tables | Yes | Yes |
+| GTFS transfer rules, frequencies, time zones | Yes | Yes |
+| Service areas of stops and street isochrones | Yes | Yes |
+| `returns.include_stop_segments` of a service area | Yes | No |
+| `alternatives.max_routes` above 1 | Yes | No |
+| Fares and cost-aware search | Yes | No |
+| `min_transit_leg_duration_s` and `min_transit_leg_distance_m` | Yes | No |
+| Location-allocation with a transit mode | Yes | No |
+| Base feed of a GTFS editor scenario, stop patterns of a route | Yes | No |
+
+A request for a feature without support gives an error that names the
+feature. `returns.include_stop_segments` is `true` by default in a service
+area; set it to `false` for a feed in the `patterns` layout.
+
+The numbers below are for the national feed of the Netherlands (1.2 GB of
+stop times, a calendar of 369 days) on a 16-thread computer with 64 GB of
+memory. The queries are 1,000 random requests at random times of day.
+
+| | `connections`, 7 days | `patterns`, 7 days | `connections`, 369 days | `patterns`, 369 days |
+| --- | --- | --- | --- | --- |
+| Import time | 25 s | 6.6 s | 181 s | 8.4 s |
+| Highest memory of the import | 2.8 GB | 0.23 GB | 25.4 GB | 0.28 GB |
+| Timetable file | 220 MB | 106 MB | 434 MB | 149 MB |
+| Load time | 2.2 s | below 1 ms | 57 s | below 1 ms |
+| Highest memory of the load | 1.4 GB | 8 MB | 30.8 GB | 8 MB |
+| Process memory after the queries | 0.78 GB | 8 MB | 19.4 GB | 8 MB |
+| Mapped file pages after the queries | 6 MB | 45 MB | 6 MB | 70 MB |
+| Depart-after query, median and mean | 1.9 ms, 6.3 ms | 0.5 ms, 2.4 ms | 4.5 ms, 10.4 ms | 0.7 ms, 3.4 ms |
+| Depart-after query, 95th percentile | 25 ms | 12 ms | 44 ms | 18 ms |
+| Arrive-by query, median and mean | 4.9 ms, 9.6 ms | 0.5 ms, 2.4 ms | not measured | 0.7 ms, 3.8 ms |
+| Arrive-by query, 95th percentile | 38 ms | 12 ms | not measured | 19 ms |
+
+The queries of `connections` with 369 days are 3,000 requests of the same
+kind. The operating system can drop mapped file pages when other programs
+need memory. The memory of `connections` is about 4.4 GB for 56 days and
+7.9 GB for 112 days. A computer with 8 GB of memory cannot import 56 days in
+that layout.
 
 ### Import a part of a feed
 

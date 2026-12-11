@@ -18,10 +18,8 @@ use netweevil_persist::{
 };
 use netweevil_profile::{ProfileDocument, compile_profile_metrics_with_progress, load_profile};
 use netweevil_query::PreparedRoutingEngine;
-use netweevil_transit::{
-    PreparedTransitRouter, TransitFeedManifest, read_packed_transit_transfer_table,
-    read_transit_bundle,
-};
+use netweevil_transit::{TransitFeedManifest, read_packed_transit_transfer_table};
+use netweevil_transit_patterns::TransitFeedRouter;
 use serde::Serialize;
 use tokio::sync::Semaphore;
 use tracing::info;
@@ -204,7 +202,7 @@ pub(crate) struct LoadedProfile {
 
 pub(crate) struct LoadedTransitFeed {
     pub(crate) manifest: TransitFeedManifest,
-    pub(crate) router: Arc<PreparedTransitRouter>,
+    pub(crate) router: TransitFeedRouter,
 }
 
 #[derive(Debug, Clone, Copy, Serialize)]
@@ -420,10 +418,6 @@ pub(crate) fn load_transit_feed(
     let manifest_path = paths.transit_feeds_dir.join(format!("{feed_id}.json"));
     let manifest: TransitFeedManifest = read_json(&manifest_path)
         .with_context(|| format!("reading transit feed manifest {}", manifest_path.display()))?;
-    let bundle = Arc::new(
-        read_transit_bundle(&manifest.bundle_path)
-            .with_context(|| format!("reading transit bundle {}", manifest.bundle_path))?,
-    );
     let transfer_tables = manifest
         .transfer_tables
         .iter()
@@ -449,16 +443,13 @@ pub(crate) fn load_transit_feed(
             Ok(table)
         })
         .collect::<Result<Vec<_>>>()?;
-    let router = Arc::new(if transfer_tables.is_empty() {
-        PreparedTransitRouter::new(bundle)
-    } else {
-        PreparedTransitRouter::new_with_packed_transfer_tables(bundle, transfer_tables)?
-    });
+    let router = TransitFeedRouter::open(&manifest, transfer_tables)?;
     info!(
         feed_id = %manifest.feed_id,
         stop_count = manifest.stop_count,
         connection_count = manifest.connection_count,
         bound_stop_count = manifest.bound_stop_count,
+        timetable = %manifest.timetable,
         transfer_profiles = ?router.transfer_profile_ids(),
         "transit feed ready"
     );

@@ -279,7 +279,7 @@ Import a GTFS feed for a window of service days.
 
 The region and filter options keep a part of the feed: a national feed for a street dataset of one province, for example.
 
-Usage: netweevil transit import [OPTIONS] --name <NAME> --service-start <SERVICE_START> <SOURCE>
+Usage: netweevil transit import [OPTIONS] --name <NAME> <SOURCE>
 
 Arguments:
   <SOURCE>
@@ -295,13 +295,20 @@ Options:
           [default: text]
           [possible values: text, json]
 
+      --timetable <LAYOUT>
+          How to store the timetable. `patterns` is for very large feeds
+
+          Possible values:
+          - connections: One record per ride and service date, held in memory. Supports every feature
+          - patterns:    Trip patterns with each time stored once for the whole calendar, read from the file. Without fares, alternatives and the GTFS editor
+          
+          [default: connections]
+
       --service-start <SERVICE_START>
-          First service date to import (YYYY-MM-DD)
+          First service date to import (YYYY-MM-DD). Optional with `--timetable patterns` [default: the first date of the calendar]
 
       --service-days <SERVICE_DAYS>
-          Number of service days to import from the first date
-          
-          [default: 7]
+          Number of service days to import from the first date [default: 7, or the rest of the calendar with `--timetable patterns`]
 
       --stop-bindings <STOP_BINDINGS>
           Optional JSON/CSV stop binding table applied before the bundle is written. The same operation is available later through `transit bindings apply`

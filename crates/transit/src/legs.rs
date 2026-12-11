@@ -322,7 +322,7 @@ pub(crate) fn reconstruct_arrive_by_legs<S: BuildHasher>(
     }
 }
 
-pub(crate) fn coalesce_transit_legs(legs: &mut Vec<TransitLeg>) {
+pub fn coalesce_transit_legs(legs: &mut Vec<TransitLeg>) {
     let mut coalesced = Vec::<TransitLeg>::new();
     for leg in legs.drain(..) {
         if let Some(last) = coalesced.last_mut()
@@ -440,7 +440,7 @@ pub(crate) fn split_indoor_legs(legs: &mut Vec<TransitLeg>) {
     *legs = out;
 }
 
-pub(crate) fn build_transit_route_stops(legs: &[TransitLeg]) -> Vec<TransitRouteStop> {
+pub fn build_transit_route_stops(legs: &[TransitLeg]) -> Vec<TransitRouteStop> {
     let mut stops = Vec::new();
     for leg in legs
         .iter()
@@ -495,9 +495,7 @@ pub(crate) fn build_transit_route_stops(legs: &[TransitLeg]) -> Vec<TransitRoute
     stops
 }
 
-pub(crate) fn build_transit_route_stop_segments(
-    legs: &[TransitLeg],
-) -> Vec<TransitRouteStopSegment> {
+pub fn build_transit_route_stop_segments(legs: &[TransitLeg]) -> Vec<TransitRouteStopSegment> {
     legs.iter()
         .filter(|leg| leg.leg_type == TransitLegType::Transit)
         .enumerate()
@@ -521,7 +519,7 @@ pub(crate) fn build_transit_route_stop_segments(
         .collect()
 }
 
-pub(crate) fn transit_leg_minimums_enabled(modes: &TransitModeOptions) -> bool {
+pub fn transit_leg_minimums_enabled(modes: &TransitModeOptions) -> bool {
     modes.min_transit_leg_duration_s > 0 || modes.min_transit_leg_distance_m > 0.0
 }
 
@@ -577,7 +575,7 @@ fn linestring_distance_m(points: &[[f64; 3]]) -> f64 {
         .sum()
 }
 
-pub(crate) fn summarize_legs(
+pub fn summarize_legs(
     departure_s: u32,
     arrival_s: u32,
     legs: &[TransitLeg],
@@ -622,7 +620,7 @@ fn geometry_if_requested(
     }
 }
 
-fn street_geometry_if_requested(
+pub fn street_geometry_if_requested(
     request: &TransitRouteRequest,
     path: Option<&crate::model::TransitStreetPath>,
     from: [f64; 2],
@@ -652,7 +650,7 @@ fn transit_connection_geometry_if_requested(
     }
 }
 
-fn transit_geometry_requested(request: &TransitRouteRequest) -> bool {
+pub fn transit_geometry_requested(request: &TransitRouteRequest) -> bool {
     request.returns.include_geometry
         || request.returns.include_stops
         || request.returns.include_stop_segments
@@ -713,7 +711,7 @@ pub(crate) fn transit_connection_geometry_cached(
     shape_geometry_between_stops(shape, from_point, to_point, from_index, to_index)
 }
 
-fn shape_geometry_between_stops(
+pub fn shape_geometry_between_stops(
     shape: &TransitShape,
     from: [f64; 2],
     to: [f64; 2],
@@ -742,7 +740,7 @@ fn shape_geometry_between_stops(
 /// The part of a shape between two stops that follow each other in a trip:
 /// the shortest stretch that runs forwards, or the first point of each when
 /// the shape never runs from one to the other.
-fn shape_visit(from: &[usize], to: &[usize]) -> (usize, usize) {
+pub fn shape_visit(from: &[usize], to: &[usize]) -> (usize, usize) {
     let mut best = (from[0], to[0]);
     if from.len() == 1 && to.len() == 1 {
         return best;
@@ -761,7 +759,7 @@ fn shape_visit(from: &[usize], to: &[usize]) -> (usize, usize) {
 
 /// The points of a shape nearest to a place, in shape order: several when
 /// the shape passes the same point more than once, never none.
-fn nearest_shape_point_indexes(points: &[[f64; 2]], target: [f64; 2]) -> Vec<usize> {
+pub fn nearest_shape_point_indexes(points: &[[f64; 2]], target: [f64; 2]) -> Vec<usize> {
     let mut nearest = f64::INFINITY;
     let mut indexes = vec![0];
     for (index, point) in points.iter().enumerate() {
@@ -794,7 +792,7 @@ fn push_unique_point(points: &mut Vec<[f64; 2]>, point: [f64; 2]) {
     }
 }
 
-pub(crate) fn seconds_for_distance(distance_m: f64, speed_kph: f64) -> u32 {
+pub fn seconds_for_distance(distance_m: f64, speed_kph: f64) -> u32 {
     if speed_kph <= 0.0 {
         return u32::MAX / 4;
     }
@@ -804,7 +802,7 @@ pub(crate) fn seconds_for_distance(distance_m: f64, speed_kph: f64) -> u32 {
     ((distance_m / (speed_kph * 1000.0 / 3600.0)).ceil() as u32).max(1)
 }
 
-pub(crate) fn haversine_m(lon_a: f64, lat_a: f64, lon_b: f64, lat_b: f64) -> f64 {
+pub fn haversine_m(lon_a: f64, lat_a: f64, lon_b: f64, lat_b: f64) -> f64 {
     let earth_radius_m = 6_371_000.0_f64;
     let lat1 = lat_a.to_radians();
     let lat2 = lat_b.to_radians();

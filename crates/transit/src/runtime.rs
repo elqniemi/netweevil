@@ -500,25 +500,25 @@ impl<'a> TransitRuntime<'a> {
 }
 
 #[derive(Debug, Clone, Copy)]
-pub(crate) struct StopCandidate {
-    pub(crate) stop_index: u32,
-    pub(crate) distance_m: f64,
+pub struct StopCandidate {
+    pub stop_index: u32,
+    pub distance_m: f64,
     /// `Some` for a precomputed network transfer; `None` means derive a
     /// straight-line walking time from `distance_m` at request time.
-    pub(crate) transfer_time_s: Option<u32>,
+    pub transfer_time_s: Option<u32>,
     /// Index of the precomputed transfer in its packed table, whose path is
     /// materialized only when a returned leg uses it.
-    pub(crate) network_transfer: Option<u32>,
+    pub network_transfer: Option<u32>,
 }
 
 /// Best street-mode connection between a point and a stop, picked across the
 /// requested access or egress modes.
 #[derive(Debug, Clone)]
-pub(crate) struct StreetCandidate {
-    pub(crate) stop_index: u32,
-    pub(crate) time_s: u32,
-    pub(crate) mode: AccessMode,
-    pub(crate) network_path: Option<TransitStreetPath>,
+pub struct StreetCandidate {
+    pub stop_index: u32,
+    pub time_s: u32,
+    pub mode: AccessMode,
+    pub network_path: Option<TransitStreetPath>,
 }
 
 pub(crate) fn best_street_candidates(
@@ -528,11 +528,33 @@ pub(crate) fn best_street_candidates(
     options: &TransitModeOptions,
     egress: bool,
 ) -> Vec<StreetCandidate> {
+    best_street_candidates_of(
+        |max_distance_m| runtime.nearby_access_stops(point.lon, point.lat, max_distance_m),
+        |stop| std::borrow::Cow::Borrowed(&runtime.bundle.stops[stop as usize]),
+        runtime.street_estimator,
+        point,
+        street_modes,
+        options,
+        egress,
+    )
+}
+
+/// [`best_street_candidates`] for any store of stops: `nearby` lists the
+/// stops within a distance of the point, `stop_record` gives one stop.
+pub fn best_street_candidates_of<'a>(
+    nearby: impl Fn(f64) -> Vec<StopCandidate>,
+    stop_record: impl Fn(u32) -> std::borrow::Cow<'a, TransitStop>,
+    street_estimator: Option<&dyn StreetTimeEstimator>,
+    point: &crate::TransitPoint,
+    street_modes: &[AccessMode],
+    options: &TransitModeOptions,
+    egress: bool,
+) -> Vec<StreetCandidate> {
     let use_network = matches!(
         options.street_access,
         crate::model::TransitStreetAccessModel::Network
     );
-    let network_estimator = use_network.then_some(runtime.street_estimator).flatten();
+    let network_estimator = use_network.then_some(street_estimator).flatten();
     let mut best = HashMap::<u32, StreetCandidate>::new();
     for &mode in street_modes {
         let max_distance_m = if egress {
@@ -540,7 +562,7 @@ pub(crate) fn best_street_candidates(
         } else {
             mode.max_access_distance_m(options)
         };
-        for candidate in runtime.nearby_access_stops(point.lon, point.lat, max_distance_m) {
+        for candidate in nearby(max_distance_m) {
             // Candidates are pre-filtered by straight-line distance (a lower
             // bound on network distance). In network mode, absence of a
             // routed path/time means the pair is unreachable; it must not
@@ -549,7 +571,8 @@ pub(crate) fn best_street_candidates(
                 let Some(estimator) = network_estimator else {
                     continue;
                 };
-                let stop = &runtime.bundle.stops[candidate.stop_index as usize];
+                let stop = stop_record(candidate.stop_index);
+                let stop = stop.as_ref();
                 let mut network_path = if egress {
                     estimator.stop_to_point_path_with_snap_limit(
                         mode,

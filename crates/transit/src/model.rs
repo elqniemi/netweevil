@@ -33,6 +33,49 @@ pub struct TransitImportSummary {
     pub diagnostics: Vec<String>,
 }
 
+/// How the timetable of an imported feed is stored.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TransitTimetableLayout {
+    /// One record per ride between two calls and service date, in memory.
+    /// Supports every feature.
+    #[default]
+    Connections,
+    /// Trip patterns with every time stored once for the whole calendar,
+    /// read in place from the file. For very large feeds and long calendars.
+    Patterns,
+}
+
+impl TransitTimetableLayout {
+    pub fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+
+    /// Bundle file name of a feed in this layout.
+    pub fn bundle_file_name(self, feed_id: &str) -> String {
+        match self {
+            Self::Connections => format!("transit-{feed_id}.bin"),
+            Self::Patterns => format!("transit-{feed_id}.patterns"),
+        }
+    }
+
+    pub fn other(self) -> Self {
+        match self {
+            Self::Connections => Self::Patterns,
+            Self::Patterns => Self::Connections,
+        }
+    }
+}
+
+impl std::fmt::Display for TransitTimetableLayout {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(match self {
+            Self::Connections => "connections",
+            Self::Patterns => "patterns",
+        })
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TransitFeedManifest {
     pub feed_id: String,
@@ -47,6 +90,9 @@ pub struct TransitFeedManifest {
     pub route_count: u64,
     pub trip_count: u64,
     pub connection_count: u64,
+    /// Layout of the file at `bundle_path`. Absent: one record per ride.
+    #[serde(default, skip_serializing_if = "TransitTimetableLayout::is_default")]
+    pub timetable: TransitTimetableLayout,
     pub bundle_path: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stop_binding_source_path: Option<String>,
@@ -344,7 +390,8 @@ pub enum TransitMode {
 }
 
 impl TransitMode {
-    pub(crate) fn from_gtfs_route_type(value: &str) -> Self {
+    #[doc(hidden)]
+    pub fn from_gtfs_route_type(value: &str) -> Self {
         match value.parse::<u32>().unwrap_or(u32::MAX) {
             0 => Self::Tram,
             1 => Self::Subway,

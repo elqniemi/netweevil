@@ -3486,7 +3486,9 @@ paths:
       description: |
         Starts a background job that imports a GTFS zip file or directory.
         The service window starts at `service_start` and has `service_days`
-        days. `clip` keeps a part of the feed: the trips that call in a
+        days. `timetable: patterns` stores the feed as trip patterns, for
+        very large feeds; the window is then optional and the default is the
+        whole calendar. `clip` keeps a part of the feed: the trips that call in a
         region, or the trips of some agencies, route types or routes. The
         job `result` then has a `clip` report with the rows read and kept of
         each GTFS file.
@@ -3506,6 +3508,8 @@ paths:
           description: |
             The job started. The job `result` has `feed_id`, `stop_count`,
             `route_count`, `trip_count`, `connection_count` and `bundle_path`.
+            With `timetable: patterns` it also has `timetable`,
+            `service_start_date` and `service_days`.
           content:
             application/json:
               schema:
@@ -4769,6 +4773,8 @@ components:
         trip_count: {type: integer}
         connection_count: {type: integer}
         bound_stop_count: {type: integer}
+        timetable:
+          $ref: '#/components/schemas/TransitTimetableLayout'
         transfer_profile_ids:
           type: array
           description: Profiles that have a network transfer table for this feed.
@@ -11561,6 +11567,8 @@ components:
               stop_count: {type: integer}
               route_count: {type: integer}
               trip_count: {type: integer}
+              timetable:
+                $ref: '#/components/schemas/TransitTimetableLayout'
               bundle_path: {type: string}
               loaded: {type: boolean}
               scenario_id:
@@ -11733,9 +11741,22 @@ components:
         path: {type: string}
         file_name: {type: string}
         yaml: {type: string}
+    TransitTimetableLayout:
+      type: string
+      enum: [connections, patterns]
+      default: connections
+      description: |
+        How the timetable is stored. `connections` has one record per ride
+        and service date in memory and supports every feature. `patterns`
+        has each time once for the whole calendar and reads it from the
+        file. It does not support fares, alternative journeys, minimum
+        transit leg lengths, `include_stop_segments` of service areas,
+        location-allocation, and the GTFS editor; such requests give a 400
+        error that names the feature. Feeds in the default layout do not
+        have the field in responses.
     TransitImportRequest:
       type: object
-      required: [source, name, service_start]
+      required: [source, name]
       properties:
         source:
           type: string
@@ -11746,10 +11767,17 @@ components:
         service_start:
           type: string
           format: date
-          description: First service date, `YYYY-MM-DD`.
+          description: |
+            First service date, `YYYY-MM-DD`. Required with `timetable:
+            connections`. With `patterns`, the default is the first date of
+            the calendar.
         service_days:
           type: integer
-          default: 7
+          description: |
+            Number of service days from the first date. Default: 7, or the
+            rest of the calendar with `timetable: patterns`.
+        timetable:
+          $ref: '#/components/schemas/TransitTimetableLayout'
         clip:
           $ref: '#/components/schemas/TransitClipRequest'
     TransitClipRequest:

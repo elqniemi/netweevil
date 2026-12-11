@@ -47,7 +47,7 @@ impl ServiceAreaAnchor {
     }
 }
 
-const STOPS_LIMIT_ADVICE: &str = "disable returns.include_stops, reduce max_travel_time_s/search_window_s, or raise returns.max_stops explicitly";
+pub const STOPS_LIMIT_ADVICE: &str = "disable returns.include_stops, reduce max_travel_time_s/search_window_s, or raise returns.max_stops explicitly";
 const SEGMENTS_LIMIT_ADVICE: &str = "disable returns.include_stop_segments, reduce max_travel_time_s/search_window_s, or raise returns.max_stop_segments explicitly";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -329,7 +329,7 @@ fn assemble_transit_service_area_result(
     })
 }
 
-fn geometry_point_count(value: &serde_json::Value) -> usize {
+pub fn geometry_point_count(value: &serde_json::Value) -> usize {
     match value {
         serde_json::Value::Array(values)
             if values.first().is_some_and(serde_json::Value::is_number) =>
@@ -1027,7 +1027,7 @@ fn ride_backward_in_service_area(
     Ok(())
 }
 
-fn ensure_transit_service_area_output_room(
+pub fn ensure_transit_service_area_output_room(
     current_len: usize,
     max_len: usize,
     label: &str,

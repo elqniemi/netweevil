@@ -16,14 +16,18 @@ use netweevil_query::{
     LabeledPoint, PreparedRoutingEngine, RouteRequest, SnapOptions, SnappedPoint,
 };
 use netweevil_transit::{
-    GtfsClipOptions, GtfsClipReport, GtfsTripPolicy, PreparedTransitRouter, StreetTimeEstimator,
-    TransitBundle, TransitFareModel, TransitFareObjective, TransitFareSource, TransitFeedManifest,
+    GtfsClipOptions, GtfsClipReport, GtfsTripPolicy, StreetTimeEstimator, TransitBundle,
+    TransitFareModel, TransitFareObjective, TransitFareSource, TransitFeedManifest,
     TransitImportOptions, TransitRouteRequest, TransitStop, TransitStopBindingTarget,
-    TransitStreetPath, TransitTransferBuildOptions, TransitTransferTableManifest,
-    apply_transit_stop_bindings, build_packed_transit_transfer_table, clip_gtfs, import_gtfs,
-    import_gtfs_clipped, load_transit_stop_bindings, read_packed_transit_transfer_table,
-    read_transit_bundle, transit_import_summary, write_packed_transit_transfer_table,
-    write_transit_bundle,
+    TransitStreetPath, TransitTimetableLayout, TransitTransferBuildOptions,
+    TransitTransferTableManifest, apply_transit_stop_bindings, build_packed_transit_transfer_table,
+    clip_gtfs, import_gtfs, import_gtfs_clipped, load_transit_stop_bindings,
+    read_packed_transit_transfer_table, read_transit_bundle, transit_import_summary,
+    write_packed_transit_transfer_table, write_transit_bundle,
+};
+use netweevil_transit_patterns::{
+    PatternImportOptions, PatternTimetable, TransitFeedRouter, import_gtfs_patterns,
+    remove_other_layout_bundle,
 };
 
 #[derive(Subcommand, Debug)]
@@ -167,12 +171,17 @@ pub(crate) struct TransitImportArgs {
     /// Id of the new transit feed.
     #[arg(long)]
     name: String,
-    /// First service date to import (YYYY-MM-DD).
+    /// How to store the timetable. `patterns` is for very large feeds.
+    #[arg(long, value_enum, value_name = "LAYOUT", default_value_t = TimetableArg::Connections)]
+    timetable: TimetableArg,
+    /// First service date to import (YYYY-MM-DD). Optional with
+    /// `--timetable patterns` [default: the first date of the calendar].
+    #[arg(long, required_unless_present = "timetable")]
+    service_start: Option<String>,
+    /// Number of service days to import from the first date [default: 7, or
+    /// the rest of the calendar with `--timetable patterns`].
     #[arg(long)]
-    service_start: String,
-    /// Number of service days to import from the first date.
-    #[arg(long, default_value_t = 7)]
-    service_days: u32,
+    service_days: Option<u32>,
     /// Optional JSON/CSV stop binding table applied before the bundle is
     /// written. The same operation is available later through
     /// `transit bindings apply`.
@@ -180,6 +189,16 @@ pub(crate) struct TransitImportArgs {
     stop_bindings: Option<PathBuf>,
     #[command(flatten)]
     clip: TransitClipArgs,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+enum TimetableArg {
+    /// One record per ride and service date, held in memory. Supports every
+    /// feature.
+    Connections,
+    /// Trip patterns with each time stored once for the whole calendar, read
+    /// from the file. Without fares, alternatives and the GTFS editor.
+    Patterns,
 }
 
 /// Region and filters of `transit import` and `transit clip`.
@@ -386,12 +405,80 @@ pub(crate) struct TransitTransfersBuildArgs {
     out: Option<PathBuf>,
 }
 
-pub(crate) fn transit_import(paths: &WorkspacePaths, args: TransitImportArgs) -> Result<()> {
-    let options = TransitImportOptions {
+/// `transit import --timetable patterns`.
+fn transit_import_patterns(paths: &WorkspacePaths, args: &TransitImportArgs) -> Result<()> {
+    let bundle_path = paths
+        .transit_bundles_dir
+        .join(TransitTimetableLayout::Patterns.bundle_file_name(&args.name));
+    let options = PatternImportOptions {
         name: args.name.clone(),
         source_label: args.source.display().to_string(),
         service_start_date: args.service_start.clone(),
         service_days: args.service_days,
+        clip: args.clip.options(paths)?,
+    };
+    let (mut timetable, clip_report) =
+        import_gtfs_patterns(&args.source, &bundle_path, &options)
+            .with_context(|| format!("importing GTFS feed {}", args.source.display()))?;
+    if let Some(report) = &clip_report {
+        print_clip_report(report);
+    }
+    let binding_summary = args
+        .stop_bindings
+        .as_deref()
+        .map(|path| timetable.apply_stop_bindings(&load_transit_stop_bindings(path)?))
+        .transpose()?;
+    let summary = timetable.summary();
+    let mut manifest = summary.manifest(
+        &args.name,
+        &args.source.display().to_string(),
+        netweevil_persist::manifest::now_rfc3339()?,
+        &bundle_path,
+    );
+    manifest.stop_binding_source_path = args
+        .stop_bindings
+        .as_ref()
+        .map(|path| path.display().to_string());
+    timetable.write(&bundle_path)?;
+    write_transit_manifest(paths, &manifest)?;
+    remove_other_layout_bundle(&manifest);
+    println!(
+        "imported transit feed '{}' with {} stops, {} routes, {} trips in {} patterns, for {} service days from {}",
+        manifest.feed_id,
+        manifest.stop_count,
+        manifest.route_count,
+        manifest.trip_count,
+        summary.pattern_count,
+        manifest.service_days,
+        manifest.service_start_date,
+    );
+    println!("imported {} transfer rules", summary.transfer_rule_count);
+    for diagnostic in &summary.diagnostics {
+        println!("transit import note: {diagnostic}");
+    }
+    println!("pattern timetable written to {}", bundle_path.display());
+    if let Some(summary) = binding_summary {
+        println!(
+            "applied {} stop bindings ({} stops remain unbound)",
+            summary.bound_stop_count, summary.unbound_stop_count
+        );
+    }
+    Ok(())
+}
+
+pub(crate) fn transit_import(paths: &WorkspacePaths, args: TransitImportArgs) -> Result<()> {
+    if args.timetable == TimetableArg::Patterns {
+        return transit_import_patterns(paths, &args);
+    }
+    let service_start = args
+        .service_start
+        .context("--service-start is required with --timetable connections")?;
+    let service_days = args.service_days.unwrap_or(7);
+    let options = TransitImportOptions {
+        name: args.name.clone(),
+        source_label: args.source.display().to_string(),
+        service_start_date: service_start.clone(),
+        service_days,
     };
     let (mut bundle, clip_report) = match args.clip.options(paths)? {
         Some(clip) => {
@@ -415,21 +502,24 @@ pub(crate) fn transit_import(paths: &WorkspacePaths, args: TransitImportArgs) ->
         None
     };
     let summary = transit_import_summary(&bundle);
-    let bundle_path = transit_bundle_path(paths, &args.name);
+    let bundle_path = paths
+        .transit_bundles_dir
+        .join(TransitTimetableLayout::Connections.bundle_file_name(&args.name));
     write_transit_bundle(&bundle_path, &bundle)?;
     let manifest = TransitFeedManifest {
         feed_id: args.name.clone(),
         label: format!("GTFS transit feed {}", args.name),
         source_path: args.source.display().to_string(),
         imported_at: netweevil_persist::manifest::now_rfc3339()?,
-        service_start_date: args.service_start,
-        service_days: args.service_days,
+        service_start_date: service_start,
+        service_days,
         agency_timezone: summary.agency_timezone.clone(),
         time_origin_unix_s: summary.time_origin_unix_s,
         stop_count: summary.stop_count as u64,
         route_count: summary.route_count as u64,
         trip_count: summary.trip_count as u64,
         connection_count: summary.connection_count as u64,
+        timetable: TransitTimetableLayout::Connections,
         bundle_path: bundle_path.display().to_string(),
         stop_binding_source_path: args
             .stop_bindings
@@ -444,6 +534,7 @@ pub(crate) fn transit_import(paths: &WorkspacePaths, args: TransitImportArgs) ->
         .transit_feeds_dir
         .join(format!("{}.json", manifest.feed_id));
     write_json(&manifest_path, &manifest)?;
+    remove_other_layout_bundle(&manifest);
     println!(
         "imported transit feed '{}' with {} stops, {} routes, {} trips, {} scheduled connections",
         manifest.feed_id,
@@ -475,12 +566,25 @@ pub(crate) fn transit_apply_bindings(
     args: TransitBindingsApplyArgs,
 ) -> Result<()> {
     let mut manifest = read_transit_manifest(paths, &args.feed)?;
-    let mut bundle = read_transit_bundle(&manifest.bundle_path)
-        .with_context(|| format!("reading transit bundle {}", manifest.bundle_path))?;
     let table = load_transit_stop_bindings(&args.bindings)?;
-    let summary = apply_transit_stop_bindings(&mut bundle, &table)?;
-    let bundle_path = transit_bundle_path(paths, &manifest.feed_id);
-    write_transit_bundle(&bundle_path, &bundle)?;
+    let bundle_path = paths
+        .transit_bundles_dir
+        .join(manifest.timetable.bundle_file_name(&manifest.feed_id));
+    let summary = match manifest.timetable {
+        TransitTimetableLayout::Connections => {
+            let mut bundle = read_transit_bundle(&manifest.bundle_path)
+                .with_context(|| format!("reading transit bundle {}", manifest.bundle_path))?;
+            let summary = apply_transit_stop_bindings(&mut bundle, &table)?;
+            write_transit_bundle(&bundle_path, &bundle)?;
+            summary
+        }
+        TransitTimetableLayout::Patterns => {
+            let mut timetable = PatternTimetable::open(&manifest.bundle_path)?;
+            let summary = timetable.apply_stop_bindings(&table)?;
+            timetable.write(&bundle_path)?;
+            summary
+        }
+    };
 
     let invalidated_transfer_count = manifest.transfer_tables.len();
     manifest.bundle_path = bundle_path.display().to_string();
@@ -511,8 +615,13 @@ pub(crate) fn transit_build_transfers(
     args: TransitTransfersBuildArgs,
 ) -> Result<()> {
     let mut manifest = read_transit_manifest(paths, &args.feed)?;
-    let bundle = read_transit_bundle(&manifest.bundle_path)
-        .with_context(|| format!("reading transit bundle {}", manifest.bundle_path))?;
+    let bundle = match manifest.timetable {
+        TransitTimetableLayout::Connections => read_transit_bundle(&manifest.bundle_path)
+            .with_context(|| format!("reading transit bundle {}", manifest.bundle_path))?,
+        TransitTimetableLayout::Patterns => {
+            PatternTimetable::open(&manifest.bundle_path)?.stops_bundle()
+        }
+    };
     let profile = load_profile(&args.profile)
         .with_context(|| format!("loading transfer profile {}", args.profile.display()))?;
     profile.validate()?;
@@ -577,12 +686,6 @@ pub(crate) fn transit_build_transfers(
     Ok(())
 }
 
-fn transit_bundle_path(paths: &WorkspacePaths, feed_id: &str) -> PathBuf {
-    paths
-        .transit_bundles_dir
-        .join(format!("transit-{feed_id}.bin"))
-}
-
 fn write_transit_manifest(paths: &WorkspacePaths, manifest: &TransitFeedManifest) -> Result<()> {
     let path = paths
         .transit_feeds_dir
@@ -592,8 +695,7 @@ fn write_transit_manifest(paths: &WorkspacePaths, manifest: &TransitFeedManifest
 
 pub(crate) fn prepare_registered_transit_router(
     manifest: &TransitFeedManifest,
-    bundle: TransitBundle,
-) -> Result<PreparedTransitRouter> {
+) -> Result<TransitFeedRouter> {
     let tables = manifest
         .transfer_tables
         .iter()
@@ -602,11 +704,7 @@ pub(crate) fn prepare_registered_transit_router(
                 .with_context(|| format!("reading transit transfer table {}", entry.path))
         })
         .collect::<Result<Vec<_>>>()?;
-    if tables.is_empty() {
-        Ok(PreparedTransitRouter::new(Arc::new(bundle)))
-    } else {
-        PreparedTransitRouter::new_with_packed_transfer_tables(Arc::new(bundle), tables)
-    }
+    TransitFeedRouter::open(manifest, tables)
 }
 
 fn load_transfer_routing_engine(
@@ -1104,13 +1202,18 @@ pub(crate) fn transit_list(paths: &WorkspacePaths) -> Result<()> {
             .collect::<Vec<_>>()
             .join(",");
         println!(
-            "{}\t{}..+{}d\t{} stops ({} bound)\t{} connections\ttransfers [{}]\t{}",
+            "{}\t{}..+{}d\t{} stops ({} bound)\t{} connections{}\ttransfers [{}]\t{}",
             manifest.feed_id,
             manifest.service_start_date,
             manifest.service_days,
             manifest.stop_count,
             manifest.bound_stop_count,
             manifest.connection_count,
+            if manifest.timetable.is_default() {
+                String::new()
+            } else {
+                format!(" ({})", manifest.timetable)
+            },
             transfer_profiles,
             manifest.source_path
         );

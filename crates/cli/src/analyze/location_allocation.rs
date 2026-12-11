@@ -17,7 +17,7 @@ use netweevil_siting::{
     PointColumns, SitingHost, SitingOutcome, SitingRequest, StreetEngine, Table, demand_from_rows,
     points_from_file, sites_from_rows,
 };
-use netweevil_transit::{PreparedTransitRouter, read_transit_bundle};
+use netweevil_transit::PreparedTransitRouter;
 use serde_json::{Value, json};
 
 use super::{StoredRun, inline_cost_model_layers, load_route_execution_inputs};
@@ -452,12 +452,9 @@ pub(super) fn run_location_allocation_analysis(
     let mut feeds = BTreeMap::new();
     for feed_id in &args.feed {
         let manifest = read_transit_manifest(paths, feed_id)?;
-        let bundle = read_transit_bundle(&manifest.bundle_path)
-            .with_context(|| format!("reading transit bundle {}", manifest.bundle_path))?;
-        feeds.insert(
-            feed_id.clone(),
-            Arc::new(prepare_registered_transit_router(&manifest, bundle)?),
-        );
+        let router = prepare_registered_transit_router(&manifest)?;
+        let router = router.connections("location-allocation with a transit mode")?;
+        feeds.insert(feed_id.clone(), Arc::clone(router));
     }
     let host = CliHost {
         default_profile: profile_ids[0].clone(),

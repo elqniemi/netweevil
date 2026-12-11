@@ -46,7 +46,7 @@ The crate `netweevil-persist` defines the layout. The type
         ├── elevation/     elevation-<dataset_id>-<build>.bin
         ├── source/        source-<dataset_id>-<build>.bin
         ├── metrics/       metric-<dataset_id>-<profile_id>.bin
-        ├── transit/       transit-<feed_id>.bin, transfers-<feed_id>-<dataset_id>-<profile_id>.bin
+        ├── transit/       transit-<feed_id>.bin or transit-<feed_id>.patterns, transfers-<feed_id>-<dataset_id>-<profile_id>.bin
         ├── traffic/       traffic-<traffic_id>.bin
         └── indoor/        <site_id>/input.json, <site_id>/graph.bin
 ```
@@ -124,6 +124,42 @@ the rows, and the points. A point is a longitude and a latitude in 1e-7
 degrees, the share of the edge length before it, and a height. Both
 directions of an edge share one row. A dataset without polylines is written
 as `topology_v2`.
+
+## Transit timetables
+
+The field `timetable` of a transit feed manifest names the layout of its
+timetable file. A manifest without the field is in the default layout.
+
+| `timetable` | File | Use |
+| --- | --- | --- |
+| absent | `transit-<feed_id>.bin` | The loader reads the whole file and expands it to one record for each ride and service date. |
+| `patterns` | `transit-<feed_id>.patterns` | The loader maps the file. Queries read the arrays in place. |
+
+A `.patterns` file starts with the bytes `NWTRPT01`. Then follow the length
+of the header, the number of arrays, the offset and length of each array,
+the header and the arrays. Each array starts at a multiple of 64 bytes. The
+arrays hold:
+
+- The stops, a grid of the stops, and the walks of up to 500 m between
+  stops.
+- The patterns: the route, the stops with their pickup and drop-off flags,
+  and the trips in order of departure. The trips of a pattern never overtake
+  each other.
+- The trips: the start time in seconds of the service day, the number of a
+  travel-time profile, and the number of a set of service dates. Trips with
+  equal travel times share a profile. Trips that run on the same dates share
+  a set.
+- The profiles: the arrival and departure at each call, in seconds after
+  the start of the trip.
+- For each stop, the patterns that call there.
+- The transfer rules, routes, trip ids, headsigns and shapes.
+
+Times are 32-bit numbers. Trips of the national feed of the Netherlands last
+up to 69,900 seconds, which is more than a 16-bit number can hold.
+
+To change the layout of a feed, import it again with the same name. The
+import removes the file of the other layout. See
+[Choose a timetable layout](../guides/transit.md#choose-a-timetable-layout).
 
 ## Compiled profiles
 
