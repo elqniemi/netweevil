@@ -16,7 +16,8 @@ use crate::fare_model::{
     TransitFareTimeframe, TransitFareTransferRule, TransitFares, TransitFaresV1, TransitFaresV2,
     to_milli,
 };
-use crate::gtfs::{GtfsFiles, parse_gtfs_time};
+use crate::feed::GtfsFeed;
+use crate::gtfs::parse_gtfs_time;
 
 /// Assigns dense indexes to ids in first-seen order.
 #[derive(Default)]
@@ -75,8 +76,8 @@ fn field(record: &StringRecord, column: Option<usize>) -> &str {
 
 /// Fare inputs that depend on the rest of the import.
 pub(crate) struct FareImportContext<'a> {
-    pub(crate) stop_by_id: &'a HashMap<String, u32>,
-    pub(crate) route_by_id: &'a HashMap<String, u32>,
+    pub(crate) stop_by_id: &'a HashMap<&'a str, u32>,
+    pub(crate) route_by_id: &'a HashMap<&'a str, u32>,
     /// Service id to the offsets of its active days in the import window.
     pub(crate) active_services: &'a HashMap<String, Vec<u32>>,
     pub(crate) service_day_offsets_s: &'a [u32],
@@ -84,7 +85,7 @@ pub(crate) struct FareImportContext<'a> {
 
 /// `None` when the feed has neither fare files nor agency or zone ids.
 pub(crate) fn import_fares(
-    files: &GtfsFiles,
+    feed: &mut GtfsFeed,
     context: &FareImportContext<'_>,
     diagnostics: &mut Vec<String>,
 ) -> Result<Option<TransitFares>> {
@@ -96,8 +97,8 @@ pub(crate) fn import_fares(
     let mut zones = Interner::default();
     let mut stop_zone = vec![FARE_NONE; stop_count];
     let mut station_stops = HashMap::<String, Vec<u32>>::new();
-    if let Some(raw) = files.get("stops.txt") {
-        let mut table = Table::open(raw)?;
+    if let Some(raw) = feed.text("stops.txt")? {
+        let mut table = Table::open(&raw)?;
         let (id, zone, parent) = (
             table.column("stop_id"),
             table.column("zone_id"),
@@ -124,8 +125,8 @@ pub(crate) fn import_fares(
     let mut networks = Interner::default();
     let mut route_agency = vec![FARE_NONE; route_count];
     let mut route_network = vec![FARE_NONE; route_count];
-    if let Some(raw) = files.get("routes.txt") {
-        let mut table = Table::open(raw)?;
+    if let Some(raw) = feed.text("routes.txt")? {
+        let mut table = Table::open(&raw)?;
         let (id, agency, network) = (
             table.column("route_id"),
             table.column("agency_id"),
@@ -143,8 +144,8 @@ pub(crate) fn import_fares(
             }
         }
     }
-    if let Some(raw) = files.get("route_networks.txt") {
-        let mut table = Table::open(raw)?;
+    if let Some(raw) = feed.text("route_networks.txt")? {
+        let mut table = Table::open(&raw)?;
         let (network, route) = (table.column("network_id"), table.column("route_id"));
         for record in table.rows() {
             if let Some(&route) = context.route_by_id.get(field(&record, route))
@@ -155,10 +156,10 @@ pub(crate) fn import_fares(
         }
     }
 
-    let v1 = match files.get("fare_attributes.txt") {
+    let v1 = match feed.text("fare_attributes.txt")? {
         Some(attributes) => Some(import_v1(
-            attributes,
-            files.get("fare_rules.txt"),
+            &attributes,
+            feed.text("fare_rules.txt")?.as_deref(),
             context,
             &mut agencies,
             &mut zones,
@@ -167,13 +168,13 @@ pub(crate) fn import_fares(
         None => None,
     };
     let v2 = match (
-        files.get("fare_products.txt"),
-        files.get("fare_leg_rules.txt"),
+        feed.text("fare_products.txt")?,
+        feed.text("fare_leg_rules.txt")?,
     ) {
         (Some(products), Some(leg_rules)) => Some(import_v2(
-            files,
-            products,
-            leg_rules,
+            feed,
+            &products,
+            &leg_rules,
             context,
             networks,
             route_network,
@@ -280,7 +281,7 @@ fn import_v1(
 
 #[allow(clippy::too_many_arguments)]
 fn import_v2(
-    files: &GtfsFiles,
+    feed: &mut GtfsFeed,
     products_raw: &str,
     leg_rules_raw: &str,
     context: &FareImportContext<'_>,
@@ -323,8 +324,8 @@ fn import_v2(
 
     let mut areas = Interner::default();
     let mut stop_areas = vec![Vec::new(); context.stop_by_id.len()];
-    if let Some(raw) = files.get("stop_areas.txt") {
-        let mut table = Table::open(raw)?;
+    if let Some(raw) = feed.text("stop_areas.txt")? {
+        let mut table = Table::open(&raw)?;
         let (area, stop) = (table.column("area_id"), table.column("stop_id"));
         for record in table.rows() {
             let stop_id = field(&record, stop);
@@ -348,8 +349,8 @@ fn import_v2(
 
     let mut timeframes = Interner::default();
     let mut intervals = Vec::<Vec<(u32, u32)>>::new();
-    if let Some(raw) = files.get("timeframes.txt") {
-        let mut table = Table::open(raw)?;
+    if let Some(raw) = feed.text("timeframes.txt")? {
+        let mut table = Table::open(&raw)?;
         let (group, start, end, service) = (
             table.column("timeframe_group_id"),
             table.column("start_time"),
@@ -419,8 +420,8 @@ fn import_v2(
     intervals.resize(timeframes.ids.len(), Vec::new());
 
     let mut transfer_rules = Vec::new();
-    if let Some(raw) = files.get("fare_transfer_rules.txt") {
-        let mut table = Table::open(raw)?;
+    if let Some(raw) = feed.text("fare_transfer_rules.txt")? {
+        let mut table = Table::open(&raw)?;
         let (from, to, count, limit, limit_type, transfer_type, product) = (
             table.column("from_leg_group_id"),
             table.column("to_leg_group_id"),
@@ -452,8 +453,8 @@ fn import_v2(
     }
 
     let mut default_rider_category = None;
-    if let Some(raw) = files.get("rider_categories.txt") {
-        let mut table = Table::open(raw)?;
+    if let Some(raw) = feed.text("rider_categories.txt")? {
+        let mut table = Table::open(&raw)?;
         let (id, is_default) = (
             table.column("rider_category_id"),
             table.column("is_default_fare_category"),

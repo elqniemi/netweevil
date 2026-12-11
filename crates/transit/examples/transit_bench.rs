@@ -2,7 +2,7 @@
 //!
 //! ```text
 //! cargo run --release -p netweevil-transit --example transit_bench -- \
-//!     import <gtfs.zip> <bundle> <YYYY-MM-DD> <days>
+//!     import <gtfs.zip> <bundle> <YYYY-MM-DD> <days> [<west,south,east,north>]
 //! cargo run --release -p netweevil-transit --example transit_bench -- \
 //!     run <bundle> <local datetime> <queries> [--out results.jsonl] [--arrive-by]
 //!     [--window-s N] [--alternatives N] [--repeat N] [--only <index>]
@@ -19,25 +19,43 @@ use std::time::Instant;
 
 use anyhow::{Context, Result, bail};
 use netweevil_transit::{
-    PreparedTransitRouter, TransitImportOptions, TransitRouteRequest, import_gtfs,
+    DEFAULT_CLIP_BUFFER_M, GtfsClipOptions, GtfsRegion, PreparedTransitRouter,
+    TransitImportOptions, TransitRouteRequest, import_gtfs, import_gtfs_clipped,
     read_transit_bundle, write_transit_bundle,
 };
 
 fn main() -> Result<()> {
     let args = std::env::args().skip(1).collect::<Vec<_>>();
     match args.first().map(String::as_str) {
-        Some("import") if args.len() == 5 => {
+        Some("import") if args.len() == 5 || args.len() == 6 => {
             let started = Instant::now();
-            let bundle = import_gtfs(
-                &args[1],
-                TransitImportOptions {
-                    name: "bench".into(),
-                    source_label: args[1].clone(),
-                    service_start_date: args[3].clone(),
-                    service_days: args[4].parse()?,
-                },
-            )?;
+            let options = TransitImportOptions {
+                name: "bench".into(),
+                source_label: args[1].clone(),
+                service_start_date: args[3].clone(),
+                service_days: args[4].parse()?,
+            };
+            let bundle = match args.get(5) {
+                None => import_gtfs(&args[1], options)?,
+                Some(bbox) => {
+                    let sides = bbox
+                        .split(',')
+                        .map(str::parse)
+                        .collect::<Result<Vec<f64>, _>>()?;
+                    let sides = <[f64; 4]>::try_from(sides.as_slice())
+                        .context("the box needs west,south,east,north")?;
+                    let clip = GtfsClipOptions {
+                        region: Some(GtfsRegion::bbox(sides, DEFAULT_CLIP_BUFFER_M)?),
+                        ..GtfsClipOptions::default()
+                    };
+                    import_gtfs_clipped(&args[1], options, &clip)?.0
+                }
+            };
+            let built = started.elapsed().as_secs_f64();
+            print_memory("build");
             write_transit_bundle(&args[2], &bundle)?;
+            print_memory("write");
+            println!("built in {built:.2}s");
             println!(
                 "imported {} stops, {} routes, {} connections in {:.1}s",
                 bundle.stops.len(),
@@ -50,6 +68,28 @@ fn main() -> Result<()> {
         Some("run") if args.len() >= 4 => run(&args[1..]),
         _ => bail!("usage: transit_bench import|run ... (see the file header)"),
     }
+}
+
+/// Resident memory of this process, where the system reports it.
+fn print_memory(stage: &str) {
+    let Ok(status) = std::fs::read_to_string("/proc/self/status") else {
+        return;
+    };
+    let mib = |name: &str| {
+        status
+            .lines()
+            .find_map(|line| line.strip_prefix(name)?.strip_prefix(':'))
+            .and_then(|value| value.split_whitespace().next()?.parse::<f64>().ok())
+            .unwrap_or_default()
+            / 1024.0
+    };
+    println!(
+        "memory after {stage}: rss {:.1} MiB (anon {:.1}, file {:.1}), peak {:.1} MiB",
+        mib("VmRSS"),
+        mib("RssAnon"),
+        mib("RssFile"),
+        mib("VmHWM")
+    );
 }
 
 fn flag<'a>(args: &'a [String], name: &str) -> Option<&'a str> {
@@ -76,7 +116,10 @@ fn merge(target: &mut serde_json::Value, patch: &serde_json::Value) {
 }
 
 fn run(args: &[String]) -> Result<()> {
+    let started = Instant::now();
     let bundle = Arc::new(read_transit_bundle(&args[0])?);
+    println!("read bundle in {:.3}s", started.elapsed().as_secs_f64());
+    print_memory("load");
     let count: usize = args[2].parse()?;
     let repeat: usize = flag(args, "--repeat").map_or(Ok(1), str::parse)?;
     let window_s: u32 = flag(args, "--window-s").map_or(Ok(7200), str::parse)?;
@@ -92,10 +135,11 @@ fn run(args: &[String]) -> Result<()> {
     let started = Instant::now();
     let router = PreparedTransitRouter::new(Arc::clone(&bundle));
     println!(
-        "prepared router over {} connections in {:.2}s",
+        "prepared router over {} connections in {:.3}s",
         bundle.connections.len(),
         started.elapsed().as_secs_f64()
     );
+    print_memory("prepare");
 
     // Stops that have departures, so pairs are not dominated by unreachable ends.
     let mut served = vec![false; bundle.stops.len()];
@@ -169,5 +213,6 @@ fn run(args: &[String]) -> Result<()> {
         pick(1.0),
         latencies.iter().sum::<f64>() / 1e3
     );
+    print_memory("queries");
     Ok(())
 }
