@@ -113,10 +113,10 @@ source files.
 4. Start the import. The import runs as a background job and shows its
    progress. The list of imported networks shows the nodes and edges that
    compaction removed.
-5. In **Routing profiles**, make car, bicycle and pedestrian profiles from the
-   built-in templates.
-6. Optional: edit the YAML of a profile.
-7. Save the profiles. Setup writes them to `.netweevil/profiles/`.
+5. In **Routing profiles**, open the [profile creator](#profile-creator) and
+   start from the car, bicycle or pedestrian template.
+6. Optional: change the profile.
+7. Save the profiles. They are written to `.netweevil/profiles/`.
 8. Optional: in **Transit**, import GTFS zip files.
 9. In **Load**, select the dataset, the profiles and the feeds.
 10. Load the selection. The API compiles each profile at its first load.
@@ -126,6 +126,50 @@ Setup saves the selection to `.netweevil/workspace.json`. The next
 again.
 
 The [state layout](../concepts/state-layout.md) page describes each folder.
+
+## Profile creator
+
+**Profiles** at the foot of the tool list opens the profile creator. It
+makes and changes [routing profiles](../concepts/profiles.md) without writing
+YAML by hand. The [browser app](../guides/browser-app.md#profile-creator) has
+the same panel.
+
+The panel starts from a template, from any profile file ("Copy and
+change"), from an empty profile or from a YAML file you load. It then shows
+the profile as a form, as YAML, or both. You can change either side and the
+other follows. A change in the form keeps the comments of the YAML. While
+the YAML has a syntax error, the form waits and the panel names the line.
+
+1. Set the name and the id. Requests use the id, and the file gets its name.
+2. In **Roads** and **Surfaces, smoothness and tolls**, set the speed or a
+   speed factor per class. Clear the first box of a row to keep the profile
+   off that class.
+3. In **Special rules**, add rules with several conditions, such as gravel
+   on tracks, or rules on other attributes.
+4. Under **Add to this profile**, add the optional parts, such as turn
+   penalties, ferries, vehicle size, the steepest grade or facilities. Each
+   has a line that says what it does. **Remove** takes a part out again.
+5. Read the problems above the form. The engine checks each change. A problem
+   is also shown at its field, and a click on it opens the section. An
+   attribute that the loaded dataset does not have gives a warning.
+6. In **Try a route**, place a start and an end. The panel runs the edited
+   profile and the profile it started from, and shows both routes on the map
+   with time and distance. Nothing is saved for this. Another profile or
+   template can take the place of the second one.
+7. Choose **Save**, or **Save and use** to also load the profile with the
+   dataset and select it in the analyses. A profile that is already loaded
+   keeps its earlier version in the analyses until you choose **Save and
+   use**.
+
+A profile with a changed id is saved as a second profile. **Duplicate**,
+**Download** and **Delete** are below the form. The list of profiles has
+**Export all**, which writes one YAML file with all your profiles. **Load
+YAML file** reads that file again, here or in the browser app; it does not
+replace profiles that exist.
+
+Profiles are files in `.netweevil/profiles/`, which the command line reads
+too. The files in `examples/profiles/` are read-only here; copy one to change
+it.
 
 ## Run an analysis
 

@@ -6,6 +6,16 @@ All notable changes to NetWeevil are in this file.
 
 ### Added
 
+- Web console and browser app: a profile creator. It has a form for every
+  part of a profile, next to the YAML, and either side can be edited. It
+  starts from a template, an existing profile, an empty one or a YAML file,
+  shows each problem the engine finds at its field, and compares a route
+  with the profile it started from before anything is saved. Profiles are
+  saved, duplicated, downloaded, deleted and loaded from the same panel. It
+  takes the place of the YAML text box in Setup.
+- `POST /v1/workspace/profile-check` checks the YAML of a profile without
+  saving it. The response lists every problem with the path of its field,
+  the normalised document and the attributes of the loaded dataset.
 - Transit: a second timetable layout for very large feeds and long
   calendars. `transit import --timetable patterns`, or `timetable:
   patterns` in `POST /v1/workspace/transit/import` and the console, stores
