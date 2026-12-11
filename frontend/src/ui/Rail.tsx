@@ -1,12 +1,14 @@
 import { GROUP_LABELS, TOOLS } from "../tools/registry";
 import { setState, useStore } from "../state/store";
 import { closeProfiles, openProfiles, useProfilesOpen } from "../editors/profile/host";
+import { closeTransitFeeds, openTransitFeeds, useTransitFeedsOpen } from "../editors/transit/host";
 
 export function Rail() {
   const tool = useStore((s) => s.tool);
   const setupOpen = useStore((s) => s.setupOpen);
   const service = useStore((s) => s.service);
   const profilesOpen = useProfilesOpen();
+  const feedsOpen = useTransitFeedsOpen();
   const groups = Array.from(new Set(TOOLS.map((t) => t.group)));
   return (
     <nav className="rail" aria-label="Analyses">
@@ -22,6 +24,7 @@ export function Rail() {
                 aria-current={t.id === tool ? "page" : undefined}
                 onClick={() => {
                   closeProfiles();
+                  closeTransitFeeds();
                   setState({ tool: t.id, hoverInfo: null });
                 }}
                 title={t.description}
@@ -33,6 +36,9 @@ export function Rail() {
         ))}
       </div>
       <div className="rail-foot">
+        <button type="button" className={`rail-setup${feedsOpen ? " is-active" : ""}`} onClick={() => (feedsOpen ? closeTransitFeeds() : openTransitFeeds())} title="Transit feed catalogue, feed sets, links between feeds and live data" aria-pressed={feedsOpen}>
+          Feeds
+        </button>
         <button type="button" className={`rail-setup${profilesOpen ? " is-active" : ""}`} onClick={() => (profilesOpen ? closeProfiles() : openProfiles())} title="Create and change routing profiles" aria-pressed={profilesOpen}>
           Profiles
         </button>

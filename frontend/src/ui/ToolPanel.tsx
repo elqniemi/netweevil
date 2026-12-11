@@ -1,6 +1,6 @@
 import { Suspense, lazy, useMemo, useState } from "react";
 import type { ServiceInfo } from "../api/types";
-import { toCurl } from "../api/client";
+import { apiRequest, toCurl } from "../api/client";
 import { copyText } from "../geo/export";
 import { PALETTE, markerInk, routeColor, slotColor } from "../geo/features";
 import { currentPlan, runTool } from "../state/run";
@@ -39,6 +39,7 @@ import { CellsPanel } from "./CellsPanel";
 import { EDITORS } from "../editors/defs";
 import { StructuredField } from "./StructuredField";
 import { VrpImport } from "./VrpImport";
+import { FeedChoiceControl } from "../editors/transit/FeedChoiceControl";
 
 // Single-tool panels, loaded when their tool is first opened.
 const SimulationPanel = lazy(() => import("./SimulationPanel").then((m) => ({ default: m.SimulationPanel })));
@@ -130,6 +131,11 @@ function ProfilePicker({ tool, service }: { tool: ToolDef; service: ServiceInfo 
             {service && service.loaded_transit_feeds.length === 0 && <option value="">No feed loaded</option>}
           </select>
         </label>
+      )}
+      {showFeed && FEED_CHOICE_TOOLS.has(tool.id) && service && service.loaded_transit_feeds.length > 0 && (
+        <div className="field field-wide">
+          <FeedChoiceControl call={feedCall} loaded={service.loaded_transit_feeds.map((feed) => feed.feed_id)} feedId={feedId ?? service.loaded_transit_feeds[0]?.feed_id ?? null} />
+        </div>
       )}
       {showEngine && (
         <label className="field">
@@ -746,3 +752,8 @@ function RunBar({ tool, service }: { tool: ToolDef; service: ServiceInfo | null 
     </>
   );
 }
+
+/** The transit tools that take several feeds and live data. */
+const FEED_CHOICE_TOOLS = new Set<string>(["transit_route", "transit_directions", "transit_service_area"]);
+
+const feedCall = async <T,>(method: "GET" | "POST" | "PUT" | "DELETE", path: string, body?: unknown): Promise<T> => (await apiRequest<T>(getState().apiBase, path, { tool: "transit-feeds", method, body })).data;

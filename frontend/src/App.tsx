@@ -18,10 +18,12 @@ import { PlacingBanner } from "./ui/StructuredField";
 import { transitTimeContext } from "./api/time";
 import { ApiError } from "./api/client";
 import { closeProfiles, useProfilesOpen } from "./editors/profile/host";
+import { useTransitFeedsOpen } from "./editors/transit/host";
 import { hongKongTransitDefaults, mergeTransitDefaults, TRANSIT_ANALYSIS_TOOLS } from "./state/transitDefaults";
 
 // Loaded when first shown, so they stay out of the first paint.
 const SetupPanel = lazy(() => import("./ui/SetupPanel").then((m) => ({ default: m.SetupPanel })));
+const TransitFeedsPanel = lazy(() => import("./ui/TransitFeedsPanel").then((m) => ({ default: m.TransitFeedsPanel })));
 const ProfileCreatorPanel = lazy(() => import("./ui/ProfileCreatorPanel").then((m) => ({ default: m.ProfileCreatorPanel })));
 const PerfHud = lazy(() => import("./ui/PerfHud").then((m) => ({ default: m.PerfHud })));
 
@@ -33,6 +35,7 @@ export function App() {
   const sidebarWidth = useStore((s) => s.sidebarWidth);
   const setupOpen = useStore((s) => s.setupOpen);
   const profilesOpen = useProfilesOpen();
+  const feedsOpen = useTransitFeedsOpen() && !profilesOpen;
   // Setup stays mounted after its first use, so its step and drafts survive closing it.
   const setupUsed = useRef(false);
   if (setupOpen) setupUsed.current = true;
@@ -129,7 +132,12 @@ export function App() {
             <ProfileCreatorPanel />
           </Suspense>
         )}
-        {sidebarOpen && !profilesOpen && (
+        {feedsOpen && (
+          <Suspense fallback={null}>
+            <TransitFeedsPanel />
+          </Suspense>
+        )}
+        {sidebarOpen && !profilesOpen && !feedsOpen && (
           <div className="sidebar" style={{ "--sidebar-w": `${sidebarWidth}px` } as React.CSSProperties}>
             <ToolPanel service={info} />
             {!cellsTool && <ResultsPanel />}

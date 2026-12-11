@@ -1,3 +1,5 @@
+import { openTransitFeeds } from "../editors/transit/host";
+import type { FeedOrigin } from "../editors/transit/model";
 import { useEffect, useRef, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { ApiError, apiRequest, joinUrl } from "../api/client";
@@ -586,6 +588,12 @@ function TransitStep({ info }: { info: WorkspaceInfo | null }) {
         Import a GTFS zip to route with public transport and to edit lines in the GTFS editor. The import expands the timetable for a window of days
         starting on the date you give (pick a date the feed covers). The zip itself is not changed.
       </p>
+      <p>
+        Or take a feed from the catalogue of public transit feeds: the server downloads it from the publisher and imports it.{" "}
+        <button type="button" className="btn btn-small" onClick={() => openTransitFeeds("catalog")}>
+          Feed catalogue
+        </button>
+      </p>
       <SourceChooser info={info} accept=".zip" kinds={["gtfs"]} value={source} onChange={setSource} />
       <div className="form-grid">
         <label className="field">
@@ -671,6 +679,12 @@ function TransitStep({ info }: { info: WorkspaceInfo | null }) {
                   {f.loaded && <span className="muted"> · loaded</span>}
                   {f.timetable === "patterns" && <div className="muted">Stored as trip patterns</div>}
                   {f.scenario_id && <div className="muted">GTFS editor scenario {f.scenario_id}</div>}
+                  {(f as { origin?: FeedOrigin }).origin && (
+                    <div className="muted">
+                      catalog:{(f as { origin?: FeedOrigin }).origin!.catalog_id} · licence {(f as { origin?: FeedOrigin }).origin!.license}
+                      {(f as { origin?: FeedOrigin }).origin!.attribution ? ` · ${(f as { origin?: FeedOrigin }).origin!.attribution}` : ""}
+                    </div>
+                  )}
                 </td>
                 <td>
                   {f.service_start_date} + {f.service_days} d<div className="muted">{f.agency_timezone}</div>
