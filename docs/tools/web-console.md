@@ -97,7 +97,7 @@ You can also give the folder with `--console-dir <path>`.
 
 ## Set up a workspace
 
-The **Setup** panel is at the bottom left of the rail. It opens automatically
+Choose **Data → Dataset setup** to open Setup. It opens automatically
 when the API has no dataset. All files that Setup makes are in the
 `.netweevil/` state directory of the workspace. NetWeevil does not change
 source files.
@@ -129,7 +129,7 @@ The [state layout](../concepts/state-layout.md) page describes each folder.
 
 ## Profile creator
 
-**Profiles** at the foot of the tool list opens the profile creator. It
+**Data → Travel profiles** opens the profile creator. It
 makes and changes [routing profiles](../concepts/profiles.md) without writing
 YAML by hand. The [browser app](../guides/browser-app.md#profile-creator) has
 the same panel.
@@ -173,7 +173,7 @@ it.
 
 ## Transit feeds
 
-**Feeds** at the foot of the tool list, or **Feed catalogue** in the transit
+**Transit → Transit feeds**, or **Feed catalogue** in the transit
 step of Setup, opens the transit feeds panel. The
 [browser app](../guides/browser-app.md#feed-catalogue) has the same panel.
 
@@ -208,9 +208,9 @@ credits of the feeds.
 
 ## Run an analysis
 
-1. Select an analysis in the left rail.
-2. Click the map to put point A.
-3. Click the map again to put point B.
+1. Choose **Routes → Route** or use **Find a tool** (Ctrl+K or ⌘K).
+2. Click the map to set the start or enter longitude and latitude.
+3. Set the destination the same way. Use **Add stop** for a waypoint.
 4. Read the result on the map and in the results panel.
 
 Route tools (route, directions, waypoints, OD pairs, transit route and
@@ -233,13 +233,26 @@ accessibility origins are the same points.
 request again when an input changes, and cancels older requests. **Run** (or Enter) also
 zooms to the result.
 
+### Find a tool
+
+Choose **Reach** for travel times, service areas and accessibility.
+**Plan** includes vehicle routing, facility location and the scenario planner.
+Use **Traffic** for live speeds and simulation. **Explore** includes street
+inspection, heights and cell layers.
+
+To compare a road change, set up a route, then choose **Plan → Scenario
+planner**. Check the changes before comparing them with the baseline.
+For less common requests, choose **Explore → All operations**. Search by
+operation or path, check the inputs and run the request. This view also
+includes operations that change saved data.
+
 ### Common controls
 
-- The header search box takes a place name or a `lon, lat` pair. Place search
+- The **Search place** box takes a place name or a `lon, lat` pair. Place search
   uses OpenStreetMap Nominatim in the dataset extent.
-- **Compare with** under the profile selector runs the same routes with more
+- **Compare profiles** under the profile selector runs the same routes with more
   profiles. Each profile has its own colour and a row in the results table.
-- Form fields are in groups: snapping, connectivity, fallback, returns,
+- Open **Options** to search groups such as snapping, connectivity, fallback, returns,
   alternatives, time and request-defined profiles.
 - A part of a request that is a document of its own has a form with a
   **Form** and **JSON** switch: the cost model, closed and slowed roads,
@@ -302,8 +315,7 @@ The results panel has these tabs:
 A run that was not sent, or whose every request failed, has no tabs. The
 header shows the error, and the diagnostics of the API are listed under it.
 
-The header of the results has two buttons. The frame button zooms the map to
-the result. **Download** saves the response JSON, the map features as
+Use the frame button to zoom to the result. **Export** saves the response JSON, the map features as
 GeoJSON, the GeoJSON from the API or the request JSON.
 
 While a request runs, a bar moves along the top edge of the results. Vehicle
@@ -415,7 +427,7 @@ border crossings, timezones) and an **Elevation profile**.
 ## Planning tools
 
 Both planning tools run as jobs. One run returns the result, the map layers
-and the files of the **Download** menu.
+and the files of the **Export** menu.
 
 ### Vehicle routing
 
@@ -450,7 +462,7 @@ order. A job that is not in a route has a `!` mark. The Summary has the totals,
 one row for each route (stops, load, distance, duration, money) and the
 unassigned jobs with their reasons. Click a route row to show that route alone.
 
-**Download** has the plan as GeoJSON, the stops as CSV, a VROOM solution and a
+**Export** has the plan as GeoJSON, the stops as CSV, a VROOM solution and a
 CVRPLIB `.sol` file.
 
 ### Location-allocation
@@ -484,7 +496,7 @@ The map draws a ring around each chosen site and a line from each demand point
 to its site. The Summary has the status, the demand that is served and covered,
 one row for each site, the trade-off curve (objective by number of sites) and
 the share of the demand within each impedance. Click a site row to show that
-site and its lines alone. **Download** has the sites and lines as GeoJSON and
+site and its lines alone. **Export** has the sites and lines as GeoJSON and
 the sites, allocation, demand and candidates tables as CSV.
 
 ## Transit tools
@@ -534,7 +546,7 @@ zip file. Scenario documents are in `.netweevil/gtfs_scenarios/`.
 
 ### Timetable editor
 
-**Timetables** in the rail opens the timetable editor. It makes and changes
+**Transit → Timetables** opens the timetable editor. It makes and changes
 [timetable edits](../guides/transit-edits.md): documents that change the
 timetable of loaded feeds without a new import. The browser app has the same
 editor.

@@ -1,0 +1,141 @@
+/* Shared across the installed console and the browser workspace. */
+:root {
+  --nw-line: var(--border, var(--line));
+  --nw-muted: var(--text-2, var(--ink-2));
+  --nw-ink: var(--text, var(--ink));
+  --nw-selected: var(--accent-soft, var(--accent-weak));
+  --nw-link: var(--accent-text, var(--accent-ink));
+  --nav-height: 64px;
+}
+.nw-brand {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  padding-right: 20px;
+  margin-right: 2px;
+  border-right: 1px solid var(--nw-line);
+  font-size: 20px;
+  font-weight: 720;
+  letter-spacing: -.045em;
+}
+.nw-brand svg { color: var(--accent); }
+.nw-find {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  width: min(32vw, 460px);
+  min-width: 130px;
+  height: 35px;
+  margin-left: auto;
+  padding-inline: 10px;
+  background: var(--surface);
+  color: var(--nw-muted);
+  font-size: 14px;
+  border: 1px solid var(--border-strong, var(--line-strong));
+  border-radius: 5px;
+  cursor: pointer;
+}
+.nw-find:hover { border-color: var(--accent); }
+.nw-find kbd {
+  margin-left: auto;
+  padding: 1px 5px;
+  font: inherit;
+  font-size: 12px;
+  border: 1px solid var(--nw-line);
+  border-radius: 3px;
+  background: var(--surface-2);
+}
+.nw-nav {
+  flex: none;
+  display: grid;
+  grid-template-columns: repeat(7,minmax(0,1fr));
+  height: var(--nav-height);
+  background: var(--surface-2);
+  border-bottom: 1px solid var(--nw-line);
+}
+.nw-nav button {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 3px;
+  border: 0;
+  background: transparent;
+  color: var(--nw-ink);
+  font-size: 14px;
+  font-weight: 500;
+  cursor: pointer;
+}
+.nw-nav button:focus-visible { outline-offset: -3px; }
+.nw-nav button[aria-current] {
+  background: var(--nw-selected);
+  color: var(--nw-link);
+  font-weight: 650;
+  box-shadow: inset 0 -3px currentColor;
+}
+.nw-nav button:hover, .nw-nav button[aria-expanded=true] { background: var(--nw-selected); color: var(--nw-link); }
+.nw-chooser {
+  margin: min(12vh, 105px) auto auto;
+  width: min(520px, calc(100vw - 24px));
+  padding: 0;
+  color: var(--nw-ink);
+  background: var(--surface);
+  border: 1px solid var(--nw-line);
+  border-radius: 8px;
+  box-shadow: var(--shadow-2);
+}
+.nw-chooser::backdrop { background: var(--scrim); }
+.nw-chooser header {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 12px 16px;
+  border-bottom: 1px solid var(--nw-line);
+}
+.nw-chooser h2 { margin: 0; font-size: 19px; font-weight: 650; }
+.nw-chooser input { min-width: 0; height: 38px; flex: 1; font-size: 16px; }
+.nw-chooser button { border: none; background: transparent; color: inherit; cursor: pointer; }
+.nw-close { width: 34px; height: 34px; margin-left: auto; font-size: 23px; }
+.nw-close:hover { background: var(--surface-2); }
+#nw-matches { max-height: 63dvh; overflow-y: auto; overscroll-behavior: contain; padding: 6px; }
+#nw-matches p { margin: 16px; }
+#nw-matches button {
+  width: 100%;
+  display: grid;
+  grid-template-columns: 1fr auto;
+  gap: 3px 8px;
+  padding: 11px 14px;
+  border-radius: 4px;
+  font-size: 15px;
+  text-align: left;
+}
+#nw-matches button[aria-current] strong { color: var(--nw-link); }
+#nw-matches button[aria-selected=true], #nw-matches button:hover { background: var(--nw-selected); }
+#nw-matches small, #nw-matches span { font-size: 13px; color: var(--nw-muted); }
+#nw-matches small { grid-column: 1/-1; }
+@media (max-width: 1060px) {
+  .nw-find { width: auto; min-width: 36px; }
+  .nw-find kbd { display: none; }
+}
+@media (max-width: 860px) {
+  :root { --nav-height: 52px; }
+  .nw-brand { padding-right: 0; border: 0; }
+  .nw-find { justify-content: center; padding: 0; }
+  .nw-find span { display: none; }
+  .nw-nav button { font-size: clamp(10px, 2.85vw, 13px); padding: 0; }
+  .nw-nav svg { width: 18px; height: 18px; }
+}
+@media (max-width: 600px) {
+  .nw-brand span { position: absolute; clip-path: inset(100%); width: 1px; overflow: hidden; }
+  .topbar { gap: 3px; }
+  .topbar .dataset-chip { min-width: 0; }
+  .topbar .meter { max-width: 36px; overflow: hidden; }
+  .header .status { max-width: 30vw; }
+  .header { gap: 4px; padding: 5px 8px; }
+}
+@media (max-height: 570px) {
+  :root { --nav-height: 36px; }
+  .nw-nav button { flex-direction: row; gap: 6px; }
+  .nw-nav svg { display: none; }
+}

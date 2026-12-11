@@ -8,6 +8,7 @@ RUN corepack enable
 COPY frontend/package.json frontend/pnpm-lock.yaml frontend/pnpm-workspace.yaml ./
 RUN pnpm install --frozen-lockfile
 COPY frontend ./
+COPY docs/api/openapi.yaml /docs/api/openapi.yaml
 RUN pnpm build
 
 FROM rust:1.96.1-slim-bookworm AS builder

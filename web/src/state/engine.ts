@@ -193,6 +193,7 @@ export async function refreshService(): Promise<ServiceInfo | null> {
     setState((prev) => ({
       service,
       form: transitDates(prev.form, service),
+      compareProfiles: prev.compareProfiles.filter((id) => service.loaded_profiles.some((profile) => profile.profile_id === id)),
       profileId: service.loaded_profiles.some((profile) => profile.profile_id === prev.profileId) ? prev.profileId : service.default_profile_id,
       feedId: service.loaded_transit_feeds.some((feed) => feed.feed_id === prev.feedId) ? prev.feedId : (service.loaded_transit_feeds[0]?.feed_id ?? null),
     }));

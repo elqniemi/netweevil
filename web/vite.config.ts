@@ -12,9 +12,10 @@ const headers: Record<string, string> = isolate
 
 export default defineConfig({
   base: "./",
+  resolve: { dedupe: ["react", "react-dom"] },
   plugins: [react()],
   // The feed catalogue is a file of crates/feeds; the dev server may read it.
-  server: { port: 5183, headers, fs: { allow: [searchForWorkspaceRoot(process.cwd()), "../crates/feeds/data"] } },
+  server: { port: 5183, headers, fs: { allow: [searchForWorkspaceRoot(process.cwd()), "../crates/feeds/data", "../frontend/src/workspace", "../docs/api/openapi.yaml"] } },
   preview: { port: 5183, headers },
   worker: { format: "es" },
   build: {

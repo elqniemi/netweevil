@@ -8,7 +8,7 @@ import { TOOL_BY_ID } from "./tools/registry";
 import { Header } from "./ui/Header";
 import { Legend } from "./ui/Legend";
 import { MapTools } from "./ui/MapTools";
-import { Rail } from "./ui/Rail";
+import { ToolNavigation } from "./ui/Navigation";
 import { ResultsPanel } from "./ui/ResultsPanel";
 import { ToolPanel } from "./ui/ToolPanel";
 import { useCellsOverlay } from "./ui/CellsPanel";
@@ -34,6 +34,7 @@ let autoOpenedSetup = false;
 
 export function App() {
   const service = useService();
+  const [searching, setSearching] = useState(false);
   const sidebarOpen = useStore((s) => s.sidebarOpen);
   const sidebarWidth = useStore((s) => s.sidebarWidth);
   const setupOpen = useStore((s) => s.setupOpen);
@@ -69,6 +70,7 @@ export function App() {
     }
     const patch: Partial<typeof current> = { service: info };
     const profiles = info.loaded_profiles.map((p) => p.profile_id);
+    patch.compareProfiles = current.compareProfiles.filter((id) => profiles.includes(id));
     if (!current.profileId || !profiles.includes(current.profileId)) patch.profileId = info.default_profile_id;
     const feeds = info.loaded_transit_feeds.map((f) => f.feed_id);
     if (!current.feedId || !feeds.includes(current.feedId)) patch.feedId = feeds[0] ?? null;
@@ -89,6 +91,12 @@ export function App() {
   // Keyboard: Enter runs, Escape cancels, Delete removes the active route's last point, Ctrl+Shift+Backspace clears everything.
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
+      if (document.querySelector("dialog[open]")) return;
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") {
+        e.preventDefault();
+        if (!getState().setupOpen) setSearching(true);
+        return;
+      }
       const target = e.target as HTMLElement | null;
       const typing = !!target && (target.tagName === "INPUT" || target.tagName === "TEXTAREA" || target.tagName === "SELECT" || target.isContentEditable);
       const s = getState();
@@ -125,9 +133,9 @@ export function App() {
 
   return (
     <div className="app">
-      <Header service={info} error={service.error ? (service.error as Error).message : null} loading={service.isLoading} setupNeeded={setupNeeded} />
+      <Header onSearch={() => setSearching(true)} service={info} error={service.error ? (service.error as Error).message : null} loading={service.isLoading} setupNeeded={setupNeeded} />
+      <ToolNavigation searching={searching} onClose={() => setSearching(false)} />
       <div className="body">
-        <Rail />
         {setupUsed.current && (
           <Suspense fallback={null}>
             <SetupPanel />

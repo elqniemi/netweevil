@@ -1,3 +1,4 @@
+import { tintLandmarks } from "../workspace/cartography";
 import { useEffect, useMemo, useRef, useState } from "react";
 import maplibregl, { type Map as MapLibreMap, type MapMouseEvent } from "maplibre-gl";
 import "maplibre-gl/dist/maplibre-gl.css";
@@ -30,7 +31,7 @@ import {
 import { clickTarget, editLayers, moveEditPoint, useMapEdit } from "../state/mapEdit";
 import { TOOL_BY_ID } from "../tools/registry";
 import { EMPTY_COLLECTION, PALETTE, casingColor, featureBounds, labelColors, markerInk, routeColor, slotColor, type Feature, type FeatureCollection } from "../geo/features";
-import { setMapTone } from "../geo/tone";
+import { getMapTone, setMapTone } from "../geo/tone";
 import { effectiveBasemap, useTheme } from "../state/theme";
 import type { FeedStop, ServiceInfo, TerrainSourcesResponse } from "../api/types";
 import { apiRequest } from "../api/client";
@@ -568,6 +569,7 @@ export function MapView({ service }: Props) {
     map.on("moveend", syncViewport);
 
     map.on("style.load", () => {
+      if (getMapTone() === "light" && getState().basemap !== "osm") tintLandmarks(map);
       addLayers(map);
       styleReady.current = true;
       setSource(map, INPUT_SOURCE, inputFeatures(getState().tool, getState().routes));

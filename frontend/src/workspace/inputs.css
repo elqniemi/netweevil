@@ -1,0 +1,150 @@
+/* Form layout shared by the console and browser workspace. */
+.travel-profile > label {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: center;
+  gap: 20px;
+  font-weight: 500;
+}
+.travel-profile select, .journey input[type="text"], .journey-select select {
+  min-height: 36px;
+  font-size: 14px;
+  font-weight: 400;
+  font-variant-numeric: tabular-nums;
+}
+.travel-profile details { margin-top: 6px; }
+.travel-profile details label {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  overflow-wrap: anywhere;
+  padding: 5px 0;
+}
+.travel-profile summary, .route-batch summary {
+  color: var(--secondary);
+  font-size: 13px;
+  cursor: pointer;
+}
+.travel-profile summary:hover, .route-batch summary:hover { color: var(--action); }
+.journey-select, .journey-actions, .journey-input, .journey-label, .journey-action {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.journey-select { margin-bottom: 12px; }
+.journey-select span { width: 10px; height: 10px; border-radius: 50%; flex: none; }
+.journey-stop { position: relative; padding-left: 25px; }
+.journey-label { justify-content: space-between; min-height: 20px; margin-bottom: 4px; font-size: 13px; font-weight: 500; }
+.journey-label select { width: auto; }
+.journey-stop:not(:last-child) { padding-bottom: 12px; }
+.journey-stop::before {
+  content: "";
+  position: absolute;
+  left: 3px;
+  bottom: 12px;
+  width: 12px;
+  height: 12px;
+  box-sizing: border-box;
+  background: var(--surface);
+  border: 2px solid currentColor;
+  border-radius: 50%;
+  z-index: 1;
+}
+.journey-stop:not(:last-child)::before { bottom: 24px; }
+.journey-stop:not(:first-child)::after {
+  content: "";
+  position: absolute;
+  left: 8px;
+  top: -20px;
+  bottom: 21px;
+  border-left: 2px dotted var(--secondary);
+}
+.journey-stop:not(:first-child):not(:last-child)::after { bottom: 32px; }
+.journey-stop:focus-within::before { border-color: var(--action); }
+.journey-input { position: relative; }
+.journey-input input[type="text"] { padding-right: 36px; width: 100%; }
+.journey-input .icon-btn:first-of-type { position: absolute; right: 3px; color: var(--action); }
+.journey-input:has(.icon-btn + .icon-btn) .icon-btn:first-of-type { right: 33px; }
+.journey-input:has(.icon-btn + .icon-btn) input[type="text"] { padding-right: 65px; }
+.journey-input .icon-btn + .icon-btn { position: absolute; right: 3px; }
+.journey-input .icon-btn { width: 28px; height: 28px; }
+.journey-stop [role="alert"] { color: var(--invalid); margin-top: 5px; font-size: 13px; }
+.journey-actions { margin-top: 8px; flex-wrap: wrap; column-gap: 16px; }
+.journey-action {
+  min-height: 28px;
+  padding: 0;
+  border: none;
+  background: none;
+  color: var(--action);
+  cursor: pointer;
+  font: inherit;
+  font-size: 13px;
+  font-weight: 500;
+}
+.journey-action:hover { text-decoration: underline; }
+.journey-hint { color: var(--secondary); margin-top: 8px; }
+.journey-hint .journey-action { display: inline-flex; }
+.journey .route-batch { margin-top: 6px; }
+.analysis-options { border-top: 1px solid var(--divider); }
+.analysis-options > summary, .analysis-options > .option-section > summary {
+  display: list-item;
+  min-height: 38px;
+  padding: 10px 0;
+  cursor: pointer;
+  font-size: 14px;
+  font-weight: 500;
+}
+.analysis-options > .option-section > summary {
+  color: var(--secondary);
+  font-size: 13px;
+}
+.analysis-options > summary:hover, .analysis-options > .option-section > summary:hover { color: var(--action); }
+.analysis-options > summary span, .option-section > summary span {
+  color: var(--action);
+  margin-left: 8px;
+  font-size: 12px;
+}
+.analysis-options > input[type="search"] { margin: 0 0 8px; width: 100%; min-height: 32px; }
+.analysis-options > .option-section { border-top: 1px solid var(--divider); }
+.option-section > .fields { padding: 0 0 14px; }
+.run-row .btn-primary { min-height: 38px; flex: 1; font-size: 14px; }
+.run-row .check, .run-row .field-check { white-space: nowrap; }
+.route-batch > label { display: grid; gap: 6px; margin: 10px 0; font-size: 13px; }
+.route-batch .journey-actions input { max-width: 76px; }
+.point-entry { padding: 5px 0; }
+.point-entry > summary { cursor: pointer; color: var(--action); }
+.point-entry > label { display: grid; gap: 6px; margin: 10px 0; font-size: 13px; }
+.point-entry .journey-actions input { max-width: 76px; }
+.point-entry [role="alert"], .route-batch [role="alert"] { color: var(--invalid); margin-bottom: 6px; }
+.analysis-options > input[type="search"] { scroll-margin-block: 36px 160px; }
+.option-section > summary, .analysis-options > summary { scroll-margin-block: 8px 140px; }
+.analysis-options > input[type="search"] {
+  font: inherit;
+  color: inherit;
+  background: var(--surface);
+  border: 1px solid var(--border-control, var(--line-strong));
+  border-radius: 4px;
+  padding: 6px 9px;
+}
+.journey-stop:has([role="alert"]) { padding-bottom: 12px; }
+.journey-stop:has([role="alert"])::before { top: 36px; }
+.journey-stop:has([role="alert"])::after { bottom: auto; height: 54px; }
+:is(.analysis-options, .option-section, .route-batch, .point-entry, .travel-profile details, .request-group) > summary {
+  list-style: none;
+  cursor: pointer;
+}
+:is(.analysis-options, .option-section, .route-batch, .point-entry, .travel-profile details, .request-group) > summary::-webkit-details-marker { display: none; }
+:is(.analysis-options, .option-section, .route-batch, .point-entry, .travel-profile details, .request-group) > summary::before {
+  content: "";
+  display: inline-block;
+  vertical-align: 2px;
+  width: 5px;
+  height: 5px;
+  margin: 0 11px 0 3px;
+  border: solid currentColor;
+  border-width: 1.5px 1.5px 0 0;
+  transform: rotate(45deg);
+}
+:is(.analysis-options, .option-section, .route-batch, .point-entry, .travel-profile details, .request-group)[open] > summary::before {
+  transform: rotate(135deg);
+}

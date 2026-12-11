@@ -1,3 +1,8 @@
+import { PointEntry } from "../../../frontend/src/workspace/PointEntry";
+import { RouteEditor } from "../../../frontend/src/workspace/RouteEditor";
+import { Options, ProfileControl, withTurnRestrictions } from "../../../frontend/src/workspace/Options";
+import { releaseClickTarget, setClickTarget } from "../state/mapEdit";
+import * as routeActions from "../state/store";
 import { useEffect, useRef, useState } from "react";
 import type { ServiceInfo } from "../api/types";
 import { formatBytes } from "../engine/budget";
@@ -6,25 +11,18 @@ import { engine } from "../state/engine";
 import { readPointsFile } from "../state/points";
 import { abortRun, currentBody, currentPlan, matrixPlanFor, runTool } from "../state/run";
 import {
-  addRoute,
   clearSlots,
   getState,
   removePoint,
-  removeRoute,
-  removeVia,
-  setActiveRoute,
   setForm,
   setPoints,
-  setRouteEnd,
   setRoutes,
   setState,
-  swapRoute,
   updatePoint,
   useStore,
   type InputPoint,
-  type RouteInput,
 } from "../state/store";
-import { GROUP_LABELS, GROUP_ORDER, TOOLS, TOOL_BY_ID, commonFields, fieldGroups, isHeavy, needsFeed } from "../tools/catalog";
+import { TOOL_BY_ID, isHeavy, needsFeed } from "../tools/catalog";
 import { formatClock, parseClock, stopLetter } from "../tools/clock";
 import { fieldDefaults, type Field, type SlotDef, type ToolDef } from "../tools/registry";
 import { selectedModes } from "../state/transitModes";
@@ -48,7 +46,7 @@ import { useFeedChoice } from "../editors/transit/host";
 setEditsLister(async () => (await engine().call<EditSummary[]>("GET", "/v1/transit-edits")).data);
 
 function coordinate(point: InputPoint, digits = 5): string {
-  return `${point.lat.toFixed(digits)}, ${point.lon.toFixed(digits)}`;
+  return `${point.lon.toFixed(digits)}, ${point.lat.toFixed(digits)}`;
 }
 
 /** Fields whose label, options or hint need the full width to stay on one line. */
@@ -107,7 +105,7 @@ function FieldControl({ tool, field, value, service }: { tool: ToolDef; field: F
     return (
       <label className={width}>
         <span>{field.label}</span>
-        <select value={String(value ?? "")} onChange={(event) => set(event.target.value)}>
+        <select value={String(value ?? field.default ?? "")} onChange={(event) => set(event.target.value)}>
           {options.map((option) => (
             <option key={option.value} value={option.value}>
               {option.label}
@@ -190,95 +188,23 @@ function FieldControl({ tool, field, value, service }: { tool: ToolDef; field: F
   );
 }
 
-function Fields({ tool, fields, form, service }: { tool: ToolDef; fields: Field[]; form: Record<string, unknown>; service: ServiceInfo | null }) {
-  const shown = fields.filter((field) => !field.when || field.when(form));
-  if (!shown.length) return null;
-  return (
-    <div className="fields">
-      {shown.map((field) => (
-        <FieldControl key={field.key} tool={tool} field={field} value={form[field.key]} service={service} />
-      ))}
-    </div>
-  );
-}
-
 function RoutesEditor({ tool }: { tool: ToolDef }) {
   const routes = useStore((s) => s.routes);
-  const activeRoute = useStore((s) => s.activeRoute);
-  const row = (route: RouteInput, index: number, end: "origin" | "destination", letter: string, empty: string) => {
-    const point = route[end];
-    return (
-      <div className="point-row">
-        <span className="badge" style={{ background: routeColor(index) }}>
-          {letter}
-        </span>
-        {point ? <span className="coord">{coordinate(point)}</span> : <span className="placeholder">{empty}</span>}
-        {point && (
-          <button type="button" className="icon-btn" aria-label={`Remove ${end === "origin" ? "start" : "end"}`} onClick={() => setRouteEnd(index, end, null)}>
-            <Icon name="close" size={14} />
-          </button>
-        )}
-      </div>
-    );
-  };
+  const activeRoute = useStore((s) => Math.min(s.activeRoute, s.routes.length - 1));
+  const active = routes[activeRoute];
+  const hasViewport = useStore((s) => s.viewport.bbox !== null);
   return (
-    <section className="section" aria-label="Routes">
-      {routes.map((route, index) => (
-        <div key={route.id} className={`route${index === activeRoute && routes.length > 1 ? " route-active" : ""}`} onClick={() => setActiveRoute(index)}>
-          {routes.length > 1 && (
-            <div className="route-head">
-              <span className="route-title">Route {index + 1}</span>
-              <button
-                type="button"
-                className="icon-btn"
-                aria-label={`Remove route ${index + 1}`}
-                onClick={(event) => {
-                  event.stopPropagation();
-                  removeRoute(index);
-                }}
-              >
-                <Icon name="trash" size={14} />
-              </button>
-            </div>
-          )}
-          {row(route, index, "origin", "A", "Click the map to set the start")}
-          {tool.usesVias &&
-            route.vias.map((via, v) => (
-              <div className="point-row" key={via.id}>
-                <span className="badge" style={{ background: routeColor(index) }}>
-                  {v + 1}
-                </span>
-                <span className="coord">{coordinate(via)}</span>
-                <button type="button" className="icon-btn" aria-label={`Remove stop ${v + 1}`} onClick={() => removeVia(index, v)}>
-                  <Icon name="close" size={14} />
-                </button>
-              </div>
-            ))}
-          {row(route, index, "destination", "B", route.origin ? "Click the map to set the end" : "Then the end")}
-          {index === Math.min(activeRoute, routes.length - 1) && <AltitudeFields route={route} index={index} />}
-          {route.origin && route.destination && (
-            <div className="route-actions">
-              <button type="button" className="btn btn-quiet btn-small" onClick={() => swapRoute(index)}>
-                <Icon name="swap" size={14} />
-                Reverse
-              </button>
-              {tool.usesVias && <span className="hint">Further clicks add stops in between.</span>}
-            </div>
-          )}
-        </div>
-      ))}
-      <div className="row-actions">
-        <button type="button" className="btn btn-quiet btn-small" onClick={() => addRoute()}>
-          <Icon name="plus" size={14} />
-          Add a route
-        </button>
-        {routes.some((route) => route.origin || route.destination) && (
-          <button type="button" className="btn btn-quiet btn-small" onClick={() => setRoutes([])}>
-            Clear
-          </button>
-        )}
-      </div>
-    </section>
+    <RouteEditor
+      key={tool.id + active.id}
+      hasViewport={hasViewport} routes={routes} index={activeRoute} actions={routeActions} usesVias={tool.usesVias}
+      canAddStop={!!tool.usesVias || tool.id === "route"}
+      selectWaypoints={() => setState({ tool: "waypoints" })}
+      clear={() => setRoutes([])} color={routeColor(activeRoute)}
+      setClickTarget={setClickTarget} releaseClickTarget={releaseClickTarget}
+      icon={(name) => <Icon name={name} size={15} />}
+    >
+      <AltitudeFields route={active} index={activeRoute} />
+    </RouteEditor>
   );
 }
 
@@ -286,6 +212,7 @@ const SHOWN_POINTS = 8;
 
 function SlotEditor({ tool, slot, active, multiple }: { tool: ToolDef; slot: SlotDef; active: boolean; multiple: boolean }) {
   const points = useStore((s) => s.points[slot.id]) ?? [];
+  const hasViewport = useStore((s) => s.viewport.bbox !== null);
   const [expanded, setExpanded] = useState(false);
   const [fileError, setFileError] = useState<string | null>(null);
   const input = useRef<HTMLInputElement | null>(null);
@@ -328,20 +255,17 @@ function SlotEditor({ tool, slot, active, multiple }: { tool: ToolDef; slot: Slo
       </div>
       {points.length === 0 && <p className="placeholder slot-empty">{active || !multiple ? (slot.max === 1 ? "Click the map to place it." : "Click the map to add points.") : "Select, then click the map."}</p>}
       {slot.hint && points.length === 0 && <p className="hint">{slot.hint}</p>}
+      {active && <PointEntry multiple={slot.max !== 1} hasViewport={hasViewport} getBounds={() => getState().viewport.bbox}
+        add={(list) => setPoints(slot.id, [...(slot.max === 1 ? [] : points), ...list.map((point) => ({ ...point, id: point.id ?? routeActions.nextPointId(slot.id) }))])} />}
       {fileError && <p className="hint hint-error">{fileError}</p>}
       {shown.map((point, index) => (
-        <div className="point-row" key={point.id}>
+        <div className={slot.timed ? "point-row timed-point" : "point-row"} key={point.id}>
           <span className="index">{slot.max === 1 ? "" : points.length > 26 ? index + 1 : stopLetter(index)}</span>
           <span className="coord" title={coordinate(point)}>
             {coordinate(point, slot.timed ? 3 : slot.weighted ? 4 : 5)}
           </span>
           {slot.weighted && <input className="mini" type="number" aria-label="Weight" title="Weight" value={point.weight ?? 1} min={0} step={1} onChange={(event) => updatePoint(slot.id, index, { weight: event.target.value === "" ? undefined : Number(event.target.value) })} />}
-          {slot.timed && (
-            <>
-              <input className="mini clock" type="text" aria-label="Earliest arrival" title="Earliest arrival (HH:MM)" placeholder="from" defaultValue={formatClock(point.earliest_s)} onBlur={(event) => setWindow(slot.id, index, "earliest_s", event.target.value)} />
-              <input className="mini clock" type="text" aria-label="Latest arrival" title="Latest arrival (HH:MM)" placeholder="until" defaultValue={formatClock(point.latest_s)} onBlur={(event) => setWindow(slot.id, index, "latest_s", event.target.value)} />
-            </>
-          )}
+          {slot.timed && <StopTiming point={point} slot={slot.id} index={index} />}
           {slot.kinds && (
             <select className="mini" aria-label="Kind" value={point.kind ?? slot.kinds[0]} onChange={(event) => updatePoint(slot.id, index, { kind: event.target.value })}>
               {slot.kinds.map((kind) => (
@@ -363,27 +287,36 @@ function SlotEditor({ tool, slot, active, multiple }: { tool: ToolDef; slot: Slo
   );
 }
 
-function setWindow(slot: string, index: number, key: "earliest_s" | "latest_s", text: string) {
-  try {
-    updatePoint(slot, index, { [key]: parseClock(text) });
-  } catch {
-    // Left as it was; the field shows what was typed.
-  }
-}
-
-function OptionGroup({ tool, name, fields, form, service }: { tool: ToolDef; name: string; fields: Field[]; form: Record<string, unknown>; service: ServiceInfo | null }) {
-  const key = `${tool.id}:${name}`;
-  const open = useStore((s) => s.openGroups[key] === true);
-  const defaults = fieldDefaults(tool);
-  const changed = fields.filter((field) => form[field.key] !== undefined && form[field.key] !== "" && form[field.key] !== defaults[field.key]).length;
+function StopTiming({ slot, index, point }: { slot: string; index: number; point: InputPoint }) {
+  const [error, setError] = useState("");
+  const arrival = (key: "earliest_s" | "latest_s", label: string) => (
+    <label className="field">
+      <span>{label}</span>
+      <input type="text" placeholder="HH:MM" defaultValue={formatClock(point[key])}
+        onBlur={(event) => {
+          try {
+            const value = parseClock(event.target.value);
+            event.target.value = formatClock(value);
+            updatePoint(slot, index, { [key]: value });
+            setError("");
+          } catch {
+            event.target.value = formatClock(point[key]);
+            setError("Time unchanged. Enter HH:MM or seconds.");
+          }
+        }}
+      />
+    </label>
+  );
   return (
-    <div className="group">
-      <button type="button" className="group-head" aria-expanded={open} onClick={() => setState((prev) => ({ openGroups: { ...prev.openGroups, [key]: !open } }))}>
-        <Icon name={open ? "chevron-down" : "chevron-right"} size={14} />
-        <span>{name}</span>
-        {changed > 0 && <span className="count">{changed} changed</span>}
-      </button>
-      {open && <Fields tool={tool} fields={fields} form={form} service={service} />}
+    <div className="arrival-window">
+      {arrival("earliest_s", "Earliest arrival")}
+      {arrival("latest_s", "Latest arrival")}
+      <label className="field">
+        <span>Service (s)</span>
+        <input type="number" min={0} step={1} placeholder="Default" value={point.service_s ?? ""}
+          onChange={(event) => updatePoint(slot, index, { service_s: event.target.value === "" ? undefined : Math.max(0, Number(event.target.value)) })} />
+      </label>
+      {error && <p className="field-wide hint-error" role="alert">{error}</p>}
     </div>
   );
 }
@@ -406,42 +339,11 @@ function RequestEditor({ tool }: { tool: ToolDef }) {
       {open && (
         <div className="fields">
           <label className="field field-wide">
-            <span>The request this form sends, as JSON. Edit it to use options the form does not show.</span>
+            <span>Request JSON</span>
             <textarea className="code" rows={10} spellCheck={false} value={text} placeholder={preview?.error ?? ""} onChange={(event) => setState((prev) => ({ raw: { ...prev.raw, [tool.id]: event.target.value } }))} />
           </label>
-          {raw !== null && (
-            <button type="button" className="btn btn-quiet btn-small" onClick={() => setState((prev) => ({ raw: { ...prev.raw, [tool.id]: null } }))}>
-              Use the form again
-            </button>
-          )}
         </div>
       )}
-    </div>
-  );
-}
-
-function ToolPicker({ tool }: { tool: ToolDef }) {
-  return (
-    <div className="tool-picker">
-      <label className="field field-wide">
-        <span className="sr-only">Analysis</span>
-        <select value={tool.id} onChange={(event) => setState({ tool: event.target.value as ToolDef["id"] })} className="tool-select">
-          {GROUP_ORDER.map((group) => {
-            const tools = TOOLS.filter((entry) => entry.group === group);
-            if (!tools.length) return null;
-            return (
-              <optgroup key={group} label={GROUP_LABELS[group]}>
-                {tools.map((entry) => (
-                  <option key={entry.id} value={entry.id}>
-                    {entry.label}
-                  </option>
-                ))}
-              </optgroup>
-            );
-          })}
-        </select>
-      </label>
-      <p className="tool-description">{tool.description}</p>
     </div>
   );
 }
@@ -454,6 +356,9 @@ export function ToolPanel() {
   const activeSlot = useStore((s) => s.activeSlot[tool.id]);
   const profileId = useStore((s) => s.profileId);
   const feedId = useStore((s) => s.feedId);
+  const active = profileId ?? service?.default_profile_id ?? "";
+  const compare = useStore((s) => s.compareProfiles);
+  const toggleCompare = (id: string) => setState((prev) => ({ compareProfiles: prev.compareProfiles.includes(id) ? prev.compareProfiles.filter((x) => x !== id) : [...prev.compareProfiles, id] }));
   const running = useStore((s) => s.running);
   const progress = useStore((s) => s.runProgress);
   const live = useStore((s) => s.live);
@@ -464,7 +369,8 @@ export function ToolPanel() {
   useEffect(() => {
     if (loaded && isHeavy(tool)) engine().warm();
   }, [tool, loaded]);
-  useStore((s) => s.raw[tool.id]);
+  const raw = useStore((s) => s.raw[tool.id]);
+  useStore((s) => tool.input === "viewport" ? s.viewport : null);
   const form = { ...fieldDefaults(tool), ...(stored ?? {}) };
   const plan = service ? currentPlan(tool.id) : null;
   const feedMissing = needsFeed(tool) && !!service && service.loaded_transit_feeds.length === 0;
@@ -474,21 +380,17 @@ export function ToolPanel() {
 
   return (
     <div className="panel-body">
-      <div className="panel-scroll">
-        <ToolPicker tool={tool} />
+      <div className="panel-scroll analysis-inputs" key={tool.id}>
+        <div className="tool-picker">
+          <h1>{tool.label}</h1>
+          {tool.id !== "route" && <p className="tool-description">{tool.description}</p>}
+        </div>
         {service && tool.usesProfile && service.loaded_profiles.length > 0 && (
-          <div className="fields">
-            <label className="field field-wide">
-              <span>Travel profile</span>
-              <select value={profileId ?? service.default_profile_id} onChange={(event) => setState({ profileId: event.target.value })}>
-                {service.loaded_profiles.map((profile) => (
-                  <option key={profile.profile_id} value={profile.profile_id}>
-                    {profile.profile_id}
-                  </option>
-                ))}
-              </select>
-            </label>
-          </div>
+          <ProfileControl
+            profiles={service?.loaded_profiles ?? []} selected={active}
+            choose={(id) => setState({ profileId: id, compareProfiles: compare.filter((other) => other !== id) })}
+            compare={tool.buildEach ? compare : undefined} toggle={toggleCompare}
+          />
         )}
         {service && needsFeed(tool) && service.loaded_transit_feeds.length > 1 && (
           <div className="fields">
@@ -521,22 +423,11 @@ export function ToolPanel() {
         )}
         {tool.input === "cells" && service && <CellsPanel />}
         {tool.input === "editor" && service && <GtfsEditorPanel />}
-        {tool.input === "viewport" && <p className="hint section">Uses the area the map shows. Move or zoom the map, then run.</p>}
-        <Fields tool={tool} fields={commonFields(tool)} form={form} service={service} />
+        {tool.id === "network" && <p className="hint section">Move or zoom the map to choose an area.</p>}
+        <Options key={tool.id} fields={withTurnRestrictions(tool)} form={form} grid="fields" initiallyOpen={tool.input !== "routes" || tool.group === "transit"}
+          render={(field) => <FieldControl key={field.key} tool={tool} field={field} value={form[field.key]} service={service} />} />
         {tool.id === "traffic" && <TrafficStatus />}
-        {fieldGroups(tool).length > 0 && (
-          <div className="groups">
-            {fieldGroups(tool).map(([name, fields]) => (
-              <OptionGroup key={name} tool={tool} name={name} fields={fields} form={form} service={service} />
-            ))}
-            <RequestEditor tool={tool} />
-          </div>
-        )}
-        {fieldGroups(tool).length === 0 && (
-          <div className="groups">
-            <RequestEditor tool={tool} />
-          </div>
-        )}
+        {tool.input !== "cells" && tool.input !== "editor" && <div className="groups"><RequestEditor tool={tool} /></div>}
       </div>
       {tool.input !== "cells" && tool.input !== "editor" && (
       <div className="run-bar">
@@ -545,7 +436,11 @@ export function ToolPanel() {
             {fmtNumber(matrix.cells)} cells: computed in {fmtNumber(matrix.chunks)} parts and written to a CSV file of about {formatBytes(matrix.fileBytes)}, so memory stays level.
           </p>
         )}
-        {blocked && <p className="note">{blocked}</p>}
+        {raw != null && <div className="request-warning" role="status">Using edited JSON. Form changes are ignored.
+          <button type="button" className="journey-action" onClick={() => setState((prev) => ({ raw: { ...prev.raw, [tool.id]: null } }))}>Use the form</button>
+        </div>}
+        {blocked && <p className="note" role="status">{blocked}</p>}
+        {(!service || feedMissing) && <button type="button" className="journey-action" onClick={() => setState({ panel: "data" })}>{feedMissing ? "Add timetable" : "Open data"}</button>}
         {running && progress && (
           <div className="run-progress" role="status">
             <div className="bar">
@@ -562,13 +457,13 @@ export function ToolPanel() {
             </button>
           ) : (
             <button type="button" className="btn btn-primary" disabled={!!blocked} onClick={() => void runTool(tool.id, { fit: true })}>
-              {tool.runLabel ?? `Run ${tool.label.toLowerCase()}`}
+              {tool.id === "route" ? "Calculate route" : tool.runLabel ?? `Run ${tool.label.toLowerCase()}`}
             </button>
           )}
           {tool.live && (
             <label className="check" title="Run again whenever a point or option changes">
               <input type="checkbox" checked={live} onChange={(event) => setState({ live: event.target.checked })} />
-              <span>Live</span>
+              <span>Run on change</span>
             </label>
           )}
           <kbd className="kbd-hint" aria-hidden="true">
@@ -584,7 +479,10 @@ export function ToolPanel() {
 /** Runs the current tool from the keyboard. */
 export function runCurrentTool(): void {
   const state = getState();
-  if (state.service && !state.running) void runTool(state.tool, { fit: true });
+  const tool = TOOL_BY_ID[state.tool];
+  if (!state.service || state.running || !tool || tool.input === "editor" || tool.input === "cells") return;
+  if (needsFeed(tool) && !state.service.loaded_transit_feeds.length) return;
+  if (!currentPlan(state.tool).error) void runTool(state.tool, { fit: true });
 }
 
 /** The transit tools that take several feeds and live data. */

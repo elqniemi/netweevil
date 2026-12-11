@@ -89,6 +89,7 @@ export function PerfHud() {
   return (
     <aside className={`hud${open ? " is-open" : ""}`} aria-label="Request timings">
       <button type="button" className="hud-strip" onClick={() => setState({ hudOpen: !open })} aria-expanded={open} title={open ? "Hide request timings" : "Show request timings"}>
+        {!open ? "Timings" : <>
         <span className="hud-last">
           {!last.ok && <span className="hud-status err">{last.status ? `HTTP ${last.status}` : "Failed"}</span>}
           <span className="hud-path">{last.tool}</span>
@@ -98,6 +99,7 @@ export function PerfHud() {
         <span className="hud-count muted">
           {timings.length} {timings.length === 1 ? "request" : "requests"}
         </span>
+        </>}
         <Icon name={open ? "chevron-down" : "chevron-up"} size={12} />
       </button>
       {open && (

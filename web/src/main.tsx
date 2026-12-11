@@ -13,6 +13,9 @@ import "./styles/view3d.css";
 import "./editors/transit/transit.css";
 // The edit pickers of the transit tools use the timetable editor's styles.
 import "./editors/timetable/timetable.css";
+import "../../frontend/src/workspace/navigation.css";
+import "./ui/inputs.css";
+import "./ui/outcomes.css";
 
 applySharedLink();
 createRoot(document.getElementById("root")!).render(

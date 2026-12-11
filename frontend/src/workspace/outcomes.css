@@ -1,0 +1,76 @@
+.results .outcome-figures {
+  display: flex;
+  flex-wrap: wrap;
+  margin: 0;
+  gap: 12px 0;
+  font-variant-numeric: tabular-nums;
+}
+.outcome-figures > div {
+  padding-right: 20px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.outcome-figures > div + div {
+  padding-left: 20px;
+  border-left: 1px solid var(--outcome-line);
+}
+.outcome-figures dt {
+  color: var(--outcome-muted);
+  font-size: 13px;
+}
+.outcome-figures dd {
+  margin: 3px 0 0;
+  font-size: 20px;
+  font-weight: 600;
+  line-height: 1.25;
+}
+.outcome-routes ul {
+  list-style: none;
+  margin: 6px 0 12px;
+  padding: 0;
+  max-height: 170px;
+  overflow-y: auto;
+  border-block: 1px solid var(--outcome-line);
+}
+.outcome-routes button {
+  background: transparent;
+  border: 0;
+  cursor: pointer;
+  padding: 5px;
+  min-height: 32px;
+  color: var(--accent);
+}
+.outcome-routes button:disabled {
+  color: var(--outcome-muted);
+  cursor: default;
+}
+.outcome-caption {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+}
+.outcome-routes li > button {
+  display: grid;
+  width: 100%;
+  grid-template-columns: 10px 1fr auto auto;
+  align-items: center;
+  text-align: left;
+  border-radius: 0;
+  gap: 8px;
+  color: inherit;
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+.outcome-routes li > button:is(:hover, [aria-pressed="true"]) {
+  background: color-mix(in srgb, var(--accent) 10%, transparent);
+}
+.outcome-swatch {
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+}
+.outcome-routes .run-error {
+  grid-column: 3 / -1;
+  color: var(--outcome-error);
+}

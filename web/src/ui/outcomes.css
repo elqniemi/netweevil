@@ -1,0 +1,125 @@
+@import "../../../frontend/src/workspace/outcomes.css";
+
+.stage .results {
+  --outcome-line: var(--line);
+  --outcome-muted: var(--ink-2);
+  --outcome-error: var(--danger);
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius-1);
+  box-shadow: var(--shadow-1);
+  container-type: inline-size;
+}
+.stage .results-closed {
+  container-type: normal;
+}
+.results .outcome-routes {
+  max-width: 560px;
+}
+.results .outcome-picker {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  padding: var(--space-2) var(--space-4);
+  border-bottom: 1px solid var(--line);
+}
+.outcome-picker select {
+  max-width: 350px;
+  min-width: 0;
+}
+.results .outcome-info {
+  border-top: 1px solid var(--line);
+  color: var(--ink-2);
+}
+.results .outcome-info summary {
+  padding: 8px 0;
+  cursor: pointer;
+}
+.results .outcome-figures + .steps {
+  border-top: 1px solid var(--line);
+  margin-top: 12px;
+}
+.results .menu {
+  max-height: 40dvh;
+  overflow: auto;
+  min-width: min(250px, 70vw);
+  border: 1px solid var(--line);
+}
+.results .menu button {
+  flex: none;
+  min-height: 32px;
+}
+.results .menu button:focus-visible {
+  outline-offset: -2px;
+}
+.results .table-wrap {
+  overflow: auto;
+  max-height: 32dvh;
+}
+.results .results-body-table {
+  display: flex;
+  flex-direction: column;
+}
+.results .results-body-table .table-wrap {
+  max-height: none;
+  min-height: 80px;
+}
+.results .outcome-pages {
+  position: sticky;
+  top: 0;
+  left: 0;
+  z-index: 2;
+  background: var(--surface);
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  padding-inline: var(--space-4);
+  height: 40px;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+.results .outcome-pages + table th {
+  top: 40px;
+}
+.results .results-title {
+  min-width: 0;
+}
+.results .results-title span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.results .json-bar {
+  flex-wrap: wrap;
+}
+@container (max-width: 590px) {
+  .results-head {
+    flex-wrap: wrap;
+    padding-top: 4px;
+    row-gap: 0;
+  }
+  .results-head .tabs {
+    order: 1;
+    flex: 1 0 100%;
+    min-height: 36px;
+  }
+  .results-head .tabs button {
+    flex: 1;
+  }
+}
+@media (max-width: 760px) {
+  .stage .results:not(.results-closed) {
+    border-width: 1px 0 0;
+    border-radius: 0;
+    box-shadow: none;
+  }
+  .results .results-fit {
+    display: inline-flex;
+  }
+}
+
+.results .menu hr {
+  width: 100%;
+  margin: 4px 0;
+  border: 0;
+  border-top: 1px solid var(--line);
+}

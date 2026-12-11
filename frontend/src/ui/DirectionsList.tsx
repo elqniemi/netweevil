@@ -1,7 +1,14 @@
 import { useMemo, useState } from "react";
+import { FigurePair } from "../workspace/Outcomes";
+import * as display from "./format";
 import { PALETTE, routeColor } from "../geo/features";
-import { flyTo, useStore, type ResultRecord, type RunRecord } from "../state/store";
+import { flyTo, requestFit, setState, useStore, type ResultRecord, type RunRecord } from "../state/store";
 import { fmtDistance, fmtDuration } from "./format";
+
+export function chooseRun(runs: RunRecord[], index: number | null) {
+  setState({ selectedRun: index, selectedPart: null });
+  if (index === null || runs[index]?.features.features.length) requestFit(index);
+}
 
 export interface Lane {
   indications: string[];
@@ -173,16 +180,20 @@ function ManeuverIcon({ kind, exit }: { kind: string; exit: number | null }) {
 export function DirectionsList({ result }: { result: ResultRecord }) {
   const selectedRun = useStore((s) => s.selectedRun);
   useStore((s) => s.mapTone);
-  const [scope, setScope] = useState<number | null>(null);
   const [active, setActive] = useState<number | null>(null);
   const multi = result.runs.length > 1;
-  const index = Math.min(scope ?? selectedRun ?? 0, result.runs.length - 1);
+  const index = Math.min(selectedRun ?? 0, result.runs.length - 1);
   const run: RunRecord | undefined = result.runs[index];
   const directions = useMemo(() => (run ? extractDirections(run.response) : null), [run]);
 
+  const picker = multi && (
+    <select value={index} onChange={(e) => { setActive(null); chooseRun(result.runs, Number(e.target.value)); }} aria-label="Route">
+      {result.runs.map((r, i) => <option key={i} value={i}>{r.label}</option>)}
+    </select>
+  );
   if (!run) return null;
-  if (run.error) return <p className="error-text">{run.error}</p>;
-  if (!directions || !directions.maneuvers.length) return <p className="muted">No maneuvers in this response.</p>;
+  if (run.error) return <>{picker}<p className="error-text">{run.error}</p></>;
+  if (!directions?.maneuvers.length) return <>{picker}<p className="muted">No directions for this route.</p></>;
 
   const total = directions.summary;
   const totalDistance = total.total_distance_m ?? directions.maneuvers.reduce((a, m) => a + m.distance_m, 0);
@@ -192,19 +203,11 @@ export function DirectionsList({ result }: { result: ResultRecord }) {
 
   return (
     <div className="directions">
+      <FigurePair entries={[["total_travel_time_s", totalTime], ["total_distance_m", totalDistance]]} display={display} />
       <div className="directions-head">
-        {multi && (
-          <select value={index} onChange={(e) => setScope(Number(e.target.value))} aria-label="Route">
-            {result.runs.map((r, i) => (
-              <option key={i} value={i}>
-                {r.label}
-              </option>
-            ))}
-          </select>
-        )}
+        {picker}
         <span className="directions-swatch" style={{ background: color }} />
-        <strong>{fmtDuration(totalTime)}</strong>
-        <span className="muted">{fmtDistance(totalDistance)}</span>
+        <strong>Directions</strong>
         <span className="spacer" />
         <span className="muted">{directions.maneuvers.length} steps</span>
       </div>

@@ -1,11 +1,13 @@
 import { useEffect, useMemo, useState } from "react";
-import { downloadJson, downloadText, timestampSlug, toCsv, type TableData } from "../geo/export";
+import { copyText, downloadJson, downloadText, timestampSlug, toCsv, type TableData } from "../geo/export";
 import { PALETTE, routeColor } from "../geo/features";
-import { currentPlan, exportRequest, exportResponse, fetchServerGeojson, mapGeojson } from "../state/run";
-import { requestFit, setState, useStore, type ResultRecord, type RunRecord } from "../state/store";
+import { exportRequest, exportResponse, fetchServerGeojson, mapGeojson } from "../state/run";
+import { clearMap, requestFit, setState, useStore, type ResultRecord, type RunRecord } from "../state/store";
 import { TOOL_BY_ID } from "../tools/registry";
+import { FigurePair, ResultTabs, RouteComparison, splitFigures } from "../workspace/Outcomes";
+import * as display from "./format";
 import { DataTable } from "./DataTable";
-import { DirectionsList } from "./DirectionsList";
+import { chooseRun, DirectionsList } from "./DirectionsList";
 import { TransitDirectionsList } from "./TransitDirectionsList";
 import { TransitAnswerNotes } from "../editors/transit/TransitAnswerNotes";
 import { HeightSummary, RouteExtras, TripSummary } from "./RouteExtras";
@@ -188,8 +190,10 @@ function mergedTables(runs: RunRecord[]): TableCandidate[] {
         contexts.set(table.path, []);
         order.push(table.path);
       }
-      byPath.get(table.path)!.push(...table.rows.map((row) => ({ route: run.label, ...row })));
-      contexts.get(table.path)!.push(...(table.timeContexts ?? table.rows.map(() => undefined)));
+      const rows = byPath.get(table.path)!;
+      for (const row of table.rows) rows.push({ ...row, run_label: run.label });
+      const times = contexts.get(table.path)!;
+      for (let i = 0; i < table.rows.length; i++) times.push(table.timeContexts?.[i]);
     }
   });
   const out: TableCandidate[] = [{ path: "routes", rows: runRows(runs).rows, timeContexts: runs.map((run) => transitTimeContext(run.response)) }];
@@ -206,12 +210,9 @@ function flattenRow(row: Record<string, unknown>): Record<string, unknown> {
       else out[k] = `${v.length} items`;
     } else {
       const obj = v as Record<string, unknown>;
-      let scalarCount = 0;
       for (const [ik, iv] of Object.entries(obj)) {
         if (iv === null || typeof iv !== "object") {
           out[`${k}.${ik}`] = iv;
-          scalarCount += 1;
-          if (scalarCount > 12) break;
         }
       }
     }
@@ -223,7 +224,7 @@ function toTable(candidate: TableCandidate): TableData {
   const rows = candidate.rows.map(flattenRow);
   const columns: string[] = [];
   const seen = new Set<string>();
-  for (const row of rows.slice(0, 200)) for (const key of Object.keys(row)) if (!seen.has(key)) (seen.add(key), columns.push(key));
+  for (const row of rows) for (const key of Object.keys(row)) if (!seen.has(key)) (seen.add(key), columns.push(key));
   return { columns, rows };
 }
 
@@ -258,18 +259,16 @@ export function ResultsPanel() {
     return (
       <section className="results results-empty" aria-label="Results">
         {progress}
-        <EmptyResults />
+        {running && !job && <p role="status">Running…</p>}
       </section>
     );
   }
   const hasSteps = result.tool === "directions";
-  const tabs = hasSteps ? (["steps", "summary", "table", "json"] as const) : (["summary", "table", "json"] as const);
-  const labels = { steps: "Directions", summary: "Summary", table: "Table", json: "JSON" };
   const shown = tab === "steps" && !hasSteps ? "summary" : tab;
   // A run that was not sent, or whose every request failed, has nothing for the tabs: the header carries the error.
   if (resultFailed(result)) {
     return (
-      <section className="results" aria-label="Results">
+      <section className="results results-failed" aria-label="Results">
         {progress}
         <ResultHeader result={result} />
         <FailureDetails result={result} />
@@ -280,13 +279,7 @@ export function ResultsPanel() {
     <section className="results" aria-label="Results">
       {progress}
       <ResultHeader result={result} />
-      <div className="tabs" role="tablist">
-        {tabs.map((t) => (
-          <button key={t} type="button" role="tab" aria-selected={shown === t} className={shown === t ? "is-active" : ""} onClick={() => setState({ resultsTab: t })}>
-            {labels[t]}
-          </button>
-        ))}
-      </div>
+      <ResultTabs current={shown} hasSteps={hasSteps} onPick={(resultsTab) => setState({ resultsTab })} />
       {shown === "steps" && <DirectionsList result={result} />}
       {shown === "summary" && <SummaryTab result={result} />}
       {shown === "table" && <TableTab result={result} />}
@@ -326,27 +319,6 @@ function FailureDetails({ result }: { result: ResultRecord }) {
       {lines.length > 8 && <li className="muted">and {lines.length - 8} more</li>}
     </ul>
   );
-}
-
-/** Before the first run: what the tool still needs, or that it is ready to run. */
-function EmptyResults() {
-  const toolId = useStore((s) => s.tool);
-  const service = useStore((s) => s.service);
-  const running = useStore((s) => s.running);
-  // The sentence follows the inputs as they are placed.
-  useStore((s) => s.points);
-  useStore((s) => s.routes);
-  useStore((s) => s.form[toolId]);
-  useStore((s) => s.feedId);
-  useStore((s) => (TOOL_BY_ID[toolId].input === "viewport" ? s.viewport : null));
-  const tool = TOOL_BY_ID[toolId];
-  if (tool.input === "editor") return <p className="empty-state">The editor has no results. Build the feed, then use it in the transit analyses.</p>;
-  if (tool.id === "simulation") return <p className="empty-state">Start a simulation, then select it in the list to play it on the map.</p>;
-  if (!service) return <p className="empty-state">Load a dataset in Setup to run analyses.</p>;
-  if (running) return <p className="empty-state">Running…</p>;
-  const plan = currentPlan(toolId, service);
-  const missing = plan.error && !plan.raw ? plan.error.replace(/\.$/, "") : null;
-  return <p className="empty-state">{missing ? `${missing}. The result is shown here.` : `Ready. ${tool.runLabel ?? `Run ${tool.label.toLowerCase()}`} to see the result here.`}</p>;
 }
 
 const VRP_EXPORT_FILES: Record<string, { label: string; extension: string; mime: string }> = {
@@ -390,9 +362,7 @@ function ResultHeader({ result }: { result: ResultRecord }) {
   const slug = `${result.tool}_${timestampSlug()}`;
   const runs = result.runs;
   const failed = runs.filter((r) => r.error).length;
-  const ok = runs.length - failed;
-  const sumMs = runs.reduce((a, r) => a + r.timing.totalMs, 0);
-  const bytes = runs.reduce((a, r) => a + r.timing.responseBytes, 0);
+  const selected = useStore((s) => s.selectedRun);
   const single = runs.length === 1 ? runs[0] : null;
   const featureCount = result.features.features.length;
 
@@ -413,17 +383,18 @@ function ResultHeader({ result }: { result: ResultRecord }) {
   };
 
   const downloads: MenuItem[] = [
+    ...(runs.length > 1 ? [{ id: "comparison", label: "Route comparison (CSV)", onSelect: () => downloadText(`${slug}.routes.csv`, toCsv(runRows(runs)), "text/csv") }] : []),
     { id: "response", label: "Response (JSON)", onSelect: () => downloadJson(`${slug}.json`, exportResponse(result)) },
     { id: "map", label: "Map features (GeoJSON)", disabled: !featureCount, title: "The features as drawn on the map", onSelect: () => downloadJson(`${slug}.map.geojson`, mapGeojson()) },
     ...exportItems(result, slug),
-    ...(tool.supportsGeojson ? [{ id: "server", label: "GeoJSON from the API", disabled: busy !== null, title: "Sends the request again with format=geojson", onSelect: () => void exportServerGeojson() }] : []),
+    ...(tool.supportsGeojson ? [{ id: "server", label: "Recalculate as GeoJSON", disabled: busy !== null, title: "Sends the request again with format=geojson", onSelect: () => void exportServerGeojson() }] : []),
     { id: "request", label: "Request (JSON)", onSelect: () => downloadJson(`${slug}.request.json`, exportRequest(result)) },
   ];
 
   return (
     <div className="results-head">
       <div className="results-title">
-        <h2>{tool.label}</h2>
+        <h2>{tool.label} result</h2>
         {/* Only failures get a status label; success is the normal case. */}
         {result.error ? (
           <span className="pill pill-error">Not sent</span>
@@ -432,25 +403,22 @@ function ResultHeader({ result }: { result: ResultRecord }) {
         ) : (
           !single && failed > 0 && <span className="pill pill-error">{failed} of {runs.length} failed</span>
         )}
-        {!result.error && (
-          <div className="results-actions">
-            <button type="button" className="icon-btn" onClick={() => requestFit()} disabled={!featureCount} title="Zoom the map to the result" aria-label="Zoom the map to the result">
+        <div className="results-actions">
+          {!result.error && <>
+            <button type="button" className="icon-btn" onClick={() => requestFit(selected)} disabled={!featureCount} title="Zoom the map to the result" aria-label="Zoom the map to the result">
               <Icon name="fit" />
             </button>
-            <Menu items={downloads} align="right" title="Download the result">
+            <Menu items={downloads} align="right" label="Export the result" title="Export the result">
               <Icon name="download" />
-              {busy === "server" ? "Fetching…" : "Download"}
+              {busy === "server" ? "Fetching…" : "Export"}
             </Menu>
-          </div>
-        )}
-      </div>
-      {!result.error && (
-        <div className="results-meta">
-          {single ? fmtMs(single.timing.totalMs) : `${ok} of ${runs.length} routes · ${fmtMs(result.wallMs)} elapsed, ${fmtMs(sumMs)} summed`} · {fmtBytes(bytes)} · {featureCount.toLocaleString("en-US")} map {featureCount === 1 ? "feature" : "features"}
-          {result.live ? " · run on change" : ""}
-          {message ? ` · ${message}` : ""}
+          </>}
+          <button type="button" className="icon-btn" onClick={clearMap} title="Remove the result" aria-label="Remove the result">
+            <Icon name="close" />
+          </button>
         </div>
-      )}
+      </div>
+      {message && <p role="status">{message}</p>}
       {result.error && <p className="error-text">{result.error}</p>}
       {single?.error && <p className="error-text">{single.error}</p>}
     </div>
@@ -466,8 +434,7 @@ function RunsTable({ result }: { result: ResultRecord }) {
   const multi = result.runs.length > 1;
   const select = (index: number) => {
     const next = selected === index ? null : index;
-    setState({ selectedRun: next });
-    if (next !== null && result.runs[next].features.features.length) requestFit(next);
+    chooseRun(result.runs, next);
   };
   return (
     <DataTable
@@ -500,28 +467,21 @@ function SummaryTab({ result }: { result: ResultRecord }) {
   const multi = result.runs.length > 1;
   const run = result.runs[selected ?? 0] ?? null;
   const entries = useMemo(() => (run ? summaryEntries(run.response) : []), [run]);
+  const { lead, rest } = splitFigures(entries);
+  useStore((s) => s.mapTone);
   const service = run && isPlainObject(run.response) && isPlainObject(run.response.service) ? run.response.service : null;
   const hints = run ? Object.entries(run.timing.serverHints) : [];
   // The planning tools draw their own summary.
   const planned = result.tool === "vrp" || result.tool === "location_allocation";
   return (
     <div className="summary">
-      {multi && (
-        <div className="runs-block">
-          <RunsTable result={result} />
-        </div>
-      )}
-      {run && multi && (
-        <div className="table-toolbar summary-run-title">
-          <span className="run-swatch" style={{ background: run.error ? PALETTE.grey : routeColor(run.colorIndex) }} />
-          <strong>{run.label}</strong>
-          {run.error && <span className="error-text">{run.error}</span>}
-        </div>
-      )}
-      {run && entries.length === 0 && !run.error && result.tool !== "height" && !planned && <p className="empty-state">This response has no summary figures. See Table or JSON.</p>}
-      {entries.length > 0 && !planned && (
-        <dl className="kv kv-figures">
-          {entries.map(([k, v]) => {
+      <RouteComparison runs={result.runs} figures={summaryEntries} selected={selected} onSelect={(index) => chooseRun(result.runs, index)} color={routeColor} display={display} />
+      {multi && run?.error && <p className="error-text">{run.error}</p>}
+      {run && entries.length === 0 && !run.error && result.tool !== "height" && !planned && <p className="empty-state">Open Table or JSON to inspect this result.</p>}
+      {!planned && <FigurePair entries={lead} display={display} />}
+      {rest.length > 0 && !planned && (
+        <dl className="outcome-details">
+          {rest.map(([k, v]) => {
             const text = fmtValue(k, v, transitTimeContext(run?.response));
             // A sentence (a warning, a reason) reads as text and takes the full row.
             return (
@@ -540,10 +500,15 @@ function SummaryTab({ result }: { result: ResultRecord }) {
       {run && !run.error && result.tool === "location_allocation" && <SitingSummary run={run} />}
       {run && !run.error && <RouteExtras run={run} />}
       {run && !run.error && isPlainObject(run.response) && <TransitAnswerNotes service={run.response.service} result={run.response.result} />}
-      {(service || hints.length > 0) && (
+      {run && (
         <details className="service-context">
           <summary>Run details</summary>
           <dl className="kv">
+            <div><dt>Elapsed time</dt><dd>{fmtMs(result.wallMs)}</dd></div>
+            {multi && <div><dt>Combined time</dt><dd>{fmtMs(result.runs.reduce((sum, item) => sum + item.timing.totalMs, 0))}</dd></div>}
+            <div><dt>Response size</dt><dd>{fmtBytes(run.timing.responseBytes)}</dd></div>
+            <div><dt>Map features</dt><dd>{run.features.features.length.toLocaleString()}</dd></div>
+            {result.live && <div><dt>Trigger</dt><dd>Run on change</dd></div>}
             {service &&
               serviceEntries(service).map(([k, v]) => (
                 <div key={k}>
@@ -568,8 +533,9 @@ function TableTab({ result }: { result: ResultRecord }) {
   const tool = TOOL_BY_ID[result.tool];
   const multi = result.runs.length > 1;
   // -1 = all routes (merged), otherwise one run.
-  const [scope, setScope] = useState<number>(multi ? -1 : 0);
-  const effectiveScope = multi ? scope : 0;
+  const selectedRun = useStore((s) => s.selectedRun);
+  const [scope, setScope] = useState<number>(selectedRun ?? -1);
+  const effectiveScope = multi ? (scope < result.runs.length ? scope : -1) : 0;
   const tables = useMemo(
     () => (effectiveScope === -1 ? mergedTables(result.runs) : findTables(result.runs[effectiveScope]?.response ?? null)),
     [result.runs, effectiveScope],
@@ -578,13 +544,16 @@ function TableTab({ result }: { result: ResultRecord }) {
   useEffect(() => setSelected(preferredIndex(tables, tool.tableKey)), [tables, tool.tableKey]);
   const candidate = tables[Math.min(selected, tables.length - 1)];
   const table = useMemo(() => (candidate ? toTable(candidate) : null), [candidate]);
-  if (!table || !candidate) return <p className="empty-state">This response has no lists of rows. See Summary or JSON.</p>;
-  const isRoutes = candidate.path === "routes";
+  const isRoutes = effectiveScope === -1 && candidate?.path === "routes";
   return (
     <div className="table-tab">
       <div className="table-toolbar">
         {multi && (
-          <select value={effectiveScope} onChange={(e) => setScope(Number(e.target.value))} aria-label="Route scope">
+          <select value={effectiveScope} onChange={(e) => {
+            const index = Number(e.target.value);
+            setScope(index);
+            chooseRun(result.runs, index === -1 ? null : index);
+          }} aria-label="Route scope">
             <option value={-1}>All routes</option>
             {result.runs.map((run, i) => (
               <option key={i} value={i}>
@@ -593,22 +562,26 @@ function TableTab({ result }: { result: ResultRecord }) {
             ))}
           </select>
         )}
-        <select value={Math.min(selected, tables.length - 1)} onChange={(e) => setSelected(Number(e.target.value))} aria-label="Row set">
-          {tables.map((t, i) => (
-            <option key={t.path} value={i}>
-              {t.path || "root"} ({t.rows.length})
-            </option>
-          ))}
-        </select>
-        <button type="button" className="btn btn-small" onClick={() => downloadText(`${result.tool}_${candidate.path.replace(/[^a-z0-9]+/gi, "_")}_${timestampSlug()}.csv`, toCsv(table), "text/csv")} title="Download these rows as CSV">
-          <Icon name="download" />
-          CSV
-        </button>
-        <span className="muted">
-          {table.rows.length.toLocaleString("en-US")} {table.rows.length === 1 ? "row" : "rows"} · {table.columns.length} columns
-        </span>
+        {candidate && table && (
+          <>
+            <select value={Math.min(selected, tables.length - 1)} onChange={(e) => setSelected(Number(e.target.value))} aria-label="Row set">
+              {tables.map((t, i) => (
+                <option key={t.path} value={i}>
+                  {fieldLabel(t.path.replace(/^result\./, "")) || "Rows"} ({t.rows.length})
+                </option>
+              ))}
+            </select>
+            <button type="button" className="btn btn-small" onClick={() => downloadText(`${result.tool}_${candidate.path.replace(/[^a-z0-9]+/gi, "_")}_${timestampSlug()}.csv`, toCsv(table), "text/csv")} title="Download these rows as CSV">
+              <Icon name="download" />
+              CSV
+            </button>
+            <span className="muted">
+              {table.rows.length.toLocaleString("en-US")} {table.rows.length === 1 ? "row" : "rows"} · {table.columns.length} columns
+            </span>
+          </>
+        )}
       </div>
-      {isRoutes ? <RunsTable result={result} /> : <DataTable key={`${effectiveScope}:${candidate.path}`} table={table} timeContexts={candidate.timeContexts} />}
+      {!table || !candidate ? <p className="empty-state">No rows for this result. See Summary or JSON.</p> : isRoutes ? <RunsTable result={result} /> : <DataTable key={`${effectiveScope}:${candidate.path}`} table={table} timeContexts={candidate.timeContexts} />}
     </div>
   );
 }
@@ -616,28 +589,30 @@ function TableTab({ result }: { result: ResultRecord }) {
 function JsonTab({ result }: { result: ResultRecord }) {
   const selectedRun = useStore((s) => s.selectedRun);
   const multi = result.runs.length > 1;
-  const [scope, setScope] = useState<number | null>(null);
-  const index = scope ?? selectedRun ?? 0;
+  const [request, setRequest] = useState(false);
+  const [notice, setNotice] = useState("");
+  const index = selectedRun ?? 0;
   const run = result.runs[index] ?? null;
-  const text = useMemo(() => {
-    const value = run ? (run.response ?? { error: run.error }) : { error: result.error };
-    const full = JSON.stringify(value, null, 2);
-    return full.length > 200_000 ? `${full.slice(0, 200_000)}\n… truncated (${fmtBytes(full.length)} total; download the response for the full body)` : full;
-  }, [run, result.error]);
+  const full = useMemo(() => JSON.stringify(request ? run?.requestBody : run?.response ?? { error: run?.error }, null, 2) ?? "", [run, request]);
+  const text = full.length > 200_000 ? `${full.slice(0, 200_000)}\n… Copy or export to read the full JSON.` : full;
+  useEffect(() => setNotice(""), [full]);
   return (
     <div className="table-tab">
-      {multi && (
-        <div className="table-toolbar">
-          <select value={index} onChange={(e) => setScope(Number(e.target.value))} aria-label="Route">
-            {result.runs.map((r, i) => (
-              <option key={i} value={i}>
-                {r.label}
-              </option>
-            ))}
+      <div className="table-toolbar">
+        {multi && (
+          <select value={index} onChange={(e) => chooseRun(result.runs, Number(e.target.value))} aria-label="Route">
+            {result.runs.map((r, i) => <option key={i} value={i}>{r.label}</option>)}
           </select>
-          {run && <span className="muted">{fmtMs(run.timing.totalMs)} · {fmtBytes(run.timing.responseBytes)}</span>}
-        </div>
-      )}
+        )}
+        <select aria-label="JSON content" value={request ? "request" : "reply"} onChange={(e) => setRequest(e.target.value === "request")}>
+          <option value="reply">Response</option>
+          <option value="request">Request</option>
+        </select>
+        <button type="button" className="btn btn-small" onClick={async () => setNotice(await copyText(full) ? "Copied" : "Clipboard unavailable")}>
+          <Icon name="copy" /> Copy
+        </button>
+        <span role="status">{notice}</span>
+      </div>
       <pre className="json-view">{text}</pre>
     </div>
   );

@@ -1,15 +1,12 @@
-import { openProfiles } from "../editors/profile/host";
-import { openTimetable } from "../editors/timetable/host";
-import { openTransitFeeds } from "../editors/transit/host";
+import { Brand, FindTool } from "../../../frontend/src/workspace/Navigation";
 import { anySidePanelOpen, closeSidePanels } from "../editors/sidePanels";
 import { setCellBrush, useCellBrush } from "../state/cellBrush";
 import { clickTarget, setClickTarget, useMapEdit } from "../state/mapEdit";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { formatBytes } from "../engine/budget";
 import { automaticMemoryLimit, currentBudget, deviceMemoryGib, engine, largestWorkerBytes, measureMemory, memoryProbe, setMemoryLimit } from "../state/engine";
 import { shareUrl } from "../state/share";
-import { clearAll, resolvedTheme, setState, useStore, type Basemap, type Theme } from "../state/store";
-import { GROUP_LABELS, GROUP_ORDER, TOOLS } from "../tools/catalog";
+import { resolvedTheme, setState, useStore, type Basemap, type Theme } from "../state/store";
 import { copyText } from "../geo/export";
 import { fieldLabel, fmtValue } from "./format";
 import { Icon } from "./icons";
@@ -50,18 +47,14 @@ export function TopBar() {
       <button type="button" className="icon-btn" aria-label={sidebarOpen ? "Hide the side panel" : "Show the side panel"} aria-pressed={sidebarOpen} onClick={() => (anySidePanelOpen() ? closeSidePanels() : setState({ sidebarOpen: !sidebarOpen }))}>
         <Icon name="panel" />
       </button>
-      <span className="wordmark">NetWeevil</span>
+      <Brand />
       {service && (
-        <button type="button" className="dataset-chip" title="Stored data" onClick={() => { closeSidePanels(); setState({ panel: "data", sidebarOpen: true }); }}>
+        <button type="button" className="dataset-chip" title="Stored data" onClick={() => { closeSidePanels(); setState({ panel: "data", sidebarOpen: true, resultsOpen: false }); }}>
           <Icon name="layers" size={14} />
           <span className="dataset-name">{service.dataset.dataset_id}</span>
         </button>
       )}
-      <button type="button" className="search-button" onClick={() => setState({ paletteOpen: true })}>
-        <Icon name="search" size={14} />
-        <span>Search analyses and actions</span>
-        <kbd>Ctrl K</kbd>
-      </button>
+      <FindTool onClick={() => setState({ paletteOpen: true })} />
       <span className="spacer" />
       <MemoryMeter />
       {service && (
@@ -79,7 +72,7 @@ export function TopBar() {
           <Icon name={copied ? "check" : "link"} />
         </button>
       )}
-      <button type="button" className={`jobs-button${jobsOpen ? " is-open" : ""}`} aria-expanded={jobsOpen} onClick={() => setState({ jobsOpen: !jobsOpen })}>
+      <button type="button" aria-label="Jobs" className={`jobs-button${jobsOpen ? " is-open" : ""}`} aria-expanded={jobsOpen} onClick={() => setState({ jobsOpen: !jobsOpen })}>
         <Icon name="jobs" />
         <span>Jobs</span>
         {running.length > 0 && <span className="count count-accent">{running.length} running</span>}
@@ -115,125 +108,6 @@ export function JobsPanel() {
       </header>
       {jobs.length === 0 ? <p className="placeholder floating-empty">Imports and loading show up here, with their progress.</p> : <ul className="job-list">{jobs.map((job) => <JobRow key={job.id} job={job} now={now} />)}</ul>}
     </aside>
-  );
-}
-
-// --- Command palette ---------------------------------------------------------------------
-
-interface Command {
-  id: string;
-  label: string;
-  group: string;
-  detail?: string;
-  run: () => void;
-}
-
-function commands(): Command[] {
-  const list: Command[] = [];
-  for (const group of GROUP_ORDER) {
-    for (const tool of TOOLS.filter((entry) => entry.group === group)) {
-      list.push({ id: `tool:${tool.id}`, label: tool.label, group: GROUP_LABELS[group], detail: tool.description, run: () => setState({ tool: tool.id, panel: "tool", sidebarOpen: true }) });
-    }
-  }
-  const action = (id: string, label: string, run: () => void) => list.push({ id, label, group: "Actions", run });
-  action("data", "Open stored data and imports", () => setState({ panel: "data", sidebarOpen: true }));
-  action("profiles", "Create or edit travel profiles", () => openProfiles());
-  action("feeds", "Transit feeds: catalogue, feed sets, links and live data", () => openTransitFeeds());
-  action("timetable", "Edit timetables: new lines, frequencies, variants", () => openTimetable({ kind: "list" }));
-  action("jobs", "Show jobs", () => setState({ jobsOpen: true }));
-  action("settings", "Open settings", () => setState({ settingsOpen: true }));
-  action("clear", "Remove all points and the result", clearAll);
-  action("light", "Use the light theme", () => setState({ theme: "light" }));
-  action("dark", "Use the dark theme", () => setState({ theme: "dark" }));
-  action("system", "Follow the device theme", () => setState({ theme: "system" }));
-  action("share", "Copy a link to these points and options", () => void copyText(shareUrl()));
-  return list;
-}
-
-export function CommandPalette() {
-  const open = useStore((s) => s.paletteOpen);
-  const [query, setQuery] = useState("");
-  const [index, setIndex] = useState(0);
-  const input = useRef<HTMLInputElement | null>(null);
-  const all = useMemo(commands, [open]);
-  const words = query.toLowerCase().split(/\s+/).filter(Boolean);
-  const matches = all.filter((command) => {
-    const text = `${command.label} ${command.group} ${command.detail ?? ""}`.toLowerCase();
-    return words.every((word) => text.includes(word));
-  });
-  useEffect(() => {
-    if (open) {
-      setQuery("");
-      setIndex(0);
-      input.current?.focus();
-    }
-  }, [open]);
-  if (!open) return null;
-  const close = () => setState({ paletteOpen: false });
-  const choose = (command: Command | undefined) => {
-    if (!command) return;
-    close();
-    if (command.id.startsWith("tool:") || command.id === "data") closeSidePanels();
-    command.run();
-    // Keyboard users continue in the panel the command opened.
-    if (command.id.startsWith("tool:") || command.id === "data") {
-      requestAnimationFrame(() => document.querySelector<HTMLElement>("#panel select, #panel button:not([role=tab])")?.focus());
-    }
-  };
-  let lastGroup = "";
-  return (
-    <div className="scrim" onMouseDown={(event) => event.target === event.currentTarget && close()}>
-      <div className="palette" role="dialog" aria-label="Search analyses and actions">
-        <div className="palette-input">
-          <Icon name="search" />
-          <input
-            ref={input}
-            type="text"
-            value={query}
-            placeholder="Search analyses and actions"
-            aria-label="Search"
-            role="combobox"
-            aria-expanded="true"
-            aria-controls="palette-list"
-            aria-activedescendant={matches[index] ? `cmd-${matches[index].id}` : undefined}
-            onChange={(event) => {
-              setQuery(event.target.value);
-              setIndex(0);
-            }}
-            onKeyDown={(event) => {
-              if (event.key === "ArrowDown") {
-                event.preventDefault();
-                setIndex((current) => Math.min(matches.length - 1, current + 1));
-              } else if (event.key === "ArrowUp") {
-                event.preventDefault();
-                setIndex((current) => Math.max(0, current - 1));
-              } else if (event.key === "Enter") {
-                event.preventDefault();
-                choose(matches[index]);
-              } else if (event.key === "Escape") {
-                close();
-              }
-            }}
-          />
-        </div>
-        <ul className="palette-list" id="palette-list" role="listbox">
-          {matches.length === 0 && <li className="placeholder palette-empty">Nothing matches "{query}".</li>}
-          {matches.map((command, position) => {
-            const heading = command.group !== lastGroup ? command.group : null;
-            lastGroup = command.group;
-            return (
-              <li key={command.id} role="presentation">
-                {heading && <div className="palette-group">{heading}</div>}
-                <button type="button" id={`cmd-${command.id}`} role="option" aria-selected={position === index} className={`palette-item${position === index ? " is-active" : ""}`} onMouseEnter={() => setIndex(position)} onClick={() => choose(command)} ref={(element) => { if (position === index) element?.scrollIntoView({ block: "nearest" }); }}>
-                  <span className="palette-label">{command.label}</span>
-                  {command.detail && <span className="palette-detail">{command.detail}</span>}
-                </button>
-              </li>
-            );
-          })}
-        </ul>
-      </div>
-    </div>
   );
 }
 
