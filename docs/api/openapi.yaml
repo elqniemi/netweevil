@@ -2253,7 +2253,20 @@ paths:
       description: |
         Starts a background job that reads the tracks of the OSM file of the
         active dataset. New lines with `running.follow.network: rail` need
-        them.
+        them. Without a body the job reads the file that the dataset was
+        imported from. `source` names an upload with the OSM file instead,
+        for a workspace that no longer has that file.
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              properties:
+                source:
+                  type: string
+                  description: Name of an upload in `.netweevil/uploads/` with the OSM file of the dataset.
       responses:
         '200':
           description: The job started. The job `result` has `dataset_id`, `point_count` and `path`.

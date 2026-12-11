@@ -146,3 +146,15 @@ async fn the_edit_endpoints_answer_for_an_inline_document() {
     assert_eq!(compare["edit"]["edit_id"], "back");
     assert_eq!(compare["summary"]["added_runs"], 5);
 }
+
+#[tokio::test]
+async fn the_rail_tracks_read_an_upload_when_one_is_named() {
+    let api = Api::new();
+    let path = "/v1/workspace/rail-tracks";
+    for source in ["missing.osm.pbf", "../dataset.osm.pbf", ""] {
+        let (status, answer) = api.call("POST", path, json!({"source": source})).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{source}: {answer}");
+    }
+    let (status, _) = api.call("POST", path, json!({"other": 1})).await;
+    assert!(status.is_client_error());
+}
