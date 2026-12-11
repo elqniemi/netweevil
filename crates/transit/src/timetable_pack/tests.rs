@@ -25,9 +25,15 @@ fn sorted(mut connections: Vec<TransitConnection>) -> Vec<TransitConnection> {
     connections
 }
 
+fn encode_connections(connections: &[TransitConnection]) -> Result<Vec<u8>> {
+    let mut bytes = Vec::new();
+    write_connections(&mut bytes, connections)?;
+    Ok(bytes)
+}
+
 fn round_trip(connections: &[TransitConnection]) -> (u8, Vec<TransitConnection>) {
     let bytes = encode_connections(connections).unwrap();
-    (bytes[0], decode_connections(&bytes, &BOUNDS).unwrap())
+    (bytes[0], decode_connections(bytes, &BOUNDS).unwrap())
 }
 
 fn same(left: &[TransitConnection], right: &[TransitConnection]) -> bool {
@@ -74,7 +80,7 @@ fn unusual_orders_and_runs_fall_back_to_plain_connections() {
     }
 
     let bytes = encode_connections(&canonical).unwrap();
-    assert!(decode_connections(&bytes[..bytes.len() - 1], &BOUNDS).is_err());
+    assert!(decode_connections(bytes[..bytes.len() - 1].to_vec(), &BOUNDS).is_err());
     let narrow = ConnectionBounds { stops: 3, ..BOUNDS };
-    assert!(decode_connections(&bytes, &narrow).is_err());
+    assert!(decode_connections(bytes, &narrow).is_err());
 }

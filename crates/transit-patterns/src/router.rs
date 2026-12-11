@@ -81,6 +81,10 @@ impl PatternTransitRouter {
         &self.timetable
     }
 
+    pub fn shared_timetable(&self) -> Arc<PatternTimetable> {
+        Arc::clone(&self.timetable)
+    }
+
     pub fn transfer_profile_ids(&self) -> Vec<&str> {
         self.network_walks.keys().map(String::as_str).collect()
     }
@@ -336,9 +340,10 @@ impl Walks {
         }
     }
 
-    fn from_lists(lists: Vec<Vec<StopCandidate>>) -> Result<Self> {
+    /// The walks from each stop, in stop order.
+    fn from_lists<'a>(lists: impl Iterator<Item = &'a [StopCandidate]> + Clone) -> Result<Self> {
         let mut offsets = vec![0_u32];
-        let count = lists.iter().map(Vec::len).sum();
+        let count = lists.clone().map(<[_]>::len).sum();
         u32::try_from(count).context("the feed has too many transfer walks")?;
         let mut stops = Vec::with_capacity(count);
         let mut distances_m = Vec::with_capacity(count);
@@ -347,8 +352,11 @@ impl Walks {
             for walk in list {
                 stops.push(walk.stop_index);
                 distances_m.push(walk.distance_m);
-                times_s.extend(walk.transfer_time_s);
-                transfers.extend(walk.network_transfer);
+                if let Some(transfer) = walk.network_transfer() {
+                    // The time of a precomputed walk, at any speed.
+                    times_s.push(walk.walk_s(0.0));
+                    transfers.push(transfer);
+                }
             }
             offsets.push(stops.len() as u32);
         }
@@ -386,21 +394,20 @@ impl WalkSet {
             |id| timetable.stop_index(id),
             &table,
         )?;
-        let mut reverse = vec![Vec::new(); lists.len()];
-        for (from, list) in lists.iter().enumerate() {
+        let mut reverse = vec![Vec::new(); timetable.stop_count()];
+        for (from, list) in lists.rows().enumerate() {
             for walk in list {
-                reverse[walk.stop_index as usize].push(StopCandidate {
-                    stop_index: from as u32,
-                    ..*walk
-                });
+                let mut back = *walk;
+                back.stop_index = from as u32;
+                reverse[walk.stop_index as usize].push(back);
             }
         }
         for list in &mut reverse {
             list.sort_by(|left, right| left.distance_m.total_cmp(&right.distance_m));
         }
         Ok(Self {
-            outgoing: Walks::from_lists(lists)?,
-            incoming: Some(Walks::from_lists(reverse)?),
+            outgoing: Walks::from_lists(lists.rows())?,
+            incoming: Some(Walks::from_lists(reverse.iter().map(Vec::as_slice))?),
             table: Some(table),
         })
     }
@@ -498,12 +505,7 @@ impl PatternTimetable {
                 let [stop_lon, stop_lat] = self.stop_points[stop as usize];
                 let distance_m = haversine_m(lon, lat, stop_lon, stop_lat);
                 if distance_m <= max_distance_m {
-                    found.push(StopCandidate {
-                        stop_index: stop,
-                        distance_m,
-                        transfer_time_s: None,
-                        network_transfer: None,
-                    });
+                    found.push(StopCandidate::straight_line(stop, distance_m));
                 }
             }
         };
@@ -555,6 +557,6 @@ impl PatternTimetable {
                 walks
             })
             .collect::<Vec<_>>();
-        Walks::from_lists(lists)
+        Walks::from_lists(lists.iter().map(Vec::as_slice))
     }
 }

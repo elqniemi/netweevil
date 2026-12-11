@@ -354,7 +354,7 @@ pub struct TransitTrip {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TransitShape {
     pub shape_id: String,
-    pub points: Vec<[f64; 2]>,
+    pub points: crate::shape_points::TransitShapePoints,
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize)]

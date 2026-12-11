@@ -15,9 +15,10 @@ use std::sync::Arc;
 use anyhow::Result;
 
 use crate::bounds::{ForwardReach, forward_reach, reachability};
+use crate::csr::Csr;
 use crate::legs::{
     build_transit_route_stop_segments, build_transit_route_stops, coalesce_transit_legs,
-    reconstruct_arrive_by_legs, seconds_for_distance, summarize_legs, transit_leg_minimums_enabled,
+    reconstruct_arrive_by_legs, summarize_legs, transit_leg_minimums_enabled,
     transit_legs_satisfy_minimums,
 };
 use crate::model::{
@@ -27,8 +28,8 @@ use crate::model::{
 };
 use crate::router::{transit_leg_signature, unreachable_transit_route_diagnostic};
 use crate::runtime::{
-    StateMap, StopCandidate, StreetCandidate, TransitRuntime, best_street_candidates,
-    build_run_links,
+    DepartureIndex, StateMap, StopCandidate, StreetCandidate, TransitRuntime,
+    best_street_candidates, previous_connections,
 };
 
 /// Egress, transfer, and access legs may sit outside the connection search
@@ -43,19 +44,19 @@ pub(crate) struct BackwardIndex {
     timetable: Arc<BackwardTimetable>,
     /// Per stop, the transfers that end there. Transfer tables are directed,
     /// so the reverse scan cannot read the forward adjacency.
-    reverse_transfers: Vec<Vec<ReverseTransfer>>,
+    reverse_transfers: Csr<ReverseTransfer>,
 }
 
 /// The transfer-independent half of [`BackwardIndex`], shared by the indexes
 /// of every transfer profile.
 pub(crate) struct BackwardTimetable {
     /// Per stop, connections ending there, ordered by arrival time.
-    arrivals_by_stop: Vec<Vec<u32>>,
+    arrivals_by_stop: Csr<u32>,
     /// Previous connection on the same vehicle, or u32::MAX at its first stop.
     previous_connection: Vec<u32>,
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, Default)]
 struct ReverseTransfer {
     from_stop_index: u32,
     /// Slot inside `transfer_candidates[from_stop_index]`, so the walk time
@@ -65,38 +66,47 @@ struct ReverseTransfer {
 }
 
 impl BackwardTimetable {
-    pub(crate) fn build(bundle: &TransitBundle) -> Self {
-        let mut arrivals_by_stop = vec![Vec::<u32>::new(); bundle.stops.len()];
-        for (connection_index, connection) in bundle.connections.iter().enumerate() {
-            let connection_index = connection_index as u32;
-            if let Some(arrivals) = arrivals_by_stop.get_mut(connection.to_stop_index as usize) {
-                arrivals.push(connection_index);
-            }
-        }
-        for arrivals in &mut arrivals_by_stop {
+    pub(crate) fn build(bundle: &TransitBundle, departures: &DepartureIndex) -> Self {
+        let stops = bundle.stops.len() as u32;
+        let mut arrivals_by_stop = Csr::group(
+            bundle.stops.len(),
+            bundle
+                .connections
+                .iter()
+                .enumerate()
+                .filter(move |(_, connection)| connection.to_stop_index < stops)
+                .map(|(index, connection)| (connection.to_stop_index, index as u32)),
+        );
+        arrivals_by_stop.for_each_row_mut(|arrivals| {
             arrivals.sort_unstable_by_key(|index| bundle.connections[*index as usize].arrival_s);
-        }
+        });
         Self {
             arrivals_by_stop,
-            previous_connection: build_run_links(bundle).0,
+            previous_connection: previous_connections(&departures.next_connection),
         }
     }
 }
 
 impl BackwardIndex {
+    /// Bytes this index holds beside the shared timetable half.
+    pub(crate) fn transfer_bytes(&self) -> usize {
+        self.reverse_transfers.bytes()
+    }
+
     pub(crate) fn build(
         bundle: &TransitBundle,
-        transfer_candidates: &[Vec<StopCandidate>],
+        departures: &DepartureIndex,
+        transfer_candidates: &Csr<StopCandidate>,
     ) -> Self {
         Self::with_timetable(
-            Arc::new(BackwardTimetable::build(bundle)),
+            Arc::new(BackwardTimetable::build(bundle, departures)),
             transfer_candidates,
         )
     }
 
     pub(crate) fn with_timetable(
         timetable: Arc<BackwardTimetable>,
-        transfer_candidates: &[Vec<StopCandidate>],
+        transfer_candidates: &Csr<StopCandidate>,
     ) -> Self {
         Self {
             timetable,
@@ -105,28 +115,29 @@ impl BackwardIndex {
     }
 }
 
-fn build_reverse_transfers(
-    transfer_candidates: &[Vec<StopCandidate>],
-) -> Vec<Vec<ReverseTransfer>> {
-    let mut reverse = vec![Vec::<ReverseTransfer>::new(); transfer_candidates.len()];
-    for (from_stop_index, candidates) in transfer_candidates.iter().enumerate() {
-        for (slot, candidate) in candidates.iter().enumerate() {
-            if candidate.stop_index as usize == from_stop_index {
-                continue;
-            }
-            let Some(incoming) = reverse.get_mut(candidate.stop_index as usize) else {
-                continue;
-            };
-            incoming.push(ReverseTransfer {
-                from_stop_index: from_stop_index as u32,
-                slot: slot as u32,
-                distance_m: candidate.distance_m,
-            });
-        }
-    }
-    for incoming in &mut reverse {
+fn build_reverse_transfers(transfer_candidates: &Csr<StopCandidate>) -> Csr<ReverseTransfer> {
+    let stops = transfer_candidates.len() as u32;
+    let mut reverse = Csr::group(
+        transfer_candidates.len(),
+        transfer_candidates
+            .entries()
+            .filter(move |(from_stop_index, _, candidate)| {
+                candidate.stop_index != *from_stop_index && candidate.stop_index < stops
+            })
+            .map(|(from_stop_index, slot, candidate)| {
+                (
+                    candidate.stop_index,
+                    ReverseTransfer {
+                        from_stop_index,
+                        slot,
+                        distance_m: candidate.distance_m,
+                    },
+                )
+            }),
+    );
+    reverse.for_each_row_mut(|incoming| {
         incoming.sort_by(|left, right| left.distance_m.total_cmp(&right.distance_m));
-    }
+    });
     reverse
 }
 
@@ -225,7 +236,6 @@ pub(crate) fn arrivals_at_or_before<'a>(
         .timetable
         .arrivals_by_stop
         .get(stop_index as usize)
-        .map(Vec::as_slice)
         .unwrap_or_default();
     let end =
         arrivals.partition_point(|index| bundle.connections[*index as usize].arrival_s <= limit_s);
@@ -260,7 +270,7 @@ pub(crate) struct ReverseTransferWalk {
 /// Transfer walks that end at `stop_index`, nearest first.
 pub(crate) fn reverse_transfer_walks<'a>(
     index: &'a BackwardIndex,
-    transfer_candidates: &'a [Vec<StopCandidate>],
+    transfer_candidates: &'a Csr<StopCandidate>,
     stop_index: u32,
     max_transfer_distance_m: f64,
     walk_speed_kph: f64,
@@ -268,7 +278,6 @@ pub(crate) fn reverse_transfer_walks<'a>(
     index
         .reverse_transfers
         .get(stop_index as usize)
-        .map(Vec::as_slice)
         .unwrap_or_default()
         .iter()
         .take_while(move |transfer| transfer.distance_m <= max_transfer_distance_m)
@@ -277,10 +286,8 @@ pub(crate) fn reverse_transfer_walks<'a>(
                 &transfer_candidates[transfer.from_stop_index as usize][transfer.slot as usize];
             ReverseTransferWalk {
                 from_stop_index: transfer.from_stop_index,
-                travel_time_s: candidate
-                    .transfer_time_s
-                    .unwrap_or_else(|| seconds_for_distance(candidate.distance_m, walk_speed_kph)),
-                network_transfer: candidate.network_transfer,
+                travel_time_s: candidate.walk_s(walk_speed_kph),
+                network_transfer: candidate.network_transfer(),
             }
         })
 }
@@ -483,7 +490,11 @@ fn backward_search(
     let index = match runtime.backward_index {
         Some(index) => index,
         None => {
-            owned_index = BackwardIndex::build(bundle, runtime.all_transfer_candidates());
+            owned_index = BackwardIndex::build(
+                bundle,
+                runtime.departures_by_stop,
+                runtime.all_transfer_candidates(),
+            );
             &owned_index
         }
     };

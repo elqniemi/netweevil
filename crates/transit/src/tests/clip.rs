@@ -783,7 +783,7 @@ fn a_clipped_shape_gives_the_leg_geometry_of_the_full_shape() {
     let (bundle, _) = import_clipped(&feed, &options(GtfsTripPolicy::Touching, 0));
     assert_eq!(bundle.shapes.len(), 1);
     assert_eq!(bundle.shapes[0].points.len(), 7);
-    assert_eq!(bundle.shapes[0].points[1], [6.02, 53.0]);
+    assert_eq!(bundle.shapes[0].points.get(1), [6.02, 53.0]);
     assert!(bundle.trips.iter().all(|trip| trip.shape_index == Some(0)));
 }
 

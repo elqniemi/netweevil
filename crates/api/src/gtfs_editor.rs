@@ -18,7 +18,7 @@ use netweevil_persist::{WorkspacePaths, list_json_files, read_json, write_json};
 use netweevil_transit::{
     GtfsScenario, ScenarioBuildOptions, ScenarioSummary, TransitBundle, TransitFeedManifest,
     TransitRoutePattern, TransitStop, TransitTimetableLayout, build_scenario_bundle,
-    read_transit_bundle, route_patterns, write_gtfs_zip,
+    read_transit_bundle, read_transit_bundle_stops, route_patterns, write_gtfs_zip,
 };
 use netweevil_transit_patterns::PatternTransitRouter;
 use serde::{Deserialize, Serialize};
@@ -142,17 +142,18 @@ fn base_stops(
                 .collect(),
         ));
     }
-    let bundle = base_bundle(&workspace.paths, feed_id)?;
+    let bundle_path = base_manifest(&workspace.paths, feed_id)?.bundle_path;
+    let stops = read_transit_bundle_stops(&bundle_path)
+        .with_context(|| format!("reading base transit bundle {bundle_path}"))?;
     Ok(Some(
-        bundle
-            .stops
+        stops
             .into_iter()
             .map(|stop| (stop.stop_id.clone(), stop))
             .collect(),
     ))
 }
 
-fn base_bundle(paths: &WorkspacePaths, feed_id: &str) -> Result<TransitBundle> {
+pub(crate) fn base_manifest(paths: &WorkspacePaths, feed_id: &str) -> Result<TransitFeedManifest> {
     if !crate::workspace::is_identifier(feed_id) {
         anyhow::bail!("'{feed_id}' is not a valid feed id");
     }
@@ -162,6 +163,11 @@ fn base_bundle(paths: &WorkspacePaths, feed_id: &str) -> Result<TransitBundle> {
     if manifest.timetable == TransitTimetableLayout::Patterns {
         return Err(PatternTransitRouter::unsupported(feed_id, EDITOR_BASE));
     }
+    Ok(manifest)
+}
+
+fn base_bundle(paths: &WorkspacePaths, feed_id: &str) -> Result<TransitBundle> {
+    let manifest = base_manifest(paths, feed_id)?;
     read_transit_bundle(&manifest.bundle_path)
         .with_context(|| format!("reading base transit bundle {}", manifest.bundle_path))
 }

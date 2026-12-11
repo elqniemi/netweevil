@@ -8,11 +8,14 @@
 mod backward;
 mod bounds;
 mod clip;
+mod csr;
 pub mod editor;
+mod expand;
 mod fare_engine;
 mod fare_import;
 mod fare_model;
 mod fare_search;
+mod feed;
 mod fusion;
 mod gtfs;
 #[doc(hidden)]
@@ -23,8 +26,10 @@ mod region;
 mod router;
 mod runtime;
 mod service_area;
+mod shape_points;
 mod stop_context;
 mod stop_costs;
+mod stop_times;
 mod timetable_pack;
 mod timetable_time;
 mod transfer_pack;
@@ -52,7 +57,10 @@ pub use fusion::{
     load_transit_stop_bindings, network_transfer, read_packed_transit_transfer_table,
     read_transit_transfer_table, write_transit_transfer_table,
 };
-pub use gtfs::{import_gtfs, read_transit_bundle, transit_import_summary, write_transit_bundle};
+pub use gtfs::{
+    import_gtfs, read_transit_bundle, read_transit_bundle_stops, transit_import_summary,
+    write_transit_bundle,
+};
 pub use model::{
     AccessMode, TRANSIT_BUNDLE_SCHEMA_VERSION, TRANSIT_STOP_BINDING_SCHEMA_VERSION,
     TRANSIT_TRANSFER_TABLE_SCHEMA_VERSION, TransitAlternativeOptions, TransitBundle,
@@ -74,6 +82,7 @@ pub use region::GtfsRegion;
 pub use router::{PreparedTransitRouter, execute_transit_route};
 pub use runtime::StreetTimeEstimator;
 pub use service_area::execute_transit_service_area;
+pub use shape_points::TransitShapePoints;
 pub use stop_context::{GtfsStopContext, read_gtfs_stop_context};
 pub use stop_costs::{TransitStopCost, TransitStopCostRequest, TransitStopCosts};
 pub use transfer_pack::{PackedTransitTransferTable, write_packed_transit_transfer_table};

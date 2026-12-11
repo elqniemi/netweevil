@@ -10,6 +10,7 @@ use crate::model::{
     TransitShape, TransitStreetPath,
 };
 use crate::runtime::{PrevStep, StateKey, TransitRuntime};
+use crate::shape_points::TransitShapePoints;
 
 pub(crate) fn reconstruct_legs<S: BuildHasher>(
     bundle: &TransitBundle,
@@ -721,12 +722,12 @@ pub fn shape_geometry_between_stops(
     let mut geometry = Vec::new();
     push_unique_point(&mut geometry, from);
     if from_index <= to_index {
-        for point in &shape.points[from_index..=to_index] {
-            push_unique_point(&mut geometry, *point);
+        for index in from_index..=to_index {
+            push_unique_point(&mut geometry, shape.points.get(index));
         }
     } else {
-        for point in shape.points[to_index..=from_index].iter().rev() {
-            push_unique_point(&mut geometry, *point);
+        for index in (to_index..=from_index).rev() {
+            push_unique_point(&mut geometry, shape.points.get(index));
         }
     }
     push_unique_point(&mut geometry, to);
@@ -759,11 +760,17 @@ pub fn shape_visit(from: &[usize], to: &[usize]) -> (usize, usize) {
 
 /// The points of a shape nearest to a place, in shape order: several when
 /// the shape passes the same point more than once, never none.
-pub fn nearest_shape_point_indexes(points: &[[f64; 2]], target: [f64; 2]) -> Vec<usize> {
+pub fn nearest_shape_point_indexes(points: &TransitShapePoints, target: [f64; 2]) -> Vec<usize> {
     let mut nearest = f64::INFINITY;
     let mut indexes = vec![0];
-    for (index, point) in points.iter().enumerate() {
-        let distance = point_distance_key(*point, target);
+    points.for_each(|index, point| {
+        // The latitude difference alone is a lower bound of the distance, and
+        // rules most points out without the cosine.
+        let dy = point[1] - target[1];
+        if dy * dy > nearest {
+            return;
+        }
+        let distance = point_distance_key(point, target);
         if distance < nearest {
             nearest = distance;
             indexes.clear();
@@ -771,7 +778,7 @@ pub fn nearest_shape_point_indexes(points: &[[f64; 2]], target: [f64; 2]) -> Vec
         } else if distance == nearest && indexes.last() != Some(&index) {
             indexes.push(index);
         }
-    }
+    });
     indexes
 }
 

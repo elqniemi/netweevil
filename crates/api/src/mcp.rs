@@ -92,7 +92,7 @@ pub async fn serve_mcp_stdio(
     if let Some(selection) = selection {
         let load_paths = paths.clone();
         tokio::task::spawn_blocking(move || {
-            let loaded = load_service_runtime(&load_paths, &selection, |_| {});
+            let loaded = load_service_runtime(&load_paths, &selection, None, |_| {});
             let state = match loaded {
                 Ok(runtime) => {
                     workspace.set_runtime(Some(Arc::new(runtime)));

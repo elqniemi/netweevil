@@ -34,19 +34,49 @@ impl TransitFeedRouter {
                     Arc::new(read_transit_bundle(&manifest.bundle_path).with_context(|| {
                         format!("reading transit bundle {}", manifest.bundle_path)
                     })?);
-                Self::Connections(Arc::new(if transfer_tables.is_empty() {
-                    PreparedTransitRouter::new(bundle)
-                } else {
-                    PreparedTransitRouter::new_with_packed_transfer_tables(bundle, transfer_tables)?
-                }))
+                Self::connections_router(bundle, transfer_tables)?
             }
             TransitTimetableLayout::Patterns => {
                 let timetable = Arc::new(PatternTimetable::open(&manifest.bundle_path)?);
-                Self::Patterns(Arc::new(
-                    PatternTransitRouter::new(timetable).with_transfer_tables(transfer_tables)?,
-                ))
+                Self::patterns_router(timetable, transfer_tables)?
             }
         })
+    }
+
+    /// A router on the loaded timetable of this one, with `transfer_tables`
+    /// in place of its own tables.
+    pub fn with_transfer_tables(
+        &self,
+        transfer_tables: Vec<PackedTransitTransferTable>,
+    ) -> Result<Self> {
+        match self {
+            Self::Connections(router) => {
+                Self::connections_router(router.shared_bundle(), transfer_tables)
+            }
+            Self::Patterns(router) => {
+                Self::patterns_router(router.shared_timetable(), transfer_tables)
+            }
+        }
+    }
+
+    fn connections_router(
+        bundle: Arc<TransitBundle>,
+        transfer_tables: Vec<PackedTransitTransferTable>,
+    ) -> Result<Self> {
+        Ok(Self::Connections(Arc::new(if transfer_tables.is_empty() {
+            PreparedTransitRouter::new(bundle)
+        } else {
+            PreparedTransitRouter::new_with_packed_transfer_tables(bundle, transfer_tables)?
+        })))
+    }
+
+    fn patterns_router(
+        timetable: Arc<PatternTimetable>,
+        transfer_tables: Vec<PackedTransitTransferTable>,
+    ) -> Result<Self> {
+        Ok(Self::Patterns(Arc::new(
+            PatternTransitRouter::new(timetable).with_transfer_tables(transfer_tables)?,
+        )))
     }
 
     pub fn layout(&self) -> TransitTimetableLayout {

@@ -5,6 +5,7 @@ use std::hash::{BuildHasher, BuildHasherDefault, Hasher};
 use anyhow::Result;
 
 use crate::backward::BackwardIndex;
+use crate::csr::Csr;
 use crate::legs::{haversine_m, seconds_for_distance};
 use crate::model::{
     AccessMode, TransitBundle, TransitConnection, TransitModeOptions, TransitStop,
@@ -13,68 +14,78 @@ use crate::model::{
 use crate::transfer_pack::PackedTransitTransferTable;
 
 pub(crate) struct DepartureIndex {
-    pub(crate) by_stop: Vec<Vec<u32>>,
+    /// Per stop, connections leaving there, ordered by departure time.
+    pub(crate) by_stop: Csr<u32>,
+    /// Next connection on the same vehicle, or u32::MAX at its last stop.
     pub(crate) next_connection: Vec<u32>,
     pub(crate) transfer_rules: crate::transfer_rules::TransferRuleIndex,
 }
 
-/// Links adjacent connections on each run in timetable order. Position matters
-/// when a vehicle visits the same stop more than once.
-pub(crate) fn build_run_links(bundle: &TransitBundle) -> (Vec<u32>, Vec<u32>) {
-    let mut previous = vec![u32::MAX; bundle.connections.len()];
-    let mut next = vec![u32::MAX; bundle.connections.len()];
-    let run_count = bundle
-        .connections
+/// Links each connection to the next one of its run, in timetable order.
+/// Position matters when a vehicle visits the same stop more than once.
+fn build_next_connections(bundle: &TransitBundle) -> Vec<u32> {
+    let connections = &bundle.connections;
+    let mut next = vec![u32::MAX; connections.len()];
+    let run_count = connections
         .iter()
         .map(|connection| connection.run_index as usize + 1)
         .max()
         .unwrap_or_default();
     let mut last_by_run = vec![u32::MAX; run_count];
-    let mut indexes = (0..bundle.connections.len() as u32).collect::<Vec<_>>();
-    if !bundle
-        .connections
-        .windows(2)
-        .all(|pair| pair[0].departure_s <= pair[1].departure_s)
-    {
-        indexes.sort_by_key(|index| bundle.connections[*index as usize].departure_s);
-    }
-    for index in indexes {
-        let connection = &bundle.connections[index as usize];
+    let mut link = |index: u32| {
+        let connection = &connections[index as usize];
         let last_index = &mut last_by_run[connection.run_index as usize];
-        if let Some(last) = bundle.connections.get(*last_index as usize)
+        if let Some(last) = connections.get(*last_index as usize)
             && last.to_stop_index == connection.from_stop_index
             && last.arrival_s <= connection.departure_s
         {
-            previous[index as usize] = *last_index;
             next[*last_index as usize] = index;
         }
         *last_index = index;
+    };
+    if connections.is_sorted_by_key(|connection| connection.departure_s) {
+        (0..connections.len() as u32).for_each(&mut link);
+    } else {
+        let mut indexes = (0..connections.len() as u32).collect::<Vec<_>>();
+        indexes.sort_by_key(|index| connections[*index as usize].departure_s);
+        indexes.into_iter().for_each(&mut link);
     }
-    (previous, next)
+    next
+}
+
+/// The reverse of the links to the next connection.
+pub(crate) fn previous_connections(next: &[u32]) -> Vec<u32> {
+    let mut previous = vec![u32::MAX; next.len()];
+    for (index, next) in next.iter().enumerate() {
+        if let Some(slot) = previous.get_mut(*next as usize) {
+            *slot = index as u32;
+        }
+    }
+    previous
 }
 
 pub(crate) fn build_departures_by_stop(bundle: &TransitBundle) -> DepartureIndex {
-    let mut departures_by_stop: Vec<Vec<u32>> = vec![Vec::new(); bundle.stops.len()];
-    let mut unsorted_stops = Vec::<usize>::new();
-    for (connection_index, connection) in bundle.connections.iter().enumerate() {
-        let stop_index = connection.from_stop_index as usize;
-        let departures = &mut departures_by_stop[stop_index];
-        if departures.last().is_some_and(|previous| {
-            bundle.connections[*previous as usize].departure_s > connection.departure_s
-        }) {
-            unsorted_stops.push(stop_index);
-        }
-        departures.push(connection_index as u32);
-    }
-    unsorted_stops.sort_unstable();
-    unsorted_stops.dedup();
-    for stop_index in unsorted_stops {
-        departures_by_stop[stop_index]
-            .sort_by_key(|index| bundle.connections[*index as usize].departure_s);
-    }
+    let connections = &bundle.connections;
+    let group = || {
+        let mut by_stop = Csr::group(
+            bundle.stops.len(),
+            connections
+                .iter()
+                .enumerate()
+                .map(|(index, connection)| (connection.from_stop_index, index as u32)),
+        );
+        by_stop.for_each_row_mut(|departures| {
+            let departure_s = |index: &u32| connections[*index as usize].departure_s;
+            if !departures.is_sorted_by_key(departure_s) {
+                departures.sort_by_key(departure_s);
+            }
+        });
+        by_stop
+    };
+    let (by_stop, next_connection) = rayon::join(group, || build_next_connections(bundle));
     DepartureIndex {
-        by_stop: departures_by_stop,
-        next_connection: build_run_links(bundle).1,
+        by_stop,
+        next_connection,
         transfer_rules: crate::transfer_rules::TransferRuleIndex::new(bundle),
     }
 }
@@ -82,22 +93,34 @@ pub(crate) fn build_departures_by_stop(bundle: &TransitBundle) -> DepartureIndex
 #[derive(Debug)]
 pub(crate) struct StopSpatialIndex {
     cell_degrees: f64,
-    cells: HashMap<(i32, i32), Vec<u32>>,
+    /// Occupied cells as `(column, row)`, sorted.
+    cells: Vec<(i32, i32)>,
+    /// Stops of each cell.
+    stops: Csr<u32>,
 }
 
 impl StopSpatialIndex {
     pub(crate) fn new(stops: &[TransitStop]) -> Self {
         let cell_degrees = 0.01_f64;
-        let mut cells = HashMap::<(i32, i32), Vec<u32>>::new();
-        for (stop_index, stop) in stops.iter().enumerate() {
-            cells
-                .entry(Self::cell_key(stop.lon, stop.lat, cell_degrees))
-                .or_default()
-                .push(stop_index as u32);
-        }
+        let keys = stops
+            .iter()
+            .map(|stop| Self::cell_key(stop.lon, stop.lat, cell_degrees))
+            .collect::<Vec<_>>();
+        let mut cells = keys.clone();
+        cells.sort_unstable();
+        cells.dedup();
+        cells.shrink_to_fit();
+        let stops = Csr::group(
+            cells.len(),
+            keys.iter().enumerate().map(|(stop, key)| {
+                let cell = cells.partition_point(|cell| cell < key);
+                (cell as u32, stop as u32)
+            }),
+        );
         Self {
             cell_degrees,
             cells,
+            stops,
         }
     }
 
@@ -141,30 +164,28 @@ impl StopSpatialIndex {
                 let stop = &bundle.stops[stop_index as usize];
                 let distance_m = haversine_m(lon, lat, stop.lon, stop.lat);
                 if distance_m <= max_distance_m {
-                    candidates.push(StopCandidate {
-                        stop_index,
-                        distance_m,
-                        transfer_time_s: None,
-                        network_transfer: None,
-                    });
+                    candidates.push(StopCandidate::straight_line(stop_index, distance_m));
                 }
             }
         };
         if wraps_longitude || cell_count > self.cells.len() as i64 {
-            for (&(col, row), stops) in &self.cells {
+            for (cell, &(col, row)) in self.cells.iter().enumerate() {
                 if (wraps_longitude || (col >= min_col && col <= max_col))
                     && row >= min_row
                     && row <= max_row
                 {
-                    visit(stops);
+                    visit(&self.stops[cell]);
                 }
             }
         } else {
             for col in min_col..=max_col {
-                for row in min_row..=max_row {
-                    if let Some(stops) = self.cells.get(&(col, row)) {
-                        visit(stops);
-                    }
+                let start = self.cells.partition_point(|cell| *cell < (col, min_row));
+                for (offset, _) in self.cells[start..]
+                    .iter()
+                    .take_while(|cell| **cell <= (col, max_row))
+                    .enumerate()
+                {
+                    visit(&self.stops[start + offset]);
                 }
             }
         }
@@ -185,23 +206,30 @@ pub(crate) fn build_transfer_candidates(
     bundle: &TransitBundle,
     stop_index: &StopSpatialIndex,
     max_distance_m: f64,
-) -> Vec<Vec<StopCandidate>> {
+) -> Csr<StopCandidate> {
     use rayon::prelude::*;
 
-    bundle
+    let parts = bundle
         .stops
-        .par_iter()
-        .map(|stop| {
-            let mut candidates =
-                stop_index.nearby_stops(bundle, stop.lon, stop.lat, max_distance_m);
-            candidates.sort_by(|left, right| {
-                left.distance_m
-                    .total_cmp(&right.distance_m)
-                    .then_with(|| left.stop_index.cmp(&right.stop_index))
-            });
-            candidates
+        .par_chunks(1024)
+        .map(|stops| {
+            let mut lengths = Vec::with_capacity(stops.len());
+            let mut items = Vec::new();
+            for stop in stops {
+                let mut candidates =
+                    stop_index.nearby_stops(bundle, stop.lon, stop.lat, max_distance_m);
+                candidates.sort_by(|left, right| {
+                    left.distance_m
+                        .total_cmp(&right.distance_m)
+                        .then_with(|| left.stop_index.cmp(&right.stop_index))
+                });
+                lengths.push(candidates.len() as u32);
+                items.append(&mut candidates);
+            }
+            (lengths, items)
         })
-        .collect()
+        .collect();
+    Csr::join(parts)
 }
 
 /// Network street-time oracle for access and egress legs. Hosts with street
@@ -325,7 +353,7 @@ pub(crate) struct TransitRuntime<'a> {
     pub(crate) bundle: &'a TransitBundle,
     pub(crate) departures_by_stop: &'a DepartureIndex,
     stop_index: &'a StopSpatialIndex,
-    transfer_candidates: &'a [Vec<StopCandidate>],
+    transfer_candidates: &'a Csr<StopCandidate>,
     /// Packed paths behind `StopCandidate::network_transfer` references.
     transfer_paths: Option<&'a PackedTransitTransferTable>,
     pub(crate) allowed_routes: Vec<bool>,
@@ -352,7 +380,7 @@ impl<'a> TransitRuntime<'a> {
         bundle: &'a TransitBundle,
         departures_by_stop: &'a DepartureIndex,
         stop_index: &'a StopSpatialIndex,
-        transfer_candidates: &'a [Vec<StopCandidate>],
+        transfer_candidates: &'a Csr<StopCandidate>,
         modes: &TransitModeOptions,
         street_estimator: Option<&'a dyn StreetTimeEstimator>,
     ) -> Self {
@@ -494,21 +522,59 @@ impl<'a> TransitRuntime<'a> {
 
     /// Whole transfer table, used to build and read the reverse adjacency an
     /// arrive-by scan walks.
-    pub(crate) fn all_transfer_candidates(&self) -> &'a [Vec<StopCandidate>] {
+    pub(crate) fn all_transfer_candidates(&self) -> &'a Csr<StopCandidate> {
         self.transfer_candidates
     }
 }
 
-#[derive(Debug, Clone, Copy)]
+/// A stop near another place. 24 bytes; a feed has one for each pair of stops
+/// within walking distance.
+#[derive(Debug, Clone, Copy, Default)]
 pub struct StopCandidate {
     pub stop_index: u32,
-    pub distance_m: f64,
-    /// `Some` for a precomputed network transfer; `None` means derive a
-    /// straight-line walking time from `distance_m` at request time.
-    pub transfer_time_s: Option<u32>,
     /// Index of the precomputed transfer in its packed table, whose path is
-    /// materialized only when a returned leg uses it.
-    pub network_transfer: Option<u32>,
+    /// materialized only when a returned leg uses it. `u32::MAX` for a
+    /// straight line.
+    network_transfer: u32,
+    /// Walking time of a precomputed transfer.
+    network_time_s: u32,
+    pub distance_m: f64,
+}
+
+impl StopCandidate {
+    pub fn straight_line(stop_index: u32, distance_m: f64) -> Self {
+        Self {
+            stop_index,
+            network_transfer: u32::MAX,
+            network_time_s: 0,
+            distance_m,
+        }
+    }
+
+    pub(crate) fn network(stop_index: u32, distance_m: f64, transfer: u32, time_s: u32) -> Self {
+        debug_assert_ne!(transfer, u32::MAX);
+        Self {
+            stop_index,
+            network_transfer: transfer,
+            network_time_s: time_s,
+            distance_m,
+        }
+    }
+
+    #[inline]
+    pub fn network_transfer(&self) -> Option<u32> {
+        (self.network_transfer != u32::MAX).then_some(self.network_transfer)
+    }
+
+    /// The precomputed walking time, else the time for the straight line.
+    #[inline]
+    pub fn walk_s(&self, walk_speed_kph: f64) -> u32 {
+        if self.network_transfer == u32::MAX {
+            seconds_for_distance(self.distance_m, walk_speed_kph)
+        } else {
+            self.network_time_s
+        }
+    }
 }
 
 /// Best street-mode connection between a point and a stop, picked across the

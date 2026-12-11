@@ -8,6 +8,7 @@ use netweevil_core::{
 };
 use netweevil_persist::manifest::{BundleRef, DatasetManifest};
 use netweevil_persist::{write_dataset_manifest, write_topology_bundle};
+use netweevil_transit_patterns::TransitFeedRouter;
 
 fn temp_workspace() -> WorkspacePaths {
     let unique = std::time::SystemTime::now()
@@ -318,11 +319,26 @@ async fn pattern_feeds_are_imported_loaded_and_dispatched() {
     let stored: Value = read_json(paths.transit_feeds_dir.join("wide.json")).unwrap();
     assert_eq!(stored["timetable"], "patterns");
 
+    let refusal = crate::gtfs_editor::base_manifest(&paths, "wide").unwrap_err();
+    assert!(
+        refusal.to_string().contains("default timetable"),
+        "{refusal}"
+    );
+
     let state = crate::traffic::tests::state();
     let runtime = state.runtime().unwrap_or_else(|_| panic!("a runtime"));
-    runtime.insert_transit_feed(
-        crate::state::load_transit_feed(&paths, "test", &Default::default(), "wide").unwrap(),
-    );
+    let load = |known: Option<&crate::state::LoadedTransitFeed>| {
+        crate::state::load_transit_feed(&paths, "test", &Default::default(), "wide", known).unwrap()
+    };
+    let first = load(None);
+    let again = load(Some(&first));
+    let (TransitFeedRouter::Patterns(left), TransitFeedRouter::Patterns(right)) =
+        (&first.router, &again.router)
+    else {
+        panic!("a pattern feed");
+    };
+    assert!(Arc::ptr_eq(left, right), "an unchanged feed is shared");
+    runtime.insert_transit_feed(again);
     let request = json!({"feed_id": "wide", "request": {
         "route_id": "late",
         "origin": {"id": "o", "lon": 6.0, "lat": 53.0},
@@ -387,4 +403,109 @@ async fn the_default_timetable_needs_a_first_service_date() {
             .expect("a refusal");
     let response = crate::traffic::tests::body(error.into_response()).await;
     assert!(response["error"].to_string().contains("service_start"));
+}
+
+/// Imports a feed with one trip of `stops` stops and registers it as `bus`.
+fn publish_feed(paths: &WorkspacePaths, stops: usize, imported_at: &str) {
+    let gtfs = paths.root.join("gtfs");
+    std::fs::create_dir_all(&gtfs).expect("feed directory");
+    let mut stop_rows = String::from("stop_id,stop_name,stop_lat,stop_lon\n");
+    let mut time_rows = String::from("trip_id,arrival_time,departure_time,stop_id,stop_sequence\n");
+    for stop in 0..stops {
+        stop_rows.push_str(&format!("s{stop},Stop {stop},53.2,6.{stop}\n"));
+        time_rows.push_str(&format!("t,08:0{stop}:00,08:0{stop}:00,s{stop},{stop}\n"));
+    }
+    for (name, text) in [
+        (
+            "agency.txt",
+            "agency_name,agency_url,agency_timezone\nA,https://example.org,Europe/Amsterdam\n",
+        ),
+        ("stops.txt", stop_rows.as_str()),
+        ("routes.txt", "route_id,route_type\nr,3\n"),
+        ("trips.txt", "route_id,service_id,trip_id\nr,day,t\n"),
+        ("stop_times.txt", time_rows.as_str()),
+        (
+            "calendar_dates.txt",
+            "service_id,date,exception_type\nday,20261214,1\n",
+        ),
+    ] {
+        std::fs::write(gtfs.join(name), text).expect("feed table");
+    }
+    let bundle = netweevil_transit::import_gtfs(
+        &gtfs,
+        netweevil_transit::TransitImportOptions {
+            name: "bus".into(),
+            source_label: "bus".into(),
+            service_start_date: "2026-12-14".into(),
+            service_days: 1,
+        },
+    )
+    .expect("feed imports");
+    let bundle_path = paths.transit_bundles_dir.join("bus.bin");
+    netweevil_transit::write_transit_bundle(&bundle_path, &bundle).expect("bundle writes");
+    assert_eq!(
+        netweevil_transit::read_transit_bundle_stops(&bundle_path)
+            .expect("stops read")
+            .len(),
+        stops
+    );
+    std::fs::create_dir_all(&paths.transit_feeds_dir).expect("manifest directory");
+    std::fs::write(
+        paths.transit_feeds_dir.join("bus.json"),
+        json!({
+            "feed_id": "bus",
+            "label": "bus",
+            "source_path": gtfs.display().to_string(),
+            "imported_at": imported_at,
+            "service_start_date": "2026-12-14",
+            "service_days": 1,
+            "agency_timezone": bundle.agency_timezone,
+            "time_origin_unix_s": bundle.time_origin_unix_s,
+            "stop_count": stops,
+            "route_count": 1,
+            "trip_count": 1,
+            "connection_count": stops - 1,
+            "bundle_path": bundle_path.display().to_string(),
+        })
+        .to_string(),
+    )
+    .expect("feed manifest");
+}
+
+#[test]
+fn reload_shares_an_unchanged_transit_feed_and_reads_a_new_one() {
+    let unique = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let root = std::env::temp_dir().join(format!("netweevil-api-feeds-{unique}"));
+    let paths = WorkspacePaths::discover(&root).expect("workspace");
+    let selection = WorkspaceConfig {
+        dataset_id: "city".to_string(),
+        default_profile: concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../examples/profiles/car_research_v1.yml"
+        )
+        .to_string(),
+        transit_feeds: vec!["bus".to_string()],
+        ..Default::default()
+    };
+    publish(&paths, &street(3), "first");
+    publish_feed(&paths, 3, "2026-12-11T00:00:00Z");
+    let workspace = Workspace::new(paths.clone(), None);
+    let loaded_router = || {
+        reload_runtime(&workspace, &selection, |_| {}).expect("workspace loads");
+        let runtime = workspace.runtime().expect("runtime loaded");
+        let feed = runtime.transit_feed("bus").expect("feed loaded");
+        Arc::clone(feed.router.connections("this test").expect("default"))
+    };
+    let first = loaded_router();
+    let second = loaded_router();
+    assert!(Arc::ptr_eq(&first, &second));
+
+    publish_feed(&paths, 4, "2026-12-11T00:00:01Z");
+    let third = loaded_router();
+    assert!(!Arc::ptr_eq(&second, &third));
+    assert_eq!(third.bundle().stops.len(), 4);
+    std::fs::remove_dir_all(root).expect("temporary workspace removed");
 }

@@ -269,7 +269,7 @@ impl PatternTimetable {
         let [start, end] = self.shape_ranges[shape as usize];
         let range = (start & !LONG_SHAPE) as usize..end as usize;
         let points = if start & LONG_SHAPE != 0 {
-            self.shape_points[range].to_vec()
+            self.shape_points[range].iter().copied().collect()
         } else {
             self.shape_points_e7[range]
                 .iter()

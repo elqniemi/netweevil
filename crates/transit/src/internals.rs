@@ -6,6 +6,7 @@
 //! connection engine changes how the compiler splits and inlines that
 //! engine, which made its queries slower.
 
+pub use crate::csr::Csr;
 pub use crate::fusion::index_transit_transfers;
 /// For the tests of the pattern engine, which run on the fixtures of this crate.
 pub use crate::gtfs::{GtfsFiles, build_bundle_from_files};

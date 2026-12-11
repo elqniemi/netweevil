@@ -8,6 +8,7 @@ use crate::bounds::{
     ArrivalEstimate, Reachability, ReverseWalks, TimetableShape, earliest_arrival_estimate,
     reachability, reverse_transfer_slots,
 };
+use crate::csr::Csr;
 use crate::fare_engine::FareEngine;
 use crate::fare_model::{TransitFareOptions, TransitJourneyFare};
 use crate::fare_search::{
@@ -16,8 +17,7 @@ use crate::fare_search::{
 use crate::fusion::index_transit_transfer_table;
 use crate::legs::{
     build_transit_route_stop_segments, build_transit_route_stops, coalesce_transit_legs,
-    reconstruct_legs, seconds_for_distance, summarize_legs, transit_leg_minimums_enabled,
-    transit_legs_satisfy_minimums,
+    reconstruct_legs, summarize_legs, transit_leg_minimums_enabled, transit_legs_satisfy_minimums,
 };
 use crate::model::{
     AccessMode, TransitBundle, TransitLeg, TransitModeOptions, TransitOutcome,
@@ -47,21 +47,21 @@ struct FinalCandidate {
 /// A loaded network transfer table: the routing adjacency plus the packed
 /// paths its candidates reference.
 struct NetworkTransfers {
-    candidates: Vec<Vec<StopCandidate>>,
+    candidates: Csr<StopCandidate>,
     table: PackedTransitTransferTable,
     /// Transfers by target stop, built on the first request that bounds its
     /// search with them.
-    reverse: OnceLock<Vec<Vec<(u32, u32)>>>,
+    reverse: OnceLock<Csr<(u32, u32)>>,
 }
 
 /// Transfer adjacency selected for one request.
 enum TransferSet {
-    Geometric(Arc<Vec<Vec<StopCandidate>>>),
+    Geometric(Arc<Csr<StopCandidate>>),
     Network(Arc<NetworkTransfers>),
 }
 
 impl TransferSet {
-    fn candidates(&self) -> &[Vec<StopCandidate>] {
+    fn candidates(&self) -> &Csr<StopCandidate> {
         match self {
             Self::Geometric(candidates) => candidates,
             Self::Network(transfers) => &transfers.candidates,
@@ -88,17 +88,58 @@ impl TransferSet {
     }
 }
 
+/// Values for the transfer radii in recent use. The latest one always stays;
+/// others stay while there are few of them and they are small together, so
+/// requests that alternate between radii do not rebuild them and arbitrary
+/// radii do not fill the memory.
+struct RadiusCache<T> {
+    /// `(radius bits, bytes, value)`, the latest used last.
+    entries: Vec<(u64, usize, T)>,
+}
+
+impl<T> Default for RadiusCache<T> {
+    fn default() -> Self {
+        Self {
+            entries: Vec::new(),
+        }
+    }
+}
+
+impl<T: Clone> RadiusCache<T> {
+    const MAX_ENTRIES: usize = 4;
+    const MAX_BYTES: usize = 64 << 20;
+
+    fn get(&mut self, radius: u64) -> Option<T> {
+        let position = self.entries.iter().position(|entry| entry.0 == radius)?;
+        self.entries[position..].rotate_left(1);
+        self.entries.last().map(|entry| entry.2.clone())
+    }
+
+    fn insert(&mut self, radius: u64, value: T, bytes: usize) {
+        self.entries.retain(|entry| entry.0 != radius);
+        self.entries.push((radius, bytes, value));
+        while self.entries.len() > 1
+            && (self.entries.len() > Self::MAX_ENTRIES
+                || self.entries.iter().map(|entry| entry.1).sum::<usize>() > Self::MAX_BYTES)
+        {
+            self.entries.remove(0);
+        }
+    }
+}
+
 pub struct PreparedTransitRouter {
     bundle: Arc<TransitBundle>,
     departures_by_stop: DepartureIndex,
     stop_index: StopSpatialIndex,
-    /// Keep only the latest geometric radius so arbitrary request radii do
-    /// not grow an unbounded cache. Active requests retain their Arc.
-    transfer_candidates: Mutex<Option<(u64, Arc<Vec<Vec<StopCandidate>>>)>>,
+    /// Straight-line transfers of the radii in recent use. Active requests
+    /// keep their Arc.
+    transfer_candidates: Mutex<RadiusCache<Arc<Csr<StopCandidate>>>>,
     network_transfers: HashMap<String, Arc<NetworkTransfers>>,
-    /// Reverse indexes per transfer profile, built on the first arrive-by
-    /// request that needs them and shared by every later request.
-    backward_indexes: Mutex<HashMap<(Option<String>, u64), Arc<BackwardIndex>>>,
+    /// Reverse transfers of the straight-line radii in recent use, built on
+    /// the first arrive-by request that needs them.
+    backward_indexes: Mutex<RadiusCache<Arc<BackwardIndex>>>,
+    /// The same for each transfer profile; kept for every later request.
+    network_backward_indexes: Mutex<HashMap<String, Arc<BackwardIndex>>>,
     /// Timetable half of the reverse indexes, shared across transfer profiles.
     backward_timetable: OnceLock<Arc<BackwardTimetable>>,
     /// Built on the first route request.
@@ -117,9 +158,10 @@ impl PreparedTransitRouter {
             bundle,
             departures_by_stop,
             stop_index,
-            transfer_candidates: Mutex::new(None),
+            transfer_candidates: Mutex::new(RadiusCache::default()),
             network_transfers: HashMap::new(),
-            backward_indexes: Mutex::new(HashMap::new()),
+            backward_indexes: Mutex::new(RadiusCache::default()),
+            network_backward_indexes: Mutex::new(HashMap::new()),
             backward_timetable: OnceLock::new(),
             timetable_shape: OnceLock::new(),
             fare_index: OnceLock::new(),
@@ -171,9 +213,10 @@ impl PreparedTransitRouter {
             bundle,
             departures_by_stop,
             stop_index,
-            transfer_candidates: Mutex::new(None),
+            transfer_candidates: Mutex::new(RadiusCache::default()),
             network_transfers,
-            backward_indexes: Mutex::new(HashMap::new()),
+            backward_indexes: Mutex::new(RadiusCache::default()),
+            network_backward_indexes: Mutex::new(HashMap::new()),
             backward_timetable: OnceLock::new(),
             timetable_shape: OnceLock::new(),
             fare_index: OnceLock::new(),
@@ -196,39 +239,48 @@ impl PreparedTransitRouter {
     fn backward_index_for(
         &self,
         modes: &TransitModeOptions,
-        transfers: &[Vec<StopCandidate>],
+        transfers: &Csr<StopCandidate>,
     ) -> Result<Arc<BackwardIndex>> {
-        let key = (
-            modes.transfer_profile_id.clone(),
-            if modes.transfer_profile_id.is_some() {
-                0
-            } else {
-                modes.max_transfer_distance_m.to_bits()
-            },
-        );
-        if let Some(index) = self
-            .backward_indexes
-            .lock()
-            .expect("transit backward index cache is poisoned")
-            .get(&key)
-        {
-            return Ok(Arc::clone(index));
+        let radius = modes.max_transfer_distance_m.to_bits();
+        let known = match &modes.transfer_profile_id {
+            Some(profile_id) => self
+                .network_backward_indexes
+                .lock()
+                .expect("transit backward index cache is poisoned")
+                .get(profile_id)
+                .cloned(),
+            None => self
+                .backward_indexes
+                .lock()
+                .expect("transit backward index cache is poisoned")
+                .get(radius),
+        };
+        if let Some(index) = known {
+            return Ok(index);
         }
-        let timetable = self
-            .backward_timetable
-            .get_or_init(|| Arc::new(BackwardTimetable::build(self.bundle.as_ref())));
+        let timetable = self.backward_timetable.get_or_init(|| {
+            Arc::new(BackwardTimetable::build(
+                self.bundle.as_ref(),
+                &self.departures_by_stop,
+            ))
+        });
         let index = Arc::new(BackwardIndex::with_timetable(
             Arc::clone(timetable),
             transfers,
         ));
-        let mut indexes = self
-            .backward_indexes
-            .lock()
-            .expect("transit backward index cache is poisoned");
-        if key.0.is_none() {
-            indexes.retain(|(profile, _), _| profile.is_some());
+        match &modes.transfer_profile_id {
+            Some(profile_id) => {
+                self.network_backward_indexes
+                    .lock()
+                    .expect("transit backward index cache is poisoned")
+                    .insert(profile_id.clone(), Arc::clone(&index));
+            }
+            None => self
+                .backward_indexes
+                .lock()
+                .expect("transit backward index cache is poisoned")
+                .insert(radius, Arc::clone(&index), index.transfer_bytes()),
         }
-        indexes.insert(key, Arc::clone(&index));
         Ok(index)
     }
 
@@ -242,17 +294,16 @@ impl PreparedTransitRouter {
                 .transfer_candidates
                 .lock()
                 .expect("transit transfer cache is poisoned");
-            if let Some((radius, candidates)) = cache.as_ref()
-                && *radius == key
-            {
-                return Ok(TransferSet::Geometric(Arc::clone(candidates)));
+            if let Some(candidates) = cache.get(key) {
+                return Ok(TransferSet::Geometric(candidates));
             }
             let candidates = Arc::new(build_transfer_candidates(
                 &self.bundle,
                 &self.stop_index,
                 modes.max_transfer_distance_m,
             ));
-            *cache = Some((key, Arc::clone(&candidates)));
+            let bytes = candidates.bytes();
+            cache.insert(key, Arc::clone(&candidates), bytes);
             return Ok(TransferSet::Geometric(candidates));
         };
         self.network_transfers
@@ -269,6 +320,11 @@ impl PreparedTransitRouter {
 
     pub fn bundle(&self) -> &TransitBundle {
         self.bundle.as_ref()
+    }
+
+    /// The bundle itself, for another router on the same feed.
+    pub fn shared_bundle(&self) -> Arc<TransitBundle> {
+        Arc::clone(&self.bundle)
     }
 
     /// Fare rules compiled for `options`. The search options in `optimize`
@@ -796,9 +852,7 @@ fn forward_search(
                 if transfer.stop_index == entry.state.stop_index {
                     continue;
                 }
-                let walk_s = transfer.transfer_time_s.unwrap_or_else(|| {
-                    seconds_for_distance(transfer.distance_m, request.modes.walk_speed_kph)
-                });
+                let walk_s = transfer.walk_s(request.modes.walk_speed_kph);
                 let arrival_s = transfer_departure_s.saturating_add(walk_s);
                 if !on_foot_in_time(transfer.stop_index, arrival_s) {
                     continue;
@@ -821,7 +875,7 @@ fn forward_search(
                         previous: entry.state,
                         departure_s: transfer_departure_s,
                         travel_time_s: walk_s,
-                        network_transfer: transfer.network_transfer,
+                        network_transfer: transfer.network_transfer(),
                     },
                 );
             }
@@ -1139,4 +1193,26 @@ pub(crate) fn transit_leg_signature(legs: &[TransitLeg]) -> String {
         })
         .collect::<Vec<_>>()
         .join("|")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::RadiusCache;
+
+    #[test]
+    fn radius_cache_keeps_recent_small_entries_and_always_the_latest() {
+        let mut cache = RadiusCache::default();
+        for radius in 0..5_u64 {
+            cache.insert(radius, radius, 1);
+        }
+        assert_eq!(cache.get(0), None);
+        assert_eq!(cache.get(1), Some(1));
+        cache.insert(5, 5, 1);
+        assert_eq!((cache.get(2), cache.get(1)), (None, Some(1)));
+
+        cache.insert(6, 6, RadiusCache::<u64>::MAX_BYTES + 1);
+        assert_eq!((cache.get(1), cache.get(6)), (None, Some(6)));
+        cache.insert(7, 7, 1);
+        assert_eq!((cache.get(6), cache.get(7)), (None, Some(7)));
+    }
 }

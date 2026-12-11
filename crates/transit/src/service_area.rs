@@ -7,7 +7,7 @@ use crate::backward::{
     BackwardIndex, BackwardQueueEntry, BackwardStance, BackwardStateKey, BackwardStep,
     arrivals_at_or_before, previous_run_connection, relax_backward_state, reverse_transfer_walks,
 };
-use crate::legs::{ShapePointIndexCache, seconds_for_distance, transit_connection_geometry_cached};
+use crate::legs::{ShapePointIndexCache, transit_connection_geometry_cached};
 use crate::model::{
     AccessMode, TransitBundle, TransitCatchmentMode, TransitConnection, TransitOutcome,
     TransitPoint, TransitServiceAreaRequest, TransitServiceAreaResult, TransitServiceAreaSegment,
@@ -197,7 +197,11 @@ fn execute_transit_service_area_arrive_by(
     let index = match runtime.backward_index {
         Some(index) => index,
         None => {
-            owned_index = BackwardIndex::build(runtime.bundle, runtime.all_transfer_candidates());
+            owned_index = BackwardIndex::build(
+                runtime.bundle,
+                runtime.departures_by_stop,
+                runtime.all_transfer_candidates(),
+            );
             &owned_index
         }
     };
@@ -463,9 +467,7 @@ pub(crate) fn search_service_area_origin(
                 if transfer.stop_index == entry.state.stop_index {
                     continue;
                 }
-                let walk_s = transfer.transfer_time_s.unwrap_or_else(|| {
-                    seconds_for_distance(transfer.distance_m, request.modes.walk_speed_kph)
-                });
+                let walk_s = transfer.walk_s(request.modes.walk_speed_kph);
                 let arrival_s = transfer_departure_s.saturating_add(walk_s);
                 if arrival_s > time_limit_s {
                     continue;

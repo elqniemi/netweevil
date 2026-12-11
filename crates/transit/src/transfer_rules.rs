@@ -3,6 +3,7 @@ use std::collections::{HashMap, HashSet};
 use anyhow::{Context, Result, bail};
 use csv::StringRecord;
 
+use crate::feed::GtfsFeed;
 use crate::model::{TransitBundle, TransitConnection, TransitTransferRule, TransitTransferType};
 
 pub const TIMED_TRANSFER_DIAGNOSTIC: &str = "GTFS timed transfers use scheduled departure times; vehicle holding guarantees are not simulated";
@@ -23,70 +24,81 @@ fn optional<'a>(headers: &StringRecord, record: &'a StringRecord, name: &str) ->
         .filter(|value| !value.is_empty())
 }
 
-fn stop_groups(raw: &str, stop_by_id: &HashMap<String, u32>) -> Result<HashMap<String, Vec<u32>>> {
-    let mut reader = csv::Reader::from_reader(raw.as_bytes());
-    let headers = reader.headers()?.clone();
-    let id = required(&headers, "stop_id")?;
-    let records = reader
-        .records()
-        .collect::<std::result::Result<Vec<_>, _>>()?;
+fn stop_groups(
+    feed: &mut GtfsFeed,
+    stop_by_id: &HashMap<&str, u32>,
+) -> Result<HashMap<String, Vec<u32>>> {
+    let mut table = feed.required_table("stops.txt")?;
+    let id = required(&table.headers, "stop_id")?;
+    let headers = table.headers.clone();
     let mut groups = stop_by_id
         .iter()
-        .map(|(id, index)| (id.clone(), vec![*index]))
+        .map(|(id, index)| (id.to_string(), vec![*index]))
         .collect::<HashMap<_, _>>();
-    for record in &records {
-        if optional(&headers, record, "location_type") == Some("1") {
-            groups
-                .entry(record.get(id).unwrap_or_default().to_string())
-                .or_default();
+    // A platform can come before its station, so the parents wait for the
+    // whole table.
+    let mut parents = Vec::<(String, u32)>::new();
+    let mut record = StringRecord::new();
+    while table.next(&mut record)? {
+        let stop_id = record.get(id).unwrap_or_default();
+        if optional(&headers, &record, "location_type") == Some("1") {
+            groups.entry(stop_id.to_string()).or_default();
+        }
+        if let Some(&stop_index) = stop_by_id.get(stop_id)
+            && let Some(parent) = optional(&headers, &record, "parent_station")
+        {
+            parents.push((parent.to_string(), stop_index));
         }
     }
-    for record in &records {
-        let Some(&stop_index) = stop_by_id.get(record.get(id).unwrap_or_default()) else {
-            continue;
-        };
-        if let Some(parent) = optional(&headers, record, "parent_station") {
-            groups
-                .get_mut(parent)
-                .with_context(|| format!("unknown parent_station '{parent}'"))?
-                .push(stop_index);
-        }
+    for (parent, stop_index) in parents {
+        groups
+            .get_mut(&parent)
+            .with_context(|| format!("unknown parent_station '{parent}'"))?
+            .push(stop_index);
     }
     Ok(groups)
 }
 
+/// The trips that `transfers.txt` names.
+pub(crate) fn referenced_trips(feed: &mut GtfsFeed) -> Result<HashSet<String>> {
+    let mut trips = HashSet::new();
+    let Some(mut table) = feed.table("transfers.txt")? else {
+        return Ok(trips);
+    };
+    let headers = table.headers.clone();
+    let mut record = StringRecord::new();
+    while table.next(&mut record)? {
+        for column in ["from_trip_id", "to_trip_id"] {
+            if let Some(trip_id) = optional(&headers, &record, column)
+                && !trips.contains(trip_id)
+            {
+                trips.insert(trip_id.to_string());
+            }
+        }
+    }
+    Ok(trips)
+}
+
+/// `referenced_routes` has the `route_id` of each trip of the feed that
+/// `transfers.txt` names.
 pub(crate) fn parse_transfer_rules(
-    raw: &str,
-    stops_raw: &str,
-    trips_raw: &str,
-    stop_by_id: &HashMap<String, u32>,
-    route_by_id: &HashMap<String, u32>,
-    trip_by_id: &HashMap<String, u32>,
+    feed: &mut GtfsFeed,
+    referenced_routes: &HashMap<String, String>,
+    stop_by_id: &HashMap<&str, u32>,
+    route_by_id: &HashMap<&str, u32>,
+    trip_by_id: &HashMap<&str, u32>,
 ) -> Result<Vec<TransitTransferRule>> {
-    let groups = stop_groups(stops_raw, stop_by_id)?;
-    let mut trip_reader = csv::Reader::from_reader(trips_raw.as_bytes());
-    let trip_id_column = required(trip_reader.headers()?, "trip_id")?;
-    let trip_route_column = required(trip_reader.headers()?, "route_id")?;
-    let all_trip_routes = trip_reader
-        .records()
-        .map(|record| {
-            let record = record?;
-            Ok((
-                record.get(trip_id_column).unwrap_or_default().to_string(),
-                record
-                    .get(trip_route_column)
-                    .unwrap_or_default()
-                    .to_string(),
-            ))
-        })
-        .collect::<Result<HashMap<_, _>>>()?;
-    let mut reader = csv::Reader::from_reader(raw.as_bytes());
-    let headers = reader.headers()?.clone();
+    if !feed.has("transfers.txt") {
+        return Ok(Vec::new());
+    }
+    let groups = stop_groups(feed, stop_by_id)?;
+    let mut table = feed.required_table("transfers.txt")?;
+    let headers = table.headers.clone();
     let transfer_type = required(&headers, "transfer_type")?;
     let mut rules = Vec::new();
     let mut scopes = HashSet::new();
-    for record in reader.records() {
-        let record = record?;
+    let mut record = StringRecord::new();
+    while table.next(&mut record)? {
         let rule_type = match record.get(transfer_type).unwrap_or_default().trim() {
             "" | "0" => TransitTransferType::Recommended,
             "1" => TransitTransferType::Timed,
@@ -123,7 +135,7 @@ pub(crate) fn parse_transfer_rules(
                     })?);
             }
             if let Some(trip_id) = optional(&headers, &record, trip_column) {
-                let actual_route = all_trip_routes
+                let actual_route = referenced_routes
                     .get(trip_id)
                     .with_context(|| format!("unknown transfer {trip_column} '{trip_id}'"))?;
                 if optional(&headers, &record, route_column)

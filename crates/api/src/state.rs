@@ -203,6 +203,58 @@ pub(crate) struct LoadedProfile {
 pub(crate) struct LoadedTransitFeed {
     pub(crate) manifest: TransitFeedManifest,
     pub(crate) router: TransitFeedRouter,
+    files: TransitFeedFiles,
+}
+
+/// What a loaded feed was read from, to tell whether a later load would read
+/// the same thing.
+#[derive(Debug, Clone, PartialEq)]
+struct TransitFeedFiles {
+    bundle: FileStamp,
+    imported_at: String,
+    stop_binding_source_path: Option<String>,
+    transfer_tables: Vec<(String, FileStamp)>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+struct FileStamp {
+    path: String,
+    length: u64,
+    modified: Option<std::time::SystemTime>,
+}
+
+impl FileStamp {
+    fn of(path: &str) -> Result<Self> {
+        let metadata = std::fs::metadata(path).with_context(|| format!("reading {path}"))?;
+        Ok(Self {
+            path: path.to_string(),
+            length: metadata.len(),
+            modified: metadata.modified().ok(),
+        })
+    }
+}
+
+impl TransitFeedFiles {
+    fn of(manifest: &TransitFeedManifest, dataset_id: &str) -> Result<Self> {
+        Ok(Self {
+            bundle: FileStamp::of(&manifest.bundle_path)?,
+            imported_at: manifest.imported_at.clone(),
+            stop_binding_source_path: manifest.stop_binding_source_path.clone(),
+            transfer_tables: manifest
+                .transfer_tables
+                .iter()
+                .filter(|entry| entry.dataset_id == dataset_id)
+                .map(|entry| Ok((entry.created_at.clone(), FileStamp::of(&entry.path)?)))
+                .collect::<Result<_>>()?,
+        })
+    }
+
+    /// The same timetable, whatever the transfer tables are.
+    fn same_bundle(&self, other: &Self) -> bool {
+        self.bundle == other.bundle
+            && self.imported_at == other.imported_at
+            && self.stop_binding_source_path == other.stop_binding_source_path
+    }
 }
 
 #[derive(Debug, Clone, Copy, Serialize)]
@@ -271,9 +323,12 @@ fn service_capabilities() -> ServiceCapabilities {
 
 /// Loads a dataset, its profiles and transit feeds into memory. `progress`
 /// receives one line per step so long loads can be followed from the console.
+/// Transit feeds of `previous` that did not change on disk are shared, not
+/// read again.
 pub(crate) fn load_service_runtime(
     paths: &WorkspacePaths,
     selection: &WorkspaceConfig,
+    previous: Option<&ServiceRuntime>,
     mut progress: impl FnMut(&str),
 ) -> Result<ServiceRuntime> {
     info!(dataset_id = %selection.dataset_id, "loading dataset manifest");
@@ -377,7 +432,14 @@ pub(crate) fn load_service_runtime(
     let mut loaded_transit_feeds = BTreeMap::new();
     for feed_id in &selection.transit_feeds {
         progress(&format!("Loading transit feed '{feed_id}'"));
-        let feed = load_transit_feed(paths, &selection.dataset_id, &loaded_profiles, feed_id)?;
+        let known = previous.and_then(|previous| previous.transit_feed(feed_id));
+        let feed = load_transit_feed(
+            paths,
+            &selection.dataset_id,
+            &loaded_profiles,
+            feed_id,
+            known.as_deref(),
+        )?;
         loaded_transit_feeds.insert(feed_id.clone(), Arc::new(feed));
     }
 
@@ -408,30 +470,49 @@ pub(crate) fn load_service_runtime(
 }
 
 /// Reads one imported feed and prepares its router, attaching the transfer
-/// tables built for the loaded dataset and profiles.
+/// tables built for the loaded dataset and profiles. What `known` already
+/// holds of the same files is shared.
 pub(crate) fn load_transit_feed(
     paths: &WorkspacePaths,
     dataset_id: &str,
     loaded_profiles: &BTreeMap<String, LoadedProfile>,
     feed_id: &str,
+    known: Option<&LoadedTransitFeed>,
 ) -> Result<LoadedTransitFeed> {
     let manifest_path = paths.transit_feeds_dir.join(format!("{feed_id}.json"));
     let manifest: TransitFeedManifest = read_json(&manifest_path)
         .with_context(|| format!("reading transit feed manifest {}", manifest_path.display()))?;
-    let transfer_tables = manifest
+    // Stamped before reading: a file that changes meanwhile gets a new stamp
+    // at the next load.
+    let files = TransitFeedFiles::of(&manifest, dataset_id)?;
+    let known = known.filter(|known| known.files.same_bundle(&files));
+    let table_entries = manifest
         .transfer_tables
         .iter()
         .filter(|entry| entry.dataset_id == dataset_id)
+        .collect::<Vec<_>>();
+    for entry in &table_entries {
+        if let Some(profile) = loaded_profiles.get(&entry.profile_id)
+            && serde_json::to_value(&profile.document)? != entry.profile
+        {
+            bail!(
+                "transit transfer table '{}' was built with a different version of profile '{}'; rebuild it",
+                entry.path,
+                entry.profile_id
+            );
+        }
+    }
+    if let Some(known) = known.filter(|known| known.files == files) {
+        info!(feed_id = %manifest.feed_id, "transit feed is unchanged; sharing the loaded one");
+        return Ok(LoadedTransitFeed {
+            manifest,
+            router: known.router.clone(),
+            files,
+        });
+    }
+    let transfer_tables = table_entries
+        .into_iter()
         .map(|entry| {
-            if let Some(profile) = loaded_profiles.get(&entry.profile_id)
-                && serde_json::to_value(&profile.document)? != entry.profile
-            {
-                bail!(
-                    "transit transfer table '{}' was built with a different version of profile '{}'; rebuild it",
-                    entry.path,
-                    entry.profile_id
-                );
-            }
             let table = read_packed_transit_transfer_table(&entry.path)
                 .with_context(|| format!("reading transit transfer table {}", entry.path))?;
             if table.dataset_id != dataset_id || table.profile_id != entry.profile_id {
@@ -443,7 +524,10 @@ pub(crate) fn load_transit_feed(
             Ok(table)
         })
         .collect::<Result<Vec<_>>>()?;
-    let router = TransitFeedRouter::open(&manifest, transfer_tables)?;
+    let router = match known {
+        Some(known) => known.router.with_transfer_tables(transfer_tables)?,
+        None => TransitFeedRouter::open(&manifest, transfer_tables)?,
+    };
     info!(
         feed_id = %manifest.feed_id,
         stop_count = manifest.stop_count,
@@ -453,7 +537,11 @@ pub(crate) fn load_transit_feed(
         transfer_profiles = ?router.transfer_profile_ids(),
         "transit feed ready"
     );
-    Ok(LoadedTransitFeed { manifest, router })
+    Ok(LoadedTransitFeed {
+        manifest,
+        router,
+        files,
+    })
 }
 
 fn load_or_compile_profile(

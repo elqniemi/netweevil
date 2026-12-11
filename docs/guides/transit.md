@@ -63,6 +63,12 @@ The console import endpoint is `POST /v1/workspace/transit/import` with
 `{source, name, service_start, service_days, timetable}`. `source` is the name of a file
 in `.netweevil/uploads/`. The endpoint starts a job.
 
+The import reads the tables of the zip row by row and keeps the timetable in
+a packed form, so the memory it takes follows the trips of the chosen service
+days and not the size of the text. Measured on Linux with 16 threads: a feed
+of the Netherlands (275.6 MB zip, 1.2 GB of `stop_times.txt`, 13.7 million
+departures in 7 days) imports in 11 s with a peak of 745 MB.
+
 ### Choose a timetable layout
 
 The default layout, `connections`, has one record for each ride between two
@@ -133,6 +139,11 @@ kind. The operating system can drop mapped file pages when other programs
 need memory. The memory of `connections` is about 4.4 GB for 56 days and
 7.9 GB for 112 days. A computer with 8 GB of memory cannot import 56 days in
 that layout.
+
+All numbers of `connections` in this section are from before the import read
+the tables row by row and before a loaded timetable took less memory. The
+import of 7 days now takes the 11 s and 745 MB given above. The other numbers
+were not measured again; the memory is lower now.
 
 ### Import a part of a feed
 
