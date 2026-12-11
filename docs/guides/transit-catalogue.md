@@ -301,6 +301,60 @@ timetable in use has the plain id, and the others have `~2`, `~3` and so on
 in the order of the list. Live data belongs to the timetable of the same name
 in the same region.
 
+## In the browser app
+
+The [browser app](browser-app.md#feed-catalogue) runs the engine in the
+page. It searches the same catalogue, which it loads as a file of 342 kB on
+first use, and downloads feeds from the page straight into the browser's
+storage. The page imports them; no server takes part.
+
+A browser sends a request to another site only when that site allows it
+with CORS headers. Tested on 2026-12-11 with one request each:
+
+| Feed | Timetable | Live data |
+| --- | --- | --- |
+| `fi/hsl` | Refused (`infopalvelut.storage.hsldev.com`) | Refused (`realtime.hsl.fi`) |
+| `fi/digitraffic` | Works (`rata.digitraffic.fi`) | Works |
+| `fr/reseau-urbain-mat` | Works (`data.gouv.fr`, redirected to `static.data.gouv.fr`) | Works (`proxy.transport.data.gouv.fr`) |
+| `fr/breizhgo-ter` | Works (`data.gouv.fr`, redirected to `korrigo.bzh`) | None |
+| `es/Metro-Bilbao` | Refused | Refused |
+
+When a server refuses, the panel says so and names the host. Two ways work
+then:
+
+- **A file that you downloaded.** Download the zip with your own browser or
+  tool and choose it in the import form. The page checks it and imports it
+  as the download of that feed.
+- **The local proxy.** Run it on your own computer and enter its address
+  under "Feeds and sets":
+
+  ```bash
+  python3 scripts/feed_proxy.py --origin https://your-host.example
+  ```
+
+  It listens on `127.0.0.1:8737` and answers only pages of the origins that
+  you give, and pages on `localhost`. It forwards requests only to public
+  addresses and does not follow redirects. It keeps nothing, and it logs
+  only the host and the status. It needs only the Python standard library.
+
+There is no hosted proxy. The page follows these rules:
+
+- Keys that you enter are kept in the browser's storage only (the
+  workspace in the browser, not exports). They are not written to logs or
+  errors.
+- A key goes only to the host of the address that it belongs to, through the
+  local proxy if you use one. A request with a key asks the browser not to
+  follow redirects (`redirect: "error"`), so a key never reaches another
+  host. The engine follows redirects itself with the rules of
+  [Keys](#keys).
+- Requests carry no cookies and no referrer. Browsers do not allow the page
+  to set `User-Agent`.
+- Errors name the host only, never the address.
+
+Live data is read from the page every 30 seconds or more while the page is
+visible, and only when a transit tool has "Live data" on `auto` or
+`required`, or you start it under "Live data".
+
 ## Design choices
 
 - `crates/feeds` has the catalogue and no network code. `crates/fetch` has
@@ -321,4 +375,5 @@ in the same region.
 ## Related pages
 
 - [Transit](transit.md)
+- [Browser app](browser-app.md)
 - [State directory](../concepts/state-layout.md)

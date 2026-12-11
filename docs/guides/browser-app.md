@@ -349,6 +349,33 @@ enough, the job says which of the choices of the form make it smaller. When
 the timetable is stored but does not fit next to the street network, the app
 loads what was loaded before.
 
+### Feed catalogue
+
+"Feed catalogue" in the data panel searches the
+[feed catalogue](transit-catalogue.md) and downloads feeds straight from
+the publisher's server into the browser's storage. The page imports them
+and loads them with the dataset. The catalogue is a file of 342 kB that
+the page loads on first use: the first search or the start of live data.
+The start of the app does not load it, and the engine module does not hold
+it.
+
+- The feed shows its licence, attribution, size and notes. The licence is
+  shown before the download, and you confirm that you have read it.
+- Browsers send a request to another site only when that site allows it
+  (CORS). Many publishers do not. The panel then names the host and offers
+  two other ways: pick a file that you downloaded yourself, or run the local
+  proxy. See [In the browser app](transit-catalogue.md#in-the-browser-app).
+- Keys that you enter are kept in the browser's storage only. The page sends
+  a key only to the publisher's host. It does not follow a redirect to
+  another host with a key.
+- "Live data" in the transit tools reads GTFS Realtime from the page every
+  30 seconds or more, while the page is visible. Each worker of the page
+  gets the same data.
+- "Feeds, sets, links and live data" has the loaded feeds with their origin
+  and credit, named feed sets, the links between feeds on the map with
+  their corrections, the status of the live sources, and the credits of the
+  three catalogues.
+
 ### Exports
 
 A plan of vehicle routing is saved as VROOM JSON, CSV, GeoJSON or `.sol`.
@@ -555,7 +582,9 @@ and clean-up. They do what the matching CLI commands do.
   (a speed limit, less capacity) have no control; they can be in the
   scenario from the start.
 - **Anything that fetches from the network**: tile servers other than the
-  base map, remote DEM downloads, feed downloads by URL.
+  base map, remote DEM downloads, feed downloads by URL. Feeds of the
+  catalogue are the exception: the page downloads them when the publisher's
+  server allows requests from other sites.
 - **Parts of the console's 3D view.** Platform surfaces and boarding points
   of stations need a station file next to the timetable and a table that
   binds stops to the network; only the command line reads those. Platforms
@@ -805,10 +834,16 @@ are not comparable with the table above, which is from an older version.
 | App script | 435 kB | 135 kB |
 | Styles | 96 kB | 15 kB |
 | Sample extract | 0.4 MB | already compressed |
+| Feed catalogue, loaded on first use | 342 kB | already compressed |
 
 The whole site is 23.8 MB on disk. `wasm-opt` made the module a quarter
 smaller and did not change the timings beyond their spread: the import took
 43.8 s with it and 44.6 to 45.4 s without. The build script took 20 min 48 s
 on the loaded machine, most of it in `wasm-opt`; `NETWEEVIL_SKIP_WASM_OPT=1`
 skips that step during development.
+
+The feed catalogue, downloads and live data in the page added 0.6 % to the
+module: 35,016,115 to 35,215,666 bytes after `wasm-opt -O3`, 12.38 to 12.45
+MB with gzip, measured on 2026-12-11. The catalogue itself is not in the
+module.
 

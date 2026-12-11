@@ -171,6 +171,41 @@ Profiles are files in `.netweevil/profiles/`, which the command line reads
 too. The files in `examples/profiles/` are read-only here; copy one to change
 it.
 
+## Transit feeds
+
+**Feeds** at the foot of the tool list, or **Feed catalogue** in the transit
+step of Setup, opens the transit feeds panel. The
+[browser app](../guides/browser-app.md#feed-catalogue) has the same panel.
+
+- **Catalogue** searches the [feed catalogue](../guides/transit-catalogue.md)
+  by text, country, kind, the map extent, live data, and feeds that can be
+  imported. A feed shows its licence (`unknown` when the catalogue does not
+  have it), attribution, size when known, operators, live sources, key need
+  and notes. The import form has the service window, the clip to the loaded
+  dataset with its margin, and the mirror. You confirm the licence, then the
+  server runs `POST /v1/transit-catalog/import` as a job. The panel shows its
+  progress and errors and loads the feeds when it ends. The server reads
+  keys from its environment or its key file; the panel names both.
+- **Feeds and sets** lists the loaded feeds with their origin and credit, and
+  saves, changes and removes named feed sets.
+- **Links** shows the links between feeds on the map, coloured by the
+  reason. A link can be forbidden or get another walking time, and a link
+  can be added. **Save** writes the corrections.
+- **Live data** shows each live source: the last success, the age of its
+  data, the match rate and the last error. The server reads live data only
+  when it runs with `--transit-realtime`.
+- **Credits** credits the three catalogues as the notice file does, and
+  lists the credit of each loaded feed.
+
+The transit tools (route, directions, service area) have a **Feeds** choice:
+the timetable of the tool, several feeds, or a feed set, and whether runs
+that several feeds have are kept. **Live data** is `off`, `auto` or
+`required`. A request has the new fields only when you change these choices.
+Location-allocation has the same fields in its transit mode. The results
+show the feeds used, the walks between feeds, the live state of each ride
+with its planned and expected times, cancelled runs, alerts, and the
+credits of the feeds.
+
 ## Run an analysis
 
 1. Select an analysis in the left rail.

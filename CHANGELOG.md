@@ -6,6 +6,24 @@ All notable changes to NetWeevil are in this file.
 
 ### Added
 
+- Web console and browser app: a transit feeds panel. It searches the feed
+  catalogue, shows the licence before a download, imports feeds as a job
+  with progress, lists loaded feeds with their origin and credit, keeps
+  named feed sets, shows the links between feeds on the map with their
+  corrections, shows the status of live sources, and credits the three
+  catalogues. The transit tools choose several feeds or a feed set, keep or
+  merge runs that several feeds have, and set live data to `off`, `auto` or
+  `required`; their results show the feeds used, planned and expected times,
+  cancelled runs, alerts and credits. Requests have the new fields only when
+  these choices are changed.
+- Browser app: the catalogue loads as a static file on first use. The page
+  downloads feeds from the publisher's server into the browser's storage and
+  imports them, and reads live data from the page. Keys stay in the
+  browser's storage and go only to the publisher's host. When a server
+  refuses requests from other sites, the panel offers a file that you
+  downloaded or `scripts/feed_proxy.py`, a proxy that you run on your own
+  computer.
+
 - Transit feed catalogue: the program knows about 2,980 public feeds from the
   Transitous feed list, the Transitland Atlas and the Mobility Database.
   `transit catalog list`, `show` and `update` search it; `transit fetch`

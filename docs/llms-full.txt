@@ -7948,6 +7948,60 @@ timetable in use has the plain id, and the others have `~2`, `~3` and so on
 in the order of the list. Live data belongs to the timetable of the same name
 in the same region.
 
+## In the browser app
+
+The [browser app](browser-app.md#feed-catalogue) runs the engine in the
+page. It searches the same catalogue, which it loads as a file of 342 kB on
+first use, and downloads feeds from the page straight into the browser's
+storage. The page imports them; no server takes part.
+
+A browser sends a request to another site only when that site allows it
+with CORS headers. Tested on 2026-12-11 with one request each:
+
+| Feed | Timetable | Live data |
+| --- | --- | --- |
+| `fi/hsl` | Refused (`infopalvelut.storage.hsldev.com`) | Refused (`realtime.hsl.fi`) |
+| `fi/digitraffic` | Works (`rata.digitraffic.fi`) | Works |
+| `fr/reseau-urbain-mat` | Works (`data.gouv.fr`, redirected to `static.data.gouv.fr`) | Works (`proxy.transport.data.gouv.fr`) |
+| `fr/breizhgo-ter` | Works (`data.gouv.fr`, redirected to `korrigo.bzh`) | None |
+| `es/Metro-Bilbao` | Refused | Refused |
+
+When a server refuses, the panel says so and names the host. Two ways work
+then:
+
+- **A file that you downloaded.** Download the zip with your own browser or
+  tool and choose it in the import form. The page checks it and imports it
+  as the download of that feed.
+- **The local proxy.** Run it on your own computer and enter its address
+  under "Feeds and sets":
+
+  ```bash
+  python3 scripts/feed_proxy.py --origin https://your-host.example
+  ```
+
+  It listens on `127.0.0.1:8737` and answers only pages of the origins that
+  you give, and pages on `localhost`. It forwards requests only to public
+  addresses and does not follow redirects. It keeps nothing, and it logs
+  only the host and the status. It needs only the Python standard library.
+
+There is no hosted proxy. The page follows these rules:
+
+- Keys that you enter are kept in the browser's storage only (the
+  workspace in the browser, not exports). They are not written to logs or
+  errors.
+- A key goes only to the host of the address that it belongs to, through the
+  local proxy if you use one. A request with a key asks the browser not to
+  follow redirects (`redirect: "error"`), so a key never reaches another
+  host. The engine follows redirects itself with the rules of
+  [Keys](#keys).
+- Requests carry no cookies and no referrer. Browsers do not allow the page
+  to set `User-Agent`.
+- Errors name the host only, never the address.
+
+Live data is read from the page every 30 seconds or more while the page is
+visible, and only when a transit tool has "Live data" on `auto` or
+`required`, or you start it under "Live data".
+
 ## Design choices
 
 - `crates/feeds` has the catalogue and no network code. `crates/fetch` has
@@ -7968,6 +8022,7 @@ in the same region.
 ## Related pages
 
 - [Transit](transit.md)
+- [Browser app](browser-app.md)
 - [State directory](../concepts/state-layout.md)
 
 <!-- netweevil-docs-page: guides/transit-edits.md | Timetable edits -->
@@ -14182,6 +14237,41 @@ Profiles are files in `.netweevil/profiles/`, which the command line reads
 too. The files in `examples/profiles/` are read-only here; copy one to change
 it.
 
+## Transit feeds
+
+**Feeds** at the foot of the tool list, or **Feed catalogue** in the transit
+step of Setup, opens the transit feeds panel. The
+[browser app](../guides/browser-app.md#feed-catalogue) has the same panel.
+
+- **Catalogue** searches the [feed catalogue](../guides/transit-catalogue.md)
+  by text, country, kind, the map extent, live data, and feeds that can be
+  imported. A feed shows its licence (`unknown` when the catalogue does not
+  have it), attribution, size when known, operators, live sources, key need
+  and notes. The import form has the service window, the clip to the loaded
+  dataset with its margin, and the mirror. You confirm the licence, then the
+  server runs `POST /v1/transit-catalog/import` as a job. The panel shows its
+  progress and errors and loads the feeds when it ends. The server reads
+  keys from its environment or its key file; the panel names both.
+- **Feeds and sets** lists the loaded feeds with their origin and credit, and
+  saves, changes and removes named feed sets.
+- **Links** shows the links between feeds on the map, coloured by the
+  reason. A link can be forbidden or get another walking time, and a link
+  can be added. **Save** writes the corrections.
+- **Live data** shows each live source: the last success, the age of its
+  data, the match rate and the last error. The server reads live data only
+  when it runs with `--transit-realtime`.
+- **Credits** credits the three catalogues as the notice file does, and
+  lists the credit of each loaded feed.
+
+The transit tools (route, directions, service area) have a **Feeds** choice:
+the timetable of the tool, several feeds, or a feed set, and whether runs
+that several feeds have are kept. **Live data** is `off`, `auto` or
+`required`. A request has the new fields only when you change these choices.
+Location-allocation has the same fields in its transit mode. The results
+show the feeds used, the walks between feeds, the live state of each ride
+with its planned and expected times, cancelled runs, alerts, and the
+credits of the feeds.
+
 ## Run an analysis
 
 1. Select an analysis in the left rail.
@@ -15350,6 +15440,33 @@ enough, the job says which of the choices of the form make it smaller. When
 the timetable is stored but does not fit next to the street network, the app
 loads what was loaded before.
 
+### Feed catalogue
+
+"Feed catalogue" in the data panel searches the
+[feed catalogue](transit-catalogue.md) and downloads feeds straight from
+the publisher's server into the browser's storage. The page imports them
+and loads them with the dataset. The catalogue is a file of 342 kB that
+the page loads on first use: the first search or the start of live data.
+The start of the app does not load it, and the engine module does not hold
+it.
+
+- The feed shows its licence, attribution, size and notes. The licence is
+  shown before the download, and you confirm that you have read it.
+- Browsers send a request to another site only when that site allows it
+  (CORS). Many publishers do not. The panel then names the host and offers
+  two other ways: pick a file that you downloaded yourself, or run the local
+  proxy. See [In the browser app](transit-catalogue.md#in-the-browser-app).
+- Keys that you enter are kept in the browser's storage only. The page sends
+  a key only to the publisher's host. It does not follow a redirect to
+  another host with a key.
+- "Live data" in the transit tools reads GTFS Realtime from the page every
+  30 seconds or more, while the page is visible. Each worker of the page
+  gets the same data.
+- "Feeds, sets, links and live data" has the loaded feeds with their origin
+  and credit, named feed sets, the links between feeds on the map with
+  their corrections, the status of the live sources, and the credits of the
+  three catalogues.
+
 ### Exports
 
 A plan of vehicle routing is saved as VROOM JSON, CSV, GeoJSON or `.sol`.
@@ -15556,7 +15673,9 @@ and clean-up. They do what the matching CLI commands do.
   (a speed limit, less capacity) have no control; they can be in the
   scenario from the start.
 - **Anything that fetches from the network**: tile servers other than the
-  base map, remote DEM downloads, feed downloads by URL.
+  base map, remote DEM downloads, feed downloads by URL. Feeds of the
+  catalogue are the exception: the page downloads them when the publisher's
+  server allows requests from other sites.
 - **Parts of the console's 3D view.** Platform surfaces and boarding points
   of stations need a station file next to the timetable and a table that
   binds stops to the network; only the command line reads those. Platforms
@@ -15806,12 +15925,18 @@ are not comparable with the table above, which is from an older version.
 | App script | 435 kB | 135 kB |
 | Styles | 96 kB | 15 kB |
 | Sample extract | 0.4 MB | already compressed |
+| Feed catalogue, loaded on first use | 342 kB | already compressed |
 
 The whole site is 23.8 MB on disk. `wasm-opt` made the module a quarter
 smaller and did not change the timings beyond their spread: the import took
 43.8 s with it and 44.6 to 45.4 s without. The build script took 20 min 48 s
 on the loaded machine, most of it in `wasm-opt`; `NETWEEVIL_SKIP_WASM_OPT=1`
 skips that step during development.
+
+The feed catalogue, downloads and live data in the page added 0.6 % to the
+module: 35,016,115 to 35,215,666 bytes after `wasm-opt -O3`, 12.38 to 12.45
+MB with gzip, measured on 2026-12-11. The catalogue itself is not in the
+module.
 
 <!-- netweevil-docs-page: cli/reference.md | CLI reference -->
 
