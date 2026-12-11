@@ -26,7 +26,7 @@ use super::*;
 use crate::emissions::{EmissionModel, EmissionSummary, FleetEmissions};
 use crate::fast_dispatch::{DispatchContext, RouteOverrides, RoutedDraft, route_drafts_fast};
 use crate::link_stats::{LinkInterval, LinkIntervals, NetworkTotals};
-use crate::links::{Leg, LinkGraph, build_link_graph};
+use crate::links::{Leg, LinkGraph};
 use crate::wall::{Stopwatch, par_map};
 
 const NONE: u32 = u32::MAX;
@@ -298,6 +298,7 @@ struct Sim<'a> {
     network: &'a SimNetwork,
     links: &'a LinkGraph,
     traffic: crate::scenario::TrafficModelConfig,
+    math: Math,
     seed: u64,
     warmup_s: f64,
     fleet_table: Vec<usize>,
@@ -311,6 +312,8 @@ struct Sim<'a> {
     edge_closed: Vec<u16>,
     has_zone_effects: bool,
     caps: Vec<LinkCap>,
+    /// Only for a network with a junction table.
+    junctions: Option<JunctionRules>,
     dynamics: Vec<LinkDyn>,
     bins: Vec<LinkBin>,
     bin_touched: Vec<u32>,
@@ -346,7 +349,7 @@ impl<'a> Sim<'a> {
         let storage = cap.storage_pcu.max(0.1);
         let ratio = ((dynamics.occupancy_pcu + cap.background_pcu) / storage).max(0.0);
         dynamics.ratio = ratio;
-        dynamics.factor = congestion_factor(ratio, &self.traffic);
+        dynamics.factor = congestion_factor(ratio, &self.traffic, self.math);
     }
 
     fn touch(&mut self, link: usize) {
@@ -379,10 +382,19 @@ impl<'a> Sim<'a> {
         }
     }
 
-    fn signal_red(&self, link: usize, t: f64) -> Option<f64> {
+    /// The next green of the signal at the end of `link`; `None` when the
+    /// way is free.
+    fn signal_red(&self, link: usize, t: f64, fleet: u16) -> Option<f64> {
         let offset = self.caps[link].signal_offset_s;
         if offset.is_nan() {
             return None;
+        }
+        if let Some(junctions) = &self.junctions {
+            let edge = self.links.last_edge(link as u32) as usize;
+            let mode_bit = self.fleet_mode_bit[fleet as usize];
+            if let Some(red) = junctions.red_for(edge, t, mode_bit) {
+                return red.map(|red_s| t + red_s + 1e-6);
+            }
         }
         let cycle = self.traffic.signal_cycle_s.max(1.0);
         let phase = (t + offset as f64) % cycle;
@@ -456,8 +468,22 @@ impl<'a> Sim<'a> {
         } else {
             (zone_time / (scale * factor_agent).max(1e-6)).min(length / SPEED_FLOOR_MPS)
         };
+        // A junction without a signal holds each vehicle that goes on.
+        let held = match &self.junctions {
+            Some(junctions)
+                if agent.flags & FLAG_OBEY_SIGNALS != 0
+                    && last + 1 == self.links.link_first[link + 1] as usize
+                    && agent.leg as usize + 1 < agent.route.len() =>
+            {
+                junctions.hold_s(self.links.link_edges[last] as usize)
+            }
+            _ => 0.0,
+        };
         agent.enter_t = t;
         agent.ready_t = t + running as f64;
+        if held > 0.0 {
+            agent.ready_t += held as f64;
+        }
         agent.leg_freeflow_s = freeflow;
         agent.status = ST_RUNNING;
         if agent.leg == agent.via_leg {
@@ -649,7 +675,7 @@ impl<'a> Sim<'a> {
         // move on without the queue.
         if at_link_end
             && agent.flags & FLAG_OBEY_SIGNALS != 0
-            && let Some(green_t) = self.signal_red(link, t)
+            && let Some(green_t) = self.signal_red(link, t, agent.fleet)
         {
             self.agents[agent_index as usize].ready_t = green_t;
             self.events.push(green_t, EV_LINK_END, agent_index);
@@ -675,7 +701,7 @@ impl<'a> Sim<'a> {
             let mut closed = self.next_closed(agent);
             if !closed {
                 if agent.flags & FLAG_OBEY_SIGNALS != 0
-                    && let Some(green_t) = self.signal_red(link, t)
+                    && let Some(green_t) = self.signal_red(link, t, agent.fleet)
                 {
                     self.schedule_serve(link, green_t);
                     return;
@@ -862,14 +888,29 @@ fn perturbed_engines(
     count: usize,
     spread: f64,
     seed: u64,
+    context: &RunContext,
 ) -> Result<Vec<Arc<PreparedRoutingEngine>>> {
+    // A link has the number of the baseline link that its first edge is on.
+    // A link of a new street has one that no link of the baseline has.
+    let number = |link: usize| {
+        let first_edge = links.first_edge(link as u32) as usize;
+        match context.reference.as_ref() {
+            Some(reference) => match reference.edge_link.get(first_edge) {
+                Some(known) => *known as u64,
+                None => 1 << 32 | first_edge as u64,
+            },
+            None => link as u64,
+        }
+    };
+    let math = context.math;
     (0..count)
         .map(|variant| {
             let factors: Vec<f32> = (0..links.link_count())
                 .map(|link| {
                     let mut rng =
-                        SimRng::derive(seed ^ 0xA17E_0000, ((variant as u64) << 40) ^ link as u64);
-                    rng.normal(0.0, spread).exp() as f32
+                        SimRng::derive(seed ^ 0xA17E_0000, ((variant as u64) << 40) ^ number(link))
+                            .with_math(math);
+                    math.exp(rng.normal(0.0, spread)) as f32
                 })
                 .collect();
             derived_engine(base, |edge| factors[links.edge_link[edge] as usize] as f64)
@@ -898,25 +939,26 @@ impl SimulationRunner {
 
         // Plan every fleet; routes come later, in departure windows.
         let mut draft_queues: Vec<Vec<AgentDraft>> = Vec::with_capacity(self.fleets.len());
-        let mut next_plan_id: u32 = 0;
+        let mut next_plan_id = self.context.first_free_id();
         for fleet_index in 0..self.fleets.len() {
             let fleet = &self.fleets[fleet_index];
+            let slot = self.context.fleet_slot(&fleet.config.fleet_id, fleet_index);
+            let span = crate::demand::planned_agent_span(&fleet.config, seed, slot);
+            let ids = self
+                .context
+                .agent_ids(&fleet.config.fleet_id, span, &mut next_plan_id);
             let (mut drafts, ride_plan) = plan_fleet(
                 &fleet.config,
-                fleet_index as u16,
+                slot,
                 &fleet.engine,
                 bbox,
                 &self.zones,
                 seed,
-                next_plan_id,
+                ids,
+                self.context.math,
                 0.0,
             )
             .with_context(|| format!("planning fleet '{}'", fleet.config.fleet_id))?;
-            next_plan_id = next_plan_id.saturating_add(crate::demand::planned_agent_span(
-                &fleet.config,
-                seed,
-                fleet_index as u16,
-            ));
             self.fleets[fleet_index].ride_plan = ride_plan;
             drafts.sort_by(|a, b| {
                 b.depart_s
@@ -932,6 +974,7 @@ impl SimulationRunner {
             network: &network,
             links: &links,
             traffic: self.scenario.traffic.clone(),
+            math: self.context.math,
             seed,
             warmup_s: self.scenario.time.warmup_s,
             fleet_table: Vec::new(),
@@ -943,6 +986,12 @@ impl SimulationRunner {
             edge_closed: Vec::new(),
             has_zone_effects: false,
             caps: Vec::new(),
+            junctions: JunctionRules::new(
+                &network,
+                self.context.reference.as_deref(),
+                &self.scenario.traffic,
+                seed,
+            ),
             dynamics: vec![
                 LinkDyn {
                     last_t: 0.0,
@@ -1003,7 +1052,12 @@ impl SimulationRunner {
             }
             sim.cum_ff.push(cum);
         }
-        let signal_offsets = signal_offsets(&network, self.scenario.traffic.signal_cycle_s, seed);
+        let signal_offsets = signal_offsets(
+            &network,
+            self.context.reference.as_deref(),
+            self.scenario.traffic.signal_cycle_s,
+            seed,
+        );
         apply_zones_to_links(
             &mut sim,
             &self.zones,
@@ -1212,6 +1266,7 @@ impl SimulationRunner {
                             alternative_count,
                             self.scenario.traffic.route_perturbation,
                             seed ^ ((table as u64) << 20),
+                            &self.context,
                         )?);
                     }
                     let alternatives: &[Arc<PreparedRoutingEngine>] =
@@ -1446,6 +1501,21 @@ impl SimulationRunner {
 
         // The last report during the run may be older than its end.
         self.publish_queue_fleet_status(&sim);
+        if self.context.keep_agents {
+            let under_way = sim.agents.iter().filter(|agent| agent.status != ST_PENDING);
+            self.store_agents(
+                under_way
+                    .map(|agent| AgentRecord {
+                        plan_id: agent.plan_id,
+                        fleet: agent.fleet,
+                        depart_s: agent.depart_s,
+                        arrive_s: agent.arrive_s.is_finite().then_some(agent.arrive_s),
+                        distance_m: agent.distance_m,
+                        freeflow_time_s: agent.freeflow_time_s,
+                    })
+                    .collect(),
+            );
+        }
         let wall_ms = wall.elapsed_ms();
         let result =
             self.build_queue_result(&sim, unrouted, link_intervals, final_t, wall_ms, cancelled);
@@ -1540,7 +1610,8 @@ impl SimulationRunner {
                             bbox,
                             &self.zones,
                             seed ^ (*next_plan_id as u64) << 17,
-                            *next_plan_id,
+                            (*next_plan_id).into(),
+                            self.context.math,
                             t,
                         )?;
                         *next_plan_id =
@@ -2126,19 +2197,6 @@ impl SimulationRunner {
             assignment: None,
         }
     }
-}
-
-/// Signal offsets per edge, as the tick engine draws them.
-fn signal_offsets(network: &SimNetwork, signal_cycle_s: f64, seed: u64) -> Vec<f32> {
-    let mut offsets = vec![0.0f32; network.edge_count()];
-    let mut mix = SplitMix64::new(seed ^ 0x51_67_4a_11);
-    for (edge, offset) in offsets.iter_mut().enumerate() {
-        if network.edge_signal[edge] {
-            let hash = mix.next_u64();
-            *offset = (hash % (signal_cycle_s.max(1.0) as u64 * 1000)) as f32 / 1000.0;
-        }
-    }
-    offsets
 }
 
 /// Zone effects per edge, folded into the capacities of the links and the

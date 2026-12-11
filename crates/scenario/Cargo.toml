@@ -11,6 +11,7 @@ categories.workspace = true
 
 [dependencies]
 anyhow.workspace = true
+libm = "0.2"
 netweevil-core = { path = "../core" }
 netweevil-ingest = { path = "../ingest" }
 netweevil-persist = { path = "../persist" }

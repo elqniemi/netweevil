@@ -1,11 +1,12 @@
 //! A scenario with network edits gives what a dataset gives that was built
 //! with the same changes.
 
+use std::collections::BTreeSet;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
 
-use netweevil_core::{AccessMask, TopologyBundle};
+use netweevil_core::{AccessMask, EDGE_FLAG_TARGET_TRAFFIC_SIGNAL, SignalTiming, TopologyBundle};
 use netweevil_ingest::network_edit::{SourceNetwork, read_osm_change, write_osm_change};
 use netweevil_ingest::{
     DatasetImportOptions, DatasetUpdateInput, DatasetUpdateOptions, ReorderPolicy, import_dataset,
@@ -14,12 +15,13 @@ use netweevil_ingest::{
 use netweevil_persist::manifest::DatasetManifest;
 use netweevil_persist::{
     WorkspacePaths, read_acceleration_bundle, read_edge_name_bundle, read_topology_bundle,
-    write_dataset_manifest,
+    restore_dataset_state, write_dataset_manifest,
 };
 use netweevil_profile::{ProfileDocument, load_profile};
 use netweevil_query::{PreparedRoutingEngine, RouteRequest};
 use serde_json::{Value, json};
 
+use super::dataset::{EditedDataset, apply_to_dataset};
 use super::log::{Authorship, EditLog, Step};
 use super::{diff, from_osm_changes, geojson};
 use crate::{Engine, MemoryStore, StreetChanges, StreetContext, StreetState, resolve_scenario};
@@ -460,4 +462,244 @@ fn undo_redo_and_named_states_give_identical_results() {
     let history = log.history().unwrap();
     assert_eq!(history.entries.len(), 7);
     assert!(history.can_redo && !history.can_undo);
+}
+
+fn prepare(list: Value) -> crate::Result<StreetState> {
+    let base = base();
+    let context = StreetContext {
+        names: Some(&base.built.names),
+        heights: None,
+    };
+    StreetState::prepare_with(&base.built.topology, &context, &changes(list))
+}
+
+fn edit(operations: Value) -> Value {
+    json!({"kind": "network_edit", "operations": operations})
+}
+
+/// The control of each edge that enters a node.
+fn approaches(state: &StreetState, node: u32) -> Vec<(u32, Option<SignalTiming>)> {
+    let topology = state.topology();
+    let table = topology.edge_layers.junctions.as_deref();
+    let into = topology.edges_into(node).iter();
+    into.filter(|&&edge| !topology.edge_is_deleted(edge as usize))
+        .map(|&edge| {
+            let approach = table.and_then(|table| table.get(edge));
+            (edge, approach.and_then(|approach| approach.timing.clone()))
+        })
+        .collect()
+}
+
+fn signal_flags(topology: &TopologyBundle) -> BTreeSet<[i64; 2]> {
+    (0..topology.edge_count())
+        .map(|edge| topology.routing_edge(edge))
+        .filter(|edge| edge.flags & EDGE_FLAG_TARGET_TRAFFIC_SIGNAL != 0)
+        .map(|edge| {
+            let node = &topology.nodes[edge.to.0 as usize];
+            [node.lon(), node.lat()].map(|degrees| (degrees * 1e6).round() as i64)
+        })
+        .collect()
+}
+
+/// A street of the extract that ends at a signal where another one arrives.
+fn signal_street() -> u32 {
+    let topology = &base().built.topology;
+    let signal = |edge: u32| {
+        topology.routing_edge(edge as usize).flags & EDGE_FLAG_TARGET_TRAFFIC_SIGNAL != 0
+    };
+    let car = |edge: u32| topology.edge_profile(edge as usize).access_mask.0 & AccessMask::CAR != 0;
+    (0..topology.edge_count() as u32)
+        .find(|&edge| {
+            let routing = topology.routing_edge(edge as usize);
+            let open = |edge: &&u32| car(**edge);
+            routing.length_m > 40
+                && signal(edge)
+                && car(edge)
+                && topology
+                    .edges_into(routing.to.0)
+                    .iter()
+                    .filter(open)
+                    .count()
+                    >= 2
+        })
+        .expect("the extract has signals")
+}
+
+#[test]
+fn signals_stand_at_new_junctions() {
+    let topology = &base().built.topology;
+    let (a, b) = (street(90.0), street(60.0));
+    let to = topology.routing_edge(b as usize).from.0;
+    let ends = topology.routing_edge(a as usize);
+    let via = [position(ends.from.0), position(ends.to.0), position(to)];
+    let operations = json!([
+        {"id": "cut", "op": "split_edge", "edge": a, "share": 0.4},
+        {"id": "link", "op": "add_edge", "points": [{"ref": "cut"}, {"node": to}],
+         "set": {"highway": "residential"}},
+        {"op": "set_node", "node": {"ref": "cut"}, "traffic_signal": true},
+    ]);
+    assert!(assert_same_as_rebuilt("signal", operations.clone(), &via, 2..3) > 0);
+    let expected = prepare(json!([edit(operations.clone())])).unwrap();
+
+    // The same junction with the lights from a `signals` change.
+    let without = edit(json!(&operations.as_array().unwrap()[..2]));
+    let node = topology.nodes.len() as u32;
+    let at = &expected.topology().nodes[node as usize];
+    let near = json!({"near": {"lon": at.lon(), "lat": at.lat(), "radius_m": 5}});
+    let refs = json!({"refs": ["cut", "link"], "near": near["near"]});
+    for place in [json!({"nodes": ["cut"]}), near, refs] {
+        let signals = json!({"kind": "signals", "where": place, "control": "signals"});
+        let state = prepare(json!([without, signals])).unwrap();
+        assert_eq!(
+            signal_flags(state.topology()),
+            signal_flags(expected.topology())
+        );
+        let (found, wanted) = (engines(&state), engines(&expected));
+        assert_eq!(routes(&found[0], &via), routes(&wanted[0], &via));
+        assert_eq!(approaches(&state, node).len(), 3);
+
+        // Phases by the new edges.
+        let phases = json!([{"green_s": 50, "approaches": {"refs": ["link"]}}, {"green_s": 20}]);
+        let mut plan = signals.clone();
+        plan["plan"] = json!({"phases": phases});
+        let state = prepare(json!([without, plan])).unwrap();
+        let mut greens = approaches(&state, node)
+            .into_iter()
+            .map(|(_, timing)| timing.unwrap().green)
+            .collect::<Vec<_>>();
+        greens.sort_by(|a, b| a[0].0.total_cmp(&b[0].0));
+        assert_eq!(
+            greens,
+            [vec![(0.0, 50.0)], vec![(50.0, 70.0)], vec![(50.0, 70.0)]]
+        );
+    }
+
+    let signals =
+        |node: Value| json!({"kind": "signals", "where": {"nodes": [node]}, "control": "signals"});
+    let early = prepare(json!([signals("cut".into()), without])).map(|_| ());
+    assert!(early.unwrap_err().to_string().contains("later change"));
+    let number = prepare(json!([without, signals(node.into())])).map(|_| ());
+    assert!(
+        number
+            .unwrap_err()
+            .to_string()
+            .contains("id of its operation")
+    );
+}
+
+/// The control of a junction stays with its approaches when a later edit
+/// splits one, removes one and adds one.
+#[test]
+fn control_follows_the_approaches_that_an_edit_changes() {
+    let topology = &base().built.topology;
+    let arrives = signal_street();
+    let node = topology.routing_edge(arrives as usize).to.0;
+    let car = |edge: u32| topology.edge_profile(edge as usize).access_mask.0 & AccessMask::CAR != 0;
+    let removed = topology.edges_into(node).iter().copied();
+    let removed = removed
+        .filter(|&edge| edge != arrives && car(edge))
+        .last()
+        .unwrap();
+    let far = topology.routing_edge(street(60.0) as usize).from.0;
+    let edits = edit(json!([
+        {"op": "split_edge", "edge": arrives, "share": 0.5},
+        {"op": "delete_edge", "edge": removed},
+        {"op": "add_edge", "points": [{"node": far}, {"node": node}], "structure": "bridge",
+         "set": {"highway": "residential"}},
+    ]));
+    let signals = |members: Value| {
+        let mut change = json!({"kind": "signals", "where": {"nodes": [node]}});
+        change
+            .as_object_mut()
+            .unwrap()
+            .extend(members.as_object().unwrap().clone());
+        change
+    };
+    let plan = signals(json!({"control": "signals", "plan": {"cycle_s": 100, "green_share": 0.3}}));
+    let after = prepare(json!([edits, plan])).unwrap();
+    let before = prepare(json!([plan, edits])).unwrap();
+    let table = |state: &StreetState| state.topology().edge_layers.junctions.clone().unwrap();
+    assert_eq!(table(&before), table(&after), "either order");
+    let found = approaches(&before, node);
+    assert_eq!(table(&before).iter().count(), found.len());
+    assert!(
+        found
+            .iter()
+            .all(|(_, timing)| timing.as_ref().unwrap().cycle_s == 100.0)
+    );
+    assert!(
+        found
+            .iter()
+            .any(|(edge, _)| *edge >= topology.edge_count() as u32)
+    );
+    for edge in [arrives, removed] {
+        assert!(table(&before).get(edge).is_none(), "a removed approach");
+    }
+    let engines = [&before, &after].map(|state| engines(state).swap_remove(0));
+    let via = [position(far), position(node)];
+    assert_eq!(routes(&engines[0], &via), routes(&engines[1], &via));
+
+    // Signals that are taken away do not come back with a new street, and
+    // an edit of the node itself has the last word.
+    let gone = prepare(json!([signals(json!({"remove": true})), edits])).unwrap();
+    let place = position(node).map(|degrees| (degrees * 1e6).round() as i64);
+    assert!(!signal_flags(gone.topology()).contains(&place));
+    let off = edit(json!([{"op": "set_node", "node": {"node": node}, "traffic_signal": false}]));
+    let off = prepare(json!([plan, edits, off])).unwrap();
+    assert!(off.topology().edge_layers.junctions.is_none());
+    assert!(!signal_flags(off.topology()).contains(&place));
+}
+
+/// `apply` puts edits into the dataset and leaves its signals; a restore
+/// brings the state before back.
+#[test]
+fn an_applied_log_keeps_the_signals_of_the_dataset() {
+    let base = base();
+    let mut manifest = base.manifest.clone();
+    manifest.dataset_id.0 = "applied".into();
+    write_dataset_manifest(&base.paths, &manifest).unwrap();
+    let dataset = EditedDataset {
+        manifest: &manifest,
+        topology: &base.built.topology,
+        context: StreetContext {
+            names: Some(&base.built.names),
+            heights: None,
+        },
+    };
+    let (arrives, far) = (signal_street(), street(60.0));
+    let node = base.built.topology.routing_edge(arrives as usize).to.0;
+    let start = base.built.topology.routing_edge(far as usize).from.0;
+    let store = MemoryStore::default();
+    let log = EditLog {
+        store: &store,
+        id: "signals",
+    };
+    let operations = vec![
+        json!({"op": "split_edge", "id": "cut", "edge": arrives, "share": 0.5}),
+        json!({"op": "add_edge", "points": [{"node": start}, {"node": node}], "structure": "bridge",
+               "set": {"highway": "residential"}}),
+        json!({"op": "set_node", "node": {"ref": "cut"}, "traffic_signal": true}),
+    ];
+    let by = Authorship::default();
+    log.append(&Step::Edit(operations.clone()), None, &by, None, |_, _| {
+        Ok(())
+    })
+    .unwrap();
+    let (applied, updated) =
+        apply_to_dataset(&base.paths, &dataset, &log, &Default::default(), |_| {}).unwrap();
+    let load = |manifest: &DatasetManifest| {
+        read_topology_bundle(&manifest.topology_bundle.as_ref().unwrap().path).unwrap()
+    };
+    let (old, new) = (
+        signal_flags(&base.built.topology),
+        signal_flags(&load(&updated)),
+    );
+    assert!(new.is_superset(&old), "{:?}", old.difference(&new));
+    assert_eq!(new.len(), old.len() + 1, "and the one of the edits");
+    let planned = prepare(json!([edit(operations.into())])).unwrap();
+    assert_eq!(signal_flags(planned.topology()), new);
+
+    let restored = restore_dataset_state(&base.paths, "applied", applied.state_before).unwrap();
+    assert_eq!(restored.topology_bundle, manifest.topology_bundle);
+    assert_eq!(signal_flags(&load(&restored)), old);
 }

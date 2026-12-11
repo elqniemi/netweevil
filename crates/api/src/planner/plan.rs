@@ -9,11 +9,13 @@ use axum::http::{HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use futures_util::StreamExt;
 use netweevil_scenario::compare::{Analysis, Difference, Indicator, Table, difference, indicators};
+use netweevil_scenario::simulation::Spread;
 use netweevil_scenario::{ResolvedPlan, ResolvedScenario, ScenarioError, StreetChanges};
 use serde::Serialize;
 use serde_json::value::RawValue;
 use serde_json::{Map, Value};
 
+use super::simulation::{self, RunFiles, Views};
 use super::{Input, NetworkFacts, PlanOptions, Planned, ScenarioInfo, is_json, prepare};
 use crate::error::ApiError;
 
@@ -22,6 +24,12 @@ pub(super) trait Watch: Sync {
     fn progress(&self, done: usize, total: usize, scenario: &str);
     /// True stops the plan before the next scenario starts.
     fn cancelled(&self) -> bool;
+    /// Progress inside long runs: the finished share and what runs now.
+    fn note(&self, _share: f64, _message: &str) {}
+    /// Where single runs are kept, so that a later job can go on.
+    fn files(&self) -> Option<RunFiles> {
+        None
+    }
 }
 
 pub(super) struct Unattended;
@@ -34,30 +42,30 @@ impl Watch for Unattended {
 }
 
 /// The answer of the handler on one network.
-struct Answer {
-    status: StatusCode,
+pub(super) struct Answer {
+    pub(super) status: StatusCode,
     content_type: Option<HeaderValue>,
-    body: Bytes,
+    pub(super) body: Bytes,
     table: Option<Table>,
 }
 
 /// One scenario of the plan. Scenarios with equal networks share an answer.
-struct Outcome {
-    id: String,
-    label: Option<String>,
-    info: ScenarioInfo,
-    answer: Arc<Answer>,
+pub(super) struct Outcome {
+    pub(super) id: String,
+    pub(super) label: Option<String>,
+    pub(super) info: ScenarioInfo,
+    pub(super) answer: Arc<Answer>,
 }
 
 pub(super) struct PlanRun {
-    baseline: Outcome,
-    scenarios: Vec<Outcome>,
+    pub(super) baseline: Outcome,
+    pub(super) scenarios: Vec<Outcome>,
 }
 
 /// Scenarios that are evaluated at the same time. Large analyses use all
 /// processors by themselves; this overlaps their serial parts and the
 /// preparation of the next network.
-fn parallel_scenarios() -> usize {
+pub(crate) fn parallel_scenarios() -> usize {
     if cfg!(target_family = "wasm") {
         return 1;
     }
@@ -74,6 +82,12 @@ pub(super) async fn run(
     watch: &dyn Watch,
 ) -> Result<PlanRun, ApiError> {
     check_request(planned.analysis, parts, &body)?;
+    if planned.analysis == Analysis::Simulation {
+        let scenarios = std::iter::once(&plan.baseline).chain(&plan.scenarios);
+        let scenarios = scenarios.cloned().collect();
+        let policy = options.conflicts.unwrap_or(plan.conflicts);
+        return simulation::run(&planned.state, &body, scenarios, policy, watch).await;
+    }
     let runtime = planned.state.runtime()?;
     let input = Input::of(planned.analysis, parts, &body)?;
     let policy = options.conflicts.unwrap_or(plan.conflicts);
@@ -202,7 +216,13 @@ fn check_request(analysis: Analysis, parts: &Parts, body: &Bytes) -> Result<(), 
 }
 
 impl Answer {
-    async fn read(analysis: Analysis, response: Response) -> Result<Self, ApiError> {
+    /// The answer as the endpoint gives it without a plan.
+    pub(super) fn response(&self) -> Response {
+        let kind = [(header::CONTENT_TYPE, "application/json")];
+        (self.status, kind, self.body.clone()).into_response()
+    }
+
+    pub(super) async fn read(analysis: Analysis, response: Response) -> Result<Self, ApiError> {
         let (parts, body) = response.into_parts();
         let body = axum::body::to_bytes(body, usize::MAX)
             .await
@@ -263,6 +283,9 @@ struct ScenarioResult<'a> {
     scenario: &'a ScenarioInfo,
     #[serde(skip_serializing_if = "Option::is_none")]
     difference: Option<Difference>,
+    /// Edges of a simulation; its `difference` has the agents.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    edges: Option<Difference>,
     #[serde(skip_serializing_if = "Option::is_none")]
     error: Option<&'a RawValue>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -275,12 +298,17 @@ struct PlanResult<'a> {
     baseline: ScenarioResult<'a>,
     scenarios: Vec<ScenarioResult<'a>>,
     indicators: Vec<Indicator>,
+    /// The indicators over several seeds of a simulation.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    spread: Vec<Spread>,
 }
 
 /// What a job reports about a plan, without the responses.
 #[derive(Debug, Clone, Serialize)]
 pub(super) struct PlanSummary {
     pub(super) indicators: Vec<Indicator>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub(super) spread: Vec<Spread>,
     pub(super) scenarios: Vec<Map<String, Value>>,
 }
 
@@ -300,6 +328,7 @@ impl Outcome {
             status: self.answer.status.as_u16(),
             scenario: &self.info,
             difference,
+            edges: None,
             error: failed.then_some(body),
             response: (!failed && options.responses).then_some(body),
         })
@@ -341,7 +370,7 @@ impl PlanRun {
         options: &PlanOptions,
     ) -> Result<(Vec<u8>, PlanSummary), ApiError> {
         let (baseline, tables) = self.tables();
-        let figures = baseline.as_ref().map_or_else(Vec::new, |baseline| {
+        let mut figures = baseline.as_ref().map_or_else(Vec::new, |baseline| {
             let scenarios = self
                 .scenarios
                 .iter()
@@ -350,16 +379,26 @@ impl PlanRun {
                 .collect::<Vec<_>>();
             indicators(baseline, &scenarios)
         });
+        let views = (analysis == Analysis::Simulation).then(|| Views::of(self));
+        if let Some(views) = &views {
+            views.per_seed(&mut figures);
+        }
         let mut scenarios = Vec::new();
-        for (outcome, table) in self.scenarios.iter().zip(&tables) {
+        for (index, (outcome, table)) in self.scenarios.iter().zip(&tables).enumerate() {
             let compared = baseline
                 .as_ref()
                 .zip(table.as_ref())
                 .map(|(baseline, table)| difference(baseline, table, options.max_differences));
-            scenarios.push(outcome.result(compared, options)?);
+            let mut result = outcome.result(compared, options)?;
+            result.edges = views
+                .as_ref()
+                .and_then(|views| views.edges(index, options.max_differences));
+            scenarios.push(result);
         }
+        let spread = views.map_or_else(Vec::new, |views| views.spread(self));
         let summary = PlanSummary {
             indicators: figures.clone(),
+            spread: spread.clone(),
             scenarios: scenarios
                 .iter()
                 .map(|scenario| {
@@ -390,6 +429,7 @@ impl PlanRun {
             baseline: self.baseline.result(None, options)?,
             scenarios,
             indicators: figures,
+            spread,
         };
         let bytes =
             serde_json::to_vec(&document).map_err(|error| ApiError::internal(error.to_string()))?;

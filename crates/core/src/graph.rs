@@ -20,6 +20,9 @@ pub const EDGE_FLAG_TEMPORAL_MATERIALIZED_DIRECTION: u32 = 1 << 4;
 /// ([`crate::TopologyExtension`]). It keeps its index and stays closed for
 /// every mode; lists and maps of the network leave it out.
 pub const EDGE_FLAG_DELETED: u32 = 1 << 5;
+/// The edge has an entry in [`TopologyEdgeLayers::junctions`]. No dataset has
+/// it; the networks of scenarios do.
+pub const EDGE_FLAG_JUNCTION_CONTROL: u32 = 1 << 6;
 
 #[derive(
     Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, Default,
@@ -399,6 +402,9 @@ pub struct TopologyEdgeLayers {
     /// (junction compaction). Empty when every edge is straight.
     #[serde(default)]
     pub shapes: crate::EdgeShapes,
+    /// Signal plans and other junction control of a scenario.
+    #[serde(skip)]
+    pub junctions: Option<std::sync::Arc<crate::JunctionTable>>,
     /// Row of each interned key, covering `profile_rows[..profile_lookup_len]`.
     #[serde(skip)]
     profile_lookup: std::collections::HashMap<ProfileRowKey, u32>,
@@ -447,6 +453,7 @@ impl TopologyEdgeLayers {
             name_indexes: Vec::with_capacity(edge_count).into(),
             vehicle_restrictions: VehicleRestrictionTable::default(),
             shapes: crate::EdgeShapes::default(),
+            junctions: None,
             profile_lookup: std::collections::HashMap::new(),
             profile_lookup_len: 0,
         }

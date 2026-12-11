@@ -296,6 +296,77 @@ progress for each scenario. `DELETE /v1/workspace/jobs/{job_id}` cancels the
 job. The result of the job names a `run_id`;
 `GET /v1/plans/runs/{run_id}/{analysis_id}` returns the result of an analysis.
 
+The first answer also has the `run_id`. `GET /v1/plans/runs/{run_id}` lists
+the simulations that have finished while the others run. A job that was
+cancelled, or that stopped with the service, goes on from there:
+
+```bash
+curl -X POST http://127.0.0.1:8080/v1/plans/run \
+  -H 'content-type: application/json' -d '{"resume": "<run_id>"}'
+netweevil plan run --resume <run_id> --dataset groningen \
+  --profile examples/profiles/car_research_v1.yml
+```
+
+## Change signals and speeds, and simulate
+
+The file `examples/scenarios/signal_speed_plan.yml` compares four scenarios
+inside the ring road of Groningen: a speed limit of 30 km/h, longer signal
+cycles with priority for buses, both together, and 20 percent more trips. Its
+two analyses are a matrix and a simulation of the peak with three seeds. The
+signal scenario is:
+
+```yaml
+- id: signals
+  label: Longer cycles, and priority for buses
+  changes:
+    - id: cycles
+      kind: signals
+      where: {area: *city}
+      plan: {cycle_s: 90, green_share: 0.45}
+      priority: {modes: [bus], early_green_s: 10, extension_s: 10}
+```
+
+1. Run the plan:
+
+    ```bash
+    netweevil plan run examples/scenarios/signal_speed_plan.yml \
+      --dataset groningen --profile examples/profiles/car_research_v1.yml
+    ```
+
+2. Read the output. The same agents run in every scenario, so that the change
+   is the effect of the scenario and not of the draws. With several seeds, each
+   figure has a 95 % interval and a p-value:
+
+    ```text
+    mean_delay_s [s]: baseline 171.63, speed_30 +16.54, signals +13.35, both +34.37, growth +3.71
+    mean_delay_s over 3 seeds, scenario 'signals': +13.35, 95% from +7.16 to +19.55, p = 0.011
+    ```
+
+3. Look at the streets. In the result file, `edges` of each scenario lists the
+   links with the largest change in traffic, and `difference` lists the agents.
+
+Other uses of `signals`:
+
+```yaml
+# Take the signals away at one junction.
+- {kind: signals, where: {near: {lon: 6.5820, lat: 53.2160, radius_m: 30}}, remove: true}
+# Make roundabouts of the junctions of car streets there.
+- {kind: signals, where: {near: {lon: 6.5820, lat: 53.2160, radius_m: 30}, modes: [car]}, control: roundabout}
+# A plan with two phases: the main road, then all others.
+- kind: signals
+  where: {near: {lon: 6.5820, lat: 53.2160, radius_m: 30}, modes: [car]}
+  control: signals
+  plan:
+    phases:
+      - {green_s: 40, clearance_s: 4, approaches: {road_class: [primary, secondary]}}
+      - {green_s: 20, clearance_s: 4}
+```
+
+[Scenarios and plans](../concepts/scenarios.md#signals-and-junction-control)
+describes the members and how routing and the simulation use them. To run one
+simulation document on a scenario or a plan, see
+[Simulation](simulation.md#run-scenarios-and-seeds).
+
 ## Limit a change in time
 
 `when` limits a change to dates, days and hours:
@@ -333,8 +404,8 @@ you store it, so that `check --migrate` can find the edges again.
 ## Open older documents
 
 `netweevil scenario convert` makes a planner document from a street overlay, a
-`scenario-batch` request or an `experiment` study. The older commands and
-endpoints still work.
+`scenario-batch` request, an `experiment` study or simulation documents. The
+older commands and endpoints still work.
 
 ```bash
 netweevil scenario convert batch.json --profile-id car_research_v1 --out plan.json
@@ -342,17 +413,24 @@ netweevil plan run plan.json --dataset groningen \
   --profile examples/profiles/car_research_v1.yml
 ```
 
+With simulation documents, the first is the baseline. Each `--variant` becomes
+a scenario that holds only the differences:
+
+```bash
+netweevil scenario convert base.yml --variant more_cars.yml --out plan.json
+```
+
 ## Limits
 
 - Transit, indoor and door-to-door requests do not take a scenario yet. They
   answer `501` with the code `not_supported_yet`. The same holds for a street
-  analysis with a change of another kind, such as signals.
+  analysis with a change of another kind, such as traffic or demand.
 - `edits apply` and osmChange files need a dataset that was imported from OSM
   data. Costs on a street have no place in OSM data.
 - Edge ids of new streets change with each edit. Name a street by the `id` of
   its operation.
-- Simulation has its own scenario documents and does not read planner
-  documents yet.
+- A fleet that `spawn_fleet` adds to a simulation of a scenario must use a
+  profile that the fleets of the request already use.
 - With traffic data, a measured speed wins over a speed limit for cars. See
   [Traffic](../concepts/scenarios.md#traffic).
 - `analyze route-batch` takes `--scenario`, not `--plan`.

@@ -2293,7 +2293,7 @@ Commands:
   import   Store the documents of an exported file
   check    Compare a document with a dataset, for example after an update
   resolve  Show which edges a scenario, or each scenario of a plan, changes
-  convert  Make a planner document from an overlay, a scenario batch or a study
+  convert  Make a planner document from an overlay, a scenario batch, a study or a simulation scenario
   help     Print this message or the help of the given subcommand(s)
 
 Options:
@@ -2448,15 +2448,16 @@ Options:
 #### `netweevil scenario convert` { #netweevil-scenario-convert }
 
 ```text
-Make a planner document from an overlay, a scenario batch or a study
+Make a planner document from an overlay, a scenario batch, a study or a simulation scenario
 
 Usage: netweevil scenario convert [OPTIONS] --out <OUT> <FILE>
 
 Arguments:
-  <FILE>  Overlay file, `scenario-batch` request or `experiment` study
+  <FILE>  Overlay file, `scenario-batch` request, `experiment` study or simulation scenario
 
 Options:
       --output <OUTPUT>          Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
+      --variant <VARIANTS>       A simulation scenario that becomes a scenario of the plan, with what it changes of the first file. Repeat it for more
       --profile-id <PROFILE_ID>  Profile id for the analyses of a scenario batch
       --out <OUT>                Planner document (JSON)
   -h, --help                     Print help
@@ -2483,14 +2484,15 @@ Options:
 ```text
 Run the analyses of a plan for the baseline and each scenario
 
-Usage: netweevil plan run [OPTIONS] --dataset <DATASET> --profile <PROFILE> <PLAN>
+Usage: netweevil plan run [OPTIONS] --dataset <DATASET> --profile <PROFILE> [PLAN]
 
 Arguments:
-  <PLAN>  Id of a stored plan, or a plan file (JSON/YAML)
+  [PLAN]  Id of a stored plan, or a plan file (JSON/YAML)
 
 Options:
-      --dataset <DATASET>    Id of an imported dataset
       --output <OUTPUT>      Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
+      --resume <RUN_ID>      Go on with a run that stopped: the name of its directory in `.netweevil/runs`. Analyses and simulations that are done stay
+      --dataset <DATASET>    Id of an imported dataset
       --profile <PROFILE>    Routing profile file (YAML or TOML). Repeat it for more profiles; the first is the default
       --traffic <TRAFFIC>    Id of an imported traffic set
       --analysis <ANALYSIS>  Run this analysis in place of those of the plan: the path of an endpoint without `/v1/`, such as `matrix`
@@ -2889,7 +2891,7 @@ Usage: netweevil simulate run [OPTIONS] --dataset <DATASET> <SCENARIO>
 
 Arguments:
   <SCENARIO>
-          Scenario file (YAML/TOML/JSON)
+          Simulation scenario file (YAML/TOML/JSON)
 
 Options:
       --dataset <DATASET>
@@ -2903,6 +2905,18 @@ Options:
 
       --profile <PROFILES>
           Profile files; every fleet's profile_id must resolve to one of these (compile them first with `netweevil profile compile`)
+
+      --scenario <ID_OR_FILE>
+          Run on the network of a scenario: the id (`id` or `id@version`) of a stored one, or a scenario file (JSON/YAML)
+
+      --plan <ID_OR_FILE>
+          Run the baseline and each scenario of a plan and compare them: the id of a stored plan, or a plan file (JSON/YAML). Writes JSON
+
+      --seeds <COUNT_OR_LIST>
+          Run several seeds and report the spread: a number of seeds, or a list such as `1,2,3`
+
+      --keep-results
+          With `--scenario`, `--plan` or `--seeds`: also write the full result of every run
 
       --engine <ENGINE>
           Engine of the run; the scenario decides when the flag is absent

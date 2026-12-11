@@ -1,6 +1,8 @@
 //! Deterministic, dependency-free RNG used everywhere in the simulation so
 //! that a scenario with the same seed always reproduces the same run.
 
+use crate::math::Math;
+
 /// SplitMix64, used to seed and derive independent substreams.
 #[derive(Debug, Clone)]
 pub struct SplitMix64 {
@@ -24,6 +26,7 @@ impl SplitMix64 {
 /// Xoshiro256** main generator.
 #[derive(Debug, Clone)]
 pub struct SimRng {
+    math: Math,
     s: [u64; 4],
     /// Cached second normal sample from Box-Muller.
     spare_normal: Option<f64>,
@@ -33,6 +36,7 @@ impl SimRng {
     pub fn seeded(seed: u64) -> Self {
         let mut mix = SplitMix64::new(seed);
         Self {
+            math: Math::Platform,
             s: [
                 mix.next_u64(),
                 mix.next_u64(),
@@ -48,6 +52,12 @@ impl SimRng {
         let mut mix = SplitMix64::new(seed ^ stream.wrapping_mul(0x9e37_79b9_7f4a_7c15));
         let _ = mix.next_u64();
         Self::seeded(mix.next_u64())
+    }
+
+    /// The same draws with the functions of `math`.
+    pub(crate) fn with_math(mut self, math: Math) -> Self {
+        self.math = math;
+        self
     }
 
     pub fn next_u64(&mut self) -> u64 {
@@ -94,10 +104,10 @@ impl SimRng {
             u1 = 1e-12;
         }
         let u2 = self.next_f64();
-        let radius = (-2.0 * u1.ln()).sqrt();
+        let radius = (-2.0 * self.math.ln(u1)).sqrt();
         let theta = 2.0 * std::f64::consts::PI * u2;
-        self.spare_normal = Some(radius * theta.sin());
-        mean + std_dev * radius * theta.cos()
+        self.spare_normal = Some(radius * self.math.sin(theta));
+        mean + std_dev * radius * self.math.cos(theta)
     }
 
     /// Exponential inter-arrival sample with the given rate (events/s).
@@ -109,7 +119,7 @@ impl SimRng {
         if u < 1e-12 {
             u = 1e-12;
         }
-        -u.ln() / rate_per_s
+        -self.math.ln(u) / rate_per_s
     }
 
     /// Weighted index choice; weights must be non-negative.

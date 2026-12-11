@@ -16,8 +16,8 @@ use crate::params::{parameter_values, substitute, used_parameters};
 use crate::store::DocumentKind;
 use crate::street::select;
 use crate::{
-    BaseInfo, Change, ChangeKind, EdgeAnchor, NodeAnchor, ParameterValues, Part, Result, Scenario,
-    ScenarioError, Selector,
+    BaseInfo, Change, ChangeKind, EdgeAnchor, JunctionNode, NodeAnchor, ParameterValues, Part,
+    Result, Scenario, ScenarioError, Selector,
 };
 
 /// An end of an edge may move this far between two builds.
@@ -62,8 +62,8 @@ fn visit_operation(value: &mut Value, visit: &mut dyn FnMut(Ids<'_>)) {
     }
 }
 
-/// Calls `visit` for each list of edge ids in a document, and for the ids
-/// in network edits.
+/// Calls `visit` for each list of edge ids in a document, for the node ids
+/// of `signals` changes, and for the ids in network edits.
 fn visit_ids(value: &mut Value, visit: &mut dyn FnMut(Ids<'_>)) {
     match value {
         Value::Array(items) => {
@@ -77,6 +77,12 @@ fn visit_ids(value: &mut Value, visit: &mut dyn FnMut(Ids<'_>)) {
                     // The analyses of a plan hold requests, not selectors.
                     _ if name == "base" || name == "analyses" => {}
                     Value::Array(edges) if name == "edges" => visit(Ids::Edges(edges)),
+                    // Names of nodes that an operation made have no anchor.
+                    Value::Array(nodes) if name == "nodes" => {
+                        for node in nodes.iter_mut().filter(|node| node.is_number()) {
+                            visit(Ids::Node(node));
+                        }
+                    }
                     item if name == "operations" => visit_operation(item, visit),
                     item => visit_ids(item, visit),
                 }
@@ -465,6 +471,17 @@ fn selectors(kind: &ChangeKind) -> Option<Vec<&Selector>> {
         ChangeKind::Schedule(change) => vec![&change.selector],
         ChangeKind::Turns(change) => change.from.iter().chain(&change.to).collect(),
         ChangeKind::Profile(_) => Vec::new(),
+        ChangeKind::Signals(change) => {
+            let phases = change.plan.iter().flat_map(|plan| &plan.phases);
+            // These choose among the approaches of a junction, so they are
+            // checked only where they name something.
+            let among = phases
+                .filter_map(|phase| phase.approaches.as_ref())
+                .chain(&change.approaches)
+                .chain(&change.major)
+                .filter(|selector| !selector.edges.is_empty() || !selector.features.is_empty());
+            change.junctions.edges.iter().chain(among).collect()
+        }
         _ => return None,
     })
 }
@@ -499,6 +516,28 @@ fn check_network_edit(
             }
         }
     }
+    check_nodes(check, nodes, same_base, found, base);
+    check.lost_edge = !check.missing_edges.is_empty();
+    check.missing_edges.sort_unstable();
+    if split {
+        check.message = Some("a missing edge has several pieces now".into());
+    }
+    check.status = if !check.missing_edges.is_empty() || !check.missing_nodes.is_empty() {
+        CheckStatus::Broken
+    } else if !check.moved_edges.is_empty() || !check.moved_nodes.is_empty() {
+        CheckStatus::Moved
+    } else {
+        CheckStatus::Ok
+    };
+}
+
+fn check_nodes(
+    check: &mut ChangeCheck,
+    nodes: FxHashSet<u32>,
+    same_base: bool,
+    found: &Found,
+    base: Base<'_>,
+) {
     for node in nodes {
         let now = match same_base {
             true => ((node as usize) < base.topology.nodes.len()).then_some(node),
@@ -510,19 +549,7 @@ fn check_network_edit(
             None => check.missing_nodes.push(node),
         }
     }
-    check.lost_edge = !check.missing_edges.is_empty();
-    check.missing_edges.sort_unstable();
     check.missing_nodes.sort_unstable();
-    if split {
-        check.message = Some("a missing edge has several pieces now".into());
-    }
-    check.status = if !check.missing_edges.is_empty() || !check.missing_nodes.is_empty() {
-        CheckStatus::Broken
-    } else if !check.moved_edges.is_empty() || !check.moved_nodes.is_empty() {
-        CheckStatus::Moved
-    } else {
-        CheckStatus::Ok
-    };
 }
 
 fn check_change(
@@ -612,15 +639,26 @@ fn check_change(
             Err(error) => check.message = Some(error.to_string()),
         }
     }
-    let matches_nothing = check.edges == 0 && !matches!(change.kind, ChangeKind::Profile(_));
-    check.status =
-        if matches_nothing || !check.missing_edges.is_empty() || !check.missing_features.is_empty()
-        {
-            CheckStatus::Broken
-        } else if !check.moved_edges.is_empty() {
-            CheckStatus::Moved
-        } else {
-            CheckStatus::Ok
-        };
+    let mut named_nodes = false;
+    if let ChangeKind::Signals(change) = &change.kind {
+        named_nodes = !change.junctions.nodes.is_empty();
+        let ids = change.junctions.nodes.iter().filter_map(|node| match node {
+            JunctionNode::Dataset(node) => Some(*node),
+            JunctionNode::Ref(_) => None,
+        });
+        check_nodes(&mut check, ids.collect(), same_base, found, base);
+    }
+    let matches_nothing =
+        check.edges == 0 && !named_nodes && !matches!(change.kind, ChangeKind::Profile(_));
+    let missing = !check.missing_edges.is_empty()
+        || !check.missing_nodes.is_empty()
+        || !check.missing_features.is_empty();
+    check.status = if matches_nothing || missing {
+        CheckStatus::Broken
+    } else if !check.moved_edges.is_empty() || !check.moved_nodes.is_empty() {
+        CheckStatus::Moved
+    } else {
+        CheckStatus::Ok
+    };
     check
 }

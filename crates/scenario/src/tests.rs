@@ -124,7 +124,8 @@ fn edge_ids_follow_an_update_of_the_dataset() {
     let mut scenario = json!({"schema": SCENARIO_SCHEMA, "id": "s", "changes": [
         {"id": "a", "kind": "close", "where": {"edges": [0]}},
         {"id": "b", "kind": "close", "where": {"edges": [1]}},
-        {"id": "c", "kind": "close", "where": {"features": [99]}}
+        {"id": "c", "kind": "close", "where": {"features": [99]}},
+        {"id": "d", "kind": "signals", "where": {"nodes": [1, "x"]}, "control": "signals"}
     ]});
     stamp(&mut scenario, base(&before, "one")).unwrap();
     let documents = closure(&store, DocumentKind::Scenario, scenario).unwrap();
@@ -138,12 +139,17 @@ fn edge_ids_follow_an_update_of_the_dataset() {
             .collect::<Vec<_>>()
     };
     use CheckStatus::{Broken, Moved, Ok};
-    assert_eq!(states(&same), [Ok, Ok, Broken]);
+    assert_eq!(states(&same), [Ok, Ok, Broken, Ok]);
     let moved = check(&documents[..], base(&after, "two"), true).unwrap();
-    assert_eq!(states(&moved), [Moved, Moved, Broken]);
+    assert_eq!(states(&moved), [Moved, Moved, Broken, Moved]);
     let migrated = &moved.migrated[0];
     assert_eq!(migrated["changes"][0]["where"]["edges"], json!([1, 2]));
     assert_eq!(migrated["changes"][1]["where"]["edges"], json!([0]));
+    assert_eq!(
+        migrated["changes"][3]["where"]["nodes"],
+        json!([2, "x"]),
+        "a junction follows by its place"
+    );
     assert_eq!(migrated["base"]["topology"], "two");
 
     // An edit log follows as a whole: never when one of its edges is gone,

@@ -1,7 +1,8 @@
 //! Endpoints for parts, scenarios and plans, and plan runs as jobs.
 
+use std::collections::BTreeSet;
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use axum::body::Bytes;
 use axum::extract::{Path, Query, State};
@@ -16,17 +17,17 @@ use netweevil_scenario::compare::Analysis;
 use netweevil_scenario::store::{SaveOptions, delete, list, save, validate};
 use netweevil_scenario::{
     ConflictPolicy, DocumentKind, Engine, PlannedAnalysis, PlannerStore, Reference, ResolvedPlan,
-    ScenarioError, StreetChanges, convert, resolve_plan, resolve_scenario,
+    ScenarioError, StreetChanges, convert, key_hash, resolve_plan, resolve_scenario,
 };
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use super::plan::Watch;
+use super::simulation::{RunFiles, finished_runs, plan_of, write_whole};
 use super::{Input, PlanOptions, Planned, changed_edges, is_get, plan, prepare, store};
 use crate::error::ApiError;
 use crate::jobs::{JobHandle, spawn_async_job};
 use crate::state::{ApiState, ServiceRuntime, load_edge_names};
-use crate::workspace::JobStarted;
 
 pub(crate) fn routes() -> Router<ApiState> {
     Router::new()
@@ -44,11 +45,16 @@ pub(crate) fn routes() -> Router<ApiState> {
         .route("/v1/planner/convert", post(convert_document))
         .route("/v1/planner/resolve", post(resolve_document))
         .route("/v1/plans/run", post(run_plan_job))
+        .route("/v1/plans/runs/{run_id}", get(get_plan_run))
         .route(
             "/v1/plans/runs/{run_id}/{analysis_id}",
             get(get_plan_result),
         )
         .merge(super::edits::routes())
+        .route(
+            "/v1/plans/runs/{run_id}/{analysis_id}/files/{name}",
+            get(get_run_file),
+        )
 }
 
 fn kind_of(name: &str) -> Result<DocumentKind, ApiError> {
@@ -273,18 +279,28 @@ struct ConvertRequest {
     /// Profile of the analyses of a scenario batch.
     #[serde(default)]
     profile_id: Option<String>,
+    /// Simulation documents; the first is the baseline.
+    #[serde(default)]
+    simulations: Vec<Value>,
 }
 
 async fn convert_document(Json(request): Json<ConvertRequest>) -> Result<Json<Value>, ApiError> {
+    if !request.simulations.is_empty() {
+        if request.overlay.is_some() || request.scenario_batch.is_some() {
+            return Err(ScenarioError::invalid("a conversion takes one kind of document").into());
+        }
+        return plan_of(&request.simulations).map(Json);
+    }
     Ok(Json(match (request.overlay, request.scenario_batch) {
         (Some(overlay), None) => convert::overlay_scenario(&overlay)?.to_value(),
         (None, Some(batch)) => {
             convert::batch_plan(&batch, request.profile_id.as_deref())?.to_value()
         }
         _ => {
-            return Err(
-                ScenarioError::invalid("a conversion takes 'overlay' or 'scenario_batch'").into(),
-            );
+            return Err(ScenarioError::invalid(
+                "a conversion takes 'overlay', 'scenario_batch' or 'simulations'",
+            )
+            .into());
         }
     }))
 }
@@ -350,9 +366,13 @@ async fn resolve_document(
     Ok(Json(json!({ "scenarios": resolved })).into_response())
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct PlanRunRequest {
+    /// Go on with this run in place of a new one.
+    #[serde(default)]
+    resume: Option<String>,
+    #[serde(default)]
     plan: Value,
     /// Endpoint of one analysis, such as `matrix`. Without it the job runs
     /// the `analyses` of the plan.
@@ -371,17 +391,27 @@ struct JobWatch {
     analysis: String,
     /// Analyses before this one, and all of them.
     position: (usize, usize),
+    /// Directory of the runs of a simulation.
+    files: RunFiles,
 }
 
 impl Watch for JobWatch {
     fn progress(&self, done: usize, total: usize, scenario: &str) {
-        let (before, all) = self.position;
-        let share = (before as f64 + done as f64 / total as f64) / all as f64;
-        self.job.progress(
-            &self.analysis,
+        self.note(
+            done as f64 / total as f64,
             &format!("{done} of {total} networks, last '{scenario}'"),
-            Some(share * 100.0),
         );
+    }
+
+    fn note(&self, share: f64, message: &str) {
+        let (before, all) = self.position;
+        let share = (before as f64 + share) / all as f64;
+        self.job
+            .progress(&self.analysis, message, Some(share * 100.0));
+    }
+
+    fn files(&self) -> Option<RunFiles> {
+        Some(self.files.clone())
     }
 
     fn cancelled(&self) -> bool {
@@ -394,10 +424,19 @@ impl Watch for JobWatch {
 async fn run_plan_job(
     State(state): State<ApiState>,
     Json(request): Json<PlanRunRequest>,
-) -> Result<Json<JobStarted>, ApiError> {
+) -> Result<Json<Value>, ApiError> {
     // Mistakes in the plan show at once, not in the job.
-    state.runtime()?;
+    let runtime = state.runtime()?;
+    let (request, resumed) = match request.resume.clone() {
+        Some(run_id) => {
+            let stored = RunState::read(&run_dir(&state, checked_run_id(&run_id)?))?;
+            (stored.request.clone(), Some((run_id, stored)))
+        }
+        None => (request, None),
+    };
+    let original = request.clone();
     let plan = resolve_plan(&store(&state), &request.plan)?;
+    let content = RunState::content(&runtime, &plan);
     let analyses = match request.analysis {
         Some(analysis) => vec![PlannedAnalysis {
             id: "analysis".into(),
@@ -422,15 +461,177 @@ async fn run_plan_job(
         .collect::<Result<Vec<_>, ScenarioError>>()?;
     let stamp = now_rfc3339().unwrap_or_default();
     let digits = stamp.chars().filter(char::is_ascii_digit).take(17);
-    let run_id = format!("plan-{}-{}", plan.id, digits.collect::<String>());
+    let (run_id, run) = match resumed {
+        Some((run_id, stored)) => {
+            if stored.content != content {
+                return Err(ApiError::conflict(format!(
+                    "the dataset or the documents of the run '{run_id}' have changed; start a new run"
+                )));
+            }
+            (run_id, stored)
+        }
+        None => {
+            let run_id = format!("plan-{}-{}", plan.id, digits.collect::<String>());
+            let run = RunState {
+                plan_id: plan.id.clone(),
+                content,
+                request: original,
+                results: Vec::new(),
+            };
+            (run_id, run)
+        }
+    };
+    let directory = run_dir(&state, &run_id);
+    if !RUNNING
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .insert(directory.clone())
+    {
+        return Err(ApiError::conflict(format!(
+            "the run '{run_id}' is under way"
+        )));
+    }
+    let guard = RunGuard(directory.clone());
+    run.write(&directory)?;
     let label = format!("Plan '{}'", plan.label.as_deref().unwrap_or(&plan.id));
     let options = request.plan_options;
+    let answer_id = run_id.clone();
     let workspace = Arc::clone(&state.workspace);
     let job_id = spawn_async_job(workspace, "plan", &label, move |job| async move {
-        run_analyses(state, plan, analyses, options, run_id, job).await
+        let _guard = guard;
+        run_analyses(state, plan, analyses, options, run_id, run, job).await
     })
     .await;
-    Ok(Json(JobStarted { job_id }))
+    Ok(Json(json!({ "job_id": job_id, "run_id": answer_id })))
+}
+
+/// Directories of the runs of this process that are under way.
+static RUNNING: Mutex<BTreeSet<PathBuf>> = Mutex::new(BTreeSet::new());
+
+struct RunGuard(PathBuf);
+
+impl Drop for RunGuard {
+    fn drop(&mut self) {
+        let mut running = RUNNING.lock().unwrap_or_else(|e| e.into_inner());
+        running.remove(&self.0);
+    }
+}
+
+/// `run.json` of a run: what it was asked, and the analyses that are done.
+#[derive(Serialize, Deserialize)]
+struct RunState {
+    plan_id: String,
+    /// Stands for the dataset and the documents that the plan resolved to.
+    content: String,
+    request: PlanRunRequest,
+    results: Vec<Value>,
+}
+
+impl RunState {
+    fn content(runtime: &ServiceRuntime, plan: &ResolvedPlan) -> String {
+        let manifest = &runtime.dataset_manifest;
+        let topology = manifest.topology_bundle.as_ref();
+        let topology = topology.map(|bundle| &bundle.bundle_id.0);
+        key_hash(&format!("{topology:?} {plan:?}"))
+    }
+
+    fn read(directory: &std::path::Path) -> Result<Self, ApiError> {
+        let name = directory.file_name().unwrap_or_default().to_string_lossy();
+        let text = std::fs::read(directory.join("run.json"))
+            .map_err(|_| ApiError::not_found(format!("unknown plan run '{name}'")))?;
+        serde_json::from_slice(&text)
+            .map_err(|error| ApiError::internal(format!("reading the run '{name}': {error}")))
+    }
+
+    fn write(&self, directory: &std::path::Path) -> Result<(), ApiError> {
+        let text = serde_json::to_vec_pretty(self).map_err(ScenarioError::internal)?;
+        write_whole(&directory.join("run.json"), &text)
+    }
+}
+
+fn checked_run_id(run_id: &str) -> Result<&str, ApiError> {
+    // Run ids join a prefix, a plan id and a time, so they can be longer
+    // than the ids of documents.
+    let plain = |byte: u8| byte.is_ascii_alphanumeric() || b"-_.".contains(&byte);
+    if !run_id.starts_with("plan-") || !run_id.bytes().all(plain) {
+        return Err(ApiError::not_found(format!("unknown plan run '{run_id}'")));
+    }
+    Ok(run_id)
+}
+
+fn run_files(directory: &std::path::Path, analysis_id: &str) -> RunFiles {
+    RunFiles {
+        directory: directory.join(format!("{analysis_id}.runs")),
+    }
+}
+
+/// `GET /v1/plans/runs/{run_id}`: the finished analyses, and the finished
+/// runs of simulations, also while the job goes on.
+async fn get_plan_run(
+    State(state): State<ApiState>,
+    Path(run_id): Path<String>,
+) -> Result<Json<Value>, ApiError> {
+    let directory = run_dir(&state, checked_run_id(&run_id)?);
+    let run = RunState::read(&directory)?;
+    let under_way = RUNNING
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .contains(&directory);
+    crate::rt::spawn_blocking(move || {
+        let mut simulations = Vec::new();
+        for entry in std::fs::read_dir(&directory)
+            .into_iter()
+            .flatten()
+            .flatten()
+        {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if let Some(id) = name.strip_suffix(".runs") {
+                let mut runs = finished_runs(&run_files(&directory, id));
+                for run in &mut runs {
+                    let files = run["files"].as_array().into_iter().flatten();
+                    let urls = files.filter_map(Value::as_str);
+                    let urls = urls.map(|f| format!("/v1/plans/runs/{run_id}/{id}/files/{f}"));
+                    run["files"] = urls.collect();
+                }
+                simulations.push(json!({ "analysis": id, "runs": runs }));
+            }
+        }
+        simulations.sort_by_key(|found| found["analysis"].to_string());
+        Ok(Json(json!({
+            "run_id": run_id, "plan_id": run.plan_id, "running": under_way,
+            "analyses": run.results, "simulations": simulations,
+        })))
+    })
+    .await
+    .map_err(|error| ApiError::internal(error.to_string()))?
+}
+
+/// `GET /v1/plans/runs/{run_id}/{analysis_id}/files/{name}`: the record or an
+/// export of one simulation run.
+async fn get_run_file(
+    State(state): State<ApiState>,
+    Path((run_id, analysis_id, name)): Path<(String, String, String)>,
+) -> Result<Response, ApiError> {
+    netweevil_scenario::store::check_id(&analysis_id)?;
+    let unknown = || ApiError::not_found(format!("the run '{run_id}' has no file '{name}'"));
+    let plain = |byte: u8| byte.is_ascii_alphanumeric() || b"-_.".contains(&byte);
+    if name.starts_with('.') || !name.bytes().all(plain) {
+        return Err(unknown());
+    }
+    let directory = run_dir(&state, checked_run_id(&run_id)?);
+    let path = run_files(&directory, &analysis_id).directory.join(&name);
+    let kind = match path.extension().and_then(|extension| extension.to_str()) {
+        Some("json") => "application/json",
+        Some("geojson") => "application/geo+json",
+        Some("csv") => "text/csv; charset=utf-8",
+        Some("xml") => "application/xml; charset=utf-8",
+        _ => return Err(unknown()),
+    };
+    let bytes = crate::rt::spawn_blocking(move || std::fs::read(path))
+        .await
+        .map_err(|error| ApiError::internal(error.to_string()))?
+        .map_err(|_| unknown())?;
+    Ok(([(header::CONTENT_TYPE, kind)], bytes).into_response())
 }
 
 fn run_dir(state: &ApiState, run_id: &str) -> PathBuf {
@@ -443,16 +644,25 @@ async fn run_analyses(
     analyses: Vec<(Analysis, PlannedAnalysis)>,
     options: PlanOptions,
     run_id: String,
+    mut state_of_run: RunState,
     job: JobHandle,
 ) -> anyhow::Result<Value> {
     let failed = |id: &str, error: ApiError| anyhow::anyhow!("{id}: {}", error.into_parts().1);
     let directory = run_dir(&state, &run_id);
     let plan = Arc::new(plan);
     let count = analyses.len();
-    let mut results = Vec::new();
+    // A result whose file is gone is made again.
+    state_of_run.results.retain(|result| {
+        let path = result["path"].as_str().map(std::path::Path::new);
+        path.is_some_and(std::path::Path::exists)
+    });
     for (index, (analysis, planned)) in analyses.into_iter().enumerate() {
         let id = planned.id.clone();
+        if state_of_run.results.iter().any(|found| found["id"] == id) {
+            continue;
+        }
         let watch = JobWatch {
+            files: run_files(&directory, &id),
             job: job.clone(),
             analysis: id.clone(),
             position: (index, count),
@@ -474,16 +684,13 @@ async fn run_analyses(
                 let (bytes, summary) = run.to_json(&plan, analysis, &options)?;
                 (bytes, Some(summary))
             };
-            let write = std::fs::create_dir_all(path.parent().expect("a file has a directory"))
-                .and_then(|()| std::fs::write(&path, &bytes));
-            write.map_err(|error| {
-                ApiError::internal(format!("writing {}: {error}", path.display()))
-            })?;
+            write_whole(&path, &bytes)?;
             Ok::<_, ApiError>((path, bytes.len(), summary))
         })
         .await?
         .map_err(|error| failed(&id, error))?;
-        results.push(json!({
+        let place = index.min(state_of_run.results.len());
+        let result = json!({
             "id": id,
             "label": planned.label,
             "analysis": analysis.name(),
@@ -491,9 +698,13 @@ async fn run_analyses(
             "bytes": bytes,
             "url": format!("/v1/plans/runs/{run_id}/{id}"),
             "summary": summary,
-        }));
+        });
+        state_of_run.results.insert(place, result);
+        state_of_run
+            .write(&directory)
+            .map_err(|error| failed(&id, error))?;
     }
-    Ok(json!({ "run_id": run_id, "plan_id": plan.id, "analyses": results }))
+    Ok(json!({ "run_id": run_id, "plan_id": plan.id, "analyses": state_of_run.results }))
 }
 
 fn result_file(analysis: Analysis, id: &str) -> String {
@@ -546,12 +757,7 @@ async fn get_plan_result(
     Path((run_id, analysis_id)): Path<(String, String)>,
 ) -> Result<Response, ApiError> {
     netweevil_scenario::store::check_id(&analysis_id)?;
-    // Run ids join a prefix, a plan id and a time, so they can be longer.
-    let plain = |byte: u8| byte.is_ascii_alphanumeric() || b"-_.".contains(&byte);
-    if !run_id.starts_with("plan-") || !run_id.bytes().all(plain) {
-        return Err(ApiError::not_found(format!("unknown plan run '{run_id}'")));
-    }
-    let directory = run_dir(&state, &run_id);
+    let directory = run_dir(&state, checked_run_id(&run_id)?);
     for (extension, kind) in [
         ("json", "application/json"),
         ("arrow", "application/vnd.apache.arrow.stream"),

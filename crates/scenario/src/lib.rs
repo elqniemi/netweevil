@@ -18,9 +18,11 @@ pub mod compare;
 pub mod convert;
 pub mod edits;
 mod error;
+mod junctions;
 mod model;
 mod params;
 mod resolve;
+pub mod simulation;
 pub mod store;
 mod street;
 #[cfg(test)]
@@ -28,8 +30,13 @@ mod tests;
 mod time;
 
 pub use error::{Engine, Result, ScenarioError};
+pub use junctions::{
+    JunctionControl, JunctionNode, JunctionSelector, SignalPhase, SignalPlan, SignalsChange,
+    TransitPriority,
+};
 pub use model::*;
 pub use resolve::{ResolvedChange, ResolvedPlan, ResolvedScenario, resolve_plan, resolve_scenario};
+pub use simulation::SimulationChange;
 pub use store::{DocumentKind, FileStore, MemoryStore, PlannerStore, Reference};
 pub use street::{
     AppliedChange, Conflict, StreetChange, StreetChanges, StreetContext, StreetState, key_hash,

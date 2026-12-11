@@ -1,5 +1,5 @@
 use netweevil_core::{
-    CompiledTurnCostConfig, EDGE_FLAG_ROUNDABOUT, EDGE_FLAG_TARGET_TRAFFIC_SIGNAL, TopologyBundle,
+    CompiledTurnCostConfig, EDGE_FLAG_ROUNDABOUT, TopologyBundle, junction_penalty_s,
 };
 
 /// Generalized cost of moving from `previous_edge_index` onto
@@ -33,6 +33,7 @@ pub fn destination_only_entry_cost(
 
 pub(crate) fn transition_turn_penalty_cost(
     topology: &TopologyBundle,
+    mode_bit: u16,
     previous_edge_index: usize,
     next_edge_index: usize,
     left_penalty_s: f64,
@@ -44,6 +45,7 @@ pub(crate) fn transition_turn_penalty_cost(
 ) -> f64 {
     transition_turn_penalty_seconds(
         topology,
+        mode_bit,
         previous_edge_index,
         next_edge_index,
         left_penalty_s,
@@ -56,6 +58,7 @@ pub(crate) fn transition_turn_penalty_cost(
 
 fn transition_turn_penalty_seconds(
     topology: &TopologyBundle,
+    mode_bit: u16,
     previous_edge_index: usize,
     next_edge_index: usize,
     left_penalty_s: f64,
@@ -71,10 +74,13 @@ fn transition_turn_penalty_seconds(
         return 0.0;
     }
 
-    let mut penalty_s = 0.0;
-    if previous.flags & EDGE_FLAG_TARGET_TRAFFIC_SIGNAL != 0 {
-        penalty_s += traffic_signal_penalty_s;
-    }
+    let mut penalty_s = junction_penalty_s(
+        topology.edge_layers.junctions.as_deref(),
+        previous.flags,
+        previous_edge_index,
+        mode_bit,
+        traffic_signal_penalty_s,
+    );
     if previous.flags & EDGE_FLAG_ROUNDABOUT == 0 && next.flags & EDGE_FLAG_ROUNDABOUT != 0 {
         penalty_s += roundabout_entry_penalty_s;
     }

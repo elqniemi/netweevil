@@ -362,7 +362,7 @@ polygon zones in QGIS or write zones in the scenario file.
 | `bpr_alpha`, `bpr_beta` | 1.0, 4.0 | BPR parameters |
 | `min_speed_factor` | 0.05 | Lowest congested speed as a fraction of free flow |
 | `background_load` | 0.0 | Standing load on every edge, 0 to 1 of storage |
-| `signal_cycle_s` | 60 | Signal cycle length |
+| `signal_cycle_s` | 60 | Signal cycle length. A `signals` change of a scenario gives single junctions a plan |
 | `signal_green_share` | 0.55 | Green share of the cycle |
 | `reroute_budget_per_s` | 80 | Largest number of reroutes per simulated second |
 | `reroute_interval_s` | 300 | Queue engine. Time between rerouting rounds |
@@ -584,6 +584,61 @@ netweevil traffic import .netweevil/runs/simulation-<id>-traffic.json \
 
 Routing requests with a `departure_time` then use the simulated speeds.
 
+## Run scenarios and seeds
+
+A simulation document runs on a scenario or a plan of the
+[scenario planner](scenario-planner.md). Closures, speeds, turns and signals
+of the scenario apply to the network. A change of the kind `simulation`
+changes the document: fleets, zones, demand and settings.
+
+```bash
+netweevil simulate run examples/requests/simulation_scenario.yml \
+  --dataset groningen \
+  --profile examples/profiles/car_research_v1.yml \
+  --profile examples/profiles/cycling_north_nl_2026_05.yml \
+  --scenario examples/scenarios/herebrug_closed.yml \
+  --engine queue --seeds 5 --export matsim-plans --out-dir runs/herebrug
+```
+
+| Option | Meaning |
+| --- | --- |
+| `--scenario`, `--plan` | A document file or the id of a stored document |
+| `--seeds` | A number of seeds, counted from `scenario.seed`, or a list such as `1,2,3` |
+| `--keep-results` | Also writes the full result, the busy segments and the congestion of each run |
+| `--export` | Writes the export for each scenario and seed |
+
+The output directory has `analysis.json` (the comparison),
+`<scenario>-<seed>.run.json` for each run, and the exports as
+`<scenario>-<seed>.<format>.<extension>`. A run record has the figures, the
+agents with travel time, delay and distance, and the links with traversals and
+mean time.
+
+All scenarios have the same seeds and the same agents. The comparison matches
+agents by fleet and number, and links by edge id. With several seeds it gives
+the mean, the standard deviation and a paired test. See
+[Scenarios and plans](../concepts/scenarios.md#simulation) for the details and
+for the difference between the two engines.
+
+With the API, `POST /v1/simulation/run` runs a document to its end:
+
+```json
+{
+  "simulation": {"scenario": {"id": "peak", "seed": 42}, "fleets": []},
+  "seeds": 5,
+  "plan": "groningen_works"
+}
+```
+
+`POST /v1/plans/run` runs the same as a job, with
+`"analysis": "simulation/run"` and the body in `request`. The job can be
+cancelled and resumed, and `exports` in the request writes files. To watch and
+control the runs, send `simulation` with `scenario` or `plan` to
+`POST /v1/simulation`. It starts one simulation for each scenario and seed, at
+most 32.
+
+`--counts`, `--temporal-geojson` and simulation calibration work on runs
+without a scenario only.
+
 ## Compare two runs
 
 ```bash
@@ -636,7 +691,8 @@ not change the pattern of the OD matrix.
 | Endpoint | Purpose |
 | --- | --- |
 | `GET /v1/simulation` | Lists simulations |
-| `POST /v1/simulation` | Starts a simulation from `{scenario}` |
+| `POST /v1/simulation` | Starts a simulation from `{scenario}`, or one for each scenario and seed of a plan |
+| `POST /v1/simulation/run` | Runs a simulation with scenarios and seeds to its end |
 | `GET /v1/simulation/{simulation_id}` | Status |
 | `DELETE /v1/simulation/{simulation_id}` | Removes a simulation |
 | `POST /v1/simulation/{simulation_id}/control` | Sends a control command |

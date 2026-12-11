@@ -6,8 +6,8 @@ use std::sync::Arc;
 
 use anyhow::{Result, bail};
 use netweevil_core::{
-    CompiledProfileBundle, EDGE_FLAG_TARGET_TRAFFIC_SIGNAL, RoadClass, TopologyBounds,
-    TopologyBundle,
+    CompiledProfileBundle, EDGE_FLAG_TARGET_TRAFFIC_SIGNAL, JunctionTable, RoadClass,
+    TopologyBounds, TopologyBundle, TurnRestrictionKind,
 };
 
 pub use netweevil_core::geo::haversine_meters as haversine_m;
@@ -58,6 +58,12 @@ pub struct SimNetwork {
     pub edge_road_class: Vec<RoadClass>,
     /// Edge target node carries a traffic signal.
     pub edge_signal: Vec<bool>,
+    /// Signal plans and other control that a scenario sets.
+    pub junctions: Option<Arc<JunctionTable>>,
+    /// Turns that a scenario bans, with the modes, by rising edges. The
+    /// transitions below hold them: routes keep to the restrictions of the
+    /// routing engine, and only the searches under way need this list.
+    pub banned_turns: Vec<(u32, u32, u16)>,
     /// Storage capacity in PCU (vehicles that physically fit on the edge).
     pub edge_storage_pcu: Vec<f32>,
     /// Outflow capacity in PCU/s.
@@ -94,6 +100,27 @@ impl SimNetwork {
         let start = self.trans_first[edge as usize] as usize;
         let end = self.trans_first[edge as usize + 1] as usize;
         &self.trans_edges[start..end]
+    }
+
+    /// Whether a vehicle meets a signal or another control at the end of
+    /// `edge`.
+    pub fn is_controlled(&self, edge: usize) -> bool {
+        self.edge_signal[edge]
+            || self
+                .junctions
+                .as_ref()
+                .is_some_and(|table| table.get(edge as u32).is_some())
+    }
+
+    /// Whether a scenario bans the turn for a mode.
+    pub(crate) fn is_banned(&self, from: u32, to: u32, mode_bit: u16) -> bool {
+        let start = self
+            .banned_turns
+            .partition_point(|turn| (turn.0, turn.1) < (from, to));
+        self.banned_turns[start..]
+            .iter()
+            .take_while(|turn| (turn.0, turn.1) == (from, to))
+            .any(|turn| turn.2 & mode_bit != 0)
     }
 
     pub fn outgoing(&self, node: u32) -> &[u32] {
@@ -261,6 +288,26 @@ pub fn build_sim_network(
         edge_flow_pcu_s.push((lanes * saturation_flow_pcu_s(profile.road_class)) as f32);
     }
 
+    let junctions = topology.edge_layers.junctions.clone();
+    for (edge, approach) in junctions.iter().flat_map(|table| table.iter()) {
+        edge_flow_pcu_s[edge as usize] *= approach.control.capacity_factor();
+    }
+    // The restrictions of a dataset have the id of their source.
+    let mut banned_turns = topology
+        .turn_restrictions
+        .iter()
+        .filter(|restriction| {
+            restriction.relation_id == 0
+                && restriction.kind == TurnRestrictionKind::NoTurn
+                && restriction.condition.is_none()
+        })
+        .filter_map(|restriction| match restriction.edge_path[..] {
+            [from, to] => Some((from.0, to.0, restriction.mode_mask.0)),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    banned_turns.sort_unstable();
+
     // Node -> outgoing edges (CSR), rebuilt locally so the network is usable
     // even when the bundle's edge-based topology is absent.
     let mut out_degree = vec![0u32; node_count + 1];
@@ -387,6 +434,8 @@ pub fn build_sim_network(
         edge_length_m,
         edge_road_class,
         edge_signal,
+        junctions,
+        banned_turns,
         edge_storage_pcu,
         edge_flow_pcu_s,
         trans_first,

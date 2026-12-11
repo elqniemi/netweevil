@@ -49,6 +49,9 @@ pub struct StreetChanges {
     pub not_applicable: Vec<String>,
     /// The content of the changes: equal keys give equal engines.
     pub key: String,
+    /// `simulation` changes, for [`crate::simulation::apply`]. They change no
+    /// engine.
+    pub simulation: Vec<StreetChange>,
 }
 
 impl StreetChanges {
@@ -80,7 +83,8 @@ impl StreetChanges {
                 result.not_applicable.push(origin.clone());
                 continue;
             };
-            if !is_street_kind(&change.kind) {
+            let of_simulation = matches!(change.kind, ChangeKind::Simulation(_));
+            if !of_simulation && !is_street_kind(&change.kind) {
                 let error = ScenarioError::not_supported(engine, Some(change.kind.name()), "");
                 return Err(error.within(format!("change '{origin}'")));
             }
@@ -98,6 +102,19 @@ impl StreetChanges {
                     continue;
                 }
                 when = None;
+            }
+            if of_simulation {
+                // A simulation has no date, so a time limit needs `at`.
+                if when.is_some() {
+                    result.inactive.push(origin.clone());
+                } else {
+                    result.simulation.push(StreetChange {
+                        origin: origin.clone(),
+                        kind: change.kind.clone(),
+                        when,
+                    });
+                }
+                continue;
             }
             let content = crate::Change {
                 id: None,
@@ -154,6 +171,7 @@ fn is_street_kind(kind: &ChangeKind) -> bool {
             | ChangeKind::Schedule(_)
             | ChangeKind::Profile(_)
             | ChangeKind::NetworkEdit(_)
+            | ChangeKind::Signals(_)
     )
 }
 
@@ -342,6 +360,8 @@ enum Property {
     Toll,
     /// Access of the mode with this bit number.
     Access(u8),
+    /// What controls the junction at the end of the edge.
+    JunctionControl,
 }
 
 impl Property {
@@ -353,6 +373,7 @@ impl Property {
             Self::Smoothness => "smoothness".into(),
             Self::Lanes => "lanes".into(),
             Self::Toll => "toll".into(),
+            Self::JunctionControl => "junction_control".into(),
             Self::Access(bit) => {
                 let mode = [
                     "car",
@@ -429,6 +450,18 @@ impl Evaluator<'_> {
                     .push((profile.profile_id.clone(), profile.overrides.clone()));
                 0
             }
+            ChangeKind::Signals(signals) => {
+                no_limits(when, "signals")?;
+                let applied = crate::junctions::apply(self, signals)?;
+                if applied.junctions == 0 {
+                    self.warnings
+                        .push(format!("change '{}' matches no junction", change.origin));
+                }
+                for &(edge, value) in &applied.approaches {
+                    self.write(index, edge, Property::JunctionControl, value);
+                }
+                applied.approaches.len()
+            }
             other => {
                 return Err(ScenarioError::not_supported(
                     Engine::Street,
@@ -439,7 +472,10 @@ impl Evaluator<'_> {
         };
         let silent = matches!(
             change.kind,
-            ChangeKind::Turns(_) | ChangeKind::Profile(_) | ChangeKind::NetworkEdit(_)
+            ChangeKind::Turns(_)
+                | ChangeKind::Profile(_)
+                | ChangeKind::NetworkEdit(_)
+                | ChangeKind::Signals(_)
         );
         if edges == 0 && !silent {
             self.warnings

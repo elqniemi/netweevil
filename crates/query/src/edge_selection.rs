@@ -131,6 +131,11 @@ fn in_polygon(point: [f64; 2], rings: &[Vec<[f64; 2]>]) -> bool {
     segment_touches_polygon(point, point, rings)
 }
 
+/// Whether a point lies in one of `polygons`.
+pub fn point_in_polygons(point: [f64; 2], polygons: &[PolygonRings]) -> bool {
+    polygons.iter().any(|rings| in_polygon(point, rings))
+}
+
 fn crosses_boundary(a: [f64; 2], b: [f64; 2], rings: &[Vec<[f64; 2]>]) -> bool {
     rings.iter().any(|ring| {
         (0..ring.len()).any(|index| {

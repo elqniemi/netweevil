@@ -45,7 +45,8 @@ info:
       scenario, the differences and the indicators.
 
     Arrow operations, `GET /v1/h3/network` and the tiles take a reference in
-    the query parameter `scenario` or `plan`. All other operations that use a
+    the query parameter `scenario` or `plan`. `POST /v1/simulation/run` and
+    `POST /v1/simulation` accept both next to `simulation`. All other operations that use a
     network answer a scenario with status `501` and the code
     `not_supported_yet`.
 
@@ -2189,7 +2190,10 @@ paths:
       description: |
         Give `overlay` (a temporal overlay) to get a scenario, or
         `scenario_batch` (the `request` of `POST /v1/scenario-batch`) to get a
-        plan. The document is not stored.
+        plan. Give `simulations` (simulation documents) to get a plan with the
+        analysis `simulation/run`: the first document is the baseline, and the
+        others become scenarios with a `simulation` change. The document is
+        not stored.
       requestBody:
         required: true
         content:
@@ -2200,6 +2204,11 @@ paths:
               properties:
                 overlay: {type: object, additionalProperties: true}
                 scenario_batch: {type: object, additionalProperties: true}
+                simulations:
+                  type: array
+                  minItems: 1
+                  items:
+                    $ref: '#/components/schemas/SimulationScenario'
                 profile_id: {type: string}
       responses:
         '200':
@@ -2277,17 +2286,25 @@ paths:
         /v1/workspace/jobs/{job_id}` stops it. The `result` of the job has the
         `run_id`, and for each analysis a `url` with the complete result and a
         `summary` with the indicators.
+
+        `resume` continues a run that stopped, also after a restart of the
+        service. Analyses and simulations that are complete are not calculated
+        again. The status is `409` when the run is under way, or when the
+        dataset or a document of the plan changed.
       requestBody:
         required: true
         content:
           application/json:
             schema:
               type: object
-              required: [plan]
               additionalProperties: false
+              description: Give `plan` or `resume`.
               properties:
                 plan:
                   $ref: '#/components/schemas/PlanChoice'
+                resume:
+                  type: string
+                  description: The `run_id` of a run to continue. Do not give other members with it.
                 analysis:
                   type: string
                   description: Path of an endpoint without `/v1/`, such as `matrix`.
@@ -2303,13 +2320,43 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/JobStarted'
+                type: object
+                required: [job_id, run_id]
+                properties:
+                  job_id: {type: string}
+                  run_id: {type: string}
         '400':
           $ref: '#/components/responses/BadRequest'
         '404':
           $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
         '503':
           $ref: '#/components/responses/SetupMode'
+
+  /v1/plans/runs/{run_id}:
+    get:
+      tags: [Scenario planner]
+      operationId: getPlanRun
+      summary: Show what a plan run has finished
+      description: |
+        Gives the analyses that are complete and, for `simulation/run`, each
+        simulation that has finished with its figures and files. The answer is
+        available during the run and after it.
+      parameters:
+        - name: run_id
+          in: path
+          required: true
+          schema: {type: string}
+      responses:
+        '200':
+          description: The state of the run.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PlanRun'
+        '404':
+          $ref: '#/components/responses/NotFound'
 
   /v1/plans/runs/{run_id}/{analysis_id}:
     get:
@@ -2337,6 +2384,43 @@ paths:
                 $ref: '#/components/schemas/PlanResult'
             application/vnd.apache.arrow.stream:
               schema: {type: string, contentEncoding: binary}
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+  /v1/plans/runs/{run_id}/{analysis_id}/files/{name}:
+    get:
+      tags: [Scenario planner]
+      operationId: getPlanRunFile
+      summary: Get a file of a simulation in a plan run
+      description: |
+        Sends one file of the `exports` of `simulation/run`.
+        `GET /v1/plans/runs/{run_id}` lists them.
+      parameters:
+        - name: run_id
+          in: path
+          required: true
+          schema: {type: string}
+        - name: analysis_id
+          in: path
+          required: true
+          schema: {type: string}
+        - name: name
+          in: path
+          required: true
+          schema: {type: string}
+      responses:
+        '200':
+          description: The file.
+          content:
+            application/json:
+              schema: {type: object, additionalProperties: true}
+            application/geo+json:
+              schema:
+                $ref: '#/components/schemas/GeoJsonFeatureCollection'
+            application/xml:
+              schema: {type: string}
+            text/csv:
+              schema: {type: string}
         '404':
           $ref: '#/components/responses/NotFound'
 
@@ -3524,12 +3608,19 @@ paths:
         Validates a scenario and starts a simulation run in the background.
         Each fleet must use a loaded profile. Use the simulation id to follow
         the run.
+
+        For the scenario planner, put the simulation document in `simulation`
+        and give `scenario` or `plan`. The service then starts one simulation
+        for each scenario and seed, at most 32. `POST /v1/simulation/run`
+        compares the scenarios.
       requestBody:
         required: true
         content:
           application/json:
             schema:
-              $ref: '#/components/schemas/SimulationCreateRequest'
+              oneOf:
+                - $ref: '#/components/schemas/SimulationCreateRequest'
+                - $ref: '#/components/schemas/PlannerSimulationCreateRequest'
             example:
               scenario:
                 scenario: {id: groningen_rush_hour_demo, label: Morning rush demo, seed: 42}
@@ -3560,6 +3651,74 @@ paths:
                 $ref: '#/components/schemas/SimulationCreateResponse'
         '400':
           $ref: '#/components/responses/BadRequest'
+        '415':
+          $ref: '#/components/responses/UnsupportedMediaType'
+        '422':
+          $ref: '#/components/responses/UnprocessableBody'
+        '500':
+          $ref: '#/components/responses/InternalError'
+        '503':
+          $ref: '#/components/responses/SetupMode'
+
+  /v1/simulation/run:
+    post:
+      tags: [Simulation, Scenario planner]
+      operationId: runSimulation
+      summary: Run a simulation to its end
+      description: |
+        Runs a simulation document with one or more seeds and sends the results
+        when all runs are complete. With `scenario`, the simulation runs on the
+        changed network with the changed document. With `plan`, the response is
+        a `PlanResult`: the baseline and each scenario run with the same seeds,
+        and the links and agents are matched by identity. `spread` then gives
+        the mean, the standard deviation and a paired test over the seeds, and
+        `edges` the links that changed.
+
+        These runs use the mathematical functions of the engine in place of
+        those of the platform, so that the results are equal on every platform.
+
+        Use `POST /v1/plans/run` for long simulations. `exports` are only
+        available there.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SimulationRunRequest'
+            example:
+              seeds: 3
+              simulation:
+                scenario: {id: peak, seed: 42}
+                time: {engine: queue, duration_s: 3600}
+                fleets:
+                  - fleet_id: cars
+                    profile_id: car_research_v1
+                    agent_count: 500
+                    demand:
+                      origins: {kind: random_bounds}
+                      destinations: {kind: random_bounds}
+                    departures: {kind: uniform, start_s: 0, end_s: 1800}
+              plan:
+                id: options
+                scenarios:
+                  - id: longer_cycles
+                    changes:
+                      - kind: signals
+                        where: {near: {lon: 6.5665, lat: 53.2194, radius_m: 800}}
+                        plan: {cycle_s: 90, green_share: 0.45}
+      responses:
+        '200':
+          description: The results. With `plan`, a `PlanResult`.
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - $ref: '#/components/schemas/SimulationRunResult'
+                  - $ref: '#/components/schemas/PlanResult'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '404':
+          $ref: '#/components/responses/NotFound'
         '415':
           $ref: '#/components/responses/UnsupportedMediaType'
         '422':
@@ -5838,6 +5997,14 @@ components:
                   baseline: {type: object, additionalProperties: true}
                   scenario: {type: object, additionalProperties: true}
                   change: {type: object, additionalProperties: true}
+        edges:
+          type: object
+          description: |
+            Only for `simulation/run`: the difference of the links, in the
+            shape of `difference`. The numbers are means over the seeds. With
+            more than one seed, the change of each link also has
+            `traversals_sd` and `traversals_p_value`.
+          additionalProperties: true
         error:
           $ref: '#/components/schemas/ErrorResponse'
         response:
@@ -5879,6 +6046,183 @@ components:
                     value: {type: [number, 'null']}
                     change: {type: [number, 'null']}
                     change_percent: {type: [number, 'null']}
+        spread:
+          type: array
+          description: Only for `simulation/run` with more than one seed.
+          items:
+            $ref: '#/components/schemas/SeedSpread'
+    SeedSpread:
+      type: object
+      description: One figure over the seeds.
+      required: [name, unit, better, seeds, baseline, values]
+      properties:
+        name: {type: string}
+        unit: {type: string}
+        better: {type: string, enum: [lower, higher, '']}
+        seeds: {type: integer}
+        baseline:
+          type: object
+          properties:
+            mean: {type: number}
+            sd: {type: number}
+        values:
+          type: array
+          items:
+            type: object
+            properties:
+              scenario: {type: string}
+              mean: {type: number}
+              sd: {type: number}
+              change:
+                type: object
+                description: Paired t test of the scenario against the baseline, seed by seed.
+                properties:
+                  mean: {type: number}
+                  sd: {type: number}
+                  low_95: {type: number}
+                  high_95: {type: number}
+                  p_value: {type: number}
+                  significant: {type: boolean, description: True when `p_value` is below 0.05.}
+    PlanRun:
+      type: object
+      required: [run_id, plan_id, running, analyses, simulations]
+      properties:
+        run_id: {type: string}
+        plan_id: {type: string}
+        running: {type: boolean}
+        analyses:
+          type: array
+          description: The analyses that are complete.
+          items: {type: object, additionalProperties: true}
+        simulations:
+          type: array
+          items:
+            type: object
+            properties:
+              analysis: {type: string}
+              runs:
+                type: array
+                items:
+                  type: object
+                  properties:
+                    scenario: {type: string}
+                    seed: {type: integer}
+                    version: {type: [integer, 'null']}
+                    figures: {type: object, additionalProperties: true}
+                    files:
+                      type: array
+                      items: {type: string}
+    SimulationSeeds:
+      description: A number of seeds that count up from the seed of the document, or a list of seeds. At most 100.
+      oneOf:
+        - {type: integer, minimum: 1, maximum: 100}
+        - type: array
+          minItems: 1
+          maxItems: 100
+          items: {type: integer, minimum: 0}
+    SimulationRunRequest:
+      type: object
+      required: [simulation]
+      properties:
+        simulation:
+          $ref: '#/components/schemas/SimulationScenario'
+        seeds:
+          $ref: '#/components/schemas/SimulationSeeds'
+        exports:
+          type: array
+          description: Files for each scenario and seed. Only for `POST /v1/plans/run`.
+          items:
+            type: string
+            enum: [result, links-csv, links-geojson, busy-segments, congestion, trajectories-csv, trips-csv, counts-csv, matsim-network, matsim-plans, matsim-events, sumo-nodes, sumo-edges, sumo-routes, sumo-trips, sumo-edge-data, sumo-fcd, traffic]
+        export_options:
+          type: object
+          additionalProperties: false
+          properties:
+            crs: {type: string, description: "Coordinate system of the MATSim files: `utm` (default), `wgs84` or the EPSG code of a UTM zone."}
+            interval_s: {type: number}
+            timezone: {type: string}
+        scenario:
+          $ref: '#/components/schemas/ScenarioChoice'
+        plan:
+          $ref: '#/components/schemas/PlanChoice'
+        plan_options:
+          $ref: '#/components/schemas/PlanOptions'
+    SimulationRunResult:
+      type: object
+      required: [simulation, runs, reproduction]
+      properties:
+        scenario:
+          $ref: '#/components/schemas/ScenarioFacts'
+        simulation:
+          type: object
+          properties:
+            id: {type: string}
+            label: {type: string}
+            engine: {type: string, enum: [tick, queue]}
+            duration_s: {type: number}
+        runs:
+          type: array
+          description: One run for each seed.
+          items:
+            $ref: '#/components/schemas/SimulationRunRecord'
+        reproduction:
+          $ref: '#/components/schemas/SimulationReproduction'
+    SimulationRunRecord:
+      type: object
+      properties:
+        seed: {type: integer}
+        figures: {type: object, description: Totals and means of the run., additionalProperties: true}
+        fleets:
+          type: array
+          items: {type: object, additionalProperties: true}
+        network: {type: object, additionalProperties: true}
+        emissions: {type: object, additionalProperties: true}
+        assignment: {type: object, additionalProperties: true}
+        agents:
+          type: object
+          description: Columns with one value for each agent.
+          properties:
+            agent_id: {type: array, items: {type: integer}}
+            fleet: {type: array, items: {type: integer}}
+            depart_s: {type: array, items: {type: number}}
+            travel_time_s: {type: array, items: {type: [number, 'null']}}
+            delay_s: {type: array, items: {type: [number, 'null']}}
+            distance_m: {type: array, items: {type: number}}
+        edges:
+          type: object
+          description: Columns with one value for each link that vehicles used.
+          properties:
+            edge_id: {type: array, items: {type: integer}}
+            traversals: {type: array, items: {type: integer}}
+            mean_time_s: {type: array, items: {type: number}}
+    SimulationReproduction:
+      type: object
+      description: The inputs of the runs. The same inputs give the same results.
+      properties:
+        software: {type: string}
+        math: {type: string}
+        dataset_id: {type: string}
+        topology_id: {type: string}
+        profiles: {type: object, description: The hash of each compiled profile., additionalProperties: true}
+        seeds:
+          type: array
+          items: {type: integer}
+        network: {type: string, description: Key of the network. Equal keys stand for equal networks.}
+        changes:
+          type: array
+          description: |
+            The changes of the network in their order, with the values of the
+            parameters. As the `changes` of a scenario they give this network
+            again.
+          items: {type: object, additionalProperties: true}
+        reference:
+          type: object
+          description: Keys of the baseline whose random numbers the runs have.
+          properties:
+            network: {type: string}
+            simulation: {type: string}
+        simulation:
+          $ref: '#/components/schemas/SimulationScenario'
     # ------------------------------------------------------------------
     # Errors and GeoJSON
     # ------------------------------------------------------------------
@@ -12118,6 +12462,21 @@ components:
       properties:
         scenario:
           $ref: '#/components/schemas/SimulationScenario'
+    PlannerSimulationCreateRequest:
+      type: object
+      description: The form for the scenario planner. Give `scenario` or `plan`.
+      required: [simulation]
+      properties:
+        simulation:
+          $ref: '#/components/schemas/SimulationScenario'
+        scenario:
+          $ref: '#/components/schemas/ScenarioChoice'
+        plan:
+          $ref: '#/components/schemas/PlanChoice'
+        seeds:
+          $ref: '#/components/schemas/SimulationSeeds'
+        plan_options:
+          $ref: '#/components/schemas/PlanOptions'
     SimulationScenario:
       type: object
       required: [scenario, fleets]
@@ -12628,9 +12987,20 @@ components:
       type: object
       required: [simulation_id, status]
       properties:
-        simulation_id: {type: string}
+        simulation_id: {type: string, description: The first simulation when there is more than one.}
         status:
           $ref: '#/components/schemas/SimulationStatus'
+        simulations:
+          type: array
+          description: Only for the planner form. One item for each scenario and seed.
+          items:
+            type: object
+            properties:
+              simulation_id: {type: string}
+              scenario: {type: string}
+              seed: {type: integer}
+              status:
+                $ref: '#/components/schemas/SimulationStatus'
     SimulationInfo:
       type: object
       required: [simulation_id, scenario_id, created_at, status]
@@ -12643,6 +13013,16 @@ components:
         error:
           type: string
           description: Present when the run failed.
+        planner:
+          type: object
+          description: Present when the planner form started the simulation.
+          properties:
+            plan: {type: [object, string, 'null'], description: The plan, when the request has one.}
+            scenario:
+              $ref: '#/components/schemas/ScenarioFacts'
+            seed: {type: integer}
+            reproduction:
+              $ref: '#/components/schemas/SimulationReproduction'
         summary:
           type: object
           description: Present on `GET /v1/simulation/{simulation_id}` after the run completes.

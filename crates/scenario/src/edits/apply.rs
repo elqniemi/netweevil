@@ -9,8 +9,8 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use netweevil_core::{
-    AccessMask, EDGE_FLAG_DELETED, EDGE_FLAG_TARGET_TRAFFIC_SIGNAL, EdgeGuidance, EdgeId,
-    EdgeNameBundle, TopologyBundle, TopologyExtension, TurnRestriction, TurnRestrictionKind,
+    AccessMask, Approach, ApproachControl, EDGE_FLAG_DELETED, EdgeGuidance, EdgeId, EdgeNameBundle,
+    TopologyBundle, TopologyExtension, TurnRestriction, TurnRestrictionKind,
 };
 use netweevil_ingest::network_edit::{GroundHeights, GuidanceText};
 use netweevil_query::{EdgeAdjustment, EdgeEdit};
@@ -264,6 +264,8 @@ pub(crate) struct Progress {
     stand_in_costs: FxHashMap<u32, Vec<EdgeAdjustment>>,
     /// Replaced and deleted edges whose turn restrictions still name them.
     pending: FxHashMap<u32, Vec<u32>>,
+    /// Nodes whose control a `signals` change set.
+    pub(crate) controlled: FxHashSet<u32>,
 }
 
 impl Evaluator<'_> {
@@ -275,11 +277,7 @@ impl Evaluator<'_> {
         let edited = &self.edited;
         self.progress.stand_ins.entry(edge).or_insert_with(|| {
             let edge = edited.new_edge(edge).expect("a stand-in is a new edge");
-            EdgeEdit {
-                attributes: edge.attributes,
-                flags: edge.flags,
-                rules: edge.rules.clone(),
-            }
+            EdgeEdit::new(edge.attributes, edge.flags, edge.rules.clone())
         })
     }
 
@@ -364,6 +362,63 @@ impl Evaluator<'_> {
         };
         edges.retain(|&edge| self.exists(edge));
         Ok(edges)
+    }
+
+    /// The edges of `among` that a selector chooses. Filters alone are enough
+    /// here.
+    pub(crate) fn select_among(&self, selector: &Selector, among: &[u32]) -> Result<Vec<u32>> {
+        let mut selector = if self.has_edits() {
+            match self.current(selector)? {
+                Some(selector) => selector,
+                None => return Ok(Vec::new()),
+            }
+        } else {
+            selector.clone()
+        };
+        if selector.edges.is_empty() {
+            selector.edges = among.to_vec();
+        } else {
+            selector.edges.retain(|edge| among.contains(edge));
+            if selector.edges.is_empty() {
+                return Ok(Vec::new());
+            }
+        }
+        let names = self.all_names.as_deref().or(self.names);
+        crate::street::select(&self.topology, names, &selector)
+    }
+
+    /// The nodes of a point that an operation named: `id`, or `id/number`.
+    pub(crate) fn nodes_of(&self, reference: &str) -> Result<Vec<u32>> {
+        if !self.has_edits() {
+            return Err(ScenarioError::invalid(format!(
+                "no earlier operation has the id '{reference}'"
+            )));
+        }
+        let (made, number) = find_made(&self.edited.refs, self.index as usize, reference)?;
+        if made.change > self.index as usize {
+            return Err(ScenarioError::invalid(format!(
+                "'{reference}' is made by a later change"
+            )));
+        }
+        let chosen = match number {
+            Some(number) => made.points.get(number - 1..number).ok_or_else(|| {
+                ScenarioError::invalid(format!(
+                    "'{reference}': the operation has {} points",
+                    made.points.len()
+                ))
+            })?,
+            None => &made.points,
+        };
+        let nodes = chosen
+            .iter()
+            .filter_map(|(node, _)| *node)
+            .collect::<Vec<_>>();
+        if nodes.is_empty() {
+            return Err(ScenarioError::invalid(format!(
+                "'{reference}' names no node: the point only shapes its street"
+            )));
+        }
+        Ok(nodes)
     }
 
     pub(crate) fn has_edits(&self) -> bool {
@@ -457,6 +512,8 @@ impl Evaluator<'_> {
                     self.has_time_rules = true;
                     self.edit(edge).rules = rules;
                 }
+                let control = self.control_for(edge);
+                self.edit(edge).set_approach(control);
             }
             Event::Copy {
                 source,
@@ -465,9 +522,9 @@ impl Evaluator<'_> {
             } => {
                 let source = self.edited.id(*source);
                 let edge = self.appear(*edge, touched);
-                let signal = self.edit(edge).flags & EDGE_FLAG_TARGET_TRAFFIC_SIGNAL;
+                let control = self.control_for(edge);
                 let mut copy = self.edit(source).clone();
-                copy.flags = copy.flags & !EDGE_FLAG_TARGET_TRAFFIC_SIGNAL | signal;
+                copy.set_approach(control);
                 if *closed {
                     copy.attributes.access_mask = AccessMask::default();
                     copy.attributes.destination_only = AccessMask::default();
@@ -486,13 +543,16 @@ impl Evaluator<'_> {
                 for &Piece { edge, share, last } in pieces {
                     let edge = self.appear(edge, touched);
                     edges.push(edge);
-                    let own_signal = self.edit(edge).flags & EDGE_FLAG_TARGET_TRAFFIC_SIGNAL;
+                    // The piece that ends where the edge ended keeps its
+                    // control.
+                    let control = (!last || self.head(edge) != self.head(old))
+                        .then(|| self.control_for(edge));
                     let mut copy = current.clone();
                     if let Some(duration) = &mut copy.attributes.duration_s {
                         *duration *= share;
                     }
-                    if !last || own_signal != 0 {
-                        copy.flags = copy.flags & !EDGE_FLAG_TARGET_TRAFFIC_SIGNAL | own_signal;
+                    if let Some(control) = control {
+                        copy.set_approach(control);
                     }
                     *self.edit(edge) = copy;
                     for cost in &costs {
@@ -517,6 +577,7 @@ impl Evaluator<'_> {
                         _ => None,
                     };
                 copy.flags = b.flags;
+                copy.set_approach(b.approach());
                 let mut other = b;
                 other.attributes.duration_s = copy.attributes.duration_s;
                 if !copy.attributes.same_as(&other.attributes) || a.rules != other.rules {
@@ -544,10 +605,12 @@ impl Evaluator<'_> {
             }
             Event::Signal { edges, on } => {
                 for edge in self.ids(edges, touched) {
-                    let flags = &mut self.edit(edge).flags;
-                    *flags &= !EDGE_FLAG_TARGET_TRAFFIC_SIGNAL;
-                    if *on {
-                        *flags |= EDGE_FLAG_TARGET_TRAFFIC_SIGNAL;
+                    let edit = self.edit(edge);
+                    let is_signal =
+                        |approach: Approach| approach.control == ApproachControl::Signal;
+                    // A signal that is there keeps its plan.
+                    if edit.approach().is_some_and(is_signal) != *on {
+                        edit.set_approach(on.then(|| Approach::new(ApproachControl::Signal)));
                     }
                 }
             }
@@ -564,6 +627,42 @@ impl Evaluator<'_> {
             }
         }
         Ok(0)
+    }
+
+    fn head(&self, edge: u32) -> u32 {
+        match self.edited.new_edge(edge) {
+            Some(edge) => edge.to,
+            None => self.topology.routing_edge(edge as usize).to.0,
+        }
+    }
+
+    /// The control of an edge that starts to arrive at its head node. A
+    /// junction that a `signals` change set gives it the approach that waits
+    /// least, or else a minor one; another junction what the network says.
+    fn control_for(&mut self, edge: u32) -> Option<Approach> {
+        let node = self.head(edge);
+        if !self.progress.controlled.contains(&node) {
+            let flags = self.edited.new_edge(edge).expect("a new edge").flags;
+            return EdgeEdit::new(Default::default(), flags, Vec::new()).approach();
+        }
+        let present = self.approaches_of(node).into_iter();
+        let controls = present
+            .filter(|&other| other != edge)
+            .filter_map(|other| self.builder.approach(other));
+        let wait = |approach: &Approach| match approach.control {
+            ApproachControl::Signal => (0, approach.expected_delay_s(0)),
+            _ => (1, approach.expected_delay_s(0)),
+        };
+        controls.min_by(|a, b| wait(a).partial_cmp(&wait(b)).expect("delays are numbers"))
+    }
+
+    /// The edges that enter a node now, rising.
+    pub(crate) fn approaches_of(&self, node: u32) -> Vec<u32> {
+        let mut edges = self.topology.edges_into(node).to_vec();
+        if self.has_edits() {
+            edges.retain(|&edge| self.exists(edge));
+        }
+        edges
     }
 
     fn ids(&self, edges: &[u32], touched: &mut FxHashSet<u32>) -> Vec<u32> {
@@ -591,6 +690,7 @@ impl Evaluator<'_> {
             edit.attributes.destination_only = AccessMask::default();
             edit.attributes.conditional_access = AccessMask::default();
             edit.rules.clear();
+            edit.set_approach(None);
             edit.flags |= EDGE_FLAG_DELETED;
         }
         self.progress.pending.insert(edge, pieces.clone());

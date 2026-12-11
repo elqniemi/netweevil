@@ -10,6 +10,8 @@ use netweevil_query::testing::{DirectedEdge, acceleration, edge, topology};
 use serde_json::{Value, json};
 use tower::ServiceExt;
 
+mod simulation;
+
 use super::SCENARIO_HEADER;
 use crate::dynamic_profiles::compile_engine;
 use crate::state::ApiState;
@@ -223,6 +225,14 @@ async fn changes_give_the_result_of_a_rebuilt_dataset() {
                 }
             }),
         ),
+        (
+            json!([{"kind": "signals", "where": {"nodes": [13, 14, 15]}, "control": "signals"}]),
+            modify(&|edge| {
+                if [13, 14, 15].contains(&edge.to.0) {
+                    edge.flags |= netweevil_core::EDGE_FLAG_TARGET_TRAFFIC_SIGNAL;
+                }
+            }),
+        ),
     ];
     let base = api(&grid(), Vec::new());
     for (changes, edges) in cases {
@@ -364,10 +374,10 @@ async fn engines_without_scenarios_say_so() {
     assert_eq!(refused.json()["engine"], "transit");
 
     let (path, request) = requests().swap_remove(0);
-    let edit = json!({"id": "x", "changes": [{"kind": "signals", "where": {"nodes": [1]}}]});
+    let edit = json!({"id": "x", "changes": [{"kind": "traffic", "factor": 0.5}]});
     let refused = call(&state, "POST", path, &with(&request, "scenario", edit)).await;
     assert_eq!(refused.status, StatusCode::NOT_IMPLEMENTED);
-    assert_eq!(refused.json()["change_kind"], "signals");
+    assert_eq!(refused.json()["change_kind"], "traffic");
 }
 
 /// What a map editor does: edits one by one, undo, names, comparison, and

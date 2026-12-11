@@ -13,7 +13,7 @@ use netweevil_core::{
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
-use crate::{Engine, Result, ScenarioError};
+use crate::{Engine, Result, ScenarioError, SignalsChange, SimulationChange};
 
 pub const PART_SCHEMA: &str = "netweevil.part/1";
 pub const SCENARIO_SCHEMA: &str = "netweevil.scenario/1";
@@ -434,7 +434,7 @@ pub enum ChangeKind {
     Schedule(ScheduleChange),
     Profile(ProfileChange),
     NetworkEdit(NetworkEditChange),
-    Signals(SignalsChange),
+    Signals(Box<SignalsChange>),
     Traffic(TrafficChange),
     Demand(DemandChange),
     Places(PlacesChange),
@@ -630,21 +630,6 @@ pub struct NetworkEditChange {
     pub operations: Vec<Value>,
 }
 
-/// Control of junctions.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct SignalsChange {
-    /// The junctions: `nodes`, `area` or `near`.
-    #[serde(rename = "where")]
-    pub junctions: Map<String, Value>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub plan: Option<Value>,
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub remove: bool,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub add: Option<Value>,
-}
-
 /// Speeds and flows by time of week.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -719,13 +704,6 @@ pub struct FeedsChange {
 pub struct IndoorChange {
     pub site_id: String,
     pub operations: Vec<Value>,
-}
-
-/// Members of a simulation scenario that replace those of the run.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct SimulationChange {
-    pub overrides: Map<String, Value>,
 }
 
 /// One mode or a group of modes.

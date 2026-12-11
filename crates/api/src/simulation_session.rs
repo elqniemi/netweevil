@@ -19,7 +19,8 @@ use serde_json::Value;
 
 use crate::error::ApiError;
 use crate::simulation::{
-    SimulationCreateRequest, SimulationCreateResponse, frame_columns, lookup, prepare_simulation,
+    Creation, SimulationCreateResponse, frame_columns, lookup, planned_response, prepare_planned,
+    prepare_simulation,
 };
 use crate::state::ApiState;
 
@@ -36,13 +37,28 @@ pub(crate) fn router(state: ApiState) -> Router {
 /// `POST /v1/simulation` without running the simulation.
 async fn start_simulation(
     State(state): State<ApiState>,
-    Json(payload): Json<SimulationCreateRequest>,
+    request: Creation,
 ) -> Result<Json<SimulationCreateResponse>, ApiError> {
+    let payload = match request {
+        Creation::Plain(payload) => payload,
+        // One session for each scenario and seed. The caller advances them.
+        Creation::Planned(request) => {
+            let mut entries = Vec::new();
+            for (runner, mut entry) in prepare_planned(&state, request).await? {
+                entry.run = Mutex::new(Some(runner.start()));
+                let entry = Arc::new(entry);
+                state.simulations.insert(Arc::clone(&entry));
+                entries.push(entry);
+            }
+            return planned_response(&entries).map(Json);
+        }
+    };
     let (runner, mut entry) = prepare_simulation(&state, payload).await?;
     entry.run = Mutex::new(Some(runner.start()));
     let response = SimulationCreateResponse {
         simulation_id: entry.simulation_id.clone(),
         status: entry.handle.status(),
+        simulations: Vec::new(),
     };
     state.simulations.insert(Arc::new(entry));
     Ok(Json(response))
@@ -273,6 +289,43 @@ mod tests {
 
         assert!(call(&api, "DELETE", &path, Value::Null).await.0 < 300);
         assert_eq!(call(&api, "POST", &advance, json!({})).await.0, 404);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_plan_gives_a_session_for_each_scenario_and_seed() {
+        let state = crate::traffic::tests::state();
+        let body = json!({
+            "simulation": scenario(&state)["scenario"], "seeds": 2,
+            "plan": {"id": "p", "scenarios": [{"id": "more", "changes": [
+                {"kind": "simulation", "demand_factor": 2}
+            ]}]},
+        });
+        let api = crate::router(state.clone(), None).merge(router(state));
+        let (status, created) = call(&api, "POST", "/in-process/simulation", body).await;
+        assert_eq!(status, 200, "{created}");
+        let runs = created["simulations"].as_array().unwrap();
+        let names = runs
+            .iter()
+            .map(|run| format!("{} {}", run["scenario"], run["seed"]));
+        assert_eq!(
+            names.collect::<Vec<_>>(),
+            [
+                "\"baseline\" 1",
+                "\"baseline\" 2",
+                "\"more\" 1",
+                "\"more\" 2"
+            ]
+        );
+        for (run, agents) in runs.iter().zip([20, 20, 40, 40]) {
+            let id = run["simulation_id"].as_str().unwrap();
+            let advance = format!("/in-process/simulation/{id}/advance");
+            let (_, slice) = call(&api, "POST", &advance, json!({})).await;
+            assert_eq!(slice["finished"], true, "{slice}");
+            let path = format!("/v1/simulation/{id}");
+            let (_, info) = call(&api, "GET", &path, Value::Null).await;
+            assert_eq!(info["summary"]["summary"]["agents_total"], agents);
+            assert_eq!(info["planner"]["scenario"]["id"], run["scenario"]);
+        }
     }
 
     /// The public router does not have the routes.

@@ -7,7 +7,8 @@ returns. For the steps, see
 
 The status column of each table says what works now:
 
-- **Works**: evaluated by the street engines.
+- **Works**: evaluated by the street engines, and by the simulation where the
+  table says so.
 - **Stored**: the document is accepted, stored, versioned, exported and
   checked. An analysis that the change affects returns the error
   `not_supported_yet`.
@@ -171,6 +172,8 @@ Every change has these members:
 | `schedule` | `where`, `rules`, `replace`, `open`: raw temporal rules on edges | Works |
 | `profile` | `profile_id` (default: all), `overrides` | Works |
 | `network_edit` | `operations`, or `edits` (an edit log) with `state` (a number or a name), or both; see [Network edits](#network-edits) | Works |
+| `signals` | See [Signals and junction control](#signals-and-junction-control) | Works, also in the simulation |
+| `simulation` | See [Simulation changes](#simulation-changes) | Works, only in the simulation |
 
 `direction: both` on a street without an edge in the other direction adds
 one, as the operation `add_reverse` of a `network_edit` change does.
@@ -178,18 +181,64 @@ one, as the operation `add_reverse` of a `network_edit` change does.
 The result of a `speed_factor` can differ in its last digits from a dataset
 that has the new speed as an attribute.
 
+### Signals and junction control
+
+`signals` changes the control of junctions. Routing costs and both simulation
+engines read it from one table of the patched topology.
+
+| Member | Meaning |
+| --- | --- |
+| `where` | The junctions: `nodes` (node ids of the base), or the members of a [selector](#selectors). With a selector, the junctions are those that a chosen edge enters. With `area`, `within` and `near` they are those inside the place |
+| `approaches` | A selector. Only these approaches (edges that enter the junction) change |
+| `control` | `signals`, `priority`, `stop`, `all_way_stop`, `roundabout` or `none` |
+| `major` | With `priority` and `stop`: a selector of the approaches that do not wait. Default: the approaches of the highest road class, or none when all have the same class |
+| `plan` | `cycle_s`, `green_share`, `offset_s`, or `phases`: a list of `green_s`, `clearance_s` and `approaches` |
+| `priority` | `modes` (default `[bus]`), `early_green_s` (default 10), `extension_s` (default 10) |
+| `delay_s` | The mean delay for routing, in place of the calculated one. The simulation uses it as the hold of approaches without signals |
+| `remove` | `true` takes the control away |
+
+Without `control` and with a plan or a priority, the change applies to the
+junctions that have signals. With another `control`, a selector also chooses
+junctions without control, when three or more streets meet there.
+
+How the engines use the table:
+
+| Engine | Use |
+| --- | --- |
+| Routing | The time of an approach is in the ratio of its expected wait to the wait at a default signal. The profile gives the time of a default signal (`turns.traffic_signal_penalty_s`). A profile with the value 0 stays at 0 |
+| Simulation, signals | The approach opens and closes with the plan. With `phases`, the approaches of a junction share one clock. With `green_share` alone, each approach has its own start of the cycle, drawn from the seed, unless `offset_s` gives it |
+| Simulation, priority for transit | A vehicle of one of the `modes` passes in the time `early_green_s` before the green and `extension_s` after it. The other approaches do not lose green time. In the queue engine only the first vehicle of a link benefits |
+| Simulation, other control | Each vehicle holds for a fixed time: 8 s at a stop, 4 s at a give-way approach, 5 s at a roundabout. The capacity of the approach is 0.5, 0.7 and 0.75 of the link. Gaps in the other flow are not modelled |
+
+The default signal has a cycle of 60 s and a green share of 0.55. Its expected
+wait is 6.1 s. A plan in a `signals` change thus changes both the routes and
+the simulation. The settings `traffic.signal_cycle_s` and
+`traffic.signal_green_share` of a simulation document change only the
+simulation, and only signals without an own plan.
+
+### Simulation changes
+
+`simulation` changes the simulation document. It has no `where`.
+
+| Member | Meaning |
+| --- | --- |
+| `fleets`, `zones` | An object by `fleet_id` or `zone_id`. Its members replace those of the fleet or zone; a new id adds one; `null` removes one. A list replaces all |
+| `demand_factor` | Multiplies the number of agents, and the trips of OD matrices, of every fleet. Listed trips and ride-hailing fleets stay as they are |
+| `time`, `traffic`, `output`, `assignment` | Members to replace. `null` removes a member |
+
+An unknown member is an error. A `simulation` change with time limits needs
+`at`.
+
 ### Kinds for later work
 
 | Kind | Members | Affects | Status |
 | --- | --- | --- | --- |
-| `signals` | `where` (nodes), `plan`: `cycle_s`, `phases`, `offset_s`; or `remove`, `add` with `control` (`signals`, `priority`, `roundabout`, `stop`) | street, simulation | Stored |
 | `traffic` | `where`, `speed_kph` or `factor` by time of week, or `set` (id of a traffic set) | street, simulation | Stored |
 | `demand` | `layer`, `factor`, `add`, `move`, `mode_share` | siting, fleet, simulation | Stored |
 | `places` | `layer`, `add`, `remove`, `set`: facilities, depots, candidates | siting, fleet, accessibility | Stored |
 | `transit` | `feed_id`, `operations` (stops, lines, trips, frequencies) or `document` (a GTFS editor document id) | transit, door to door | Stored |
 | `feeds` | `add`, `remove`, `replace`: the set of feeds in use | transit, door to door | Stored |
 | `indoor` | `site_id`, `operations`: close doors, lifts, stairs, corridors | indoor, door to door | Stored |
-| `simulation` | `overrides`: members of a simulation scenario | simulation | Stored |
 
 A change that does not affect the engine of a request is left out and listed
 in the response under `not_applicable`. Thus one scenario can hold streets,
@@ -531,6 +580,52 @@ without a measured speed. Send `"traffic": "off"` to study a speed limit
 alone. A scenario whose time limits stay in the rules of the edges uses the
 exact time-dependent search.
 
+### Simulation
+
+The network of a simulation is the patched topology of the scenario, with
+the engines of the fleets' profiles. Closures, speeds, turns and junction
+control apply from this one state.
+
+- **Same inputs.** Every scenario of a plan runs with the document, the seeds
+  and the settings of the request. Only `simulation` changes make them
+  different.
+- **Same agents.** The baseline is the reference of the runs. A
+  fleet that the baseline has keeps its random numbers, also when a scenario
+  adds or removes other fleets. Origins and destinations are drawn on the
+  network of the baseline. Thus agent 12 of a fleet makes the same trip
+  in every scenario. A larger OD matrix moves agents between its entries.
+- **An empty scenario equals the baseline**, byte for byte. Scenarios with
+  equal runs share them.
+- **A run alone equals the run in a plan** with an unchanged baseline.
+- **Figures** are means over the seeds. `difference` matches agents by
+  seed, fleet and number. `edges` matches links by edge id.
+- **`spread`** has one entry for each figure when there is more than one
+  seed: mean, standard deviation, and a paired t test of scenario and
+  baseline, seed by seed. A change is `significant` when its p-value is below
+  0.05. The p-values of links are not corrected for the number of links. Some
+  links have a low value by chance.
+- **Reproduction.** Each result has `reproduction`: the software version, the
+  dataset and its topology, the hashes of the profiles, the seeds, the
+  simulation document after the changes, and the network changes with their
+  parameter values. Send the last two as `simulation` and as the `changes` of a
+  scenario to run it again. When the scenario adds or removes fleets, run the
+  plan again, because the random numbers come from its baseline. The member
+  `scenario` has the id and the version of the scenario.
+
+The tick engine takes random events from one sequence for all agents. After
+the first difference between two networks, the sequence differs for all. The
+queue engine has a sequence for each agent. It is the better choice to
+compare small changes.
+
+**Equal results on every platform.** Thread order, map order and the order of
+sums do not affect a run. The functions `exp`, `ln`, `pow`, `sin` and `cos` of
+the platform can differ in the last digit. Runs of the planner therefore
+use functions in software. Runs without the planner keep those of the
+platform, so that their results do not change. Such a run can differ in the
+last digits from the same run in a plan. Four places still use the platform:
+the snapping of points, the lower bound of the route search, the projection
+of the exports, and H3 cells. They have not been compared between platforms.
+
 ### Other engines
 
 | Engine | How a scenario will apply | Status |
@@ -538,11 +633,10 @@ exact time-dependent search.
 | Transit | Street changes through the engines of access and egress, with new transfer tables for changed areas; timetable changes as a patched feed, shared by line | Not supported yet |
 | Door to door, indoor | The street, transit and indoor shares of the scenario | Not supported yet |
 | Location-allocation with a transit mode | Needs the transit share | Not supported yet |
-| Simulation | The patched topology and engines as the network of the run; signals, demand and traffic from their own changes | Not supported yet |
 
 ## Requests
 
-Every street analysis of the API takes two members at the top level of the
+Every street analysis of the API, and `POST /v1/simulation/run`, takes two members at the top level of the
 request body, next to `request` and `profile_id`:
 
 | Member | Value |
@@ -625,6 +719,9 @@ An Arrow endpoint returns one stream for a plan. The rows of the baseline come
 first, then the rows of each scenario, with the scenario id in a first column
 `scenario`.
 
+For `simulation/run`, a scenario also has `edges` (the links, in the shape of
+`difference`) and the result has `spread`. See [Simulation](#simulation).
+
 ### Jobs
 
 `POST /v1/plans/run` runs one analysis of a plan as a job, for plans that take
@@ -632,6 +729,12 @@ long. Without `analysis`, it runs all analyses of the plan. The job reports
 progress per scenario. `DELETE /v1/workspace/jobs/{id}` cancels it; scenarios
 that have not started do not start. The results are in `.netweevil/runs/`, and
 `GET /v1/plans/runs/{run_id}/{analysis_id}` returns them.
+
+Each simulation is stored when it ends. `GET /v1/plans/runs/{run_id}` lists
+the finished simulations with their figures while the job runs. A run that
+was cancelled or that stopped with the service goes on with
+`{"resume": "<run_id>"}`. It calculates only what is missing. The dataset and
+the documents must be unchanged.
 
 ## Base updates
 
@@ -653,7 +756,7 @@ area and class need no migration.
 | `POST /v1/scenario-batch` | A plan with one scenario per overlay and one analysis per request |
 | `netweevil experiment run` study file | A plan with one analysis per study scenario |
 | GTFS editor document | A `transit` change with `document` |
-| Simulation scenario | A `simulation` change; the endpoint keeps its own documents |
+| Simulation scenarios | A plan with the analysis `simulation/run`. The first document is the baseline, each other document is a scenario with a `simulation` change |
 
 The older endpoints, requests and commands keep working with the same results.
 `netweevil scenario convert` and `POST /v1/planner/convert` open an older
@@ -671,11 +774,15 @@ The code has these parts:
 | `crates/scenario/src/edits/` | Network edits: `ops.rs` (the operations), `evaluate.rs` and `draft.rs` (the geometry), `apply.rs` (attributes and turns), `log.rs` (history), `diff.rs`, `osm_export.rs`, `osm_import.rs`, `geojson.rs`, `nearest.rs`, `dataset.rs` |
 | `crates/core/src/extension.rs`, `hierarchy_extension.rs` | A topology and a hierarchy with new nodes and edges over the arrays of the base |
 | `crates/scenario/src/store.rs` | `PlannerStore`, with the stores `FileStore`, `MemoryStore` and `EmptyStore` |
+| `crates/scenario/src/junctions.rs` | The `signals` change: choice of junctions, plans and priority |
+| `crates/scenario/src/simulation.rs` | The `simulation` change, link differences and the spread over seeds |
+| `crates/core/src/junction.rs` | `JunctionTable`, the control of junctions that routing and simulation read |
 | `crates/scenario/src/compare.rs` | `Analysis`, result tables, differences and indicators |
 | `crates/query/src/engine/network_patch.rs` | `NetworkPatchBuilder` and `PreparedRoutingEngine::with_network_patch` |
 | `crates/api/src/planner/network.rs` | `ScenarioNetwork`, the prepared state, and `ScenarioCache` |
 | `crates/api/src/planner/mod.rs` | `planned`, `not_planned`, and the choice of the profiles to prepare |
 | `crates/api/src/planner/plan.rs` | The run of a plan |
+| `crates/api/src/planner/simulation.rs` | Simulations of a plan: seeds, shared runs, files and resume |
 
 To add a street change:
 

@@ -68,7 +68,8 @@ pub use diagnostics::*;
 pub use dispatch::*;
 pub use documents::*;
 pub use edge_selection::{
-    PolygonRings, distance_to_segment_m, edges_in_box, edges_in_polygons, edges_near, select_edges,
+    PolygonRings, distance_to_segment_m, edges_in_box, edges_in_polygons, edges_near,
+    point_in_polygons, select_edges,
 };
 pub use engine::*;
 pub use expansion::*;

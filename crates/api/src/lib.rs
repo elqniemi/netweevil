@@ -266,6 +266,10 @@ fn router(state: ApiState, console_dir: Option<&Path>) -> Router {
             get(simulation::list_simulations).post(simulation::create_simulation),
         )
         .route(
+            "/v1/simulation/run",
+            planner::planned(&state, Analysis::Simulation),
+        )
+        .route(
             "/v1/simulation/{simulation_id}",
             get(simulation::get_simulation).delete(simulation::delete_simulation),
         )

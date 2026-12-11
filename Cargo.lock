@@ -1716,6 +1716,7 @@ name = "netweevil-scenario"
 version = "0.4.0-alpha"
 dependencies = [
  "anyhow",
+ "libm",
  "netweevil-core",
  "netweevil-ingest",
  "netweevil-persist",
@@ -1734,6 +1735,7 @@ name = "netweevil-simulate"
 version = "0.4.0-alpha"
 dependencies = [
  "anyhow",
+ "libm",
  "netweevil-core",
  "netweevil-h3",
  "netweevil-profile",
