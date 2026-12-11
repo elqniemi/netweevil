@@ -92,10 +92,12 @@ nav:
       - Profiles: concepts/profiles.md
       - Routing engine: concepts/routing-engine.md
       - Indoor and surface routing: concepts/indoor-routing.md
+      - Scenarios and plans: concepts/scenarios.md
   - Guides:
       - Street routing:
           - Routing: guides/routing.md
           - Batch analysis: guides/batch-analysis.md
+          - Scenario planner: guides/scenario-planner.md
           - Service areas: guides/service-areas.md
           - Location-allocation: guides/location-allocation.md
           - Request profiles: guides/request-profiles.md
