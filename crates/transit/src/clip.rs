@@ -1334,6 +1334,12 @@ impl Decider<'_> {
         }
         let departure = |index: usize| filled[index].1.or(rows[index].departure);
 
+        // Live data names the calls of a trip by the `stop_sequence` of the
+        // source, so a shortened trip keeps it where it can.
+        let increasing = (0..count)
+            .filter(|index| keeps(*index))
+            .map(|index| rows[index].sequence)
+            .is_sorted_by(|left, right| left < right);
         let mut next_sequence = 0;
         let (mut first_kept, mut last_kept) = (usize::MAX, 0);
         for index in (0..count).filter(|index| keeps(*index)) {
@@ -1346,7 +1352,11 @@ impl Decider<'_> {
             }
             kept.push(KeptRow {
                 tag: row.tag,
-                sequence: next_sequence,
+                sequence: if increasing {
+                    row.sequence
+                } else {
+                    next_sequence
+                },
                 arrival: filled[index].0.filter(|_| row.arrival.is_none()),
                 departure: filled[index].1.filter(|_| row.departure.is_none()),
                 interpolated: row.arrival.is_none()

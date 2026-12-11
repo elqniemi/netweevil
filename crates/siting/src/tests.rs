@@ -831,6 +831,7 @@ fn transit_router_with(fares: bool) -> PreparedTransitRouter {
             source_label: "fixture".into(),
             service_start_date: "2026-05-11".into(),
             service_days: 2,
+            realtime_details: false,
         },
     )
     .unwrap();

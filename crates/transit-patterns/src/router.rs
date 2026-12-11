@@ -158,6 +158,8 @@ impl PatternTransitRouter {
                 stop_segments: Vec::new(),
                 diagnostics,
                 alternatives: Vec::new(),
+                feeds: Vec::new(),
+                realtime: None,
             }
         };
         if access.is_empty() || egress.is_empty() {

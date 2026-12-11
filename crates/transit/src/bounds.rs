@@ -16,7 +16,7 @@ use crate::model::{TransitBundle, TransitModeOptions};
 use crate::runtime::{StopCandidate, StreetCandidate};
 
 /// Timetable facts the passes need, computed once per feed.
-pub(crate) struct TimetableShape {
+pub struct TimetableShape {
     /// True when `bundle.connections` is ordered by departure time.
     pub(crate) connections_sorted: bool,
     pub(crate) run_count: usize,
@@ -49,7 +49,7 @@ impl TimetableShape {
 }
 
 /// Transfer walks that end at a stop, for searching towards the origin.
-pub(crate) enum ReverseWalks<'a> {
+pub enum ReverseWalks<'a> {
     /// Straight-line transfers are symmetric: the forward lists serve.
     Symmetric(&'a Csr<StopCandidate>),
     /// Directed tables: `(from_stop, slot)` into the forward lists.
@@ -105,7 +105,7 @@ pub(crate) fn reverse_transfer_slots(forward: &Csr<StopCandidate>) -> Csr<(u32, 
 }
 
 /// What the timetable pass learned about a depart-after request.
-pub(crate) enum ArrivalEstimate {
+pub enum ArrivalEstimate {
     /// No journey exists, whatever the transfer limit and transfer rules.
     Unreachable,
     /// The pass found a journey arriving at this time. It ignores the transfer
@@ -211,7 +211,7 @@ fn bit_set(bits: &[u64], first_connection: usize, connection_index: u32) -> bool
 /// ignoring the transfer limit and `transfers.txt` rules (so the set errs on
 /// the side of keeping states). Built by one pass over the connections in
 /// decreasing departure order.
-pub(crate) struct Reachability {
+pub struct Reachability {
     /// First connection index the pass covers; `useful` bits start there.
     first_connection: usize,
     /// Connections worth being aboard: the rider can alight and finish, or
@@ -352,7 +352,7 @@ pub(crate) fn reachability(
 /// Which timetable states a rider who leaves the origin no earlier than a
 /// given time can be in, ignoring the transfer limit and `transfers.txt`
 /// rules. Built by one pass over the connections in departure order.
-pub(crate) struct ForwardReach {
+pub struct ForwardReach {
     first_connection: usize,
     /// Connections the rider can be aboard.
     useful: Vec<u64>,

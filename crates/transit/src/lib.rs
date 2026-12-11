@@ -21,9 +21,12 @@ mod gtfs;
 #[doc(hidden)]
 pub mod internals;
 mod legs;
+mod live_model;
 mod model;
+mod network;
 mod region;
 mod router;
+mod run_details;
 mod runtime;
 mod service_area;
 mod shape_points;
@@ -61,6 +64,10 @@ pub use gtfs::{
     import_gtfs, read_transit_bundle, read_transit_bundle_stops, transit_import_summary,
     write_transit_bundle,
 };
+pub use live_model::{
+    TransitAlert, TransitCancellation, TransitFeedRealtime, TransitFeedUse, TransitLegRealtime,
+    TransitLinkReason, TransitRealtimeMode, TransitRealtimeReport, TransitRunStatus,
+};
 pub use model::{
     AccessMode, TRANSIT_BUNDLE_SCHEMA_VERSION, TRANSIT_STOP_BINDING_SCHEMA_VERSION,
     TRANSIT_TRANSFER_TABLE_SCHEMA_VERSION, TransitAlternativeOptions, TransitBundle,
@@ -80,6 +87,10 @@ pub use model::{
 pub use model::{TransitCatchmentMode, TransitIsochroneFeature};
 pub use region::GtfsRegion;
 pub use router::{PreparedTransitRouter, execute_transit_route};
+pub use run_details::{
+    DETAIL_NONE, TransitFrequencyStarts, TransitRunDetails, TransitStation, TransitStopDetail,
+    TransitTripDetail,
+};
 pub use runtime::StreetTimeEstimator;
 pub use service_area::execute_transit_service_area;
 pub use shape_points::TransitShapePoints;

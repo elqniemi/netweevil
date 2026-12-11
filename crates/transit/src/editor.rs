@@ -890,6 +890,7 @@ pub fn build_scenario_bundle(
             source_label: options.source_label.clone(),
             service_start_date,
             service_days,
+            realtime_details: false,
         },
     )?;
     match base {
@@ -1023,6 +1024,7 @@ fn merge_overlay(
             .fares
             .clone()
             .map(|fares| fares.resized(stop_count, route_count)),
+        details: None,
     })
 }
 

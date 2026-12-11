@@ -85,6 +85,8 @@ impl PatternTransitRouter {
             stop_segments: Vec::new(),
             features: Vec::new(),
             diagnostics: Vec::new(),
+            feeds: Vec::new(),
+            realtime: None,
         };
         for (origin, reached) in request.origins.iter().zip(reached) {
             let features = match street_estimator.filter(|_| isochrone) {
@@ -281,6 +283,7 @@ impl PatternTransitRouter {
                     travel_time_s: elapsed(reached.time_s),
                     boarding_count: reached.boardings,
                     access_mode: modes.get(&reached.street_stop).copied(),
+                    feed_id: None,
                 });
             }
         }

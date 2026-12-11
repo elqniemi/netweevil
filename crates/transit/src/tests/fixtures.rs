@@ -232,6 +232,7 @@ pub fn try_import(files: GtfsFiles, start_date: &str, days: u32) -> anyhow::Resu
             source_label: "fixture".to_string(),
             service_start_date: start_date.to_string(),
             service_days: days,
+            realtime_details: false,
         },
     )
 }

@@ -150,6 +150,7 @@ fn two_platform_bundle() -> crate::model::TransitBundle {
             source_label: "platforms".to_string(),
             service_start_date: "2026-05-11".to_string(),
             service_days: 1,
+            realtime_details: false,
         },
     )
     .unwrap()

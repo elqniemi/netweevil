@@ -14,7 +14,6 @@ use std::sync::Arc;
 
 use anyhow::Result;
 
-use crate::bounds::{ForwardReach, forward_reach, reachability};
 use crate::csr::Csr;
 use crate::legs::{
     build_transit_route_stop_segments, build_transit_route_stops, coalesce_transit_legs,
@@ -26,10 +25,11 @@ use crate::model::{
     TransitRouteAlternative, TransitRouteRequest, TransitRouteResult, TransitRouteSummary,
     TransitStreetPath,
 };
+use crate::network::{ReachableStates, ReachedStates, ReverseTransferWalk, SearchNetwork};
 use crate::router::{transit_leg_signature, unreachable_transit_route_diagnostic};
 use crate::runtime::{
-    DepartureIndex, StateMap, StopCandidate, StreetCandidate, TransitRuntime,
-    best_street_candidates, previous_connections,
+    DepartureIndex, StateMap, StopCandidate, StreetCandidate, best_street_candidates,
+    previous_connections,
 };
 
 /// Egress, transfer, and access legs may sit outside the connection search
@@ -88,6 +88,51 @@ impl BackwardTimetable {
 }
 
 impl BackwardIndex {
+    /// Connections that end at a stop, ordered by arrival time.
+    #[inline]
+    pub(crate) fn arrivals(&self, stop_index: u32) -> &[u32] {
+        self.timetable
+            .arrivals_by_stop
+            .get(stop_index as usize)
+            .unwrap_or_default()
+    }
+
+    /// The connection before this one on the same vehicle, independent of
+    /// repeated stop ids, or `u32::MAX`.
+    #[inline]
+    pub(crate) fn previous_connection(&self, connection_index: u32) -> u32 {
+        self.timetable
+            .previous_connection
+            .get(connection_index as usize)
+            .copied()
+            .unwrap_or(u32::MAX)
+    }
+
+    /// Transfer walks that end at `stop_index`, nearest first.
+    #[inline]
+    pub(crate) fn reverse_transfer_walks<'a>(
+        &'a self,
+        transfer_candidates: &'a Csr<StopCandidate>,
+        stop_index: u32,
+        max_transfer_distance_m: f64,
+        walk_speed_kph: f64,
+    ) -> impl Iterator<Item = ReverseTransferWalk> + 'a {
+        self.reverse_transfers
+            .get(stop_index as usize)
+            .unwrap_or_default()
+            .iter()
+            .take_while(move |transfer| transfer.distance_m <= max_transfer_distance_m)
+            .map(move |transfer| {
+                let candidate =
+                    &transfer_candidates[transfer.from_stop_index as usize][transfer.slot as usize];
+                ReverseTransferWalk {
+                    from_stop_index: transfer.from_stop_index,
+                    travel_time_s: candidate.walk_s(walk_speed_kph),
+                    network_transfer: candidate.network_transfer(),
+                }
+            })
+    }
+
     /// Bytes this index holds beside the shared timetable half.
     pub(crate) fn transfer_bytes(&self) -> usize {
         self.reverse_transfers.bytes()
@@ -225,73 +270,6 @@ pub(crate) fn relax_backward_state<S: BuildHasher>(
     }
 }
 
-/// Connections ending at `stop_index` no later than `limit_s`, latest first.
-pub(crate) fn arrivals_at_or_before<'a>(
-    index: &'a BackwardIndex,
-    bundle: &'a TransitBundle,
-    stop_index: u32,
-    limit_s: u32,
-) -> impl Iterator<Item = (u32, &'a TransitConnection)> {
-    let arrivals = index
-        .timetable
-        .arrivals_by_stop
-        .get(stop_index as usize)
-        .unwrap_or_default();
-    let end =
-        arrivals.partition_point(|index| bundle.connections[*index as usize].arrival_s <= limit_s);
-    arrivals[..end]
-        .iter()
-        .rev()
-        .map(move |index| (*index, &bundle.connections[*index as usize]))
-}
-
-/// The adjacent connection on the vehicle, independent of repeated stop IDs.
-pub(crate) fn previous_run_connection<'a>(
-    index: &BackwardIndex,
-    bundle: &'a TransitBundle,
-    connection_index: u32,
-) -> Option<(u32, &'a TransitConnection)> {
-    let previous = *index
-        .timetable
-        .previous_connection
-        .get(connection_index as usize)?;
-    bundle
-        .connections
-        .get(previous as usize)
-        .map(|connection| (previous, connection))
-}
-
-pub(crate) struct ReverseTransferWalk {
-    pub(crate) from_stop_index: u32,
-    pub(crate) travel_time_s: u32,
-    pub(crate) network_transfer: Option<u32>,
-}
-
-/// Transfer walks that end at `stop_index`, nearest first.
-pub(crate) fn reverse_transfer_walks<'a>(
-    index: &'a BackwardIndex,
-    transfer_candidates: &'a Csr<StopCandidate>,
-    stop_index: u32,
-    max_transfer_distance_m: f64,
-    walk_speed_kph: f64,
-) -> impl Iterator<Item = ReverseTransferWalk> + 'a {
-    index
-        .reverse_transfers
-        .get(stop_index as usize)
-        .unwrap_or_default()
-        .iter()
-        .take_while(move |transfer| transfer.distance_m <= max_transfer_distance_m)
-        .map(move |transfer| {
-            let candidate =
-                &transfer_candidates[transfer.from_stop_index as usize][transfer.slot as usize];
-            ReverseTransferWalk {
-                from_stop_index: transfer.from_stop_index,
-                travel_time_s: candidate.walk_s(walk_speed_kph),
-                network_transfer: candidate.network_transfer(),
-            }
-        })
-}
-
 /// Completed journey candidate: the foot state where the traveller boards
 /// first, plus the access leg that reaches it from the origin.
 #[derive(Debug, Clone)]
@@ -303,25 +281,24 @@ struct BackwardFinalCandidate {
     access_network_path: Option<TransitStreetPath>,
 }
 
-pub(crate) fn execute_transit_route_arrive_by(
-    runtime: &TransitRuntime<'_>,
+pub(crate) fn execute_transit_route_arrive_by<N: SearchNetwork>(
+    network: &N,
     request: &TransitRouteRequest,
 ) -> Result<TransitRouteResult> {
-    let bundle = runtime.bundle;
     let access_modes = request.modes.validated_access_modes()?;
     let egress_modes = request.modes.validated_egress_modes()?;
 
-    let deadline_s = runtime.request_time_seconds(&request.time.datetime)?;
+    let deadline_s = network.request_time_seconds(&request.time.datetime)?;
     let search_start_s = deadline_s.saturating_sub(request.time.search_window_s);
     let access = best_street_candidates(
-        runtime,
+        network,
         &request.origin,
         &access_modes,
         &request.modes,
         false,
     );
     let egress = best_street_candidates(
-        runtime,
+        network,
         &request.destination,
         &egress_modes,
         &request.modes,
@@ -330,7 +307,7 @@ pub(crate) fn execute_transit_route_arrive_by(
     if access.is_empty() || egress.is_empty() {
         return Ok(TransitRouteResult {
             route_id: request.route_id.clone(),
-            time_context: bundle.time_context(),
+            time_context: network.time_context(),
             outcome: TransitOutcome::Unreachable,
             summary: TransitRouteSummary::default(),
             legs: Vec::new(),
@@ -342,6 +319,8 @@ pub(crate) fn execute_transit_route_arrive_by(
                 egress.len()
             )],
             alternatives: Vec::new(),
+            feeds: Vec::new(),
+            realtime: None,
         });
     }
 
@@ -351,17 +330,13 @@ pub(crate) fn execute_transit_route_arrive_by(
     // stands only when it leaves by its bound; otherwise the bound moves
     // earlier and the scan repeats.
     let collect_alternatives = request.alternatives.max_routes > 1;
-    if let Some(bounds) = runtime.search_bounds.as_ref()
+    if network.is_bounded()
         && !transit_leg_minimums_enabled(&request.modes)
         && (!collect_alternatives || request.alternatives.max_time_ratio >= 1.0)
-        && let Some(reachable) = reachability(
-            bundle,
-            bounds.shape,
-            &runtime.allowed_routes,
-            &bounds.walks,
+        && let Some(reachable) = network.reachability(
             &egress,
             &request.modes,
-            search_start_s.saturating_sub(bounds.shape.max_ride_s),
+            search_start_s.saturating_sub(network.max_ride_s()),
             deadline_s,
             search_start_s,
             deadline_s,
@@ -377,7 +352,7 @@ pub(crate) fn execute_transit_route_arrive_by(
             .max();
         let Some(mut bound_s) = estimate else {
             return Ok(unreachable_arrive_by_route(
-                bundle,
+                network,
                 request,
                 unreachable_transit_route_diagnostic(request, false),
             ));
@@ -389,21 +364,13 @@ pub(crate) fn execute_transit_route_arrive_by(
             } else {
                 bound_s
             };
-            let Some(reach) = forward_reach(
-                bundle,
-                bounds.shape,
-                &runtime.allowed_routes,
-                runtime.all_transfer_candidates(),
-                &access,
-                &request.modes,
-                limit_s,
-                search_start_s,
-                deadline_s,
-            ) else {
+            let Some(reach) =
+                network.forward_reach(&access, &request.modes, limit_s, search_start_s, deadline_s)
+            else {
                 break;
             };
             let search = backward_search(
-                runtime,
+                network,
                 request,
                 deadline_s,
                 search_start_s,
@@ -413,11 +380,11 @@ pub(crate) fn execute_transit_route_arrive_by(
             )?;
             match search.best_final.as_ref().map(|found| found.departure_s) {
                 Some(found_s) if found_s >= bound_s => {
-                    return finish_backward_search(runtime, request, deadline_s, search);
+                    return finish_backward_search(network, request, deadline_s, search);
                 }
                 Some(found_s) => bound_s = found_s,
                 None if bound_s == 0 => {
-                    return finish_backward_search(runtime, request, deadline_s, search);
+                    return finish_backward_search(network, request, deadline_s, search);
                 }
                 None => {
                     bound_s = if widen_s > 3 * 60 * 60 {
@@ -431,7 +398,7 @@ pub(crate) fn execute_transit_route_arrive_by(
         }
     }
     let search = backward_search(
-        runtime,
+        network,
         request,
         deadline_s,
         search_start_s,
@@ -439,17 +406,17 @@ pub(crate) fn execute_transit_route_arrive_by(
         &egress,
         None,
     )?;
-    finish_backward_search(runtime, request, deadline_s, search)
+    finish_backward_search(network, request, deadline_s, search)
 }
 
-fn unreachable_arrive_by_route(
-    bundle: &TransitBundle,
+fn unreachable_arrive_by_route<N: SearchNetwork>(
+    network: &N,
     request: &TransitRouteRequest,
     diagnostic: String,
 ) -> TransitRouteResult {
     TransitRouteResult {
         route_id: request.route_id.clone(),
-        time_context: bundle.time_context(),
+        time_context: network.time_context(),
         outcome: TransitOutcome::Unreachable,
         summary: TransitRouteSummary::default(),
         legs: Vec::new(),
@@ -457,6 +424,8 @@ fn unreachable_arrive_by_route(
         stop_segments: Vec::new(),
         diagnostics: vec![diagnostic],
         alternatives: Vec::new(),
+        feeds: Vec::new(),
+        realtime: None,
     }
 }
 
@@ -471,32 +440,20 @@ struct BackwardSearch {
 /// departure floor can be in are never queued; every state on a journey that
 /// leaves at or after the floor is kept, in the order an unbounded scan
 /// settles them, so the bounded scan picks the same journey.
-fn backward_search(
-    runtime: &TransitRuntime<'_>,
+fn backward_search<N: SearchNetwork>(
+    network: &N,
     request: &TransitRouteRequest,
     deadline_s: u32,
     search_start_s: u32,
     access: &[StreetCandidate],
     egress: &[StreetCandidate],
-    reach: Option<&ForwardReach>,
+    reach: Option<&N::Reached>,
 ) -> Result<BackwardSearch> {
-    let bundle = runtime.bundle;
     let alighted_by = |stop_index: u32, time_s: u32| {
         reach.is_none_or(|reach| reach.alighted_by(stop_index, time_s))
     };
-    let connection_useful =
-        |connection_index: u32| reach.is_none_or(|reach| reach.connection_useful(connection_index));
-    let owned_index;
-    let index = match runtime.backward_index {
-        Some(index) => index,
-        None => {
-            owned_index = BackwardIndex::build(
-                bundle,
-                runtime.departures_by_stop,
-                runtime.all_transfer_candidates(),
-            );
-            &owned_index
-        }
+    let connection_useful = |connection_index: u32, connection: &TransitConnection| {
+        reach.is_none_or(|reach| reach.connection_useful(connection_index, connection))
     };
 
     let mut heap = BinaryHeap::new();
@@ -566,9 +523,7 @@ fn backward_search(
 
         match entry.state.stance {
             BackwardStance::OnFoot => {
-                for walk in reverse_transfer_walks(
-                    index,
-                    runtime.all_transfer_candidates(),
+                for walk in network.transfers_to(
                     entry.state.stop_index,
                     request.modes.max_transfer_distance_m,
                     request.modes.walk_speed_kph,
@@ -611,7 +566,7 @@ fn backward_search(
                     continue;
                 }
                 for (connection_index, connection) in
-                    arrivals_at_or_before(index, bundle, entry.state.stop_index, entry.time_s)
+                    network.arrivals_until(entry.state.stop_index, entry.time_s)
                 {
                     // Nothing alights here before the stop's earliest alighting.
                     if connection.arrival_s < search_start_s
@@ -619,16 +574,16 @@ fn backward_search(
                     {
                         break;
                     }
-                    if !connection_useful(connection_index) {
+                    if !connection_useful(connection_index, &connection) {
                         continue;
                     }
-                    if !runtime
-                        .backward_transfer_allowed(connection, entry.state.transfer_to_connection)?
+                    if !network
+                        .transfer_allowed(connection_index, entry.state.transfer_to_connection)?
                     {
                         continue;
                     }
                     if !connection.drop_off_allowed
-                        || !runtime.allowed_routes[connection.route_index as usize]
+                        || !network.route_allowed(connection.route_index)
                     {
                         continue;
                     }
@@ -706,7 +661,7 @@ fn backward_search(
                                 stop_index: entry.state.stop_index,
                                 boardings: entry.state.boardings,
                                 stance,
-                                transfer_to_connection: runtime
+                                transfer_to_connection: network
                                     .backward_transfer_context(connection_index),
                             },
                             ready_time_s,
@@ -714,10 +669,10 @@ fn backward_search(
                         );
                     }
                 }
-                if let Some((previous_index, connection)) =
-                    previous_run_connection(index, bundle, connection_index)
+                let previous_index = network.previous_connection(connection_index);
+                if let Some(connection) = network.connection(previous_index)
                     && connection.arrival_s >= search_start_s
-                    && connection_useful(previous_index)
+                    && connection_useful(previous_index, &connection)
                 {
                     relax_backward_state(
                         &mut heap,
@@ -747,13 +702,12 @@ fn backward_search(
     })
 }
 
-fn finish_backward_search(
-    runtime: &TransitRuntime<'_>,
+fn finish_backward_search<N: SearchNetwork>(
+    network: &N,
     request: &TransitRouteRequest,
     deadline_s: u32,
     search: BackwardSearch,
 ) -> Result<TransitRouteResult> {
-    let bundle = runtime.bundle;
     let BackwardSearch {
         next,
         best_final,
@@ -761,7 +715,7 @@ fn finish_backward_search(
     } = search;
     let found_final_candidate = best_final.is_some();
     let Some((departure_s, arrival_s, mut legs)) = select_arrive_by_final_candidate(
-        runtime,
+        network,
         request,
         &next,
         best_final,
@@ -770,7 +724,7 @@ fn finish_backward_search(
     else {
         return Ok(TransitRouteResult {
             route_id: request.route_id.clone(),
-            time_context: bundle.time_context(),
+            time_context: network.time_context(),
             outcome: TransitOutcome::Unreachable,
             summary: TransitRouteSummary::default(),
             legs: Vec::new(),
@@ -781,6 +735,8 @@ fn finish_backward_search(
                 found_final_candidate,
             )],
             alternatives: Vec::new(),
+            feeds: Vec::new(),
+            realtime: None,
         });
     };
     let stops = if request.returns.include_stops {
@@ -796,7 +752,7 @@ fn finish_backward_search(
     coalesce_transit_legs(&mut legs);
     let summary = summarize_legs(departure_s, arrival_s, &legs);
     let alternatives = build_arrive_by_alternatives(
-        runtime,
+        network,
         request,
         &next,
         deadline_s,
@@ -806,7 +762,7 @@ fn finish_backward_search(
     )?;
     Ok(TransitRouteResult {
         route_id: request.route_id.clone(),
-        time_context: bundle.time_context(),
+        time_context: network.time_context(),
         outcome: TransitOutcome::Scheduled,
         summary,
         legs,
@@ -814,6 +770,8 @@ fn finish_backward_search(
         stop_segments,
         diagnostics: Vec::new(),
         alternatives,
+        feeds: Vec::new(),
+        realtime: None,
     })
 }
 
@@ -835,20 +793,19 @@ fn transit_alternative_departure_limit(
     ratio_limit.max(extra_limit)
 }
 
-fn select_arrive_by_final_candidate(
-    runtime: &TransitRuntime<'_>,
+fn select_arrive_by_final_candidate<N: SearchNetwork>(
+    network: &N,
     request: &TransitRouteRequest,
     next: &StateMap<BackwardStateKey, BackwardStep>,
     best_final: Option<BackwardFinalCandidate>,
     final_candidates: &mut [BackwardFinalCandidate],
 ) -> Result<Option<(u32, u32, Vec<TransitLeg>)>> {
-    let bundle = runtime.bundle;
     if !transit_leg_minimums_enabled(&request.modes) {
         let Some(candidate) = best_final else {
             return Ok(None);
         };
         let (arrival_s, legs) = reconstruct_arrive_by_legs(
-            runtime,
+            network,
             request,
             next,
             candidate.state,
@@ -863,7 +820,7 @@ fn select_arrive_by_final_candidate(
     sort_arrive_by_candidates(final_candidates);
     for candidate in final_candidates.iter() {
         let (arrival_s, legs) = reconstruct_arrive_by_legs(
-            runtime,
+            network,
             request,
             next,
             candidate.state,
@@ -874,7 +831,7 @@ fn select_arrive_by_final_candidate(
         )?;
         let mut coalesced = legs.clone();
         coalesce_transit_legs(&mut coalesced);
-        if transit_legs_satisfy_minimums(bundle, &coalesced, &request.modes) {
+        if transit_legs_satisfy_minimums(network, &coalesced, &request.modes) {
             return Ok(Some((candidate.departure_s, arrival_s, legs)));
         }
     }
@@ -891,8 +848,8 @@ fn sort_arrive_by_candidates(candidates: &mut [BackwardFinalCandidate]) {
     });
 }
 
-fn build_arrive_by_alternatives(
-    runtime: &TransitRuntime<'_>,
+fn build_arrive_by_alternatives<N: SearchNetwork>(
+    network: &N,
     request: &TransitRouteRequest,
     next: &StateMap<BackwardStateKey, BackwardStep>,
     deadline_s: u32,
@@ -900,7 +857,6 @@ fn build_arrive_by_alternatives(
     best_legs: &[TransitLeg],
     mut final_candidates: Vec<BackwardFinalCandidate>,
 ) -> Result<Vec<TransitRouteAlternative>> {
-    let bundle = runtime.bundle;
     if request.alternatives.max_routes <= 1 {
         return Ok(Vec::new());
     }
@@ -919,7 +875,7 @@ fn build_arrive_by_alternatives(
             continue;
         }
         let (arrival_s, mut legs) = reconstruct_arrive_by_legs(
-            runtime,
+            network,
             request,
             next,
             candidate.state,
@@ -929,7 +885,7 @@ fn build_arrive_by_alternatives(
             candidate.access_network_path,
         )?;
         coalesce_transit_legs(&mut legs);
-        if !transit_legs_satisfy_minimums(bundle, &legs, &request.modes) {
+        if !transit_legs_satisfy_minimums(network, &legs, &request.modes) {
             continue;
         }
         let signature = transit_leg_signature(&legs);

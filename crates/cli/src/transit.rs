@@ -479,6 +479,7 @@ pub(crate) fn transit_import(paths: &WorkspacePaths, args: TransitImportArgs) ->
         source_label: args.source.display().to_string(),
         service_start_date: service_start.clone(),
         service_days,
+        realtime_details: false,
     };
     let (mut bundle, clip_report) = match args.clip.options(paths)? {
         Some(clip) => {

@@ -1089,6 +1089,7 @@ pub(crate) async fn import_transit_handler(
                 source_label: source.display().to_string(),
                 service_start_date: payload.service_start.clone().unwrap_or_default(),
                 service_days: payload.service_days.unwrap_or(DEFAULT_SERVICE_DAYS),
+                realtime_details: false,
             };
             let (bundle, report) = match &clip {
                 Some(clip) => {

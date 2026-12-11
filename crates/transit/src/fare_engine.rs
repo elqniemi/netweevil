@@ -23,61 +23,61 @@ use crate::model::{AccessMode, TransitBundle};
 use crate::runtime::StateMap;
 
 /// Thousandths of a currency unit.
-pub(crate) type Money = i64;
+pub type Money = i64;
 
 /// The open ticket after a ride. The meaning of the fields depends on the
 /// fare model; `key == 0` is "no open ticket" in all of them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
-pub(crate) struct FareState {
+pub struct FareState {
     /// Fares V1: origin zone of the open ticket, plus two. Fares V2: leg
     /// group of the last ride, plus one. Request model: 1.
-    pub(crate) key: u32,
+    pub key: u32,
     /// Fares V1: fare classes that can still cover the ticket.
-    pub(crate) set: u64,
+    pub set: u64,
     /// Fares V1: `contains_id` zones the ticket has passed through.
-    pub(crate) zones: u64,
+    pub zones: u64,
     /// Start of the ticket's time limit (V2: departure of the last ride).
     /// Clamped to the search horizon so that tickets which cannot expire
     /// within it compare equal. `u32::MAX` when no limit applies.
-    pub(crate) anchor_a: u32,
+    pub anchor_a: u32,
     /// Fares V2: arrival of the last ride, clamped like `anchor_a`.
-    pub(crate) anchor_b: u32,
+    pub anchor_b: u32,
     /// Fares V1: price of the open ticket so far. Fares V2: what the last
     /// ride added, which a "transfer product alone" rule replaces. Request
     /// model: highest ride fare paid on the ticket.
-    pub(crate) open: Money,
+    pub open: Money,
     /// Transfers used on the ticket.
-    pub(crate) count: u8,
+    pub count: u8,
 }
 
 /// One vehicle ride of a journey, boarding to alighting.
 #[derive(Debug, Clone, Copy)]
-pub(crate) struct Ride {
-    pub(crate) route: u32,
-    pub(crate) board_stop: u32,
-    pub(crate) alight_stop: u32,
-    pub(crate) departure_s: u32,
-    pub(crate) arrival_s: u32,
+pub struct Ride {
+    pub route: u32,
+    pub board_stop: u32,
+    pub alight_stop: u32,
+    pub departure_s: u32,
+    pub arrival_s: u32,
     /// `contains_id` zones of the stops from boarding to alighting.
-    pub(crate) zones: u64,
+    pub zones: u64,
     /// Distance along the stops of the ride.
-    pub(crate) distance_m: f64,
+    pub distance_m: f64,
 }
 
 /// One way to pay for a ride.
 #[derive(Debug, Clone, Copy)]
-pub(crate) struct FareStep {
-    pub(crate) state: FareState,
+pub struct FareStep<S = FareState> {
+    pub state: S,
     /// Change of the fare paid so far. Negative when a longer ticket is
     /// cheaper than the one it replaces.
-    pub(crate) delta: Money,
-    pub(crate) detail: StepDetail,
+    pub delta: Money,
+    pub detail: StepDetail,
     /// A later boarding of the same ride cannot leave a better ticket.
-    pub(crate) time_free: bool,
+    pub time_free: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum StepDetail {
+pub enum StepDetail {
     /// No fare rule matches the ride; it counts as free.
     Unpriced,
     /// A new ticket. `fare` is a fare attribute (V1) or product row (V2).
@@ -90,7 +90,7 @@ pub(crate) enum StepDetail {
 /// Per-search memory of the engine: fare lookups that repeat for every
 /// boarding of the same stop pair.
 #[derive(Default)]
-pub(crate) struct FareScratch {
+pub struct FareScratch {
     /// Fares V2 leg options per `(network, board stop, alight stop,
     /// departure period, arrival period)` as a range of `pool`.
     leg_cache: StateMap<(u32, u32, u32, u32, u32), (u32, u32)>,
@@ -104,16 +104,16 @@ struct StreetRate {
     per_min: f64,
 }
 
-pub(crate) struct FareEngine {
-    pub(crate) currency: String,
-    pub(crate) source: TransitFareSource,
+pub struct FareEngine {
+    pub currency: String,
+    pub source: TransitFareSource,
     model: Model,
     cap: Option<Money>,
     street: [Option<StreetRate>; 3],
     /// Per stop, its `contains_id` zone bit (Fares V1 with contains rules).
     stop_zone_bits: Vec<u64>,
     /// Whether rides must carry their distance.
-    pub(crate) needs_distance: bool,
+    pub needs_distance: bool,
 }
 
 enum Model {
@@ -144,7 +144,7 @@ fn clamp_anchor(time_s: u32, shortest_limit_s: Option<u32>, horizon_s: u32) -> (
 }
 
 impl FareEngine {
-    pub(crate) fn compile(bundle: &TransitBundle, options: &TransitFareOptions) -> Result<Self> {
+    pub fn compile(bundle: &TransitBundle, options: &TransitFareOptions) -> Result<Self> {
         let fares = bundle.fares.as_ref();
         let source = match options.source {
             TransitFareSource::Auto => {
@@ -232,20 +232,20 @@ impl FareEngine {
 
     /// The `contains_id` zone bit of a stop; zero when zones do not matter.
     #[inline]
-    pub(crate) fn stop_zone_bit(&self, stop_index: u32) -> u64 {
+    pub fn stop_zone_bit(&self, stop_index: u32) -> u64 {
         self.stop_zone_bits
             .get(stop_index as usize)
             .copied()
             .unwrap_or(0)
     }
 
-    pub(crate) fn needs_zones(&self) -> bool {
+    pub fn needs_zones(&self) -> bool {
         !self.stop_zone_bits.is_empty()
     }
 
     /// Boarding stops with the same class are the same to every fare rule.
     /// `None` when rides also differ by the stops they pass.
-    pub(crate) fn board_class(&self, stop_index: u32) -> Option<u32> {
+    pub fn board_class(&self, stop_index: u32) -> Option<u32> {
         if self.needs_distance || self.needs_zones() {
             return None;
         }
@@ -261,7 +261,7 @@ impl FareEngine {
     /// Every way to pay for `ride` holding `state`. `horizon_s` is the latest
     /// time a later ride can start or end; pricing a finished journey passes
     /// `u32::MAX`.
-    pub(crate) fn transitions(
+    pub fn transitions(
         &self,
         state: &FareState,
         ride: &Ride,
@@ -287,13 +287,7 @@ impl FareEngine {
 
     /// Whether a rider holding `a` having paid `cost_a` pays no more than one
     /// holding `b` having paid `cost_b`, whatever rides follow.
-    pub(crate) fn dominates(
-        &self,
-        a: &FareState,
-        cost_a: Money,
-        b: &FareState,
-        cost_b: Money,
-    ) -> bool {
+    pub fn dominates(&self, a: &FareState, cost_a: Money, b: &FareState, cost_b: Money) -> bool {
         if cost_a > cost_b {
             return false;
         }
@@ -329,7 +323,7 @@ impl FareEngine {
     }
 
     /// The least the fare can still become after `paid` with ticket `state`.
-    pub(crate) fn floor(&self, state: &FareState, paid: Money) -> Money {
+    pub fn floor(&self, state: &FareState, paid: Money) -> Money {
         let floor = match &self.model {
             Model::Custom(_) => paid,
             Model::V1(_) | Model::V2(_) => paid - state.open,
@@ -337,13 +331,13 @@ impl FareEngine {
         self.capped(floor)
     }
 
-    pub(crate) fn capped(&self, fare: Money) -> Money {
+    pub fn capped(&self, fare: Money) -> Money {
         self.cap.map_or(fare, |cap| fare.min(cap))
     }
 
     /// Whether fares depend on the clock somewhere in `(from_s, to_s]`,
     /// beyond ticket time limits.
-    pub(crate) fn time_varying_in(&self, from_s: u32, to_s: u32) -> bool {
+    pub fn time_varying_in(&self, from_s: u32, to_s: u32) -> bool {
         match &self.model {
             Model::V2(model) => {
                 let start = model
@@ -358,11 +352,11 @@ impl FareEngine {
         }
     }
 
-    pub(crate) fn has_street_costs(&self) -> bool {
+    pub fn has_street_costs(&self) -> bool {
         self.street.iter().any(Option::is_some)
     }
 
-    pub(crate) fn street_cost(&self, mode: AccessMode, time_s: u32, distance_m: f64) -> Money {
+    pub fn street_cost(&self, mode: AccessMode, time_s: u32, distance_m: f64) -> Money {
         self.street[street_slot(mode)].map_or(0, |rate| {
             rate.flat
                 + to_milli(
@@ -372,7 +366,7 @@ impl FareEngine {
     }
 
     /// The cheapest way to pay for `rides`, one step per ride.
-    pub(crate) fn price_rides(&self, rides: &[Ride]) -> (Money, Vec<FareStep>) {
+    pub fn price_rides(&self, rides: &[Ride]) -> (Money, Vec<FareStep>) {
         struct Entry {
             state: FareState,
             cost: Money,
@@ -430,7 +424,7 @@ impl FareEngine {
 
     /// The reported fare of a journey: `rides` with the index of their leg,
     /// and street legs as `(leg index, mode, seconds, metres)`.
-    pub(crate) fn journey_fare(
+    pub fn journey_fare(
         &self,
         bundle: &TransitBundle,
         rides: &[(usize, Ride)],
