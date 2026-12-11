@@ -17,15 +17,16 @@ use std::collections::HashMap;
 use anyhow::Result;
 use rayon::prelude::*;
 
-use crate::backward::{BackwardIndex, BackwardStance, BackwardStateKey, BackwardStep};
-use crate::fare_engine::{FareEngine, Ride, StepDetail};
+use crate::backward::{BackwardStance, BackwardStateKey, BackwardStep};
+use crate::fare_engine::Ride;
 use crate::fare_model::{TransitFareSource, from_milli};
 use crate::legs::haversine_m;
 use crate::model::{
     TransitCatchmentMode, TransitConnection, TransitModeOptions, TransitPoint, TransitQueryTime,
     TransitServiceAreaRequest, TransitServiceAreaReturnOptions,
 };
-use crate::runtime::{PrevStep, StateKey, TransitRuntime};
+use crate::network::{RidePricing, SearchNetwork};
+use crate::runtime::{PrevStep, StateKey, StateMap};
 use crate::service_area::{
     BackwardOriginSearchScratch, OriginSearchScratch, search_service_area_origin,
     search_service_area_target,
@@ -72,18 +73,17 @@ pub struct TransitStopCosts {
 }
 
 /// One ride under construction from the connections of a run.
-struct RideBuilder<'a, 'b> {
-    runtime: &'a TransitRuntime<'b>,
-    engine: &'a FareEngine,
+struct RideBuilder<'a, N, P> {
+    network: &'a N,
+    engine: &'a P,
     rides: Vec<Ride>,
 }
 
-impl RideBuilder<'_, '_> {
+impl<N: SearchNetwork, P: RidePricing> RideBuilder<'_, N, P> {
     fn hop_m(&self, connection: &TransitConnection) -> f64 {
-        let stops = &self.runtime.bundle.stops;
         let (from, to) = (
-            &stops[connection.from_stop_index as usize],
-            &stops[connection.to_stop_index as usize],
+            self.network.stop(connection.from_stop_index),
+            self.network.stop(connection.to_stop_index),
         );
         haversine_m(from.lon, from.lat, to.lon, to.lat)
     }
@@ -125,20 +125,19 @@ impl RideBuilder<'_, '_> {
 
     /// Fare of the rides and whether every ride was priced.
     fn price(&self) -> (f32, bool) {
-        let (total, steps) = self.engine.price_rides(&self.rides);
-        let priced = steps.iter().all(|step| step.detail != StepDetail::Unpriced);
-        (from_milli(self.engine.capped(total)) as f32, priced)
+        let (fare, priced) = self.engine.price(&self.rides);
+        (from_milli(fare) as f32, priced)
     }
 }
 
 /// Rides of the journey that ends in `state`, first ride first.
-fn forward_rides(
-    builder: &mut RideBuilder<'_, '_>,
-    prev: &HashMap<StateKey, PrevStep>,
+fn forward_rides<N: SearchNetwork, P: RidePricing>(
+    builder: &mut RideBuilder<'_, N, P>,
+    prev: &StateMap<StateKey, PrevStep>,
     mut state: StateKey,
 ) {
     builder.rides.clear();
-    let next_connection = &builder.runtime.departures_by_stop.next_connection;
+    let network = builder.network;
     // Walks from the last connection to the first, so each ride is built
     // back to front and the rides come out in reverse.
     let mut open = false;
@@ -160,9 +159,7 @@ fn forward_rides(
                 }
                 // The ride goes on backward while the rider came in on the
                 // connection before this one of the same run.
-                open = next_connection
-                    .get(previous.connection_index as usize)
-                    .is_some_and(|next| *next == state.connection_index);
+                open = network.next_connection(previous.connection_index) == state.connection_index;
                 state = *previous;
             }
         }
@@ -171,9 +168,9 @@ fn forward_rides(
 }
 
 /// Rides of the journey that starts in `state`, first ride first.
-fn backward_rides(
-    builder: &mut RideBuilder<'_, '_>,
-    next: &HashMap<BackwardStateKey, BackwardStep>,
+fn backward_rides<N: SearchNetwork, P: RidePricing>(
+    builder: &mut RideBuilder<'_, N, P>,
+    next: &StateMap<BackwardStateKey, BackwardStep>,
     mut state: BackwardStateKey,
 ) {
     builder.rides.clear();
@@ -215,9 +212,9 @@ fn point_of(index: usize, position: [f64; 2]) -> TransitPoint {
     }
 }
 
-pub(crate) fn stop_costs(
-    runtime: &TransitRuntime<'_>,
-    engine: Option<&FareEngine>,
+pub fn stop_costs_on<N: SearchNetwork, P: RidePricing>(
+    network: &N,
+    engine: Option<&P>,
     request: &TransitStopCostRequest<'_>,
 ) -> Result<TransitStopCosts> {
     let search = TransitServiceAreaRequest {
@@ -237,7 +234,7 @@ pub(crate) fn stop_costs(
             max_geometry_points: 0,
         },
     };
-    let anchor_s = runtime.request_time_seconds(&request.time.datetime)?;
+    let anchor_s = network.request_time_seconds(&request.time.datetime)?;
     let points = if request.time.arrive_by {
         let egress_modes = request.modes.validated_egress_modes()?;
         let max_egress_distance_m = egress_modes
@@ -246,15 +243,6 @@ pub(crate) fn stop_costs(
             .fold(0.0_f64, f64::max);
         let search_start_s = anchor_s.saturating_sub(request.time.search_window_s);
         let time_floor_s = anchor_s.saturating_sub(request.max_travel_time_s);
-        let owned_index;
-        let index = match runtime.backward_index {
-            Some(index) => index,
-            None => {
-                owned_index =
-                    BackwardIndex::build(runtime.bundle, runtime.all_transfer_candidates());
-                &owned_index
-            }
-        };
         request
             .points
             .par_iter()
@@ -263,8 +251,7 @@ pub(crate) fn stop_costs(
                 || (BackwardOriginSearchScratch::default(), Vec::new()),
                 |(scratch, rides), (point_index, position)| {
                     let output = search_service_area_target(
-                        runtime,
-                        index,
+                        network,
                         &search,
                         &egress_modes,
                         max_egress_distance_m,
@@ -300,7 +287,7 @@ pub(crate) fn stop_costs(
                         }
                     }
                     let mut builder = engine.map(|engine| RideBuilder {
-                        runtime,
+                        network,
                         engine,
                         rides: std::mem::take(rides),
                     });
@@ -347,7 +334,7 @@ pub(crate) fn stop_costs(
                 || (OriginSearchScratch::default(), Vec::new()),
                 |(scratch, rides), (point_index, position)| {
                     let output = search_service_area_origin(
-                        runtime,
+                        network,
                         &search,
                         &access_modes,
                         max_access_distance_m,
@@ -392,7 +379,7 @@ pub(crate) fn stop_costs(
                         }
                     }
                     let mut builder = engine.map(|engine| RideBuilder {
-                        runtime,
+                        network,
                         engine,
                         rides: std::mem::take(rides),
                     });
@@ -426,7 +413,7 @@ pub(crate) fn stop_costs(
     };
     Ok(TransitStopCosts {
         points,
-        currency: engine.map(|engine| engine.currency.clone()),
-        fare_source: engine.map(|engine| engine.source),
+        currency: engine.map(|engine| engine.currency().to_string()),
+        fare_source: engine.map(|engine| engine.source()),
     })
 }

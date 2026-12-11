@@ -15,8 +15,11 @@
 use std::cmp::Reverse;
 use std::collections::BinaryHeap;
 
-use netweevil_core::{CCH_WEIGHT_INFINITY, CompiledProfileBundle, TopologyBundle, add_cch_weights};
-use netweevil_profile::CostBaseArcs;
+use netweevil_core::{
+    CCH_WEIGHT_INFINITY, Column, CompiledProfileBundle, DatasetAccelerationBundle, TopologyBundle,
+    add_cch_weights,
+};
+use netweevil_profile::{CostBaseArcs, ServiceAreaMetric};
 
 use crate::*;
 
@@ -28,10 +31,9 @@ struct RankedArc {
 }
 
 /// The ranked hierarchy of `metrics`, which differs from the metric
-/// `base_graph` was built for only on `changed_edges`, whose generalized
-/// cost may rise or whose routability may be lost. `topology` and the
-/// dataset hierarchy must be the ones `base_graph` was built from, and the
-/// turn costs must be unchanged.
+/// `base_graph` was built for only on `changed_edges`. `topology` must have
+/// the edges `base_graph` was built from, and the turn costs of all other
+/// transitions must be unchanged.
 pub(crate) fn recustomize_changed_edges(
     topology: &TopologyBundle,
     metrics: &CompiledProfileBundle,
@@ -39,10 +41,78 @@ pub(crate) fn recustomize_changed_edges(
     changed_edges: &[u32],
 ) -> Option<RankedCch> {
     let base = base_graph.acceleration.as_deref()?;
-    let source = base.source.as_ref();
-    let base_arcs = CostBaseArcs::new(topology, metrics);
-    let (upward, downward) = base.ranked.weights();
-    let (mut upward, mut downward) = (upward.to_vec(), downward.to_vec());
+    let transitions = touched_transitions(topology, base_graph, changed_edges);
+    let weights = recustomize_transitions(
+        topology,
+        metrics,
+        None,
+        base.source.as_ref(),
+        base.ranked.weight_columns(),
+        &transitions,
+    );
+    Some(base.ranked.with_weights(weights.upward, weights.downward))
+}
+
+/// The transitions into and out of `changed_edges` whose weight can differ
+/// from the one in `base_graph`. Edges the base graph cannot route on keep
+/// infinite base arcs, so only its incoming edges and other changed edges
+/// can lead into a changed edge with a new weight; the latter are found as
+/// transitions out of those edges.
+pub(crate) fn touched_transitions(
+    topology: &TopologyBundle,
+    base_graph: &RoutingGraph,
+    changed_edges: &[u32],
+) -> Vec<(u32, u32)> {
+    let mut touched = Vec::with_capacity(changed_edges.len() * 6);
+    for &edge in changed_edges {
+        let from = topology.routing_edge(edge as usize).from.0;
+        touched.extend(
+            base_graph
+                .incoming_edges(from as usize)
+                .iter()
+                .map(|&previous| (previous, edge)),
+        );
+        touched.extend(
+            topology
+                .edges_after(edge as usize)
+                .iter()
+                .map(|&next| (edge, next)),
+        );
+    }
+    touched
+}
+
+/// Arc weights from [`recustomize_transitions`].
+pub(crate) struct RecustomizedWeights {
+    pub(crate) upward: Column<u32>,
+    pub(crate) downward: Column<u32>,
+    /// A changed weight is too large to encode, which makes both arrays
+    /// unusable.
+    pub(crate) overflow: bool,
+}
+
+/// Arc weights of `metrics` from those of a customization that differs from
+/// it only in the costs of the transitions `touched`. `metric` tells which
+/// weight set it is (see [`CostBaseArcs::new`]). Only the memory pages that
+/// hold changed weights are copied when the base weights are mapped.
+pub(crate) fn recustomize_transitions(
+    topology: &TopologyBundle,
+    metrics: &CompiledProfileBundle,
+    metric: Option<ServiceAreaMetric>,
+    source: &DatasetAccelerationBundle,
+    (upward, downward): (&Column<u32>, &Column<u32>),
+    touched: &[(u32, u32)],
+) -> RecustomizedWeights {
+    if touched.is_empty() {
+        return RecustomizedWeights {
+            upward: upward.clone(),
+            downward: downward.clone(),
+            overflow: false,
+        };
+    }
+    let base_arcs = CostBaseArcs::new(topology, metrics, metric);
+    let (mut upward, mut downward) = (upward.private_copy(), downward.private_copy());
+    let mut overflow = false;
 
     // The arc `tail -> head` (ranks) as a ranked position: upward when the
     // head ranks higher.
@@ -74,23 +144,9 @@ pub(crate) fn recustomize_changed_edges(
         }
     };
 
-    // Base arcs of the transitions into and out of every changed edge. Edges
-    // the base graph cannot route on keep infinite base arcs, so only its
-    // incoming edges can lead into a changed edge with a new weight.
     let rank = |edge: u32| source.edge_rank[edge as usize];
-    let transitions = &topology.edge_based_topology;
-    for &edge in changed_edges {
-        for &previous in
-            base_graph.incoming_edges(topology.routing_edge(edge as usize).from.0 as usize)
-        {
-            enqueue(&mut queue, rank(previous), rank(edge));
-        }
-        for &next in &transitions.edge_transition_edges[transitions.edge_transition_first_out
-            [edge as usize] as usize
-            ..transitions.edge_transition_first_out[edge as usize + 1] as usize]
-        {
-            enqueue(&mut queue, rank(edge), rank(next));
-        }
+    for &(edge, next) in touched {
+        enqueue(&mut queue, rank(edge), rank(next));
     }
 
     while let Some(Reverse((_, target, tail, head))) = queue.pop() {
@@ -124,6 +180,7 @@ pub(crate) fn recustomize_changed_edges(
             continue;
         }
         weights[target.position as usize] = value;
+        overflow |= value == netweevil_core::CCH_WEIGHT_OVERFLOW;
         if target.is_downward {
             // `tail -> head` is the left child of `tail -> y` for every
             // upward arc `head -> y`.
@@ -138,8 +195,12 @@ pub(crate) fn recustomize_changed_edges(
             }
         }
     }
-    Some(base.ranked.with_weights(upward.into(), downward.into()))
+    RecustomizedWeights {
+        upward: upward.freeze(),
+        downward: downward.freeze(),
+        overflow,
+    }
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

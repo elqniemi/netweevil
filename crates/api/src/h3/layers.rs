@@ -35,11 +35,11 @@ fn layers_dir(state: &ApiState) -> PathBuf {
 
 pub(crate) fn load_layer(state: &ApiState, layer_id: &str) -> Result<CellLayer, ApiError> {
     validate_layer_id(layer_id).map_err(bad_request)?;
-    let dir = layers_dir(state);
-    if !CellLayer::path(&dir, layer_id).exists() {
-        return Err(ApiError::not_found(format!("no cell layer '{layer_id}'")));
-    }
-    CellLayer::load(&dir, layer_id).map_err(|error| ApiError::internal(format!("{error:#}")))
+    state
+        .cell_layers()
+        .find(layer_id)
+        .map_err(|error| ApiError::internal(format!("{error:#}")))?
+        .ok_or_else(|| ApiError::not_found(format!("no cell layer '{layer_id}'")))
 }
 
 #[derive(Serialize)]

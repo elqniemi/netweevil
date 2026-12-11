@@ -448,7 +448,7 @@ pub(crate) fn evaluate_edge_at(
         ),
         None => profile_seconds / f64::from(speed_factor),
     };
-    let (actual_entry, speed_factor) = best_available_entry(
+    let (actual_entry, speed_factor, waited) = best_entry(
         requested_entry,
         metrics.temporal.allow_wait && !scenario.is_some_and(|value| value.force_closed),
         metrics.temporal.max_wait_s,
@@ -462,7 +462,13 @@ pub(crate) fn evaluate_edge_at(
     if !speed_factor.is_finite() || speed_factor <= 0.0 {
         return None;
     }
-    let wait_s = (actual_entry - requested_entry).as_seconds_f64();
+    // Without a wait the difference is zero; the subtraction of two dates
+    // costs more than the check.
+    let wait_s = if waited {
+        (actual_entry - requested_entry).as_seconds_f64()
+    } else {
+        0.0
+    };
     let (travel_time_s, time_multiplier) = match traffic {
         Some(_) => {
             let travel_time_s = traverse(actual_entry, speed_factor_f32);
@@ -529,6 +535,7 @@ pub(crate) fn evaluate_edge_at(
 
 /// `traverse(entry, speed_factor)` is the traversal time in seconds; it is
 /// FIFO for a fixed rule regime, so regime starts are the only candidates.
+#[cfg(test)]
 fn best_available_entry(
     requested_entry: OffsetDateTime,
     allow_wait: bool,
@@ -538,6 +545,29 @@ fn best_available_entry(
     rules: &impl Fn(OffsetDateTime) -> RuleEvaluation,
     traverse: &impl Fn(OffsetDateTime, f32) -> f64,
 ) -> Option<(OffsetDateTime, f32)> {
+    best_entry(
+        requested_entry,
+        allow_wait,
+        max_wait_s,
+        rules_vary_over_time,
+        speed_factor_varies,
+        rules,
+        traverse,
+    )
+    .map(|(entry, speed_factor, _)| (entry, speed_factor))
+}
+
+/// [`best_available_entry`], and whether the entry is later than
+/// `requested_entry`.
+fn best_entry(
+    requested_entry: OffsetDateTime,
+    allow_wait: bool,
+    max_wait_s: f64,
+    rules_vary_over_time: bool,
+    speed_factor_varies: bool,
+    rules: &impl Fn(OffsetDateTime) -> RuleEvaluation,
+    traverse: &impl Fn(OffsetDateTime, f32) -> f64,
+) -> Option<(OffsetDateTime, f32, bool)> {
     let mut best = match rules(requested_entry) {
         RuleEvaluation::Available { speed_factor } => Some((
             requested_entry,
@@ -547,7 +577,7 @@ fn best_available_entry(
         RuleEvaluation::Unavailable => None,
     };
     if best.is_some() && !speed_factor_varies {
-        return best.map(|(entry, speed_factor, _)| (entry, speed_factor));
+        return best.map(|(entry, speed_factor, _)| (entry, speed_factor, false));
     }
     let deadline =
         if allow_wait && rules_vary_over_time && max_wait_s.is_finite() && max_wait_s > 0.0 {
@@ -561,7 +591,7 @@ fn best_available_entry(
             // waited for.
             immediate_exit
         } else {
-            return best.map(|(entry, speed_factor, _)| (entry, speed_factor));
+            return best.map(|(entry, speed_factor, _)| (entry, speed_factor, false));
         };
 
     // Rule effects have minute resolution. Evaluating every future minute
@@ -575,6 +605,8 @@ fn best_available_entry(
             60 - i64::from(requested_entry.second())
         };
     let mut candidate = requested_entry + Duration::seconds(seconds_to_next_minute);
+    // Every candidate is later than `requested_entry`.
+    let mut waited = false;
     while candidate <= deadline {
         if let RuleEvaluation::Available { speed_factor } = rules(candidate) {
             let exit = candidate + Duration::seconds_f64(traverse(candidate, speed_factor));
@@ -582,11 +614,12 @@ fn best_available_entry(
                 exit < *best_exit || (exit == *best_exit && candidate < *best_entry)
             }) {
                 best = Some((candidate, speed_factor, exit));
+                waited = true;
             }
         }
         candidate += Duration::minutes(1);
     }
-    best.map(|(entry, speed_factor, _)| (entry, speed_factor))
+    best.map(|(entry, speed_factor, _)| (entry, speed_factor, waited))
 }
 
 /// The edge's dataset schedule as seen by this profile: the compiled
@@ -622,6 +655,9 @@ fn effective_rules<'a>(
         })
 }
 
+// Out of line as in earlier builds: inlined, their rule iterators were not,
+// which cost the time-dependent search 2 % of its instructions.
+#[inline(never)]
 fn has_time_varying_rules(
     imported: Option<&TemporalRuleSet>,
     scenario: Option<&ScenarioFeatureOverride>,
@@ -633,6 +669,7 @@ fn has_time_varying_rules(
     effective_rules(imported, scenario, mode_bit).any(TemporalRule::is_time_varying)
 }
 
+#[inline(never)]
 fn has_time_varying_speed_factor(
     imported: Option<&TemporalRuleSet>,
     scenario: Option<&ScenarioFeatureOverride>,
@@ -711,7 +748,8 @@ fn evaluate_rules(
     }
 }
 
-pub(crate) fn rule_active(
+/// Whether a rule applies at a local time.
+pub fn rule_active(
     rule: &TemporalRule,
     timestamp: OffsetDateTime,
     holidays: &HashSet<Date>,

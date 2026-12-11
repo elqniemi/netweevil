@@ -167,6 +167,8 @@ The links below open the source files in this repository.
 | `crates/report` | Report rendering and local exports |
 | `crates/simulate` | Agent-based traffic simulation |
 | `crates/transit` | GTFS import, street access and transit routing |
+| `crates/transit-patterns` | The pattern timetable: a second timetable layout and router for very large feeds |
+| `crates/transit-network` | Several feeds as one network, live data and timetable overlays |
 | `frontend/` | React web console that the executable embeds |
 | `crates/wasm`, `web/` | Browser app: the engine as a WebAssembly module and the static site that runs it |
 | `qgis_plugin/` | QGIS plugin for QGIS 3.28 to 4.x |

@@ -199,9 +199,7 @@ fn backward_dijkstra(
 ) -> bool {
     let automaton = &routing_graph.reverse_automaton;
     let turn_seconds = match metric_kind {
-        ServiceAreaMetricKind::TravelTimeS => {
-            routing_graph.transition_turn_seconds(topology, metrics)
-        }
+        ServiceAreaMetricKind::TravelTimeS => routing_graph.transition_turn_seconds(),
         ServiceAreaMetricKind::DistanceM => None,
     };
     SINGLE_SOURCE_SEARCH_SCRATCH.with(|scratch| {

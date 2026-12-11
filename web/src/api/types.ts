@@ -58,6 +58,7 @@ export interface TransitFeedInfo {
   trip_count: number;
   connection_count: number;
   bound_stop_count: number;
+  timetable?: "patterns";
   transfer_profile_ids: string[];
 }
 
@@ -214,6 +215,7 @@ export interface TransitFeedSummary {
   stop_count: number;
   route_count: number;
   trip_count: number;
+  timetable?: "patterns";
   bundle_path: string;
   loaded: boolean;
   scenario_id: string | null;
@@ -279,6 +281,8 @@ export interface ScenarioLineStop {
   stop_id: string;
   travel_s?: number | null;
   dwell_s?: number | null;
+  /** The way from the previous stop, both stops included; straight without one. */
+  path?: [number, number][] | null;
 }
 
 export interface ScenarioHeadwayWindow {

@@ -1,28 +1,28 @@
-//! Wall clock and thread helpers of the queue engine, kept in one place so
-//! that the engine itself needs no clock, no sleep and no thread pool. On
-//! `wasm32` the clock reads zero, the sleep returns at once and the map is
-//! serial.
+//! Wall clock and thread helpers of the engines, kept in one place so that
+//! the queue engine itself needs no clock, no sleep and no thread pool. On
+//! `wasm32` the sleep returns at once and the map is serial; the clock reads
+//! zero unless the target has one (WASI).
 
 /// Milliseconds since the stopwatch started.
 pub(crate) struct Stopwatch {
-    #[cfg(not(target_arch = "wasm32"))]
+    #[cfg(any(not(target_arch = "wasm32"), target_os = "wasi"))]
     start: std::time::Instant,
 }
 
 impl Stopwatch {
     pub(crate) fn start() -> Self {
         Self {
-            #[cfg(not(target_arch = "wasm32"))]
+            #[cfg(any(not(target_arch = "wasm32"), target_os = "wasi"))]
             start: std::time::Instant::now(),
         }
     }
 
     pub(crate) fn elapsed_ms(&self) -> u64 {
-        #[cfg(not(target_arch = "wasm32"))]
+        #[cfg(any(not(target_arch = "wasm32"), target_os = "wasi"))]
         {
             self.start.elapsed().as_millis() as u64
         }
-        #[cfg(target_arch = "wasm32")]
+        #[cfg(not(any(not(target_arch = "wasm32"), target_os = "wasi")))]
         {
             0
         }

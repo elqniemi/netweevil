@@ -247,6 +247,30 @@ netweevil bench trip --dataset groningen \
 
 See [Trip optimization](trip-optimization.md#quality).
 
+## Benchmark transit
+
+`bench transit` measures transit routes (depart-at and arrive-by) and service
+areas between stops that a seed picks. The same feeds and options give the
+same requests.
+
+```bash
+netweevil bench transit --feed ovapi_groningen \
+  --datetime 2026-12-14T08:00:00 --json transit.json
+```
+
+| Flag | Default | Meaning |
+| --- | --- | --- |
+| `--feed`, `--feed-set`, `--realtime` | one is required | The feeds, as in `analyze transit-route` |
+| `--count` | 100 | Number of routes of each kind |
+| `--service-areas` | 20 | Number of service areas |
+| `--search-window-s` | 14400 | Search window of the routes |
+| `--max-travel-time-s` | 3600 | Longest journey of a service area |
+| `--repeat` | 3 | Runs of each request; the fastest counts |
+| `--seed` | 1 | Seed of the requests |
+
+Each row has a digest of the results. Two builds that answer the same give
+the same digest.
+
 ## Benchmark traffic
 
 `bench traffic` measures bucket customization, live swaps and route latency

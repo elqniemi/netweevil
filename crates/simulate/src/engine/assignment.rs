@@ -45,7 +45,7 @@ pub struct AssignmentIteration {
 /// A link is priced above free flow from this ratio on.
 const SLOW_RATIO: f32 = 1.02;
 
-pub(crate) fn run_assignment(runner: SimulationRunner) -> Result<SimulationResult> {
+pub(crate) async fn run_assignment(runner: SimulationRunner) -> Result<SimulationResult> {
     let config = runner
         .scenario
         .assignment
@@ -61,6 +61,7 @@ pub(crate) fn run_assignment(runner: SimulationRunner) -> Result<SimulationResul
         .next()
         .context("no profile loaded")?
         .topology_arc();
+    let context = runner.context.clone();
     drop(runner);
     let links = build_link_graph(&network);
     let seed = base_scenario.scenario.seed;
@@ -99,6 +100,7 @@ pub(crate) fn run_assignment(runner: SimulationRunner) -> Result<SimulationResul
         scenario.output.edge_stats_interval_s = interval_s;
         let mut runner = SimulationRunner::new(scenario, topology.clone(), profiles.clone())?
             .with_handle(&handle)
+            .with_context(context.clone())
             .with_queue_options(QueueRunOptions {
                 overrides: Some(overrides.clone()),
                 collect_plans: true,
@@ -118,7 +120,7 @@ pub(crate) fn run_assignment(runner: SimulationRunner) -> Result<SimulationResul
                 // Routes stay fixed inside an iteration.
                 no_reroute_draws: true,
             });
-        let mut result = runner.run_once()?;
+        let mut result = runner.run_once().await?;
         let plans = runner.take_plans();
         let fleets: Vec<(usize, bool)> = runner
             .fleets

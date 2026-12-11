@@ -7,6 +7,9 @@
  *   cancelling one costs a reader and not the loaded dataset, and they take
  *   shares of a batch so every core works on it. Readers are only started
  *   while the memory budget has room for them.
+ * - A simulation under way *holds* one worker, a reader when memory has
+ *   room for one. Its state is in that worker's memory, so the worker
+ *   keeps the dataset and gets no other heavy work until it is released.
  * - A *job worker* does one import and is then ended, which is the only way
  *   to give its peak memory back: a WebAssembly memory never shrinks.
  *
@@ -15,7 +18,8 @@
  * the pool starts a replacement and loads the dataset again.
  */
 
-import { PAGE_BYTES, pagesFor, type MemoryBudget } from "./budget";
+import { PAGE_BYTES, WASM_LIMIT_BYTES, formatBytes, pagesFor, type MemoryBudget } from "./budget";
+import type { SliceEnd, SliceOptions, SliceReply } from "./simulation";
 import { ranges, splitRequest } from "./split";
 import type { FatalKind, WorkerRequest, WorkerResponse, WorkerRole } from "./protocol";
 
@@ -24,6 +28,8 @@ export interface Progress {
   message: string;
   percent: number | null;
   memoryBytes: number;
+  /** The slice a running simulation finished. */
+  slice?: SliceReply;
 }
 
 export interface CallOptions {
@@ -72,6 +78,14 @@ export class EngineFailure extends Error {
   }
 }
 
+/** A job needs memory that a simulation under way holds. */
+export class SimulationInTheWay extends Error {
+  constructor(heldBytes: number) {
+    super(`A simulation under way holds ${formatBytes(heldBytes)} of memory that this needs. Finish or cancel the simulation, then start again.`);
+    this.name = "SimulationInTheWay";
+  }
+}
+
 export interface Activation {
   dataset_id: string;
   default_profile: string;
@@ -109,12 +123,18 @@ class EngineWorker {
   lastBusy = Date.now();
   /** The dataset selection this worker has loaded, as JSON. */
   loaded: string | null = null;
+  /** A simulation keeps its state in this worker. */
+  held = false;
+  /** Called with the reason when the worker ends. */
+  onEnd: ((reason: Error) => void) | null = null;
   private pending = new Map<number, Pending>();
   private nextId = 1;
 
   constructor(
     readonly role: WorkerRole,
     module: WebAssembly.Module,
+    /** Whether the module has a 64-bit memory. */
+    readonly memory64: boolean,
     readonly ceilingBytes: number,
     cleanUp: boolean,
     private readonly onChange: () => void,
@@ -154,7 +174,7 @@ class EngineWorker {
       settle.reject(failure);
       this.onChange();
     };
-    const init: WorkerRequest = { type: "init", workerId: this.id, role, module, maxPages: pagesFor(ceilingBytes), cleanUp };
+    const init: WorkerRequest = { type: "init", workerId: this.id, role, module, memory64, maxPages: pagesFor(ceilingBytes, memory64), cleanUp };
     this.worker.postMessage(init);
   }
 
@@ -167,6 +187,7 @@ class EngineWorker {
     this.pending.clear();
     this.load = 0;
     this.memoryBytes = 0;
+    this.onEnd?.(reason);
   }
 
   send(message: Outgoing, onProgress?: (progress: Progress) => void, transfer: Transferable[] = []): Promise<Extract<WorkerResponse, { type: "reply" }>> {
@@ -185,7 +206,7 @@ export interface PoolStatus {
   /** Bytes all live workers hold. */
   usedBytes: number;
   budgetBytes: number;
-  workers: { role: WorkerRole | "job"; memoryBytes: number; busy: boolean }[];
+  workers: { role: WorkerRole | "job"; memoryBytes: number; ceilingBytes: number; memory64: boolean; busy: boolean; held?: boolean }[];
   /** Whether the page is cross-origin isolated (finer memory readings). */
   isolated: boolean;
 }
@@ -213,6 +234,15 @@ function decode<T>(message: Extract<WorkerResponse, { type: "reply" }>, started:
   return reply;
 }
 
+function compile(url: string): Promise<WebAssembly.Module> {
+  return WebAssembly.compileStreaming(fetch(url)).catch(async () => {
+    // Hosts that do not label .wasm files: compile from the bytes.
+    const response = await fetch(url);
+    if (!response.ok) throw new Error(`could not load the engine (${response.status})`);
+    return WebAssembly.compile(await response.arrayBuffer());
+  });
+}
+
 export class EngineClient {
   private module: Promise<WebAssembly.Module>;
   private writer: EngineWorker | null = null;
@@ -224,16 +254,16 @@ export class EngineClient {
   private first = true;
   version: string | null = null;
 
+  /** The module with a 64-bit memory, loaded when the first worker needs it. */
+  private module64: Promise<WebAssembly.Module> | null = null;
+
   constructor(
     wasmUrl: string,
     public budget: MemoryBudget,
+    /** Address of the 64-bit module; only used for a worker whose ceiling is above 4 GB. */
+    private readonly wasm64Url: string | null = null,
   ) {
-    this.module = WebAssembly.compileStreaming(fetch(wasmUrl)).catch(async () => {
-      // Hosts that do not label .wasm files: compile from the bytes.
-      const response = await fetch(wasmUrl);
-      if (!response.ok) throw new Error(`could not load the engine (${response.status})`);
-      return WebAssembly.compile(await response.arrayBuffer());
-    });
+    this.module = compile(wasmUrl);
     this.module.catch(() => undefined);
   }
 
@@ -247,10 +277,17 @@ export class EngineClient {
   };
 
   status(): PoolStatus {
+    const describe = (role: WorkerRole | "job", worker: EngineWorker) => ({
+      role,
+      memoryBytes: worker.memoryBytes,
+      ceilingBytes: worker.ceilingBytes,
+      memory64: worker.memory64,
+      busy: worker.load > 0,
+    });
     const workers = [
-      ...(this.writer?.alive ? [{ role: "writer" as const, memoryBytes: this.writer.memoryBytes, busy: this.writer.load > 0 }] : []),
-      ...this.readers.filter((reader) => reader.alive).map((reader) => ({ role: "reader" as const, memoryBytes: reader.memoryBytes, busy: reader.load > 0 })),
-      ...[...this.jobs].filter((job) => job.alive).map((job) => ({ role: "job" as const, memoryBytes: job.memoryBytes, busy: true })),
+      ...(this.writer?.alive ? [{ ...describe("writer", this.writer), held: this.writer.held }] : []),
+      ...this.readers.filter((reader) => reader.alive).map((reader) => ({ ...describe("reader", reader), held: reader.held })),
+      ...[...this.jobs].filter((job) => job.alive).map((job) => ({ ...describe("job", job), busy: true })),
     ];
     return {
       usedBytes: workers.reduce((sum, worker) => sum + worker.memoryBytes, 0),
@@ -271,8 +308,10 @@ export class EngineClient {
   }
 
   private async spawn(role: WorkerRole, ceilingBytes: number): Promise<EngineWorker> {
-    const module = await this.module;
-    const worker = new EngineWorker(role, module, ceilingBytes, this.first && role === "writer", this.changed);
+    const memory64 = ceilingBytes > WASM_LIMIT_BYTES && this.wasm64Url !== null;
+    if (memory64) this.module64 ??= compile(this.wasm64Url!);
+    const module = await (memory64 ? this.module64! : this.module);
+    const worker = new EngineWorker(role, module, memory64, memory64 ? ceilingBytes : Math.min(ceilingBytes, WASM_LIMIT_BYTES), this.first && role === "writer", this.changed);
     this.first = false;
     this.version = await worker.ready;
     for (const [name, file] of this.uploads) await worker.send({ type: "mount", name, file });
@@ -294,6 +333,7 @@ export class EngineClient {
         if (this.activation) {
           await this.activateOn(worker, this.activation).catch(() => undefined);
           for (const request of this.replay) await worker.send({ type: "call", method: request.method, path: request.path, body: request.body }).catch(() => undefined);
+          await this.replayOps(worker);
         }
         return worker;
       } finally {
@@ -324,7 +364,8 @@ export class EngineClient {
     this.dropReaders();
     // A worker that already holds a dataset would hold both while it swaps,
     // and its memory never shrinks afterwards: start from an empty one.
-    if (this.writer?.alive && this.writer.loaded && this.writer.load === 0) {
+    // A simulation in it belongs to the dataset that is being replaced.
+    if (this.writer?.alive && this.writer.loaded && (this.writer.load === 0 || this.writer.held)) {
       this.writer.end(new EngineFailure("cancelled", "the dataset is being loaded again", 0, 0));
       this.writer = null;
       this.activation = null;
@@ -360,6 +401,8 @@ export class EngineClient {
       let kept = 0;
       this.readers = this.readers.filter((reader) => {
         if (!reader.alive) return false;
+        // A paused simulation sends no requests but is not idle.
+        if (reader.held) return true;
         if (reader.load > 0) reader.lastBusy = now;
         if (now - reader.lastBusy < (kept === 0 ? LAST_READER_IDLE_MS : READER_IDLE_MS)) {
           kept++;
@@ -376,18 +419,25 @@ export class EngineClient {
     }, 5000);
   }
 
-  private dropReaders(): void {
-    for (const reader of this.readers) reader.end(new EngineFailure("cancelled", "the dataset changed", 0, 0));
-    this.readers = [];
+  private dropReaders(keepHeld = false): void {
+    const kept = this.readers.filter((reader) => keepHeld && reader.alive && reader.held);
+    for (const reader of this.readers) if (!kept.includes(reader)) reader.end(new EngineFailure("cancelled", "the dataset changed", 0, 0));
+    this.readers = kept;
+  }
+
+  private heldReaders(): EngineWorker[] {
+    return this.readers.filter((reader) => reader.alive && reader.held);
   }
 
   /** How many readers the budget has room for beside the writer. */
   readerCapacity(): number {
     const writerBytes = this.writer?.memoryBytes ?? 0;
     if (!this.activation || writerBytes === 0) return 0;
-    const free = this.budget.totalBytes - writerBytes - this.jobBytes();
     // A reader holds what the writer holds, plus working room.
     const each = writerBytes * 1.25;
+    // A simulation can grow past that share; the rest of its memory is not free either.
+    const extra = this.heldReaders().reduce((sum, reader) => sum + Math.max(0, reader.memoryBytes - each), 0);
+    const free = this.budget.totalBytes - writerBytes - this.jobBytes() - extra;
     const cores = Math.max(1, (navigator.hardwareConcurrency || 2) - 1);
     return Math.max(0, Math.min(cores - 1, Math.floor(free / each)));
   }
@@ -397,12 +447,13 @@ export class EngineClient {
   /** A reader with the dataset loaded, or null when memory has no room. */
   private async getReader(grow: boolean): Promise<EngineWorker | null> {
     this.readers = this.readers.filter((reader) => reader.alive);
-    const idle = this.readers.find((reader) => reader.load === 0 && reader.loaded);
+    const open = this.readers.filter((reader) => !reader.held);
+    const idle = open.find((reader) => reader.load === 0 && reader.loaded);
     if (idle) return idle;
     if (!this.activation || (this.readers.length >= this.readerCapacity() && !(grow && this.readers.length === 0 && this.readerCapacity() > 0))) {
-      return this.readers.length ? this.readers.reduce((a, b) => (a.load <= b.load ? a : b)) : null;
+      return open.length ? open.reduce((a, b) => (a.load <= b.load ? a : b)) : null;
     }
-    if (this.readers.length >= this.readerCapacity()) return this.readers[0] ?? null;
+    if (this.readers.length >= this.readerCapacity()) return open[0] ?? null;
     this.readerStarting ??= (async () => {
       try {
         const writerBytes = this.writer?.memoryBytes ?? 0;
@@ -410,6 +461,7 @@ export class EngineClient {
         const reader = await this.spawn("reader", ceiling);
         await this.activateOn(reader, this.activation!);
         for (const request of this.replay) await reader.send({ type: "call", method: request.method, path: request.path, body: request.body });
+        await this.replayOps(reader);
         this.readers.push(reader);
         this.watchIdleReaders();
         this.changed();
@@ -447,15 +499,40 @@ export class EngineClient {
     return this.dispatch<T>(worker, { type: "call", method, path, body: encoded, contentType: options.contentType }, options);
   }
 
-  /** An operation outside the HTTP API (`vrp`, `memory`). */
+  /** An operation outside the HTTP API (`vrp`, `memory`). An `ArrayBuffer` body goes as it is. */
   async op<T = unknown>(name: string, body: unknown, options: CallOptions = {}): Promise<EngineReply<T>> {
     const worker = (options.heavy ? await this.getReader(true) : null) ?? (await this.getWriter());
-    return this.dispatch<T>(worker, { type: "op", name, body: JSON.stringify(body) }, options);
+    return this.dispatch<T>(worker, { type: "op", name, body: body instanceof ArrayBuffer ? body : JSON.stringify(body) }, options);
+  }
+
+  /** Operations that later workers repeat after loading the dataset, by key; the last one of a key counts. */
+  private opReplay = new Map<string, { name: string; body: string | ArrayBuffer }>();
+
+  /**
+   * Sends one operation to every worker that holds the dataset, as
+   * `broadcast` does for a request. With `replayKey` the last operation of
+   * that key is repeated in workers that start later.
+   */
+  async broadcastOp<T = unknown>(name: string, body: unknown, options: { replayKey?: string } = {}): Promise<EngineReply<T>> {
+    const writer = await this.getWriter();
+    const encoded = body instanceof ArrayBuffer ? body : JSON.stringify(body);
+    const reply = await this.dispatch<T>(writer, { type: "op", name, body: encoded.slice(0) }, {});
+    if (options.replayKey) this.opReplay.set(options.replayKey, { name, body: encoded });
+    await Promise.all(
+      this.readers
+        .filter((reader) => reader.alive && reader.loaded)
+        .map((reader) => this.dispatch(reader, { type: "op", name, body: encoded.slice(0) }, {}).catch(() => undefined)),
+    );
+    return reply;
+  }
+
+  private async replayOps(worker: EngineWorker): Promise<void> {
+    for (const { name, body } of this.opReplay.values()) await worker.send({ type: "op", name, body: body.slice(0) }).catch(() => undefined);
   }
 
   /** How many workers a job that can be split may use: the writer and the readers memory has room for. */
   parallelism(): number {
-    return 1 + this.readerCapacity();
+    return 1 + Math.max(0, this.readerCapacity() - this.heldReaders().length);
   }
 
   /** The writer and up to `wanted - 1` readers, started as memory allows. */
@@ -463,11 +540,11 @@ export class EngineClient {
     const writer = await this.getWriter();
     const workers: EngineWorker[] = [writer];
     if (wanted > 1) {
-      const readers = Math.min(wanted - 1, this.readerCapacity());
-      for (let index = this.readers.filter((reader) => reader.alive).length; index < readers; index++) {
+      const readers = Math.min(wanted, this.parallelism()) - 1;
+      for (let index = this.readers.filter((reader) => reader.alive && !reader.held).length; index < readers; index++) {
         if (!(await this.getReader(true))) break;
       }
-      workers.push(...this.readers.filter((reader) => reader.alive && reader.loaded).slice(0, Math.max(0, wanted - 1)));
+      workers.push(...this.readers.filter((reader) => reader.alive && reader.loaded && !reader.held).slice(0, Math.max(0, wanted - 1)));
     }
     return workers;
   }
@@ -593,6 +670,38 @@ export class EngineClient {
     return { ...joined, data: data as T, engineMs: replies.reduce((total, reply) => total + reply.engineMs, 0), totalMs: performance.now() - started, parts: workers.length };
   }
 
+  /** Memory of the worker a simulation holds. */
+  private heldBytes(): number {
+    return this.status().workers.reduce((sum, worker) => sum + (worker.held ? worker.memoryBytes : 0), 0);
+  }
+
+  /**
+   * Takes a worker for a simulation: a reader when memory has room for one,
+   * so other analyses keep the writer, and the writer otherwise. The worker
+   * keeps the dataset until it is released.
+   */
+  async hold(): Promise<HeldWorker> {
+    const worker = (await this.getReader(true)) ?? (await this.getWriter());
+    worker.held = true;
+    const ended = new Promise<Error>((resolve) => {
+      worker.onEnd = resolve;
+    });
+    this.changed();
+    return {
+      role: worker.role,
+      ended,
+      call: (method, path, body, options = {}) => this.dispatch(worker, { type: "call", method, path, body: body === undefined ? undefined : JSON.stringify(body) }, options),
+      simulate: (slices, onSlice) =>
+        this.dispatch<SliceEnd>(worker, { type: "simulation-run", ...slices }, { onProgress: (progress) => progress.slice && onSlice(progress.slice) }),
+      release: () => {
+        worker.held = false;
+        worker.onEnd = null;
+        worker.lastBusy = Date.now();
+        this.changed();
+      },
+    };
+  }
+
   /** Makes a file the user chose available to imports under `name`. */
   async mount(name: string, file: Blob): Promise<void> {
     this.uploads.set(name, file);
@@ -613,8 +722,11 @@ export class EngineClient {
   async isolated<T>(neededBytes: number, work: (session: JobSession) => Promise<T>): Promise<T> {
     let unloaded = false;
     if (this.usedBytes() + neededBytes > this.budget.totalBytes) {
-      this.dropReaders();
-      if (this.writer?.alive && this.writer.load === 0 && this.writer.memoryBytes + neededBytes > this.budget.totalBytes) {
+      // A simulation cannot be unloaded and loaded again: make room around it or say that it is in the way.
+      const held = this.heldBytes();
+      if (held > 0 && held + neededBytes > this.budget.totalBytes) throw new SimulationInTheWay(held);
+      this.dropReaders(true);
+      if (this.writer?.alive && !this.writer.held && this.writer.load === 0 && this.writer.memoryBytes + held + neededBytes > this.budget.totalBytes) {
         this.writer.end(new EngineFailure("cancelled", "unloaded to make room for an import", 0, 0));
         this.writer = null;
         unloaded = true;
@@ -630,7 +742,7 @@ export class EngineClient {
       memoryBytes: () => worker.memoryBytes,
       call: (method, path, body, options = {}) =>
         this.dispatch(worker, { type: "call", method, path, body: body === undefined ? undefined : JSON.stringify(body) }, options),
-      op: (name, body, options = {}) => this.dispatch(worker, { type: "op", name, body: JSON.stringify(body) }, options),
+      op: (name, body, options = {}) => this.dispatch(worker, { type: "op", name, body: body instanceof ArrayBuffer ? body : JSON.stringify(body) }, options),
       job: async (path, body, options = {}) => {
         const started = await this.dispatch<{ job_id: string }>(worker, { type: "call", method: "POST", path, body: JSON.stringify(body) }, options);
         const job = await this.dispatch<JobRecord>(worker, { type: "call", method: "GET", path: `/v1/workspace/jobs/${started.data.job_id}` }, {});
@@ -670,6 +782,18 @@ export class EngineClient {
     this.activation = null;
     this.restart();
   }
+}
+
+/** A worker that keeps the state of one simulation. */
+export interface HeldWorker {
+  role: WorkerRole;
+  /** Settles with the reason when the worker ends while it is held; a paused run has no request that would fail. */
+  ended: Promise<Error>;
+  call<T = unknown>(method: string, path: string, body?: unknown, options?: CallOptions): Promise<EngineReply<T>>;
+  /** Advances the simulation until it pauses or finishes. */
+  simulate(slices: SliceOptions, onSlice: (slice: SliceReply) => void): Promise<EngineReply<SliceEnd>>;
+  /** Gives the worker back. The caller has removed the simulation from it. */
+  release(): void;
 }
 
 /** A worker that exists for one job. */

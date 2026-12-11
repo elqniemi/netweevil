@@ -517,7 +517,8 @@ pub fn load_scenario_feature_ranking(path: impl AsRef<Path>) -> Result<Vec<Scena
     Ok(scores)
 }
 
-fn rank_source_features(scores: &[ScenarioFeatureScore], count: usize) -> Result<Vec<i64>> {
+/// The `count` source features with the highest summed scores.
+pub fn rank_source_features(scores: &[ScenarioFeatureScore], count: usize) -> Result<Vec<i64>> {
     let mut aggregated = BTreeMap::<i64, f64>::new();
     for score in scores {
         if !score.score.is_finite() {

@@ -81,7 +81,7 @@ pub(crate) fn profile_compile(
                 .map(|bundle| (bundle, bundle_ref.bundle_id.clone()))
         })
         .transpose()?;
-    let compiled_bundle = compile_profile_metrics_with_progress(
+    let mut compiled_bundle = compile_profile_metrics_with_progress(
         &profile,
         &topology,
         topology_ref.bundle_id.clone(),
@@ -96,6 +96,20 @@ pub(crate) fn profile_compile(
             profile.profile.id
         )
     })?;
+    render_profile_compile_message(
+        "Build Search Arrays",
+        "Building the adjacency, turn costs and snapping tree".to_string(),
+        false,
+        &mut progress_line_len,
+    );
+    netweevil_query::compile_routing_graph(&topology, &mut compiled_bundle).with_context(|| {
+        format!(
+            "building the search arrays of profile '{}' for dataset '{dataset}'",
+            profile.profile.id
+        )
+    })?;
+    // Writing needs only the compiled metrics.
+    drop((topology, acceleration));
     let compile_id = format!("{dataset}-{}", profile.profile.id);
     let bundle_path = paths
         .metric_bundles_dir

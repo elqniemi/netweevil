@@ -17,9 +17,10 @@ use netweevil_persist::manifest::now_rfc3339;
 use netweevil_persist::{WorkspacePaths, list_json_files, read_json, write_json};
 use netweevil_transit::{
     GtfsScenario, ScenarioBuildOptions, ScenarioSummary, TransitBundle, TransitFeedManifest,
-    TransitRoutePattern, TransitStop, build_scenario_bundle, read_transit_bundle, route_patterns,
-    write_gtfs_zip,
+    TransitRoutePattern, TransitStop, TransitTimetableLayout, build_scenario_bundle,
+    read_transit_bundle, read_transit_bundle_stops, route_patterns, write_gtfs_zip,
 };
+use netweevil_transit_patterns::PatternTransitRouter;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tracing::info;
@@ -107,7 +108,10 @@ fn validate_feed_ids(scenario: &GtfsScenario) -> Result<(), ApiError> {
     Ok(())
 }
 
-fn read_scenario(paths: &WorkspacePaths, scenario_id: &str) -> Result<GtfsScenario, ApiError> {
+pub(crate) fn read_scenario(
+    paths: &WorkspacePaths,
+    scenario_id: &str,
+) -> Result<GtfsScenario, ApiError> {
     validate_scenario_id(scenario_id)?;
     let path = scenario_path(paths, scenario_id);
     if !path.is_file() {
@@ -117,6 +121,8 @@ fn read_scenario(paths: &WorkspacePaths, scenario_id: &str) -> Result<GtfsScenar
     }
     read_json(&path).map_err(|error| ApiError::internal(format!("{error:#}")))
 }
+
+const EDITOR_BASE: &str = "use as the base feed of a GTFS scenario";
 
 /// Stops of the base feed keyed by id, from the loaded router or the bundle on disk.
 fn base_stops(
@@ -131,6 +137,7 @@ fn base_stops(
     {
         return Ok(Some(
             feed.router
+                .connections(EDITOR_BASE)?
                 .bundle()
                 .stops
                 .iter()
@@ -138,23 +145,32 @@ fn base_stops(
                 .collect(),
         ));
     }
-    let bundle = base_bundle(&workspace.paths, feed_id)?;
+    let bundle_path = base_manifest(&workspace.paths, feed_id)?.bundle_path;
+    let stops = read_transit_bundle_stops(&bundle_path)
+        .with_context(|| format!("reading base transit bundle {bundle_path}"))?;
     Ok(Some(
-        bundle
-            .stops
+        stops
             .into_iter()
             .map(|stop| (stop.stop_id.clone(), stop))
             .collect(),
     ))
 }
 
-fn base_bundle(paths: &WorkspacePaths, feed_id: &str) -> Result<TransitBundle> {
+pub(crate) fn base_manifest(paths: &WorkspacePaths, feed_id: &str) -> Result<TransitFeedManifest> {
     if !crate::workspace::is_identifier(feed_id) {
         anyhow::bail!("'{feed_id}' is not a valid feed id");
     }
     let manifest_path = paths.transit_feeds_dir.join(format!("{feed_id}.json"));
     let manifest: TransitFeedManifest = read_json(&manifest_path)
         .with_context(|| format!("base feed '{feed_id}' is not imported"))?;
+    if manifest.timetable == TransitTimetableLayout::Patterns {
+        return Err(PatternTransitRouter::unsupported(feed_id, EDITOR_BASE));
+    }
+    Ok(manifest)
+}
+
+fn base_bundle(paths: &WorkspacePaths, feed_id: &str) -> Result<TransitBundle> {
+    let manifest = base_manifest(paths, feed_id)?;
     read_transit_bundle(&manifest.bundle_path)
         .with_context(|| format!("reading base transit bundle {}", manifest.bundle_path))
 }
@@ -448,7 +464,7 @@ pub(crate) async fn build_scenario(
                             .runtime()
                             .and_then(|runtime| runtime.transit_feed(feed_id))
                         {
-                            Some(feed) => feed.router.bundle().clone(),
+                            Some(feed) => feed.router.connections(EDITOR_BASE)?.bundle().clone(),
                             None => base_bundle(&paths, feed_id)?,
                         },
                     )
@@ -648,7 +664,7 @@ pub(crate) async fn feed_stops(
         .as_deref()
         .map(|q| q.trim().to_lowercase())
         .filter(|q| !q.is_empty());
-    let bundle = feed.router.bundle();
+    let bundle = feed.router.stops();
     let mut total = 0;
     let mut stops = Vec::new();
     for stop in &bundle.stops {
@@ -711,35 +727,28 @@ pub(crate) async fn feed_routes(
     let feed = runtime
         .transit_feed(&feed_id)
         .ok_or_else(|| ApiError::not_found(format!("transit feed '{feed_id}' is not loaded")))?;
-    let bundle = feed.router.bundle();
-    let mut trip_counts = vec![0_usize; bundle.routes.len()];
-    for trip in &bundle.trips {
-        if let Some(count) = trip_counts.get_mut(trip.route_index as usize) {
-            *count += 1;
-        }
-    }
     let needle = query
         .q
         .as_deref()
         .map(|q| q.trim().to_lowercase())
         .filter(|q| !q.is_empty());
-    let mut routes = bundle
-        .routes
-        .iter()
-        .enumerate()
-        .filter(|(_, route)| {
+    let mut routes = feed
+        .router
+        .routes()
+        .into_iter()
+        .filter(|(route, _)| {
             needle.as_deref().is_none_or(|needle| {
                 route.short_name.to_lowercase().contains(needle)
                     || route.long_name.to_lowercase().contains(needle)
                     || route.route_id.to_lowercase().contains(needle)
             })
         })
-        .map(|(index, route)| FeedRoute {
-            route_id: route.route_id.clone(),
-            short_name: route.short_name.clone(),
-            long_name: route.long_name.clone(),
+        .map(|(route, trip_count)| FeedRoute {
+            route_id: route.route_id,
+            short_name: route.short_name,
+            long_name: route.long_name,
             mode: route.mode,
-            trip_count: trip_counts[index],
+            trip_count,
         })
         .collect::<Vec<_>>();
     routes.sort_by(|a, b| {
@@ -771,16 +780,20 @@ pub(crate) async fn feed_route_patterns(
     let feed = runtime
         .transit_feed(&feed_id)
         .ok_or_else(|| ApiError::not_found(format!("transit feed '{feed_id}' is not loaded")))?;
-    let router = Arc::clone(&feed.router);
+    let router = feed
+        .router
+        .connections("the list of stop patterns of a route")
+        .map_err(|error| ApiError::bad_request(error.to_string()))?
+        .clone();
+    let bundle_router = Arc::clone(&router);
     let route_id = query.route_id.clone();
     let limit = query.limit.max(1);
     let patterns =
-        crate::rt::spawn_blocking(move || route_patterns(router.bundle(), &route_id, limit))
+        crate::rt::spawn_blocking(move || route_patterns(bundle_router.bundle(), &route_id, limit))
             .await
             .map_err(|error| ApiError::internal(error.to_string()))?;
     if patterns.is_empty()
-        && !feed
-            .router
+        && !router
             .bundle()
             .routes
             .iter()

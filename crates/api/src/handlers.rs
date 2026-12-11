@@ -771,12 +771,18 @@ fn build_transit_feed_infos(service: &ServiceRuntime) -> Vec<TransitFeedInfo> {
             trip_count: feed.manifest.trip_count,
             connection_count: feed.manifest.connection_count,
             bound_stop_count: feed.manifest.bound_stop_count,
+            timetable: feed.manifest.timetable,
+            realtime_details: feed
+                .router
+                .connections("realtime")
+                .is_ok_and(|router| router.bundle().details.is_some()),
             transfer_profile_ids: feed
                 .router
                 .transfer_profile_ids()
                 .into_iter()
                 .map(str::to_string)
                 .collect(),
+            credit: feed.manifest.origin.as_ref().map(|origin| origin.credit()),
         })
         .collect()
 }

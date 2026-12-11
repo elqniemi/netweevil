@@ -1,0 +1,329 @@
+/*
+ * The transit feed panel, the feed choice of the transit tools and the notes
+ * of transit results. The web console and the browser app share this file;
+ * their tokens have different names, so the ones used here are named once.
+ */
+
+.tf,
+.tf-choice,
+.tf-notes {
+  --tf-text: var(--ink, var(--text));
+  --tf-text-2: var(--ink-2, var(--text-2));
+  --tf-line: var(--line, var(--border));
+  --tf-line-strong: var(--line-strong, var(--border-strong));
+  --tf-error: var(--danger, var(--err));
+  --tf-ok: var(--ok, var(--success, inherit));
+  --tf-radius: var(--radius-1, var(--radius));
+}
+
+.tf {
+  display: flex;
+  flex-direction: column;
+  flex: none;
+  width: min(620px, 52vw);
+  min-height: 0;
+  overflow: hidden;
+  background: var(--surface);
+  border-right: 1px solid var(--tf-line-strong);
+  color: var(--tf-text);
+  font-size: var(--text-md);
+}
+
+.tf h2,
+.tf h3,
+.tf-notes h4 {
+  margin: 0;
+  font-size: var(--text-md);
+  font-weight: var(--weight-strong);
+}
+
+.tf h2 {
+  font-size: var(--text-lg);
+}
+
+.tf p {
+  margin: 0;
+}
+
+.tf .hint,
+.tf-choice .hint,
+.tf-notes .hint {
+  color: var(--tf-text-2);
+  font-size: var(--text-sm);
+}
+
+.tf .spacer {
+  flex: 1;
+}
+
+.tf .row-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 6px;
+}
+
+.tf-error {
+  color: var(--tf-error);
+}
+
+.tf-ok {
+  color: var(--tf-ok);
+}
+
+.tf-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 12px;
+  border-bottom: 1px solid var(--tf-line);
+}
+
+.tf-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px;
+  padding: 4px 8px 0;
+  border-bottom: 1px solid var(--tf-line);
+}
+
+.tf-tab {
+  padding: 6px 10px;
+  border: 0;
+  border-bottom: 2px solid transparent;
+  background: none;
+  color: var(--tf-text-2);
+  font: inherit;
+  cursor: pointer;
+}
+
+.tf-tab-on {
+  border-bottom-color: currentColor;
+  color: var(--tf-text);
+  font-weight: var(--weight-strong);
+}
+
+.tf-body {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+}
+
+.tf-pad {
+  padding: 8px 12px;
+}
+
+.tf-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.tf-stack section {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.tf-filters {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 6px 10px;
+  padding: 8px 12px;
+  border-bottom: 1px solid var(--tf-line);
+}
+
+.tf-wide {
+  flex: 1 1 100%;
+}
+
+.tf-check {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: var(--text-sm);
+}
+
+.tf-checks,
+.tf-legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+}
+
+.tf-swatch {
+  display: inline-block;
+  width: 14px;
+  height: 4px;
+  border-radius: 2px;
+}
+
+.tf-list,
+.tf-plain,
+.tf-notes ul,
+.tf-notes-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.tf-plain li {
+  padding: 4px 0;
+  border-bottom: 1px solid var(--tf-line);
+}
+
+.tf-row {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  width: 100%;
+  padding: 6px 12px;
+  border: 0;
+  border-bottom: 1px solid var(--tf-line);
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.tf-row:hover,
+.tf-row-on {
+  background: var(--surface-2);
+}
+
+.tf-detail {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 12px;
+  border-top: 1px solid var(--tf-line-strong);
+}
+
+.tf-detail-head,
+.tf-set {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.tf-set > span:first-child {
+  flex: 1;
+  min-width: 0;
+}
+
+.tf-facts {
+  display: grid;
+  grid-template-columns: max-content 1fr;
+  gap: 3px 12px;
+  margin: 0;
+  font-size: var(--text-sm);
+}
+
+.tf-facts dt {
+  color: var(--tf-text-2);
+}
+
+.tf-facts dd {
+  margin: 0;
+  min-width: 0;
+}
+
+.tf-wrap {
+  overflow-wrap: anywhere;
+}
+
+.tf-import,
+.tf-key,
+.tf-edit {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px;
+  border: 1px solid var(--tf-line);
+  border-radius: var(--tf-radius);
+}
+
+.tf-grid {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 10px;
+}
+
+.tf-licence {
+  padding: 6px 8px;
+  border-left: 3px solid var(--tf-line-strong);
+  background: var(--surface-2);
+  font-size: var(--text-sm);
+}
+
+.tf-pre {
+  margin: 0;
+  white-space: pre-wrap;
+  font: inherit;
+  font-size: var(--text-sm);
+}
+
+.tf-done {
+  font-size: var(--text-sm);
+}
+
+.tf-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: var(--text-sm);
+}
+
+.tf-table th,
+.tf-table td {
+  padding: 3px 6px;
+  border-bottom: 1px solid var(--tf-line);
+  text-align: left;
+  vertical-align: top;
+}
+
+.tf-para {
+  font-size: var(--text-sm);
+}
+
+.tf-link {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  font-size: var(--text-sm);
+  text-decoration: underline;
+  cursor: pointer;
+}
+
+.tf-choice {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.tf-choice-foot {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.tf-notes {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 8px;
+  font-size: var(--text-sm);
+}
+
+.tf-notes section {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.tf-credits {
+  color: var(--tf-text-2);
+}

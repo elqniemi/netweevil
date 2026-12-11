@@ -760,7 +760,7 @@ pub(crate) fn transit_service_area_result_geojson(
                 "coordinates": [stop.lon, stop.lat],
             },
             "properties": {
-                "feed_id": execution.feed_id,
+                "feed_id": stop.feed_id.as_ref().unwrap_or(&execution.feed_id),
                 "agency_timezone": result.time_context.agency_timezone,
                 "time_origin_unix_s": result.time_context.time_origin_unix_s,
                 "analysis_id": result.analysis_id,
@@ -787,7 +787,7 @@ pub(crate) fn transit_service_area_result_geojson(
                 })
             },
             "properties": {
-                "feed_id": execution.feed_id,
+                "feed_id": segment.feed_id.as_ref().unwrap_or(&execution.feed_id),
                 "agency_timezone": result.time_context.agency_timezone,
                 "time_origin_unix_s": result.time_context.time_origin_unix_s,
                 "analysis_id": result.analysis_id,
@@ -809,7 +809,7 @@ pub(crate) fn transit_service_area_result_geojson(
             }
         }));
     }
-    json!({
+    let mut collection = json!({
         "type": "FeatureCollection",
         "features": features,
         "metadata": {
@@ -831,7 +831,15 @@ pub(crate) fn transit_service_area_result_geojson(
             "stop_segment_count": result.stop_segments.len(),
             "diagnostics": result.diagnostics,
         }
-    })
+    });
+    let metadata = &mut collection["metadata"];
+    if !result.feeds.is_empty() {
+        metadata["feeds"] = json!(result.feeds);
+    }
+    if let Some(realtime) = &result.realtime {
+        metadata["realtime"] = json!(realtime);
+    }
+    collection
 }
 
 #[cfg(test)]

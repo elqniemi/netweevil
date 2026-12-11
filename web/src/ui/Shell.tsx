@@ -1,7 +1,12 @@
+import { openProfiles } from "../editors/profile/host";
+import { openTimetable } from "../editors/timetable/host";
+import { openTransitFeeds } from "../editors/transit/host";
+import { anySidePanelOpen, closeSidePanels } from "../editors/sidePanels";
+import { setCellBrush, useCellBrush } from "../state/cellBrush";
 import { clickTarget, setClickTarget, useMapEdit } from "../state/mapEdit";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { formatBytes } from "../engine/budget";
-import { automaticMemoryLimit, currentBudget, deviceMemoryGib, engine, measureMemory, memoryProbe, setMemoryLimit } from "../state/engine";
+import { automaticMemoryLimit, currentBudget, deviceMemoryGib, engine, largestWorkerBytes, measureMemory, memoryProbe, setMemoryLimit } from "../state/engine";
 import { shareUrl } from "../state/share";
 import { clearAll, resolvedTheme, setState, useStore, type Basemap, type Theme } from "../state/store";
 import { GROUP_LABELS, GROUP_ORDER, TOOLS } from "../tools/catalog";
@@ -42,12 +47,12 @@ export function TopBar() {
   const [copied, setCopied] = useState(false);
   return (
     <header className="topbar">
-      <button type="button" className="icon-btn" aria-label={sidebarOpen ? "Hide the side panel" : "Show the side panel"} aria-pressed={sidebarOpen} onClick={() => setState({ sidebarOpen: !sidebarOpen })}>
+      <button type="button" className="icon-btn" aria-label={sidebarOpen ? "Hide the side panel" : "Show the side panel"} aria-pressed={sidebarOpen} onClick={() => (anySidePanelOpen() ? closeSidePanels() : setState({ sidebarOpen: !sidebarOpen }))}>
         <Icon name="panel" />
       </button>
       <span className="wordmark">NetWeevil</span>
       {service && (
-        <button type="button" className="dataset-chip" title="Stored data" onClick={() => setState({ panel: "data", sidebarOpen: true })}>
+        <button type="button" className="dataset-chip" title="Stored data" onClick={() => { closeSidePanels(); setState({ panel: "data", sidebarOpen: true }); }}>
           <Icon name="layers" size={14} />
           <span className="dataset-name">{service.dataset.dataset_id}</span>
         </button>
@@ -132,6 +137,9 @@ function commands(): Command[] {
   }
   const action = (id: string, label: string, run: () => void) => list.push({ id, label, group: "Actions", run });
   action("data", "Open stored data and imports", () => setState({ panel: "data", sidebarOpen: true }));
+  action("profiles", "Create or edit travel profiles", () => openProfiles());
+  action("feeds", "Transit feeds: catalogue, feed sets, links and live data", () => openTransitFeeds());
+  action("timetable", "Edit timetables: new lines, frequencies, variants", () => openTimetable({ kind: "list" }));
   action("jobs", "Show jobs", () => setState({ jobsOpen: true }));
   action("settings", "Open settings", () => setState({ settingsOpen: true }));
   action("clear", "Remove all points and the result", clearAll);
@@ -165,6 +173,7 @@ export function CommandPalette() {
   const choose = (command: Command | undefined) => {
     if (!command) return;
     close();
+    if (command.id.startsWith("tool:") || command.id === "data") closeSidePanels();
     command.run();
     // Keyboard users continue in the panel the command opened.
     if (command.id.startsWith("tool:") || command.id === "data") {
@@ -338,7 +347,7 @@ function MemoryLimit() {
             ? `A test at start got the ${formatBytes(probe.committedBytes)} it asked for.`
             : `A test at start got ${formatBytes(probe.committedBytes)} of the ${formatBytes(probe.targetBytes)} it asked for${probe.stoppedBy === "slow" ? " before the system slowed down" : ""}, and the automatic limit follows that.`
           : "The memory test has not run yet."}{" "}
-        On a computer with more memory type a higher number; there is no upper bound. One task holds at most 4 GB, so a higher limit is used by more workers side by side: up to {Math.max(1, cores - 1)} on this computer's {cores} cores, each holding the loaded dataset.
+        On a computer with more memory type a higher number; there is no upper bound. One task holds at most {formatBytes(largestWorkerBytes())}, so a higher limit is used by more workers side by side: up to {Math.max(1, cores - 1)} on this computer's {cores} cores, each holding the loaded dataset.{largestWorkerBytes() > 4 * GIB ? " A limit above 4 GB runs the engine with 64-bit memory, which is a little slower." : ""}
       </small>
       <div className="row-actions">
         <button
@@ -387,6 +396,18 @@ export function AreaBanner() {
   const area = useStore((s) => s.area);
   useMapEdit();
   const target = clickTarget();
+  const brush = useCellBrush();
+  if (!area?.active && brush) {
+    return (
+      <div className="banner" role="status">
+        <Icon name={brush.mode === "area" ? "area" : "pin"} />
+        <span>{brush.mode === "area" ? "Drag a rectangle to paint every cell inside it." : "Click or drag to paint cells along the pointer."}</span>
+        <button type="button" className="btn btn-quiet btn-small" onClick={() => setCellBrush(null)}>
+          Done
+        </button>
+      </div>
+    );
+  }
   if (!area?.active && target) {
     return (
       <div className="banner" role="status">

@@ -155,6 +155,18 @@ fn snapshot_restores_the_state_from_topology_coordinates() {
     let read: OsmSourceSnapshot = read_source_snapshot_bundle(&path).expect("snapshot reads");
     assert_eq!(read, snapshot);
 
+    // The build writes borrowed way records; they read back the same.
+    state
+        .write_snapshot(
+            &path,
+            CacheBundleId::new("topology-grid"),
+            topology_node_ids.clone(),
+            &EnrichmentInputs::default(),
+        )
+        .expect("snapshot writes");
+    let written: OsmSourceSnapshot = read_source_snapshot_bundle(&path).expect("snapshot reads");
+    assert_eq!(written, snapshot);
+
     let restored = OsmSourceState::from_snapshot(read, &topology).expect("state restores");
     assert_eq!(restored, state);
 }

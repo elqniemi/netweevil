@@ -1,10 +1,11 @@
 use netweevil_core::{
-    AccessMask, DirectedEdge, EdgeId, NodeId, TemporalEffect, TemporalRule, TemporalRuleSet,
+    AccessMask, EdgeId, NodeId, RoutingEdge, TemporalEffect, TemporalRule, TemporalRuleSet,
     TurnRestriction, TurnRestrictionCondition, TurnRestrictionKind,
 };
 use osmpbfreader::{OsmId, Relation, Tags};
 use std::collections::{BTreeSet, HashMap, HashSet};
 
+use rustc_hash::{FxHashMap, FxHashSet};
 use serde::{Deserialize, Serialize};
 
 use crate::classify::tag;
@@ -39,37 +40,109 @@ pub(crate) enum ViaSpec {
     Ways(Vec<i64>),
 }
 
+/// The ways turn restrictions refer to: the only ones whose edges have to
+/// be looked up.
+pub(crate) struct RestrictionWays {
+    /// Every way a candidate names.
+    ids: FxHashSet<i64>,
+    /// Nodes of the ways of candidates with a way as their via member.
+    nodes: FxHashMap<i64, WayNodes>,
+}
+
+struct WayNodes {
+    id: i64,
+    node_ids: Vec<i64>,
+}
+
+impl RestrictionWays {
+    /// Looks up the ways of `candidates` in `ways`, listing only their nodes
+    /// that `keeps_node` accepts.
+    pub(crate) fn new(
+        candidates: &[TurnRestrictionCandidate],
+        ways: &[PendingWay],
+        keeps_node: impl Fn(i64) -> bool,
+    ) -> Self {
+        let mut ids = FxHashSet::default();
+        let mut with_nodes = FxHashSet::default();
+        for candidate in candidates {
+            ids.extend([candidate.from_way_id, candidate.to_way_id]);
+            if let ViaSpec::Ways(via) = &candidate.via {
+                ids.extend(via);
+                with_nodes.extend(via);
+                with_nodes.extend([candidate.from_way_id, candidate.to_way_id]);
+            }
+        }
+        let nodes = ways
+            .iter()
+            .filter(|way| with_nodes.contains(&way.osm_way_id))
+            .map(|way| {
+                let node_ids = way
+                    .node_ids
+                    .iter()
+                    .copied()
+                    .filter(|id| keeps_node(*id))
+                    .collect();
+                let id = way.osm_way_id;
+                (id, WayNodes { id, node_ids })
+            })
+            .collect();
+        Self { ids, nodes }
+    }
+}
+
+/// The topology's edges as restrictions look them up.
+pub(crate) struct RestrictionEdges<'a> {
+    pub(crate) routing: &'a [RoutingEdge],
+    pub(crate) source_way_ids: &'a [i64],
+    /// Edges leaving each node, in index order.
+    pub(crate) node_first_out: &'a [u32],
+    pub(crate) node_edge_order: &'a [u32],
+}
+
+impl RestrictionEdges<'_> {
+    fn leaving(&self, node: NodeId) -> impl Iterator<Item = EdgeId> + '_ {
+        let node = node.0 as usize;
+        self.node_edge_order
+            [self.node_first_out[node] as usize..self.node_first_out[node + 1] as usize]
+            .iter()
+            .map(|&edge| EdgeId(edge))
+    }
+}
+
 pub(crate) fn build_turn_restrictions(
     candidates: &[TurnRestrictionCandidate],
-    ways: &[PendingWay],
+    ways: &RestrictionWays,
     node_ids: &IdIndex,
-    edges: &[DirectedEdge],
+    edges: &RestrictionEdges<'_>,
 ) -> Vec<TurnRestriction> {
     let mut incoming_by_way_and_node: HashMap<(i64, NodeId), Vec<EdgeId>> = HashMap::new();
     let mut outgoing_by_way_and_node: HashMap<(i64, NodeId), Vec<EdgeId>> = HashMap::new();
     let mut edge_by_way_and_nodes: HashMap<(i64, NodeId, NodeId), EdgeId> = HashMap::new();
-    let node_count = edges
-        .iter()
-        .flat_map(|edge| [edge.from.0 as usize, edge.to.0 as usize])
-        .max()
-        .map(|max_index| max_index + 1)
-        .unwrap_or_default();
-    let mut outgoing_by_node: Vec<Vec<EdgeId>> = vec![Vec::new(); node_count];
-
-    for edge in edges {
+    // Edges of one way follow each other, so the membership of a way is
+    // looked up once per run.
+    let mut run = None;
+    for (index, (edge, &way_id)) in edges.routing.iter().zip(edges.source_way_ids).enumerate() {
+        let listed = match run {
+            Some((id, listed)) if id == way_id => listed,
+            _ => ways.ids.contains(&way_id),
+        };
+        run = Some((way_id, listed));
+        if !listed {
+            continue;
+        }
+        let edge_id = EdgeId(index as u32);
         incoming_by_way_and_node
-            .entry((edge.source_way_id, edge.to))
+            .entry((way_id, edge.to))
             .or_default()
-            .push(edge.edge_id);
+            .push(edge_id);
         outgoing_by_way_and_node
-            .entry((edge.source_way_id, edge.from))
+            .entry((way_id, edge.from))
             .or_default()
-            .push(edge.edge_id);
-        edge_by_way_and_nodes.insert((edge.source_way_id, edge.from, edge.to), edge.edge_id);
-        outgoing_by_node[edge.from.0 as usize].push(edge.edge_id);
+            .push(edge_id);
+        edge_by_way_and_nodes.insert((way_id, edge.from, edge.to), edge_id);
     }
 
-    let way_lookup: HashMap<_, _> = ways.iter().map(|way| (way.osm_way_id, way)).collect();
+    let way_lookup = &ways.nodes;
     let mut restrictions = Vec::new();
     let mut seen = HashSet::new();
     for candidate in candidates {
@@ -96,22 +169,22 @@ pub(crate) fn build_turn_restrictions(
                     &[],
                     via_node,
                     allowed_to_edges,
-                    &outgoing_by_node,
+                    edges,
                 );
             }
             ViaSpec::Ways(via_way_ids) => {
                 if via_way_ids.is_empty() {
                     continue;
                 }
-                let Some(from_way) = way_lookup.get(&candidate.from_way_id).copied() else {
+                let Some(from_way) = way_lookup.get(&candidate.from_way_id) else {
                     continue;
                 };
-                let Some(to_way) = way_lookup.get(&candidate.to_way_id).copied() else {
+                let Some(to_way) = way_lookup.get(&candidate.to_way_id) else {
                     continue;
                 };
                 let Some(via_ways) = via_way_ids
                     .iter()
-                    .map(|way_id| way_lookup.get(way_id).copied())
+                    .map(|way_id| way_lookup.get(way_id))
                     .collect::<Option<Vec<_>>>()
                 else {
                     continue;
@@ -163,7 +236,7 @@ pub(crate) fn build_turn_restrictions(
                     &via_edges,
                     exit_node,
                     allowed_to_edges,
-                    &outgoing_by_node,
+                    edges,
                 );
                 if candidate.kind == RestrictionKind::OnlyTurn {
                     expand_intermediate_only_turns(
@@ -173,7 +246,6 @@ pub(crate) fn build_turn_restrictions(
                         incoming_edges,
                         &via_edges,
                         entry_node,
-                        &outgoing_by_node,
                         edges,
                     );
                 }
@@ -209,7 +281,7 @@ fn expand_terminal_restrictions(
     via_edges: &[EdgeId],
     terminal_node: NodeId,
     allowed_to_edges: &[EdgeId],
-    outgoing_by_node: &[Vec<EdgeId>],
+    edges: &RestrictionEdges<'_>,
 ) {
     match candidate.kind {
         RestrictionKind::NoTurn => {
@@ -228,7 +300,7 @@ fn expand_terminal_restrictions(
                 let mut prefix = Vec::with_capacity(via_edges.len() + 2);
                 prefix.push(from_edge);
                 prefix.extend_from_slice(via_edges);
-                for &to_edge in &outgoing_by_node[terminal_node.0 as usize] {
+                for to_edge in edges.leaving(terminal_node) {
                     if allowed_to_edges.contains(&to_edge) {
                         continue;
                     }
@@ -248,14 +320,13 @@ fn expand_intermediate_only_turns(
     incoming_edges: &[EdgeId],
     via_edges: &[EdgeId],
     entry_node: NodeId,
-    outgoing_by_node: &[Vec<EdgeId>],
-    edges: &[DirectedEdge],
+    edges: &RestrictionEdges<'_>,
 ) {
     for &from_edge in incoming_edges {
         let mut prefix = vec![from_edge];
         let mut current_node = entry_node;
         for &required_edge in via_edges {
-            for &other_edge in &outgoing_by_node[current_node.0 as usize] {
+            for other_edge in edges.leaving(current_node) {
                 if other_edge == required_edge {
                     continue;
                 }
@@ -264,7 +335,7 @@ fn expand_intermediate_only_turns(
                 push_restriction(restrictions, seen, candidate, edge_path);
             }
             prefix.push(required_edge);
-            current_node = edges[required_edge.0 as usize].to;
+            current_node = edges.routing[required_edge.0 as usize].to;
         }
     }
 }
@@ -298,9 +369,9 @@ fn push_restriction(
 }
 
 fn via_shared_nodes(
-    from_way: &PendingWay,
-    via_ways: &[&PendingWay],
-    to_way: &PendingWay,
+    from_way: &WayNodes,
+    via_ways: &[&WayNodes],
+    to_way: &WayNodes,
 ) -> Option<Vec<i64>> {
     let mut shared = Vec::with_capacity(via_ways.len() + 1);
     let mut previous = from_way;
@@ -312,7 +383,7 @@ fn via_shared_nodes(
     Some(shared)
 }
 
-fn unique_shared_node(left: &PendingWay, right: &PendingWay) -> Option<i64> {
+fn unique_shared_node(left: &WayNodes, right: &WayNodes) -> Option<i64> {
     let right_nodes = right.node_ids.iter().copied().collect::<HashSet<_>>();
     let shared = left
         .node_ids
@@ -336,7 +407,7 @@ fn topology_node(node_ids: &IdIndex, id: i64) -> Option<NodeId> {
 }
 
 fn way_edge_sequence_between(
-    way: &PendingWay,
+    way: &WayNodes,
     start_osm_node_id: i64,
     end_osm_node_id: i64,
     node_ids: &IdIndex,
@@ -382,8 +453,7 @@ fn way_edge_sequence_between(
                     valid = false;
                     break;
                 };
-                let Some(&edge_id) =
-                    edge_by_way_and_nodes.get(&(way.osm_way_id, from_node, to_node))
+                let Some(&edge_id) = edge_by_way_and_nodes.get(&(way.id, from_node, to_node))
                 else {
                     valid = false;
                     break;

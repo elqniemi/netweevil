@@ -7,6 +7,9 @@ members = [
     "crates/core",
     "crates/demand",
     "crates/facility",
+    "crates/feeds",
+    "crates/feedstore",
+    "crates/fetch",
     "crates/fleetplan",
     "crates/h3",
     "crates/indoor",
@@ -16,10 +19,14 @@ members = [
     "crates/profile",
     "crates/query",
     "crates/report",
+    "crates/scenario",
     "crates/simulate",
     "crates/site",
     "crates/siting",
     "crates/transit",
+    "crates/transit-edits",
+    "crates/transit-network",
+    "crates/transit-patterns",
     "crates/vrp",
     "crates/wasm",
 ]
@@ -55,6 +62,8 @@ arrow-json = "56.2.0"
 arrow-schema = "56.2.0"
 h3o = { version = "0.11.1", default-features = false, features = ["std"] }
 hex = "0.4.3"
+libc = "0.2.170"
+httpdate = "1.0.3"
 md5 = "0.8.0"
 memmap2 = "0.9.8"
 mime_guess = "2.0.5"
@@ -64,7 +73,9 @@ quick-xml = "0.42.0"
 parquet = { version = "56.2.0", default-features = false, features = ["arrow"] }
 proj4rs = { version = "0.2.0", default-features = false }
 rayon = "1.10.0"
+twox-hash = { version = "2.1.2", default-features = false, features = ["xxhash3_128"] }
 rustc-hash = "2.1.1"
+sha2 = "0.11.1"
 serde = { version = "1.0.228", features = ["derive", "rc"] }
 serde_json = { version = "1.0.145", features = ["float_roundtrip"] }
 serde_yaml = "0.9.34"
@@ -80,6 +91,7 @@ tracing = "0.1.41"
 tracing-subscriber = { version = "0.3.20", features = ["env-filter"] }
 tzf-rs = { version = "2.1.2", default-features = false, features = ["bundled"] }
 ureq = { version = "3.4.0", default-features = false, features = ["json", "rustls"] }
+url = "2.5.8"
 uuid = { version = "1.18.1", features = ["serde", "v4"] }
 zip = { version = "2.2.2", default-features = false, features = ["deflate"] }
 

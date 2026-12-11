@@ -3,14 +3,17 @@
 import { useCallback, useEffect, useState } from "react";
 import type { GtfsScenario, ScenarioInfo, ScenarioResponse } from "../api/types";
 import { EDITORS, validateDocument } from "../editors/defs";
+import { openTimetable } from "../editors/timetable/host";
 import { engine, loadDataset, refreshService, refreshWorkspace } from "../state/engine";
 import { messageOf } from "../state/extras";
 import { getState, useStore } from "../state/store";
 import { StructuredField } from "../ui/StructuredField";
 import { fmtNumber } from "../ui/format";
 import { Icon } from "../ui/icons";
+import { GtfsLineDrawing } from "./GtfsLineDrawing";
 
 const scenarioPath = (id: string, rest = "") => `/v1/gtfs-editor/scenarios/${encodeURIComponent(id)}${rest}`;
+const FORM_SCOPE = "gtfs.scenario";
 const validId = (id: string) => /^[a-z0-9][a-z0-9_-]*$/.test(id);
 
 function today(): string {
@@ -28,6 +31,9 @@ export function GtfsEditorPanel() {
   const [failed, setFailed] = useState(false);
   const [newId, setNewId] = useState("");
   const [base, setBase] = useState("");
+  /** A line waits for its way along the streets: the document is not complete yet. */
+  const [pending, setPending] = useState(false);
+  const loaded = useStore((s) => s.service?.loaded_transit_feeds);
 
   const act = useCallback(async (label: string, work: () => Promise<string | null>) => {
     setBusy(label);
@@ -64,6 +70,11 @@ export function GtfsEditorPanel() {
     void reload().catch(() => undefined);
   }, [reload]);
 
+  const change = useCallback((edit: (scenario: GtfsScenario) => GtfsScenario) => {
+    setScenario((current) => (current ? edit(current) : current));
+    setDirty(true);
+  }, []);
+
   const issues = scenario ? validateDocument(EDITORS.gtfs_scenario, scenario) : [];
 
   const save = async (): Promise<GtfsScenario> => {
@@ -98,6 +109,14 @@ export function GtfsEditorPanel() {
     const idOk = validId(newId);
     return (
       <>
+        <section className="section" aria-label="Timetable edits">
+          <p className="hint">The timetable editor changes existing service too: frequencies, stops, running times, variants of lines.</p>
+          <div className="row-actions">
+            <button type="button" className="btn btn-small" onClick={() => openTimetable({ kind: "list" })}>
+              Open the timetable editor
+            </button>
+          </div>
+        </section>
         <section className="section">
           <h2 className="section-title">Scenarios</h2>
           {list.length === 0 && <p className="hint">No scenario is stored yet.</p>}
@@ -112,6 +131,9 @@ export function GtfsEditorPanel() {
                     {fmtNumber(entry.stop_count)} new stops, {fmtNumber(entry.line_count)} lines{entry.base_feed_id ? `, on ${entry.base_feed_id}` : ""}
                     {entry.built ? ", built" : ""}
                   </span>
+                  <button type="button" className="btn btn-quiet btn-small" title="Convert the scenario to a timetable edit" onClick={() => openTimetable({ kind: "scenario", scenarioId: entry.scenario_id })}>
+                    As an edit
+                  </button>
                 </li>
               ))}
             </ul>
@@ -181,6 +203,8 @@ export function GtfsEditorPanel() {
   }
 
   const summary = info?.summary;
+  // A built timetable takes the place of its base and has the same stops.
+  const stopFeed = scenario.base_feed_id ? ([scenario.base_feed_id, scenario.output_feed_id].find((id) => id && loaded?.some((feed) => feed.feed_id === id)) ?? null) : null;
   return (
     <>
       <section className="section">
@@ -206,11 +230,14 @@ export function GtfsEditorPanel() {
             {dirty ? ", not saved" : ""}
           </span>
         </div>
+      </section>
+      <GtfsLineDrawing key={scenario.scenario_id} scenario={scenario} feedId={stopFeed} formScope={FORM_SCOPE} change={change} onPending={setPending} />
+      <section className="section">
         <StructuredField
           def={EDITORS.gtfs_scenario}
           label="Scenario"
           value={scenario}
-          scope="gtfs.scenario"
+          scope={FORM_SCOPE}
           wide
           onChange={(doc) => {
             if (!doc || typeof doc !== "object") return;
@@ -225,13 +252,13 @@ export function GtfsEditorPanel() {
           </p>
         )}
         {info?.validation_error && !dirty && <p className="hint hint-error">{info.validation_error}</p>}
-        {scenario.base_feed_id && <p className="hint">Stops of {scenario.base_feed_id} are not drawn for picking here. A line reaches them by their stop ids.</p>}
+        {scenario.base_feed_id && !stopFeed && <p className="hint">Timetable {scenario.base_feed_id} is not loaded; load it to see its stops on the map.</p>}
       </section>
       <div className="run-bar">
-        <button type="button" className="btn btn-primary" disabled={!!busy || issues.length > 0 || getState().service === null} onClick={() => void build()}>
+        <button type="button" className="btn btn-primary" disabled={!!busy || pending || issues.length > 0 || getState().service === null} onClick={() => void build()}>
           {busy === "Building the timetable" ? "Building" : "Build and load"}
         </button>
-        <button type="button" className="btn" disabled={!!busy || !dirty || issues.length > 0} onClick={() => void act("Saving", async () => (await save(), "Saved."))}>
+        <button type="button" className="btn" disabled={!!busy || pending || !dirty || issues.length > 0} onClick={() => void act("Saving", async () => (await save(), "Saved."))}>
           Save
         </button>
         <button

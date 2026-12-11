@@ -57,12 +57,13 @@ pub(crate) fn state() -> ApiState {
             node_edge_order: vec![0, 2, 1].into(),
             edge_transition_first_out: vec![0, 1, 1, 1].into(),
             edge_transition_edges: vec![1].into(),
+            rows: Default::default(),
         },
         turn_restrictions: vec![],
         names: vec![],
         spatial_index: None,
-        node_component_ids: vec![0; 3],
-        edge_component_ids: vec![0; 3],
+        node_component_ids: vec![0; 3].into(),
+        edge_component_ids: vec![0; 3].into(),
         feature_attributes: Default::default(),
         temporal_rule_sets: vec![],
         elevation: Default::default(),
@@ -84,10 +85,10 @@ pub(crate) fn state() -> ApiState {
         2,
     )
     .unwrap();
-    runtime.traffic = Some(TrafficRuntime {
+    runtime.traffic = Some(Arc::new(TrafficRuntime {
         service: Arc::new(service),
         worker: OnceLock::new(),
-    });
+    }));
     ApiState::for_test(Arc::new(runtime))
 }
 

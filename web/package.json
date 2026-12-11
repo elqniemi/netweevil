@@ -12,9 +12,14 @@
     "e2e": "playwright test"
   },
   "dependencies": {
+    "@deck.gl/core": "^9.4.0",
+    "@deck.gl/extensions": "^9.4.0",
+    "@deck.gl/layers": "^9.4.0",
+    "@deck.gl/mapbox": "^9.4.0",
     "maplibre-gl": "^5.9.0",
     "react": "^19.1.0",
-    "react-dom": "^19.1.0"
+    "react-dom": "^19.1.0",
+    "yaml": "2.8.1"
   },
   "devDependencies": {
     "@playwright/test": "^1.56.0",

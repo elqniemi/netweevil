@@ -8,7 +8,7 @@ use std::sync::Arc;
 use anyhow::{Context, Result, bail};
 use arrow_array::builder::StringBuilder;
 use arrow_array::cast::AsArray;
-use arrow_array::{ArrayRef, RecordBatch};
+use arrow_array::{ArrayRef, RecordBatch, StringArray};
 use arrow_ipc::reader::StreamReader;
 use arrow_ipc::writer::StreamWriter;
 use arrow_schema::{DataType, Field, Schema, SchemaRef};
@@ -72,6 +72,47 @@ pub fn decode_ipc_stream(reader: impl Read) -> Result<(SchemaRef, Vec<RecordBatc
         .collect::<Result<Vec<_>, _>>()
         .context("reading Arrow IPC record batch")?;
     Ok((schema, batches))
+}
+
+/// Joins Arrow IPC streams with one schema into one stream. A first column
+/// `column` holds the name that each stream came with. `metadata` goes into
+/// the schema.
+pub fn join_ipc_streams(
+    column: &str,
+    streams: &[(&str, &[u8])],
+    metadata: &[(&str, String)],
+) -> Result<Vec<u8>> {
+    let mut writer = None::<(SchemaRef, SchemaRef, StreamWriter<Vec<u8>>)>;
+    for (name, bytes) in streams {
+        let (schema, batches) = decode_ipc_stream(*bytes)?;
+        if writer.is_none() {
+            let mut fields = vec![Arc::new(Field::new(column, DataType::Utf8, false))];
+            fields.extend(schema.fields().iter().cloned());
+            let mut notes = schema.metadata().clone();
+            notes.extend(metadata.iter().map(|(k, v)| (k.to_string(), v.clone())));
+            let joined = Arc::new(Schema::new_with_metadata(fields, notes));
+            let stream = StreamWriter::try_new(Vec::new(), &joined)?;
+            writer = Some((Arc::clone(&schema), joined, stream));
+        }
+        let (first, joined, writer) = writer.as_mut().expect("the writer was made above");
+        if first.fields() != schema.fields() {
+            bail!(
+                "the tables of '{name}' and '{}' have other columns",
+                streams[0].0
+            );
+        }
+        for batch in batches {
+            let names = StringArray::from_iter_values(std::iter::repeat_n(name, batch.num_rows()));
+            let mut columns = vec![Arc::new(names) as ArrayRef];
+            columns.extend(batch.columns().iter().cloned());
+            writer.write(&RecordBatch::try_new(Arc::clone(joined), columns)?)?;
+        }
+    }
+    let Some((.., mut writer)) = writer else {
+        bail!("there is no table to join");
+    };
+    writer.finish()?;
+    Ok(writer.into_inner()?)
 }
 
 /// One step of reading an Arrow IPC stream.

@@ -7,8 +7,10 @@ use std::sync::{Arc, Mutex, OnceLock, RwLock};
 
 use serde::{Deserialize, Serialize};
 
+use crate::context::AgentRecord;
 use crate::network::SimNetwork;
 use crate::scenario::{FleetConfig, ZoneConfig};
+use crate::stepping::Pace;
 
 /// Commands accepted while a simulation is running (or paused).
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -16,6 +18,11 @@ use crate::scenario::{FleetConfig, ZoneConfig};
 pub enum SimulationCommand {
     Pause,
     Resume,
+    /// Run `seconds` of simulated time and pause again. Applies to a paused
+    /// run; a step is never shorter than one time step of the engine.
+    Step {
+        seconds: f64,
+    },
     Cancel,
     /// Scale every edge speed globally (e.g. weather). 1.0 restores normal.
     SetGlobalSpeedFactor {
@@ -143,6 +150,9 @@ pub struct EdgeBin {
 pub struct LiveStore {
     pub frames: Vec<Arc<Frame>>,
     pub edge_bins: Vec<Arc<EdgeBin>>,
+    /// Positions at the moment the run last stopped for its caller or
+    /// paused. Not part of the recorded frames.
+    pub now: Option<Arc<Frame>>,
 }
 
 pub struct SharedSimState {
@@ -151,6 +161,8 @@ pub struct SharedSimState {
     pub live: RwLock<LiveStore>,
     pub network: OnceLock<Arc<SimNetwork>>,
     pub cancelled: AtomicBool,
+    pub(crate) pace: Mutex<Pace>,
+    pub(crate) agents: Mutex<Vec<AgentRecord>>,
 }
 
 impl SharedSimState {
@@ -161,6 +173,8 @@ impl SharedSimState {
             live: RwLock::new(LiveStore::default()),
             network: OnceLock::new(),
             cancelled: AtomicBool::new(false),
+            pace: Mutex::new(Pace::default()),
+            agents: Mutex::new(Vec::new()),
         })
     }
 }
@@ -195,6 +209,12 @@ impl SimulationHandle {
         self.shared.network.get().cloned()
     }
 
+    /// Takes the agents of a finished run, by rising plan id, when the run
+    /// keeps them ([`crate::SimulationRunner::keep_agents`]).
+    pub fn take_agents(&self) -> Vec<AgentRecord> {
+        std::mem::take(&mut *self.shared.agents.lock().expect("agent lock"))
+    }
+
     /// Frames whose timestamp falls inside [start_s, end_s].
     pub fn frames_in_range(&self, start_s: f64, end_s: f64) -> Vec<Arc<Frame>> {
         let live = self
@@ -207,6 +227,27 @@ impl SimulationHandle {
             .filter(|frame| frame.t >= start_s - 1e-9 && frame.t <= end_s + 1e-9)
             .cloned()
             .collect()
+    }
+
+    /// Recorded frames from index `first` on.
+    pub fn frames_from(&self, first: usize) -> Vec<Arc<Frame>> {
+        let live = self
+            .shared
+            .live
+            .read()
+            .expect("simulation live store lock poisoned");
+        live.frames.iter().skip(first).cloned().collect()
+    }
+
+    /// Positions at the moment the run last paused or ended a slice, which
+    /// can lie between two recorded frames.
+    pub fn current_frame(&self) -> Option<Arc<Frame>> {
+        self.shared
+            .live
+            .read()
+            .expect("simulation live store lock poisoned")
+            .now
+            .clone()
     }
 
     pub fn edge_bins_in_range(&self, start_s: f64, end_s: f64) -> Vec<Arc<EdgeBin>> {

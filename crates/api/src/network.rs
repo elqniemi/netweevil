@@ -372,18 +372,13 @@ pub(crate) fn profile_values(
 /// Whether the same source way also runs from `to` back to `from`.
 pub(crate) fn has_reverse_edge(topology: &TopologyBundle, edge_index: usize) -> bool {
     let routing = topology.routing_edge(edge_index);
-    let ebt = &topology.edge_based_topology;
-    let to = routing.to.0 as usize;
-    if ebt.node_first_out.len() != topology.nodes.len() + 1 {
+    if topology.edge_based_topology.node_first_out.is_empty() {
         return true;
     }
-    let (first, last) = (
-        ebt.node_first_out[to] as usize,
-        ebt.node_first_out[to + 1] as usize,
-    );
-    ebt.node_edge_order[first..last].iter().any(|&other| {
+    topology.edges_from(routing.to.0).iter().any(|&other| {
         let candidate = topology.routing_edge(other as usize);
         candidate.to == routing.from
+            && !topology.edge_is_deleted(other as usize)
             && topology.edge_source_way_id(other as usize)
                 == topology.edge_source_way_id(edge_index)
     })
@@ -397,12 +392,15 @@ fn edges_in_bbox(topology: &TopologyBundle, bbox: [f64; 4], max_edges: usize) ->
     let inside = |node: &netweevil_core::TopologyNode| {
         node.lon() >= west && node.lon() <= east && node.lat() >= south && node.lat() <= north
     };
+    let intersects = |edge_index: usize| {
+        let [min_lon, min_lat, max_lon, max_lat] = topology.edge_bounds(edge_index);
+        min_lon <= east && max_lon >= west && min_lat <= north && max_lat >= south
+    };
     let mut edges = Vec::new();
-    if topology.has_edge_shapes() {
+    if topology.edge_layers.shapes.row_count() > 0 {
         // An edge with a polyline can cross the box with both nodes outside.
         for edge_index in 0..topology.edge_count() {
-            let [min_lon, min_lat, max_lon, max_lat] = topology.edge_bounds(edge_index);
-            if min_lon <= east && max_lon >= west && min_lat <= north && max_lat >= south {
+            if !topology.edge_is_deleted(edge_index) && intersects(edge_index) {
                 edges.push(edge_index);
                 if edges.len() >= max_edges {
                     break;
@@ -411,8 +409,17 @@ fn edges_in_bbox(topology: &TopologyBundle, bbox: [f64; 4], max_edges: usize) ->
         }
         return edges;
     }
-    let ebt = &topology.edge_based_topology;
-    let has_out_table = ebt.node_first_out.len() == topology.nodes.len() + 1;
+    // Edges that a scenario gave a polyline, on a dataset without any.
+    for edge_index in topology.edge_layers.shapes.changed_edges() {
+        let edge_index = edge_index as usize;
+        if !topology.edge_is_deleted(edge_index)
+            && intersects(edge_index)
+            && !inside(&topology.nodes[topology.routing_edge(edge_index).from.0 as usize])
+        {
+            edges.push(edge_index);
+        }
+    }
+    let has_out_table = !topology.edge_based_topology.node_first_out.is_empty();
     if let Some(index) = topology.spatial_index.as_ref().filter(|_| has_out_table)
         && index.columns > 0
         && index.rows > 0
@@ -437,9 +444,10 @@ fn edges_in_bbox(topology: &TopologyBundle, bbox: [f64; 4], max_edges: usize) ->
                     if !inside(node) {
                         continue;
                     }
-                    let first = ebt.node_first_out[node_id as usize] as usize;
-                    let last = ebt.node_first_out[node_id as usize + 1] as usize;
-                    for &edge in &ebt.node_edge_order[first..last] {
+                    for &edge in topology.edges_from(node_id) {
+                        if topology.edge_is_deleted(edge as usize) {
+                            continue;
+                        }
                         edges.push(edge as usize);
                         if edges.len() >= max_edges {
                             break 'cells;
@@ -452,7 +460,8 @@ fn edges_in_bbox(topology: &TopologyBundle, bbox: [f64; 4], max_edges: usize) ->
     }
     for edge_index in 0..topology.edge_count() {
         let routing = topology.routing_edge(edge_index);
-        if inside(&topology.nodes[routing.from.0 as usize]) {
+        if inside(&topology.nodes[routing.from.0 as usize]) && !topology.edge_is_deleted(edge_index)
+        {
             edges.push(edge_index);
             if edges.len() >= max_edges {
                 break;

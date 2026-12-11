@@ -1,5 +1,7 @@
 /** Messages between the page and an engine worker. */
 
+import type { SliceOptions, SliceReply } from "./simulation";
+
 export type WorkerRole =
   /** Owns the stored state: imports, activation and anything that writes. */
   | "writer"
@@ -11,6 +13,8 @@ export interface InitMessage {
   workerId: string;
   role: WorkerRole;
   module: WebAssembly.Module;
+  /** Whether `module` is the one with a 64-bit memory. */
+  memory64: boolean;
   /** Ceiling of this worker's memory, in 64 KiB pages. */
   maxPages: number;
   /** Remove files an interrupted session left in storage. */
@@ -31,7 +35,8 @@ export interface OpMessage {
   type: "op";
   id: number;
   name: string;
-  body: string;
+  /** JSON text, or raw bytes for the operations that take them. */
+  body: string | ArrayBuffer;
 }
 
 /** Makes a file the user chose readable by the engine as an upload. */
@@ -77,7 +82,13 @@ export interface JoinFilesMessage {
   fileName: string;
 }
 
-export type WorkerRequest = InitMessage | CallMessage | OpMessage | MountMessage | UnmountMessage | RescanMessage | MatrixStreamMessage | JoinFilesMessage;
+/** Advances a started simulation until it pauses or finishes (`simulation.ts`). Other requests are handled between its slices. */
+export interface SimulationRunMessage extends SliceOptions {
+  type: "simulation-run";
+  id: number;
+}
+
+export type WorkerRequest = InitMessage | CallMessage | OpMessage | MountMessage | UnmountMessage | RescanMessage | MatrixStreamMessage | JoinFilesMessage | SimulationRunMessage;
 
 export interface ReadyMessage {
   type: "ready";
@@ -106,6 +117,8 @@ export interface ProgressMessage {
   message: string;
   percent: number | null;
   memoryBytes: number;
+  /** The slice a running simulation finished. */
+  slice?: SliceReply;
 }
 
 export type FatalKind =

@@ -1,5 +1,8 @@
+import { openProfiles } from "../editors/profile/host";
+import { openTransitFeeds } from "../editors/transit/host";
+import type { FeedOrigin } from "../editors/transit/model";
 import { useEffect, useRef, useState } from "react";
-import { formatBytes } from "../engine/budget";
+import { formatBytes, type FeedTimetable } from "../engine/budget";
 import {
   COMPACT_IMPORT_AVAILABLE,
   COMPACTION_LEVELS,
@@ -7,6 +10,7 @@ import {
   attachFile,
   addProfile,
   changeSelection,
+  checkFeedImport,
   checkImport,
   chooseFiles,
   chooseSample,
@@ -71,7 +75,7 @@ function DatasetImportForm({ file }: { file: PendingFile }) {
   const bbox = scope === "area" ? (area?.bbox ?? null) : null;
   // Read so the check below is redone when the limit changes in Settings.
   useStore((s) => s.memoryLimit);
-  const check = checkImport(file.kind === "overture" ? "overture" : "osm", file.size, scope === "area" ? 0.25 : 1, compact, compactMode);
+  const check = checkImport(file.size, scope === "area" ? 0.25 : 1, compact, compactMode);
   const nameTaken = existing.some((dataset) => dataset.dataset_id === name);
   const nameValid = /^[a-z0-9][a-z0-9_-]*$/.test(name);
   const blocked = busy || !nameValid || nameTaken || chosen.length === 0 || (scope === "area" && !bbox) || (scope === "all" && check.verdict.kind === "too-large") || (isPackage && !mapping);
@@ -213,6 +217,7 @@ function FeedImportForm({ file }: { file: PendingFile }) {
   const [name, setName] = useState(() => idFromFileName(file.name));
   const [start, setStart] = useState(today);
   const [days, setDays] = useState(7);
+  const [timetable, setTimetable] = useState<FeedTimetable>("connections");
   const [busy, setBusy] = useState(false);
   // The loaded dataset, or the only stored one: its area is the region of the import.
   const clipDataset = useStore((s) => s.workspace?.active?.dataset_id ?? (s.workspace?.datasets.length === 1 ? s.workspace.datasets[0].dataset_id : null));
@@ -222,11 +227,10 @@ function FeedImportForm({ file }: { file: PendingFile }) {
   const [advanced, setAdvanced] = useState(false);
   useStore((s) => s.memoryLimit);
   const clipping = clip && !!clipDataset;
-  // A clipped import reads the tables as streams and keeps the rows of the area.
-  const check = checkImport("gtfs", file.size, clipping ? 0.25 : 1);
+  const check = checkFeedImport(file.size, { timetable, serviceDays: days, clipped: clipping });
   const nameTaken = existing.some((feed) => feed.feed_id === name);
   const nameValid = /^[a-z0-9][a-z0-9_-]*$/.test(name);
-  const blocked = busy || !nameValid || nameTaken || !/^\d{4}-\d{2}-\d{2}$/.test(start) || days < 1 || check.verdict.kind === "too-large";
+  const blocked = busy || !nameValid || nameTaken || (timetable === "connections" && (!/^\d{4}-\d{2}-\d{2}$/.test(start) || !(days >= 1))) || check.verdict.kind === "too-large";
   return (
     <form
       className="import"
@@ -234,7 +238,7 @@ function FeedImportForm({ file }: { file: PendingFile }) {
         event.preventDefault();
         if (blocked) return;
         setBusy(true);
-        await importFeed({ fileName: file.name, name, serviceStart: start, serviceDays: days, clip: clipping ? { dataset: clipDataset!, bufferM: marginM, trips } : null });
+        await importFeed({ fileName: file.name, name, timetable, serviceStart: start, serviceDays: days, clip: clipping ? { dataset: clipDataset!, bufferM: marginM, trips } : null });
         setBusy(false);
       }}
     >
@@ -255,14 +259,26 @@ function FeedImportForm({ file }: { file: PendingFile }) {
           {!nameValid && <small className="hint hint-error">Use lower case letters, digits and dashes.</small>}
           {nameValid && nameTaken && <small className="hint hint-error">A timetable with this name is already stored.</small>}
         </label>
-        <label className="field">
-          <span>First service day</span>
-          <input type="date" value={start} onChange={(event) => setStart(event.target.value)} />
+        <label className="field field-wide">
+          <span>Service days</span>
+          <select value={timetable} onChange={(event) => setTimetable(event.target.value as FeedTimetable)}>
+            <option value="connections">A window of days, all features</option>
+            <option value="patterns">The whole calendar, for very large feeds</option>
+          </select>
+          {timetable === "patterns" && <small className="hint">Without fares, alternative journeys, location-allocation and the GTFS editor.</small>}
         </label>
-        <label className="field">
-          <span>Days</span>
-          <input type="number" min={1} max={60} step={1} value={days} onChange={(event) => setDays(Number(event.target.value))} />
-        </label>
+        {timetable === "connections" && (
+          <>
+            <label className="field">
+              <span>First service day</span>
+              <input type="date" value={start} onChange={(event) => setStart(event.target.value)} />
+            </label>
+            <label className="field">
+              <span>Days</span>
+              <input type="number" min={1} max={60} step={1} value={days} onChange={(event) => setDays(Number(event.target.value))} />
+            </label>
+          </>
+        )}
       </div>
       {clipDataset && (
         <div className="fields">
@@ -297,7 +313,9 @@ function FeedImportForm({ file }: { file: PendingFile }) {
         </div>
       )}
       <p className="hint">
-        Only the chosen days are read, which keeps memory down. Pick days the feed's calendar covers.
+        {timetable === "connections"
+          ? "Only the chosen days are read, which keeps memory down. Pick days the feed's calendar covers."
+          : "Each trip is stored one time for all days of the feed's calendar, which keeps memory down."}
         {clipping ? " A national feed is cut to the area while it is read, so it does not have to fit in memory whole." : ""}
       </p>
       <Estimate check={check} subject="timetable" />
@@ -474,6 +492,11 @@ function Stored() {
                   <span className="item-title">{profile.profile_id}</span>
                   {profile.profile_id === service.default_profile_id && <span className="meta">default</span>}
                 </div>
+                {workspace.profiles.some((file) => file.active && file.profile_id === profile.profile_id) && (
+                  <button type="button" className="btn btn-quiet btn-small" aria-label={`Edit ${profile.profile_id}`} onClick={() => openProfiles({ kind: "file", path: workspace.profiles.find((file) => file.active && file.profile_id === profile.profile_id)!.path })}>
+                    Edit
+                  </button>
+                )}
               </li>
             ))}
           </ul>
@@ -490,6 +513,14 @@ function Stored() {
         </section>
       )}
       <section className="section">
+        {!(active && service) && <h2 className="section-title">Travel profiles</h2>}
+        <div className="row-actions">
+          <button type="button" className="btn btn-small" onClick={() => openProfiles({ kind: "list" })}>
+            Create or edit profiles
+          </button>
+        </div>
+      </section>
+      <section className="section">
         <h2 className="section-title">Timetables</h2>
         {workspace.transit_feeds.length === 0 && <p className="placeholder">None stored. Add a GTFS zip to route by public transport.</p>}
         <ul className="list">
@@ -499,7 +530,14 @@ function Stored() {
                 <span className="item-title">{feed.feed_id}</span>
                 <span className="meta">
                   {fmtNumber(feed.stop_count)} stops · {fmtNumber(feed.trip_count)} trips · from {feed.service_start_date}, {feed.service_days} {feed.service_days === 1 ? "day" : "days"}
+                  {feed.timetable === "patterns" && " · stored as trip patterns"}
                 </span>
+                {(feed as { origin?: FeedOrigin }).origin && (
+                  <span className="meta">
+                    catalog:{(feed as { origin?: FeedOrigin }).origin!.catalog_id} · licence {(feed as { origin?: FeedOrigin }).origin!.license}
+                    {(feed as { origin?: FeedOrigin }).origin!.attribution ? ` · ${(feed as { origin?: FeedOrigin }).origin!.attribution}` : ""}
+                  </span>
+                )}
               </div>
               {feed.loaded ? (
                 <button type="button" className="btn btn-quiet btn-small" disabled={busy || !active} onClick={() => run(() => changeSelection({ transit_feeds: active!.transit_feeds.filter((id) => id !== feed.feed_id) }))}>
@@ -514,6 +552,14 @@ function Stored() {
             </li>
           ))}
         </ul>
+        <div className="row-actions">
+          <button type="button" className="btn btn-small" onClick={() => openTransitFeeds("catalog")}>
+            Feed catalogue
+          </button>
+          <button type="button" className="btn btn-quiet btn-small" disabled={workspace.transit_feeds.length === 0} onClick={() => openTransitFeeds("feeds")}>
+            Feeds, sets, links and live data
+          </button>
+        </div>
       </section>
       <div className="groups">
         <TrafficSets />

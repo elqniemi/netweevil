@@ -19,7 +19,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::TopologyBundle;
+use crate::{Column, TopologyBundle};
 
 /// Length at each end of an edge over which its polyline is the source
 /// geometry, node for node, in metres along the edge. Junction compaction
@@ -81,20 +81,94 @@ pub struct ShapePoint {
 pub struct EdgeShapes {
     /// Per edge `row << 1 | reversed`, or `u32::MAX` for a straight edge.
     /// Shorter than the edge count when the last edges are straight.
-    edge_rows: Vec<u32>,
+    edge_rows: Column<u32>,
     /// Per row, its first point; one more entry closes the last row.
-    first_point: Vec<u32>,
-    lon_e7: Vec<i32>,
-    lat_e7: Vec<i32>,
-    share: Vec<f32>,
+    first_point: Column<u32>,
+    lon_e7: Column<i32>,
+    lat_e7: Column<i32>,
+    share: Column<f32>,
     /// Elevation per point, or empty when no interior point has one.
-    z: Vec<f32>,
+    z: Column<f32>,
+    /// Polylines that a change of the network after the import added.
+    #[serde(skip)]
+    changes: Option<std::sync::Arc<ShapeChanges>>,
+}
+
+/// Polylines apart from the columns of an [`EdgeShapes`]. Rows and points
+/// are numbered on from those of the columns.
+#[derive(Debug, Clone, Default, PartialEq)]
+struct ShapeChanges {
+    /// `(edge, raw row)` as in [`EdgeShapes::edge_rows`], sorted by edge.
+    edges: Vec<(u32, u32)>,
+    first_point: Vec<u32>,
+    points: Vec<ShapePoint>,
+}
+
+/// New geometry of some edges ([`EdgeShapes::changed`]).
+#[derive(Debug, Clone, Default)]
+pub struct EdgeShapeEdits {
+    /// Interior points of each polyline.
+    pub rows: Vec<Vec<ShapePoint>>,
+    /// Per edge its polyline in `rows` and whether the edge runs against
+    /// it, or `None` for a straight edge.
+    pub edges: Vec<(u32, Option<(u32, bool)>)>,
 }
 
 impl EdgeShapes {
     /// Whether no edge has interior geometry.
     pub fn is_empty(&self) -> bool {
-        self.lon_e7.is_empty()
+        self.lon_e7.is_empty() && self.changes.is_none()
+    }
+
+    /// The edges that [`Self::changed`] gave a polyline, ascending.
+    pub fn changed_edges(&self) -> impl Iterator<Item = u32> + '_ {
+        self.changes
+            .iter()
+            .flat_map(|changes| &changes.edges)
+            .filter(|(_, raw)| *raw != NO_SHAPE)
+            .map(|(edge, _)| *edge)
+    }
+
+    /// This table with other polylines for some edges. The columns stay
+    /// shared.
+    pub fn changed(&self, edits: &EdgeShapeEdits) -> Self {
+        if edits.edges.is_empty() {
+            return self.clone();
+        }
+        let mut changes = self.changes.as_deref().cloned().unwrap_or_default();
+        let base_rows = self.first_point.len().saturating_sub(1);
+        if changes.first_point.is_empty() {
+            changes.first_point.push(self.lon_e7.len() as u32);
+        }
+        let first_row = (base_rows + changes.first_point.len() - 1) as u32;
+        for row in &edits.rows {
+            // Stored like the columns, so that a position reads the same
+            // after the change is imported.
+            changes.points.extend(row.iter().map(|point| ShapePoint {
+                lon: (point.lon * E7).round() / E7,
+                lat: (point.lat * E7).round() / E7,
+                z: f64::from(point.z as f32),
+                share: f64::from(point.share.clamp(0.0, 1.0) as f32),
+            }));
+            changes
+                .first_point
+                .push((self.lon_e7.len() + changes.points.len()) as u32);
+        }
+        for &(edge, row) in &edits.edges {
+            let raw = row
+                .filter(|(row, _)| !edits.rows[*row as usize].is_empty())
+                .map_or(NO_SHAPE, |(row, reversed)| {
+                    (first_row + row) << 1 | u32::from(reversed)
+                });
+            match changes.edges.binary_search_by_key(&edge, |entry| entry.0) {
+                Ok(position) => changes.edges[position].1 = raw,
+                Err(position) => changes.edges.insert(position, (edge, raw)),
+            }
+        }
+        Self {
+            changes: Some(std::sync::Arc::new(changes)),
+            ..self.clone()
+        }
     }
 
     /// Number of polylines; a two-way edge has one.
@@ -116,6 +190,14 @@ impl EdgeShapes {
     /// The row of an edge and whether the edge runs against it.
     #[inline]
     pub fn edge_row(&self, edge_index: usize) -> Option<(u32, bool)> {
+        if let Some(changes) = &self.changes
+            && let Ok(position) = changes
+                .edges
+                .binary_search_by_key(&(edge_index as u32), |entry| entry.0)
+        {
+            let raw = changes.edges[position].1;
+            return (raw != NO_SHAPE).then_some((raw >> 1, raw & 1 == 1));
+        }
         match self.edge_rows.get(edge_index) {
             Some(&raw) if raw != NO_SHAPE => Some((raw >> 1, raw & 1 == 1)),
             _ => None,
@@ -124,11 +206,26 @@ impl EdgeShapes {
 
     #[inline]
     fn row_range(&self, row: u32) -> std::ops::Range<usize> {
-        self.first_point[row as usize] as usize..self.first_point[row as usize + 1] as usize
+        let row = row as usize;
+        if let Some(&end) = self.first_point.get(row + 1) {
+            return self.first_point[row] as usize..end as usize;
+        }
+        self.changed_row_range(row)
+    }
+
+    #[cold]
+    fn changed_row_range(&self, row: usize) -> std::ops::Range<usize> {
+        let changes = self.changes.as_ref().expect("edge shape row exists");
+        let row = row - self.first_point.len().saturating_sub(1);
+        changes.first_point[row] as usize..changes.first_point[row + 1] as usize
     }
 
     #[inline]
     fn point(&self, index: usize) -> ShapePoint {
+        if index >= self.lon_e7.len() {
+            let changes = self.changes.as_ref().expect("edge shape point exists");
+            return changes.points[index - self.lon_e7.len()];
+        }
         ShapePoint {
             lon: f64::from(self.lon_e7[index]) / E7,
             lat: f64::from(self.lat_e7[index]) / E7,
@@ -151,15 +248,16 @@ impl EdgeShapes {
         )
     }
 
-    /// Rebuilds the table from stored columns and checks them against the
-    /// edge count.
+    /// The table over stored columns. Their lengths are checked against
+    /// each other and the edge count; the values were checked when they
+    /// were stored ([`Self::validate`]).
     pub fn from_columns(
-        edge_rows: Vec<u32>,
-        first_point: Vec<u32>,
-        lon_e7: Vec<i32>,
-        lat_e7: Vec<i32>,
-        share: Vec<f32>,
-        z: Vec<f32>,
+        edge_rows: Column<u32>,
+        first_point: Column<u32>,
+        lon_e7: Column<i32>,
+        lat_e7: Column<i32>,
+        share: Column<f32>,
+        z: Column<f32>,
         edge_count: usize,
     ) -> Result<Self, String> {
         let shapes = Self {
@@ -169,12 +267,13 @@ impl EdgeShapes {
             lat_e7,
             share,
             z,
+            changes: None,
         };
-        shapes.validate(edge_count)?;
+        shapes.validate_lengths(edge_count)?;
         Ok(shapes)
     }
 
-    pub fn validate(&self, edge_count: usize) -> Result<(), String> {
+    fn validate_lengths(&self, edge_count: usize) -> Result<(), String> {
         let points = self.lon_e7.len();
         if self.lat_e7.len() != points || self.share.len() != points {
             return Err("edge shape point columns differ in length".to_string());
@@ -185,16 +284,20 @@ impl EdgeShapes {
         if self.edge_rows.len() > edge_count {
             return Err("edge shapes refer to more edges than the topology has".to_string());
         }
-        if self.first_point.is_empty() {
-            if points != 0 || self.edge_rows.iter().any(|row| *row != NO_SHAPE) {
-                return Err("edge shapes have points without rows".to_string());
-            }
-            return Ok(());
+        let consistent = match (self.first_point.first(), self.first_point.last()) {
+            (Some(first), Some(last)) => *first == 0 && *last as usize == points,
+            _ => points == 0,
+        };
+        if !consistent {
+            return Err("edge shape row offsets are inconsistent".to_string());
         }
-        if self.first_point[0] != 0
-            || *self.first_point.last().expect("not empty") as usize != points
-            || self.first_point.windows(2).any(|pair| pair[0] > pair[1])
-        {
+        Ok(())
+    }
+
+    /// Checks the table against the edge count, reading every column.
+    pub fn validate(&self, edge_count: usize) -> Result<(), String> {
+        self.validate_lengths(edge_count)?;
+        if self.first_point.windows(2).any(|pair| pair[0] > pair[1]) {
             return Err("edge shape row offsets are inconsistent".to_string());
         }
         let rows = self.row_count() as u32;
@@ -247,14 +350,14 @@ impl EdgeShapesBuilder {
     pub fn set_edge(&mut self, edge_index: usize, row: u32, reversed: bool) {
         let rows = &mut self.shapes.edge_rows;
         if rows.len() <= edge_index {
-            rows.resize(edge_index + 1, NO_SHAPE);
+            rows.make_mut().resize(edge_index + 1, NO_SHAPE);
         }
         rows[edge_index] = row << 1 | u32::from(reversed);
     }
 
     pub fn finish(mut self) -> EdgeShapes {
         if !self.any_height {
-            self.shapes.z = Vec::new();
+            self.shapes.z = Column::new();
         }
         self.shapes
     }
@@ -596,14 +699,15 @@ mod tests {
             nodes: vec![
                 TopologyNode::new(6.0, 53.0, f64::NAN),
                 TopologyNode::new(6.003, 53.0, f64::NAN),
-            ],
+            ]
+            .into(),
             edge_layers: layers,
             turn_restrictions: Vec::new(),
             names: Vec::new(),
             edge_based_topology: Default::default(),
             spatial_index: None,
-            node_component_ids: Vec::new(),
-            edge_component_ids: Vec::new(),
+            node_component_ids: Vec::new().into(),
+            edge_component_ids: Vec::new().into(),
             feature_attributes: Default::default(),
             temporal_rule_sets: Vec::new(),
             regions: Default::default(),

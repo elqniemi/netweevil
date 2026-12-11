@@ -1,23 +1,25 @@
-use std::collections::{BTreeMap, BinaryHeap, HashMap, HashSet};
+use std::collections::{BTreeMap, BinaryHeap};
 
 use anyhow::{Result, bail};
 use rayon::prelude::*;
 
 use crate::backward::{
     BackwardIndex, BackwardQueueEntry, BackwardStance, BackwardStateKey, BackwardStep,
-    arrivals_at_or_before, previous_run_connection, relax_backward_state, reverse_transfer_walks,
+    relax_backward_state,
 };
-use crate::legs::{ShapePointIndexCache, seconds_for_distance, transit_connection_geometry_cached};
+use crate::legs::{ShapePointIndexCache, transit_connection_geometry_cached};
 use crate::model::{
     AccessMode, TransitBundle, TransitCatchmentMode, TransitConnection, TransitOutcome,
     TransitPoint, TransitServiceAreaRequest, TransitServiceAreaResult, TransitServiceAreaSegment,
     TransitServiceAreaStop,
 };
+use crate::network::SearchNetwork;
 use crate::runtime::{
-    PrevStep, QueueEntry, StateKey, StopSpatialIndex, TransitRuntime, best_street_candidates,
-    boarding_slack_s, build_departures_by_stop, build_transfer_candidates, can_start_transfer_walk,
-    relax_state,
+    PrevStep, QueueEntry, StateKey, StateMap, StateSet, StopSpatialIndex, TransitRuntime,
+    arriving_connection, best_street_candidates, boarding_slack_s, build_departures_by_stop,
+    build_transfer_candidates, relax_state,
 };
+use crate::settled::Settled;
 
 /// Time anchor a service area is measured against: the query departure for a
 /// depart-after sweep, or the arrival deadline for an arrive-by sweep. Both
@@ -47,7 +49,7 @@ impl ServiceAreaAnchor {
     }
 }
 
-const STOPS_LIMIT_ADVICE: &str = "disable returns.include_stops, reduce max_travel_time_s/search_window_s, or raise returns.max_stops explicitly";
+pub const STOPS_LIMIT_ADVICE: &str = "disable returns.include_stops, reduce max_travel_time_s/search_window_s, or raise returns.max_stops explicitly";
 const SEGMENTS_LIMIT_ADVICE: &str = "disable returns.include_stop_segments, reduce max_travel_time_s/search_window_s, or raise returns.max_stop_segments explicitly";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -95,6 +97,10 @@ pub fn execute_transit_service_area(
     let stop_index = StopSpatialIndex::new(&bundle.stops);
     let transfer_candidates =
         build_transfer_candidates(bundle, &stop_index, request.modes.max_transfer_distance_m);
+    let backward_index = request
+        .time
+        .arrive_by
+        .then(|| BackwardIndex::build(bundle, &departures_by_stop, &transfer_candidates));
     let runtime = TransitRuntime::new(
         bundle,
         &departures_by_stop,
@@ -103,15 +109,19 @@ pub fn execute_transit_service_area(
         &request.modes,
         None,
     );
-    execute_transit_service_area_with_runtime(&runtime, request)
+    let runtime = match backward_index.as_ref() {
+        Some(index) => runtime.with_backward_index(index),
+        None => runtime,
+    };
+    execute_service_area_on(&runtime, request)
 }
 
-pub(crate) fn execute_transit_service_area_with_runtime(
-    runtime: &TransitRuntime<'_>,
+pub fn execute_service_area_on<N: SearchNetwork>(
+    network: &N,
     request: &TransitServiceAreaRequest,
 ) -> Result<TransitServiceAreaResult> {
     if request.catchment_mode == TransitCatchmentMode::StreetIsochrone
-        && runtime.street_estimator.is_none()
+        && network.street_estimator().is_none()
     {
         bail!("street_isochrone requires a loaded street-network service-area engine");
     }
@@ -123,19 +133,17 @@ pub(crate) fn execute_transit_service_area_with_runtime(
     } else {
         request
     };
-    let mut result = search_transit_service_area_with_runtime(runtime, request)?;
-    result
-        .diagnostics
-        .extend(runtime.bundle.import_diagnostics.iter().cloned());
+    let mut result = search_transit_service_area_with_runtime(network, request)?;
+    result.diagnostics.extend(network.diagnostics());
     Ok(result)
 }
 
-fn search_transit_service_area_with_runtime(
-    runtime: &TransitRuntime<'_>,
+fn search_transit_service_area_with_runtime<N: SearchNetwork>(
+    network: &N,
     request: &TransitServiceAreaRequest,
 ) -> Result<TransitServiceAreaResult> {
     if request.time.arrive_by {
-        return execute_transit_service_area_arrive_by(runtime, request);
+        return execute_transit_service_area_arrive_by(network, request);
     }
     let access_modes = request.modes.validated_access_modes()?;
     let max_access_distance_m = access_modes
@@ -143,7 +151,7 @@ fn search_transit_service_area_with_runtime(
         .map(|mode| mode.max_access_distance_m(&request.modes))
         .fold(0.0_f64, f64::max);
 
-    let departure_s = runtime.request_time_seconds(&request.time.datetime)?;
+    let departure_s = network.request_time_seconds(&request.time.datetime)?;
     let search_end_s = departure_s.saturating_add(request.time.search_window_s);
     let time_limit_s = departure_s.saturating_add(request.max_travel_time_s);
     let origin_outputs = request
@@ -154,7 +162,7 @@ fn search_transit_service_area_with_runtime(
             OriginSearchScratch::default,
             |scratch, (origin_index, origin)| {
                 search_service_area_origin(
-                    runtime,
+                    network,
                     request,
                     &access_modes,
                     max_access_distance_m,
@@ -170,7 +178,7 @@ fn search_transit_service_area_with_runtime(
         .collect::<Result<Vec<_>>>()?;
 
     assemble_transit_service_area_result(
-        runtime,
+        network,
         request,
         ServiceAreaAnchor::DepartAfter { departure_s },
         origin_outputs,
@@ -180,8 +188,8 @@ fn search_transit_service_area_with_runtime(
 /// Latest-departure sweep: for every stop, the latest clock time at which a
 /// traveller can leave it and still reach one of the request's points by the
 /// deadline. Travel times are measured back from the deadline.
-fn execute_transit_service_area_arrive_by(
-    runtime: &TransitRuntime<'_>,
+fn execute_transit_service_area_arrive_by<N: SearchNetwork>(
+    network: &N,
     request: &TransitServiceAreaRequest,
 ) -> Result<TransitServiceAreaResult> {
     let egress_modes = request.modes.validated_egress_modes()?;
@@ -190,17 +198,9 @@ fn execute_transit_service_area_arrive_by(
         .map(|mode| mode.max_egress_distance_m(&request.modes))
         .fold(0.0_f64, f64::max);
 
-    let deadline_s = runtime.request_time_seconds(&request.time.datetime)?;
+    let deadline_s = network.request_time_seconds(&request.time.datetime)?;
     let search_start_s = deadline_s.saturating_sub(request.time.search_window_s);
     let time_floor_s = deadline_s.saturating_sub(request.max_travel_time_s);
-    let owned_index;
-    let index = match runtime.backward_index {
-        Some(index) => index,
-        None => {
-            owned_index = BackwardIndex::build(runtime.bundle, runtime.all_transfer_candidates());
-            &owned_index
-        }
-    };
     let origin_outputs = request
         .origins
         .par_iter()
@@ -209,8 +209,7 @@ fn execute_transit_service_area_arrive_by(
             BackwardOriginSearchScratch::default,
             |scratch, (origin_index, origin)| {
                 search_service_area_target(
-                    runtime,
-                    index,
+                    network,
                     request,
                     &egress_modes,
                     max_egress_distance_m,
@@ -226,20 +225,19 @@ fn execute_transit_service_area_arrive_by(
         .collect::<Result<Vec<_>>>()?;
 
     assemble_transit_service_area_result(
-        runtime,
+        network,
         request,
         ServiceAreaAnchor::ArriveBy { deadline_s },
         origin_outputs,
     )
 }
 
-fn assemble_transit_service_area_result(
-    runtime: &TransitRuntime<'_>,
+fn assemble_transit_service_area_result<N: SearchNetwork>(
+    network: &N,
     request: &TransitServiceAreaRequest,
     anchor: ServiceAreaAnchor,
     origin_outputs: Vec<OriginSearchOutput>,
 ) -> Result<TransitServiceAreaResult> {
-    let bundle = runtime.bundle;
     let mut all_stops = Vec::new();
     let mut all_segment_refs = Vec::new();
     let mut features = Vec::new();
@@ -251,10 +249,10 @@ fn assemble_transit_service_area_result(
             let stops = output
                 .street_seeds
                 .iter()
-                .map(|&(index, elapsed)| (&bundle.stops[index as usize], elapsed))
+                .map(|&(index, elapsed)| (network.stop(index), elapsed))
                 .collect::<Vec<_>>();
-            runtime
-                .street_estimator
+            network
+                .street_estimator()
                 .expect("validated street estimator")
                 .street_isochrone(origin, &stops, request)?
         } else {
@@ -290,7 +288,7 @@ fn assemble_transit_service_area_result(
     }
 
     let all_segments =
-        materialize_transit_service_area_segments(bundle, request, anchor, all_segment_refs)?;
+        materialize_transit_service_area_segments(network, request, anchor, all_segment_refs)?;
     let geometry_points = all_segments
         .iter()
         .map(|segment| segment.geometry.len())
@@ -316,7 +314,7 @@ fn assemble_transit_service_area_result(
     Ok(TransitServiceAreaResult {
         analysis_id: request.analysis_id.clone(),
         catchment_mode: request.catchment_mode,
-        time_context: bundle.time_context(),
+        time_context: network.time_context(),
         outcome,
         origin_count: request.origins.len(),
         processed_origin_count,
@@ -326,10 +324,12 @@ fn assemble_transit_service_area_result(
         stop_segments: all_segments,
         features,
         diagnostics,
+        feeds: Vec::new(),
+        realtime: None,
     })
 }
 
-fn geometry_point_count(value: &serde_json::Value) -> usize {
+pub fn geometry_point_count(value: &serde_json::Value) -> usize {
     match value {
         serde_json::Value::Array(values)
             if values.first().is_some_and(serde_json::Value::is_number) =>
@@ -356,9 +356,10 @@ pub(crate) struct OriginSearchOutput {
 #[derive(Default)]
 pub(crate) struct OriginSearchScratch {
     heap: BinaryHeap<QueueEntry>,
-    pub(crate) best: HashMap<StateKey, u32>,
-    pub(crate) prev: HashMap<StateKey, PrevStep>,
-    seen_segment_refs: HashSet<TransitServiceAreaSegmentRef>,
+    pub(crate) best: StateMap<StateKey, u32>,
+    pub(crate) prev: StateMap<StateKey, PrevStep>,
+    settled: Settled,
+    seen_segment_refs: StateSet<TransitServiceAreaSegmentRef>,
 }
 
 impl OriginSearchScratch {
@@ -366,12 +367,13 @@ impl OriginSearchScratch {
         self.heap.clear();
         self.best.clear();
         self.prev.clear();
+        self.settled.clear();
         self.seen_segment_refs.clear();
     }
 }
 
-pub(crate) fn search_service_area_origin(
-    runtime: &TransitRuntime<'_>,
+pub(crate) fn search_service_area_origin<N: SearchNetwork>(
+    network: &N,
     request: &TransitServiceAreaRequest,
     access_modes: &[AccessMode],
     max_access_distance_m: f64,
@@ -382,7 +384,7 @@ pub(crate) fn search_service_area_origin(
     origin: &TransitPoint,
     scratch: &mut OriginSearchScratch,
 ) -> Result<OriginSearchOutput> {
-    let access = best_street_candidates(runtime, origin, access_modes, &request.modes, false);
+    let access = best_street_candidates(network, origin, access_modes, &request.modes, false);
     if access.is_empty() {
         return Ok(OriginSearchOutput {
             skipped_diagnostic: Some(format!(
@@ -405,6 +407,7 @@ pub(crate) fn search_service_area_origin(
         heap,
         best,
         prev,
+        settled,
         seen_segment_refs,
     } = scratch;
     let mut segment_refs = Vec::new();
@@ -453,19 +456,17 @@ pub(crate) fn search_service_area_origin(
             continue;
         }
 
-        if can_start_transfer_walk(entry.state) {
+        let todo = settled.plan(network, entry.state, entry.time_s, &request.modes);
+        if todo.walks {
             let transfer_departure_s = entry.time_s.saturating_add(request.modes.transfer_slack_s);
-            for transfer in runtime
-                .transfer_candidates(entry.state.stop_index)
-                .iter()
-                .take_while(|transfer| transfer.distance_m <= request.modes.max_transfer_distance_m)
-            {
+            for transfer in network.transfers_from(
+                entry.state.stop_index,
+                request.modes.max_transfer_distance_m,
+            ) {
                 if transfer.stop_index == entry.state.stop_index {
                     continue;
                 }
-                let walk_s = transfer.transfer_time_s.unwrap_or_else(|| {
-                    seconds_for_distance(transfer.distance_m, request.modes.walk_speed_kph)
-                });
+                let walk_s = transfer.walk_s(request.modes.walk_speed_kph);
                 let arrival_s = transfer_departure_s.saturating_add(walk_s);
                 if arrival_s > time_limit_s {
                     continue;
@@ -475,15 +476,17 @@ pub(crate) fn search_service_area_origin(
                     boardings: entry.state.boardings,
                     connection_index: u32::MAX,
                     can_alight: false,
-                    transfer_from_connection: runtime
-                        .transfer_walk_context(entry.state.connection_index),
+                    transfer_from_connection: todo.walk_context,
                 };
-                relax_state(
-                    heap,
-                    best,
-                    prev,
+                if best
+                    .get(&next_state)
+                    .is_some_and(|known| arrival_s >= *known)
+                {
+                    continue;
+                }
+                best.insert(next_state, arrival_s);
+                prev.insert(
                     next_state,
-                    arrival_s,
                     PrevStep::Transfer {
                         previous: entry.state,
                         departure_s: transfer_departure_s,
@@ -491,35 +494,30 @@ pub(crate) fn search_service_area_origin(
                         network_transfer: None,
                     },
                 );
+                // Where nothing leaves, the walk is the end of the journey.
+                if network.has_departures(next_state.stop_index) {
+                    heap.push(QueueEntry {
+                        time_s: arrival_s,
+                        state: next_state,
+                    });
+                }
             }
         }
 
-        if let Some(departures) = runtime
-            .departures_by_stop
-            .by_stop
-            .get(entry.state.stop_index as usize)
         {
-            // The binary-search predicate must be monotone in departure
-            // time. Trip-specific slack is checked after locating the range.
-            let start = departures.partition_point(|index| {
-                runtime.bundle.connections[*index as usize].departure_s < entry.time_s
-            });
-            for index in &departures[start..] {
-                let connection = &runtime.bundle.connections[*index as usize];
+            let next_index = todo.next_connection;
+            let arrived_on = arriving_connection(entry.state);
+            for (index, connection) in todo.departures(network, entry.state, entry.time_s) {
                 if connection.departure_s > search_end_s || connection.departure_s > time_limit_s {
                     break;
                 }
                 if connection.arrival_s > time_limit_s {
                     continue;
                 }
-                if !runtime.allowed_routes[connection.route_index as usize] {
+                if !network.route_allowed(connection.route_index) {
                     continue;
                 }
-                let same_run = runtime
-                    .departures_by_stop
-                    .next_connection
-                    .get(entry.state.connection_index as usize)
-                    .is_some_and(|next| *next == *index);
+                let same_run = next_index == index;
                 if connection.departure_s
                     < entry.time_s.saturating_add(boarding_slack_s(
                         entry.state,
@@ -535,7 +533,7 @@ pub(crate) fn search_service_area_origin(
                 {
                     continue;
                 }
-                if !same_run && !runtime.forward_transfer_allowed(entry.state, connection)? {
+                if !same_run && !network.transfer_allowed(arrived_on, index)? {
                     continue;
                 }
                 let next_boardings = if same_run {
@@ -549,7 +547,7 @@ pub(crate) fn search_service_area_origin(
                 let next_state = StateKey {
                     stop_index: connection.to_stop_index,
                     boardings: next_boardings,
-                    connection_index: *index,
+                    connection_index: index,
                     can_alight: connection.drop_off_allowed,
                     transfer_from_connection: u32::MAX,
                 };
@@ -630,7 +628,7 @@ pub(crate) fn search_service_area_origin(
             }
         }
         for (stop_index, (arrival_s, boardings, state)) in stop_best {
-            let stop = &runtime.bundle.stops[stop_index as usize];
+            let stop = network.stop(stop_index);
             ensure_transit_service_area_output_room(
                 stops.len(),
                 request.returns.max_stops,
@@ -647,6 +645,7 @@ pub(crate) fn search_service_area_origin(
                 travel_time_s: arrival_s.saturating_sub(departure_s),
                 boarding_count: boardings,
                 access_mode: access_mode_for_state(prev, state),
+                feed_id: network.stop_feed_id(stop_index).map(str::to_owned),
             });
         }
     }
@@ -663,9 +662,9 @@ pub(crate) fn search_service_area_origin(
 #[derive(Default)]
 pub(crate) struct BackwardOriginSearchScratch {
     heap: BinaryHeap<BackwardQueueEntry>,
-    pub(crate) best: HashMap<BackwardStateKey, u32>,
-    pub(crate) next: HashMap<BackwardStateKey, BackwardStep>,
-    seen_segment_refs: HashSet<TransitServiceAreaSegmentRef>,
+    pub(crate) best: StateMap<BackwardStateKey, u32>,
+    pub(crate) next: StateMap<BackwardStateKey, BackwardStep>,
+    seen_segment_refs: StateSet<TransitServiceAreaSegmentRef>,
 }
 
 impl BackwardOriginSearchScratch {
@@ -681,9 +680,8 @@ impl BackwardOriginSearchScratch {
 /// latest clock time at which the traveller can be at that stop and still
 /// reach the target by the deadline.
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn search_service_area_target(
-    runtime: &TransitRuntime<'_>,
-    index: &BackwardIndex,
+pub(crate) fn search_service_area_target<N: SearchNetwork>(
+    network: &N,
     request: &TransitServiceAreaRequest,
     egress_modes: &[AccessMode],
     max_egress_distance_m: f64,
@@ -694,7 +692,7 @@ pub(crate) fn search_service_area_target(
     origin: &TransitPoint,
     scratch: &mut BackwardOriginSearchScratch,
 ) -> Result<OriginSearchOutput> {
-    let egress = best_street_candidates(runtime, origin, egress_modes, &request.modes, true);
+    let egress = best_street_candidates(network, origin, egress_modes, &request.modes, true);
     if egress.is_empty() {
         return Ok(OriginSearchOutput {
             skipped_diagnostic: Some(format!(
@@ -762,9 +760,7 @@ pub(crate) fn search_service_area_target(
 
         match entry.state.stance {
             BackwardStance::OnFoot => {
-                for walk in reverse_transfer_walks(
-                    index,
-                    runtime.all_transfer_candidates(),
+                for walk in network.transfers_to(
                     entry.state.stop_index,
                     request.modes.max_transfer_distance_m,
                     request.modes.walk_speed_kph,
@@ -806,12 +802,9 @@ pub(crate) fn search_service_area_target(
                 if boardings > request.modes.max_transfers.saturating_add(1) {
                     continue;
                 }
-                for (connection_index, connection) in arrivals_at_or_before(
-                    index,
-                    runtime.bundle,
-                    entry.state.stop_index,
-                    entry.time_s,
-                ) {
+                for (connection_index, connection) in
+                    network.arrivals_until(entry.state.stop_index, entry.time_s)
+                {
                     if connection.arrival_s < search_start_s || connection.arrival_s < time_floor_s
                     {
                         break;
@@ -819,13 +812,13 @@ pub(crate) fn search_service_area_target(
                     if connection.departure_s < time_floor_s {
                         continue;
                     }
-                    if !runtime
-                        .backward_transfer_allowed(connection, entry.state.transfer_to_connection)?
+                    if !network
+                        .transfer_allowed(connection_index, entry.state.transfer_to_connection)?
                     {
                         continue;
                     }
                     if !connection.drop_off_allowed
-                        || !runtime.allowed_routes[connection.route_index as usize]
+                        || !network.route_allowed(connection.route_index)
                     {
                         continue;
                     }
@@ -868,7 +861,7 @@ pub(crate) fn search_service_area_target(
                                 stop_index: entry.state.stop_index,
                                 boardings: entry.state.boardings,
                                 stance,
-                                transfer_to_connection: runtime
+                                transfer_to_connection: network
                                     .backward_transfer_context(connection_index),
                             },
                             ready_time_s,
@@ -876,8 +869,8 @@ pub(crate) fn search_service_area_target(
                         );
                     }
                 }
-                if let Some((previous_index, connection)) =
-                    previous_run_connection(index, runtime.bundle, connection_index)
+                let previous_index = network.previous_connection(connection_index);
+                if let Some(connection) = network.connection(previous_index)
                     && connection.arrival_s >= search_start_s
                     && connection.departure_s >= time_floor_s
                 {
@@ -934,7 +927,7 @@ pub(crate) fn search_service_area_target(
             }
         }
         for (stop_index, (departure_s, boardings, state)) in stop_best {
-            let stop = &runtime.bundle.stops[stop_index as usize];
+            let stop = network.stop(stop_index);
             ensure_transit_service_area_output_room(
                 stops.len(),
                 request.returns.max_stops,
@@ -951,6 +944,7 @@ pub(crate) fn search_service_area_target(
                 travel_time_s: deadline_s.saturating_sub(departure_s),
                 boarding_count: boardings,
                 access_mode: egress_mode_for_state(next, state),
+                feed_id: network.stop_feed_id(stop_index).map(str::to_owned),
             });
         }
     }
@@ -967,9 +961,9 @@ pub(crate) fn search_service_area_target(
 fn ride_backward_in_service_area(
     request: &TransitServiceAreaRequest,
     heap: &mut BinaryHeap<BackwardQueueEntry>,
-    best: &mut HashMap<BackwardStateKey, u32>,
-    next: &mut HashMap<BackwardStateKey, BackwardStep>,
-    seen_segment_refs: &mut HashSet<TransitServiceAreaSegmentRef>,
+    best: &mut StateMap<BackwardStateKey, u32>,
+    next: &mut StateMap<BackwardStateKey, BackwardStep>,
+    seen_segment_refs: &mut StateSet<TransitServiceAreaSegmentRef>,
     segment_refs: &mut Vec<TransitServiceAreaSegmentRef>,
     origin_index: usize,
     connection: TransitConnection,
@@ -1027,7 +1021,7 @@ fn ride_backward_in_service_area(
     Ok(())
 }
 
-fn ensure_transit_service_area_output_room(
+pub fn ensure_transit_service_area_output_room(
     current_len: usize,
     max_len: usize,
     label: &str,
@@ -1044,8 +1038,8 @@ fn ensure_transit_service_area_output_room(
     Ok(())
 }
 
-fn materialize_transit_service_area_segments(
-    bundle: &TransitBundle,
+fn materialize_transit_service_area_segments<N: SearchNetwork>(
+    network: &N,
     request: &TransitServiceAreaRequest,
     anchor: ServiceAreaAnchor,
     segment_refs: Vec<TransitServiceAreaSegmentRef>,
@@ -1060,7 +1054,7 @@ fn materialize_transit_service_area_segments(
     for segment_ref in segment_refs {
         let origin = &request.origins[segment_ref.origin_index];
         let segment = transit_service_area_segment(
-            bundle,
+            network,
             origin,
             anchor,
             segment_ref.boarding_count,
@@ -1083,7 +1077,7 @@ fn materialize_transit_service_area_segments(
 }
 
 fn access_mode_for_state(
-    prev: &HashMap<StateKey, PrevStep>,
+    prev: &StateMap<StateKey, PrevStep>,
     mut state: StateKey,
 ) -> Option<AccessMode> {
     loop {
@@ -1097,7 +1091,7 @@ fn access_mode_for_state(
 
 /// Street mode of the egress leg that finishes the journey at the target.
 fn egress_mode_for_state(
-    next: &HashMap<BackwardStateKey, BackwardStep>,
+    next: &StateMap<BackwardStateKey, BackwardStep>,
     mut state: BackwardStateKey,
 ) -> Option<AccessMode> {
     loop {
@@ -1110,8 +1104,8 @@ fn egress_mode_for_state(
     }
 }
 
-fn transit_service_area_segment(
-    bundle: &TransitBundle,
+fn transit_service_area_segment<N: SearchNetwork>(
+    network: &N,
     origin: &TransitPoint,
     anchor: ServiceAreaAnchor,
     boarding_count: u8,
@@ -1119,10 +1113,10 @@ fn transit_service_area_segment(
     include_geometry: bool,
     shape_point_cache: &mut ShapePointIndexCache,
 ) -> TransitServiceAreaSegment {
-    let from_stop = &bundle.stops[connection.from_stop_index as usize];
-    let to_stop = &bundle.stops[connection.to_stop_index as usize];
-    let route = &bundle.routes[connection.route_index as usize];
-    let trip = &bundle.trips[connection.trip_index as usize];
+    let from_stop = network.stop(connection.from_stop_index);
+    let to_stop = network.stop(connection.to_stop_index);
+    let route = network.route(connection.route_index);
+    let trip = network.trip(connection.trip_index);
     TransitServiceAreaSegment {
         origin_id: origin.id.clone(),
         from_stop_id: from_stop.stop_id.clone(),
@@ -1139,9 +1133,13 @@ fn transit_service_area_segment(
         route_short_name: Some(route.short_name.clone()),
         trip_id: Some(trip.trip_id.clone()),
         geometry: if include_geometry {
-            transit_connection_geometry_cached(bundle, connection, shape_point_cache)
+            transit_connection_geometry_cached(network, connection, shape_point_cache)
         } else {
             Default::default()
         },
+        feed_id: network
+            .stop_feed_id(connection.from_stop_index)
+            .map(str::to_owned),
+        realtime: network.run_status(&connection),
     }
 }

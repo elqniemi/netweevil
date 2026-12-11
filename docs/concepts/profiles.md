@@ -7,6 +7,10 @@ costs and the cost objective. The same dataset can have many profiles.
 A profile is a YAML file (`.yml`, `.yaml`) or a TOML file (`.toml`). The
 crate `netweevil-profile` defines the schema in `ProfileDocument`.
 
+The profile creator of the [web console](../tools/web-console.md#profile-creator)
+and the [browser app](../guides/browser-app.md#profile-creator) edits a
+profile as a form and as YAML, and compares a route before you save.
+
 ## Profile structure
 
 This is a shortened version of `examples/profiles/car_research_v1.yml`:
@@ -128,11 +132,12 @@ flowchart LR
     doc[Profile document] --> validate[profile validate]
     validate --> compile[profile compile]
     topo[(Dataset topology)] --> compile
+    acc[(Dataset acceleration bundle)] --> compile
     compile --> manifest["compiled_profiles/&lt;dataset_id&gt;-&lt;profile_id&gt;.json"]
-    compile --> metrics[(Metric bundle<br/>per-edge travel time and cost)]
+    compile --> metrics[(Metric bundle<br/>edge costs, CCH weights, search arrays)]
     metrics --> load[Engine load]
-    acc[(Dataset acceleration bundle)] --> load
-    load --> custom[CCH customization]
+    topo --> load
+    acc --> load
 ```
 
 1.  Validate the profile document:
@@ -158,10 +163,13 @@ The compile step does these operations for each directed edge:
 4.  It calculates the travel time and the generalized cost of the edge.
 5.  It calculates the `components` values.
 
-The result is a compiled profile. It contains the per-edge metrics and the
-turn cost configuration. It does not contain CCH weights. The engine
-calculates these weights when it loads the compiled profile. See
-[Routing engine](routing-engine.md).
+The command then customizes the CCH weights of the dataset for the profile
+and builds the search arrays of the engine.
+
+The result is a compiled profile. It contains the per-edge metrics, the turn
+cost configuration, the CCH weights and the search arrays. The engine reads
+them in place from the file. See [Routing engine](routing-engine.md) and
+[Bundle format](state-layout.md#bundle-format).
 
 !!! warning
     The CLI uses a compiled profile only when its profile document is the

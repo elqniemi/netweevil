@@ -1,17 +1,16 @@
 /** Stored H3 cell layers: show one on the map, paint values on cells, read a table from a CSV file. */
 
 import { useCallback, useEffect, useRef, useState } from "react";
-import type { CellAggregation, CellLayerSummary, CellPaintOp } from "../api/types";
-import { PAINT_RESOLUTION, importBody, isScratchLayer, isValidLayerId, styleValueCells, valueLegend } from "../geo/cells";
+import type { CellAggregation, CellLayerSummary, CellPaintOp, CellPaintRequest, CellPaintResponse } from "../api/types";
+import { PAINT_RESOLUTION, importBody, isScratchLayer, isValidLayerId, mergeCells, planStroke, styleValueCells, valueLegend, type CellRows, type LonLat } from "../geo/cells";
 import type { FeatureCollection } from "../geo/features";
+import { setCellBrush, useCellBrush, type PaintMode } from "../state/cellBrush";
 import { engine, refreshCellLayers } from "../state/engine";
 import { messageOf } from "../state/extras";
-import { clickTarget, releaseClickTarget, setClickTarget, useMapEdit } from "../state/mapEdit";
-import { setState, useStore } from "../state/store";
+import { setState } from "../state/store";
 import { fmtNumber } from "../ui/format";
 import { Icon } from "../ui/icons";
 
-const TARGET = "cells:paint";
 const OPS: { value: CellPaintOp; label: string }[] = [
   { value: "set", label: "set to" },
   { value: "add", label: "add" },
@@ -22,9 +21,32 @@ const AGGREGATIONS: CellAggregation[] = ["sum", "mean", "min", "max", "count", "
 
 const layerPath = (id: string, rest = "") => `/v1/h3/layers/${encodeURIComponent(id)}${rest}`;
 
+async function readHexagons(id: string): Promise<FeatureCollection> {
+  const { data } = await engine().call<FeatureCollection>("GET", layerPath(id, "?format=geojson"));
+  return Array.isArray(data?.features) ? data : { type: "FeatureCollection", features: [] };
+}
+
+/** The hexagons of a layer after strokes: its new values on the hexagons at hand, plus the hexagons at the painted positions. */
+async function readPainted(id: string, before: FeatureCollection, strokes: CellPaintRequest[]): Promise<FeatureCollection> {
+  const rows = (await engine().call<{ layer: CellRows }>("GET", layerPath(id))).data.layer;
+  let merged = mergeCells(before, rows, null);
+  if (!merged) {
+    const painted: FeatureCollection = { type: "FeatureCollection", features: [] };
+    for (const stroke of strokes) {
+      // A click is a rectangle of one position.
+      const points = stroke.points ?? (stroke.bbox ? [[stroke.bbox[0], stroke.bbox[1]]] : []);
+      const reply = await engine().call<FeatureCollection>("POST", "/v1/h3/aggregate?format=geojson", { points: points.map(([lon, lat]) => ({ lon, lat })), resolutions: [stroke.resolution] });
+      painted.features.push(...reply.data.features);
+    }
+    merged = mergeCells(before, rows, painted);
+  }
+  return merged ?? readHexagons(id);
+}
+
 export function CellsPanel() {
-  const area = useStore((s) => s.area);
-  useMapEdit();
+  const painting = !!useCellBrush();
+  const [mode, setMode] = useState<PaintMode>("brush");
+  const [pending, setPending] = useState(0);
   const [layers, setLayers] = useState<CellLayerSummary[]>([]);
   const [layerId, setLayerId] = useState<string | null>(null);
   const [column, setColumn] = useState("");
@@ -32,7 +54,9 @@ export function CellsPanel() {
   const [op, setOp] = useState<CellPaintOp>("set");
   const [valueText, setValueText] = useState("1");
   const [resolution, setResolution] = useState<number>(PAINT_RESOLUTION.default);
-  const [features, setFeatures] = useState<FeatureCollection | null>(null);
+  /** The hexagons on the map and the layer they are of. */
+  const [shown, setShown] = useState<{ id: string; features: FeatureCollection } | null>(null);
+  const features = shown?.features ?? null;
   const [message, setMessage] = useState<string | null>(null);
   const [failed, setFailed] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -47,7 +71,6 @@ export function CellsPanel() {
   const value = Number(valueText.replace(",", "."));
   const valueValid = op === "clear" || (valueText.trim() !== "" && Number.isFinite(value));
   const columnValid = /^[A-Za-z_][A-Za-z0-9_]*$/.test(column.trim());
-  const painting = clickTarget()?.id === TARGET;
 
   const reload = useCallback(async (select?: string) => {
     const reply = await engine().call<{ layers: CellLayerSummary[] }>("GET", "/v1/h3/layers");
@@ -58,10 +81,12 @@ export function CellsPanel() {
     return list;
   }, []);
 
+  const wanted = useRef<string | null>(null);
   const showLayer = useCallback(async (id: string | null) => {
-    if (!id) return setFeatures(null);
-    const reply = await engine().call<FeatureCollection>("GET", layerPath(id, "?format=geojson"));
-    setFeatures(reply.data && Array.isArray(reply.data.features) ? reply.data : null);
+    wanted.current = id;
+    if (!id) return setShown(null);
+    const features = await readHexagons(id);
+    if (wanted.current === id) setShown({ id, features });
   }, []);
 
   const act = useCallback(async (work: () => Promise<string | null>) => {
@@ -81,13 +106,14 @@ export function CellsPanel() {
   useEffect(() => {
     void reload().catch(() => undefined);
     return () => {
-      releaseClickTarget(TARGET);
+      setCellBrush(null);
       setState({ reference: null });
     };
   }, [reload]);
 
   useEffect(() => {
-    void showLayer(layerId).catch(() => setFeatures(null));
+    if (!layerId) setCellBrush(null);
+    void showLayer(layerId).catch(() => setShown(null));
   }, [layerId, showLayer]);
 
   // A layer starts on its first column unless it has the current one.
@@ -101,37 +127,74 @@ export function CellsPanel() {
     setState({ reference: features ? styleValueCells(features, column, stats) : null });
   }, [features, column, stats]);
 
-  const paint = useCallback(
-    (shape: { bbox: [number, number, number, number] }) =>
-      act(async () => {
-        if (!layerId) throw new Error("Choose a layer first");
-        const body = { column: column.trim(), op, ...(op === "clear" ? {} : { value }), ...shape, resolution };
-        const reply = await engine().call<{ changed?: number }>("POST", layerPath(layerId, "/paint"), body);
-        await engine().rescan();
-        await reload(layerId);
-        await showLayer(layerId);
-        const changed = reply.data.changed;
-        return changed !== undefined ? `${fmtNumber(changed)} ${changed === 1 ? "cell" : "cells"} changed.` : null;
-      }),
-    [act, column, layerId, op, reload, resolution, showLayer, value],
+  // What is chosen now, for strokes: the map keeps the function it was given.
+  const now = useRef({ shown, layerId, column, op, value, valueValid, columnValid, resolution, mode });
+  now.current = { shown, layerId, column, op, value, valueValid, columnValid, resolution, mode };
+  const strokes = useRef({ queue: Promise.resolve(), waiting: 0, painted: [] as { id: string; body: CellPaintRequest; summary: CellLayerSummary }[] });
+
+  /** Shows what the last strokes changed: the totals and the cells at once, so the map is drawn once. */
+  const showPainted = useCallback(async () => {
+    const painted = strokes.current.painted.splice(0);
+    if (!painted.length) return;
+    await engine().rescan();
+    const { layerId: id, shown: before } = now.current;
+    const here = painted.filter((entry) => entry.id === id).map((entry) => entry.body);
+    const next = id && here.length ? await (before?.id === id ? readPainted(id, before.features, here) : readHexagons(id)) : null;
+    const summaries = new Map(painted.map((entry) => [entry.id, entry.summary]));
+    setLayers((list) => list.map((layer) => summaries.get(layer.layer_id) ?? layer));
+    if (id && next && wanted.current === id) setShown({ id, features: next });
+    void refreshCellLayers();
+  }, []);
+
+  /**
+   * Paints one finished stroke. Strokes run one after the other in the order
+   * drawn, so the map stays free to draw the next one; the layer is read
+   * again when none is left.
+   */
+  const paintStroke = useCallback(
+    (points: LonLat[], moved: boolean) => {
+      const { layerId: id, column: name, valueValid: hasValue, columnValid: hasColumn, op: change, value: amount, resolution: size, mode: how } = now.current;
+      let body;
+      try {
+        if (!id) throw new Error("Choose a layer.");
+        if (!hasColumn) throw new Error("Choose a column.");
+        if (!hasValue) throw new Error("Type a value.");
+        body = planStroke(points, moved, { column: name.trim(), op: change, value: amount, resolution: size, mode: how });
+      } catch (error) {
+        setFailed(true);
+        setMessage(messageOf(error));
+        return;
+      }
+      if (!body) return;
+      const state = strokes.current;
+      setPending(++state.waiting);
+      state.queue = state.queue.then(async () => {
+        let failure: unknown = null;
+        let changed = 0;
+        try {
+          const reply = await engine().call<CellPaintResponse>("POST", layerPath(id, "/paint"), body);
+          changed = reply.data.changed;
+          state.painted.push({ id, body, summary: reply.data.layer });
+        } catch (error) {
+          failure = error;
+        }
+        state.waiting--;
+        try {
+          if (!state.waiting) await showPainted();
+        } catch (error) {
+          failure ??= error;
+        }
+        setPending(state.waiting);
+        setFailed(!!failure);
+        setMessage(failure ? messageOf(failure) : `${fmtNumber(changed)} ${changed === 1 ? "cell" : "cells"} changed.`);
+      });
+    },
+    [showPainted],
   );
 
-  // The click target keeps the function it was given: give it the current one.
-  const paintRef = useRef(paint);
-  paintRef.current = paint;
-
-  // A rectangle drawn for this panel paints every cell in it.
-  useEffect(() => {
-    if (area?.purpose !== "cells" || area.active || !area.bbox) return;
-    const bbox = area.bbox;
-    setState({ area: null });
-    void paintRef.current({ bbox });
-  }, [area]);
-
-  const canPaint = !!layerId && columnValid && valueValid && !busy;
-  const togglePaint = () => {
-    if (painting) return releaseClickTarget(TARGET);
-    setClickTarget({ id: TARGET, instruction: "Click the map to paint the cell under the pointer.", click: (lon, lat) => void paintRef.current({ bbox: [lon, lat, lon, lat] }) });
+  const choosePaint = (on: boolean, next: PaintMode = mode) => {
+    setMode(next);
+    setCellBrush(on ? { mode: next, stroke: paintStroke } : null);
   };
 
   const legend = valueLegend(column, stats);
@@ -257,17 +320,24 @@ export function CellsPanel() {
               </label>
             )}
           </div>
-          <div className="row-actions">
-            <button type="button" className="btn btn-small" aria-pressed={painting} disabled={!canPaint && !painting} onClick={togglePaint}>
-              <Icon name="pin" size={14} />
-              {painting ? "Done" : "Paint cells by clicking"}
-            </button>
-            <button type="button" className="btn btn-quiet btn-small" disabled={!canPaint} onClick={() => setState({ area: { purpose: "cells", active: true, bbox: null } })}>
-              <Icon name="area" size={14} />
-              Paint a rectangle
-            </button>
-          </div>
-          {area?.purpose === "cells" && area.active && <p className="hint">Drag a rectangle on the map. Every cell that touches it is painted.</p>}
+          <label className="check">
+            <input type="checkbox" checked={painting} onChange={(event) => choosePaint(event.target.checked)} />
+            <span>Paint</span>
+            {pending > 0 && <span className="meta">Painting…</span>}
+          </label>
+          {painting && (
+            <>
+              <div className="segmented" role="tablist" aria-label="Paint mode">
+                <button type="button" role="tab" aria-selected={mode === "brush"} title="Click or drag to paint cells along the pointer" onClick={() => choosePaint(true, "brush")}>
+                  Brush
+                </button>
+                <button type="button" role="tab" aria-selected={mode === "area"} title="Drag a rectangle to paint every cell inside it" onClick={() => choosePaint(true, "area")}>
+                  Area
+                </button>
+              </div>
+              <p className="hint">The map does not pan while Paint is on. The brush is one cell wide. To erase, choose the change "clear".</p>
+            </>
+          )}
           {column !== "" && !columnValid && <p className="hint hint-error">A column name has letters, digits and underscores, and does not start with a digit.</p>}
           {legend && (
             <div className="cell-legend" aria-label={`Colours of ${legend.title}`}>

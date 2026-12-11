@@ -1,0 +1,15 @@
+# A new bridge over the Van Starkenborghkanaal in Groningen, between the
+# Kraanvogelstraat and the Ulgersmaweg, for cars, bicycles and people on foot.
+schema: netweevil.scenario/1
+id: new_bridge
+label: New bridge at the Kraanvogelstraat
+changes:
+  - id: bridge
+    kind: network_edit
+    operations:
+      - id: deck
+        op: add_edge
+        points: [[6.58736, 53.23043], [6.58817, 53.23086], [6.58911, 53.23136]]
+        name: Kraanvogelbrug
+        structure: bridge
+        set: {highway: residential, max_speed_kph: 30, lanes: 1, surface: asphalt}

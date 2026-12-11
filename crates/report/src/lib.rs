@@ -2,6 +2,7 @@
 //! exports (GeoJSON, CSV, Parquet, GeoPackage) for analysis runs.
 
 mod output;
+pub mod plan;
 #[cfg(test)]
 mod test_support;
 

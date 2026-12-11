@@ -4,42 +4,63 @@
 //! their routing graphs have bit-identical adjacency arrays and the same
 //! snapping index. Engines intern
 //! those structures here: a new array is replaced by an equal live one, and
-//! entries are weak, so nothing outlives the engines that use it. Interning
-//! compares full contents (bitwise for floats), so sharing never changes a
-//! value.
+//! entries are weak, so nothing outlives the engines that use it. Arrays
+//! built in memory are compared by their full contents (bitwise for floats);
+//! arrays mapped from a compiled profile are compared by the 128-bit
+//! fingerprints stored with them, so that loading does not read them.
 
-use std::sync::{Arc, Mutex, PoisonError, Weak};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError, Weak};
 
-use netweevil_core::TopologyBundle;
+use netweevil_core::{Column, KeyedColumn, TopologyBundle, WeakColumn};
 
-use crate::edge_spatial_index::{EdgeSpatialIndex, routable_edge_set};
+use crate::edge_spatial_index::{EdgeSpatialIndex, edge_set, routable_edge_set};
 
 /// Live interned arrays of one element type.
-pub(crate) struct ArrayInterner<T: 'static> {
-    entries: Mutex<Vec<Weak<[T]>>>,
+pub(crate) struct ArrayInterner<T: bytemuck::Pod> {
+    entries: Mutex<Vec<InternedArray<T>>>,
 }
 
-impl<T: bytemuck::Pod> ArrayInterner<T> {
+struct InternedArray<T: bytemuck::Pod> {
+    values: WeakColumn<T>,
+    key: Option<u128>,
+}
+
+impl<T: bytemuck::Pod + Send + Sync> ArrayInterner<T> {
     pub(crate) const fn new() -> Self {
         Self {
             entries: Mutex::new(Vec::new()),
         }
     }
 
-    /// `values` as a shared array: an existing live array with the same
-    /// bytes, or a new one that later equal arrays will share.
-    pub(crate) fn intern(&self, values: Vec<T>) -> Arc<[T]> {
+    /// `array` as a shared column: an existing live one with the same
+    /// values, or itself, which later equal arrays will share. Arrays with
+    /// a fingerprint are compared by it and their values are not read.
+    pub(crate) fn intern(&self, array: KeyedColumn<T>) -> Column<T> {
+        let KeyedColumn { values, key } = array;
+        let values = values.into_shared();
         let mut entries = self.entries.lock().unwrap_or_else(PoisonError::into_inner);
-        entries.retain(|entry| entry.strong_count() > 0);
-        let bytes = bytemuck::cast_slice::<T, u8>(&values);
-        if let Some(existing) = entries.iter().filter_map(Weak::upgrade).find(|existing| {
-            existing.len() == values.len() && bytemuck::cast_slice::<T, u8>(existing) == bytes
-        }) {
+        entries.retain(|entry| entry.values.is_alive());
+        let equal = |entry: &InternedArray<T>| {
+            let known = entry.values.upgrade()?;
+            let equal = known.len() == values.len()
+                && match key {
+                    Some(_) => entry.key == key,
+                    None => {
+                        bytemuck::cast_slice::<T, u8>(&known)
+                            == bytemuck::cast_slice::<T, u8>(&values)
+                    }
+                };
+            equal.then_some(known)
+        };
+        if let Some(existing) = entries.iter().find_map(equal) {
             return existing;
         }
-        let shared: Arc<[T]> = values.into();
-        entries.push(Arc::downgrade(&shared));
-        shared
+        entries.extend(
+            values
+                .downgrade()
+                .map(|values| InternedArray { values, key }),
+        );
+        values
     }
 }
 
@@ -58,11 +79,26 @@ static SPATIAL_INDEXES: Mutex<Vec<SpatialIndexEntry>> = Mutex::new(Vec::new());
 struct SpatialIndexEntry {
     topology: Weak<TopologyBundle>,
     /// Interned `edge_order` of the graph the index was built for.
-    edge_order: Weak<[u32]>,
-    /// The tree's edges as a bitset.
-    indexed: Arc<[u64]>,
-    indexed_count: u32,
+    edge_order: Option<WeakColumn<u32>>,
+    /// The tree's edges as a bitset, made when another graph asks for it.
+    indexed: OnceLock<Arc<[u64]>>,
+    indexed_count: usize,
     index: Weak<EdgeSpatialIndex>,
+}
+
+impl SpatialIndexEntry {
+    fn is_for(&self, owner: &Arc<TopologyBundle>) -> bool {
+        self.topology
+            .upgrade()
+            .is_some_and(|known| Arc::ptr_eq(&known, owner))
+    }
+
+    fn has_edges(&self, edge_order: &Column<u32>) -> bool {
+        self.edge_order
+            .as_ref()
+            .and_then(WeakColumn::upgrade)
+            .is_some_and(|known| known.same_values_in_memory(edge_order))
+    }
 }
 
 /// Lets graphs built over `topology` share structures with each other.
@@ -94,7 +130,7 @@ fn registered(topology: &TopologyBundle) -> Option<Arc<TopologyBundle>> {
 /// otherwise.
 pub(crate) fn shared_spatial_index(
     topology: &TopologyBundle,
-    edge_order: &Arc<[u32]>,
+    edge_order: &Column<u32>,
     edge_costs: &[f64],
     build: impl FnOnce() -> EdgeSpatialIndex,
 ) -> Arc<EdgeSpatialIndex> {
@@ -102,33 +138,25 @@ pub(crate) fn shared_spatial_index(
         return Arc::new(build());
     };
     let routable: Arc<[u64]> = routable_edge_set(edge_costs).into();
-    let routable_count = routable.iter().map(|word| word.count_ones()).sum::<u32>();
     let shared = {
         let mut entries = SPATIAL_INDEXES
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
         entries.retain(|entry| entry.index.strong_count() > 0);
-        let candidates = entries.iter().filter(|entry| {
-            entry
-                .topology
-                .upgrade()
-                .is_some_and(|known| Arc::ptr_eq(&known, &owner))
-        });
+        let candidates = entries.iter().filter(|entry| entry.is_for(&owner));
         let mut best: Option<(&SpatialIndexEntry, Arc<EdgeSpatialIndex>)> = None;
         for entry in candidates {
             let Some(index) = entry.index.upgrade() else {
                 continue;
             };
-            if entry
-                .edge_order
-                .upgrade()
-                .is_some_and(|known| Arc::ptr_eq(&known, edge_order))
-            {
+            if entry.has_edges(edge_order) {
                 return index;
             }
-            let covers = entry.indexed.len() == routable.len()
-                && entry
-                    .indexed
+            let indexed = entry
+                .indexed
+                .get_or_init(|| edge_set(topology.edge_count(), index.indexed_edges()).into());
+            let covers = indexed.len() == routable.len()
+                && indexed
                     .iter()
                     .zip(routable.iter())
                     .all(|(indexed, needed)| needed & !indexed == 0);
@@ -146,17 +174,51 @@ pub(crate) fn shared_spatial_index(
         return index;
     }
     let index = Arc::new(build());
-    SPATIAL_INDEXES
+    register_spatial_index(&owner, edge_order, &index, OnceLock::from(routable));
+    index
+}
+
+/// The spatial index a compiled profile stores: the one of a live graph
+/// with the same edges, or the one `open` gives, which later graphs over
+/// `topology` can then share.
+pub(crate) fn stored_spatial_index(
+    topology: &TopologyBundle,
+    edge_order: &Column<u32>,
+    open: impl FnOnce() -> EdgeSpatialIndex,
+) -> Arc<EdgeSpatialIndex> {
+    let Some(owner) = registered(topology) else {
+        return Arc::new(open());
+    };
+    let shared = SPATIAL_INDEXES
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
-        .push(SpatialIndexEntry {
-            topology: Arc::downgrade(&owner),
-            edge_order: Arc::downgrade(edge_order),
-            indexed: routable,
-            indexed_count: routable_count,
-            index: Arc::downgrade(&index),
-        });
-    index
+        .iter()
+        .filter(|entry| entry.is_for(&owner) && entry.has_edges(edge_order))
+        .find_map(|entry| entry.index.upgrade());
+    shared.unwrap_or_else(|| {
+        let index = Arc::new(open());
+        register_spatial_index(&owner, edge_order, &index, OnceLock::new());
+        index
+    })
+}
+
+fn register_spatial_index(
+    owner: &Arc<TopologyBundle>,
+    edge_order: &Column<u32>,
+    index: &Arc<EdgeSpatialIndex>,
+    indexed: OnceLock<Arc<[u64]>>,
+) {
+    let mut entries = SPATIAL_INDEXES
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
+    entries.retain(|entry| entry.index.strong_count() > 0);
+    entries.push(SpatialIndexEntry {
+        topology: Arc::downgrade(owner),
+        edge_order: edge_order.downgrade(),
+        indexed,
+        indexed_count: edge_order.len(),
+        index: Arc::downgrade(index),
+    });
 }
 
 #[cfg(test)]

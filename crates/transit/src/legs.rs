@@ -3,50 +3,157 @@ use std::hash::BuildHasher;
 
 use anyhow::{Result, bail};
 
-use crate::backward::{BackwardStateKey, BackwardStep};
+use crate::backward::{BackwardStance, BackwardStateKey, BackwardStep};
 use crate::model::{
-    AccessMode, TransitBundle, TransitConnection, TransitLeg, TransitLegType, TransitModeOptions,
+    AccessMode, TransitConnection, TransitLeg, TransitLegType, TransitModeOptions,
     TransitRouteRequest, TransitRouteStop, TransitRouteStopSegment, TransitRouteSummary,
     TransitShape, TransitStreetPath,
 };
-use crate::runtime::{PrevStep, StateKey, TransitRuntime};
+use crate::network::SearchNetwork;
+use crate::runtime::{PrevStep, StateKey};
+use crate::shape_points::TransitShapePoints;
 
-pub(crate) fn reconstruct_legs<S: BuildHasher>(
-    bundle: &TransitBundle,
-    runtime: &TransitRuntime,
+/// One end of a street leg.
+struct LegEnd {
+    id: String,
+    name: String,
+    feed_id: Option<String>,
+    position: [f64; 2],
+}
+
+impl LegEnd {
+    fn point(id: &str, lon: f64, lat: f64) -> Self {
+        Self {
+            id: id.to_string(),
+            name: id.to_string(),
+            feed_id: None,
+            position: [lon, lat],
+        }
+    }
+
+    fn stop<N: SearchNetwork>(network: &N, stop_index: u32) -> Self {
+        let stop = network.stop(stop_index);
+        Self {
+            id: stop.stop_id.clone(),
+            name: stop.name.clone(),
+            feed_id: network.stop_feed_id(stop_index).map(str::to_owned),
+            position: [stop.lon, stop.lat],
+        }
+    }
+}
+
+/// An access, transfer or egress leg.
+fn street_leg(
+    request: &TransitRouteRequest,
+    leg_type: TransitLegType,
+    from: LegEnd,
+    to: LegEnd,
+    (departure_s, arrival_s): (u32, u32),
+    mode: AccessMode,
+    network_path: Option<TransitStreetPath>,
+) -> TransitLeg {
+    TransitLeg {
+        leg_type,
+        departure_s,
+        arrival_s,
+        street_mode: Some(mode),
+        geometry: street_geometry_if_requested(
+            request,
+            network_path.as_ref(),
+            from.position,
+            to.position,
+        ),
+        network_path,
+        from_id: from.id,
+        to_id: to.id,
+        from_name: from.name,
+        to_name: to.name,
+        from_feed_id: from.feed_id,
+        to_feed_id: to.feed_id,
+        ..TransitLeg::default()
+    }
+}
+
+fn transfer_leg<N: SearchNetwork>(
+    network: &N,
+    request: &TransitRouteRequest,
+    (from_stop, to_stop): (u32, u32),
+    (departure_s, walk_s): (u32, u32),
+    network_transfer: Option<u32>,
+) -> Result<TransitLeg> {
+    Ok(TransitLeg {
+        link: network.link_reason(from_stop, to_stop),
+        ..street_leg(
+            request,
+            TransitLegType::Transfer,
+            LegEnd::stop(network, from_stop),
+            LegEnd::stop(network, to_stop),
+            (departure_s, departure_s.saturating_add(walk_s)),
+            AccessMode::Walk,
+            network.transfer_path(from_stop, to_stop, network_transfer)?,
+        )
+    })
+}
+
+fn ride_leg<N: SearchNetwork>(
+    network: &N,
+    request: &TransitRouteRequest,
+    connection_index: u32,
+    connection: &TransitConnection,
+) -> TransitLeg {
+    let from = network.stop(connection.from_stop_index);
+    let to = network.stop(connection.to_stop_index);
+    let route = network.route(connection.route_index);
+    let trip = network.trip(connection.trip_index);
+    let feed_id = network
+        .stop_feed_id(connection.from_stop_index)
+        .map(str::to_owned);
+    TransitLeg {
+        leg_type: TransitLegType::Transit,
+        from_id: from.stop_id.clone(),
+        to_id: to.stop_id.clone(),
+        from_name: from.name.clone(),
+        to_name: to.name.clone(),
+        departure_s: connection.departure_s,
+        arrival_s: connection.arrival_s,
+        mode: Some(route.mode),
+        route_id: Some(route.route_id.clone()),
+        route_short_name: Some(route.short_name.clone()),
+        trip_id: Some(trip.trip_id.clone()),
+        run_index: Some(network.reported_run(connection)),
+        headsign: Some(trip.headsign.clone()),
+        geometry: transit_connection_geometry_if_requested(request, network, *connection),
+        from_feed_id: feed_id.clone(),
+        to_feed_id: feed_id.clone(),
+        feed_id,
+        realtime: network
+            .leg_realtime(connection_index, connection)
+            .map(Box::new),
+        ..TransitLeg::default()
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn reconstruct_legs<N: SearchNetwork, S: BuildHasher>(
+    network: &N,
     request: &TransitRouteRequest,
     prev: &HashMap<StateKey, PrevStep, S>,
     final_state: StateKey,
     arrival_s: u32,
     egress_time_s: u32,
     egress_mode: AccessMode,
-    egress_network_path: Option<crate::model::TransitStreetPath>,
+    egress_network_path: Option<TransitStreetPath>,
 ) -> Result<Vec<TransitLeg>> {
-    let final_stop = &bundle.stops[final_state.stop_index as usize];
-    let mut legs = vec![TransitLeg {
-        leg_type: TransitLegType::Egress,
-        from_id: final_stop.stop_id.clone(),
-        to_id: request.destination.id.clone(),
-        from_name: final_stop.name.clone(),
-        to_name: request.destination.id.clone(),
-        departure_s: arrival_s.saturating_sub(egress_time_s),
-        arrival_s,
-        mode: None,
-        street_mode: Some(egress_mode),
-        route_id: None,
-        route_short_name: None,
-        trip_id: None,
-        run_index: None,
-        headsign: None,
-        geometry: street_geometry_if_requested(
-            request,
-            egress_network_path.as_ref(),
-            [final_stop.lon, final_stop.lat],
-            [request.destination.lon, request.destination.lat],
-        ),
-        geometry_elevation_source: None,
-        network_path: egress_network_path,
-    }];
+    let destination = &request.destination;
+    let mut legs = vec![street_leg(
+        request,
+        TransitLegType::Egress,
+        LegEnd::stop(network, final_state.stop_index),
+        LegEnd::point(&destination.id, destination.lon, destination.lat),
+        (arrival_s.saturating_sub(egress_time_s), arrival_s),
+        egress_mode,
+        egress_network_path,
+    )];
     let mut cursor = final_state;
     while let Some(step) = prev.get(&cursor) {
         match step {
@@ -60,32 +167,17 @@ pub(crate) fn reconstruct_legs<S: BuildHasher>(
                 mode,
                 network_path,
             } => {
-                let stop = &bundle.stops[cursor.stop_index as usize];
-                let access_s = *time_s;
-                legs.push(TransitLeg {
-                    leg_type: TransitLegType::Access,
-                    from_id: from_id.clone(),
-                    to_id: stop.stop_id.clone(),
-                    from_name: from_name.clone(),
-                    to_name: stop.name.clone(),
-                    departure_s: *departure_s,
-                    arrival_s: departure_s.saturating_add(access_s),
-                    mode: None,
-                    street_mode: Some(*mode),
-                    route_id: None,
-                    route_short_name: None,
-                    trip_id: None,
-                    run_index: None,
-                    headsign: None,
-                    geometry: street_geometry_if_requested(
-                        request,
-                        network_path.as_ref(),
-                        [*from_lon, *from_lat],
-                        [stop.lon, stop.lat],
-                    ),
-                    geometry_elevation_source: None,
-                    network_path: network_path.clone(),
-                });
+                let mut origin = LegEnd::point(from_id, *from_lon, *from_lat);
+                origin.name.clone_from(from_name);
+                legs.push(street_leg(
+                    request,
+                    TransitLegType::Access,
+                    origin,
+                    LegEnd::stop(network, cursor.stop_index),
+                    (*departure_s, departure_s.saturating_add(*time_s)),
+                    *mode,
+                    network_path.clone(),
+                ));
                 break;
             }
             PrevStep::Transfer {
@@ -94,68 +186,25 @@ pub(crate) fn reconstruct_legs<S: BuildHasher>(
                 travel_time_s,
                 network_transfer,
             } => {
-                let network_path = runtime.transfer_path(*network_transfer)?;
-                let from = &bundle.stops[previous.stop_index as usize];
-                let to = &bundle.stops[cursor.stop_index as usize];
-                let walk_s = *travel_time_s;
-                legs.push(TransitLeg {
-                    leg_type: TransitLegType::Transfer,
-                    from_id: from.stop_id.clone(),
-                    to_id: to.stop_id.clone(),
-                    from_name: from.name.clone(),
-                    to_name: to.name.clone(),
-                    departure_s: *departure_s,
-                    arrival_s: departure_s.saturating_add(walk_s),
-                    mode: None,
-                    street_mode: Some(AccessMode::Walk),
-                    route_id: None,
-                    route_short_name: None,
-                    trip_id: None,
-                    run_index: None,
-                    headsign: None,
-                    geometry: street_geometry_if_requested(
-                        request,
-                        network_path.as_ref(),
-                        [from.lon, from.lat],
-                        [to.lon, to.lat],
-                    ),
-                    geometry_elevation_source: None,
-                    network_path,
-                });
+                legs.push(transfer_leg(
+                    network,
+                    request,
+                    (previous.stop_index, cursor.stop_index),
+                    (*departure_s, *travel_time_s),
+                    *network_transfer,
+                )?);
                 cursor = *previous;
             }
             PrevStep::Transit {
                 previous,
                 connection,
             } => {
-                let from = &bundle.stops[connection.from_stop_index as usize];
-                let to = &bundle.stops[connection.to_stop_index as usize];
-                let route = &bundle.routes[connection.route_index as usize];
-                let trip = &bundle.trips[connection.trip_index as usize];
-                let _ = runtime;
-                legs.push(TransitLeg {
-                    leg_type: TransitLegType::Transit,
-                    from_id: from.stop_id.clone(),
-                    to_id: to.stop_id.clone(),
-                    from_name: from.name.clone(),
-                    to_name: to.name.clone(),
-                    departure_s: connection.departure_s,
-                    arrival_s: connection.arrival_s,
-                    mode: Some(route.mode),
-                    street_mode: None,
-                    route_id: Some(route.route_id.clone()),
-                    route_short_name: Some(route.short_name.clone()),
-                    trip_id: Some(trip.trip_id.clone()),
-                    run_index: Some(connection.run_index),
-                    headsign: Some(trip.headsign.clone()),
-                    geometry: transit_connection_geometry_if_requested(
-                        request,
-                        bundle,
-                        *connection,
-                    ),
-                    geometry_elevation_source: None,
-                    network_path: None,
-                });
+                legs.push(ride_leg(
+                    network,
+                    request,
+                    cursor.connection_index,
+                    connection,
+                ));
                 cursor = *previous;
             }
         }
@@ -172,8 +221,8 @@ pub(crate) fn reconstruct_legs<S: BuildHasher>(
 /// leg starts at the last alighting. Returns the journey arrival time with the
 /// legs.
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn reconstruct_arrive_by_legs<S: BuildHasher>(
-    runtime: &TransitRuntime<'_>,
+pub(crate) fn reconstruct_arrive_by_legs<N: SearchNetwork, S: BuildHasher>(
+    network: &N,
     request: &TransitRouteRequest,
     next: &HashMap<BackwardStateKey, BackwardStep, S>,
     start_state: BackwardStateKey,
@@ -182,33 +231,17 @@ pub(crate) fn reconstruct_arrive_by_legs<S: BuildHasher>(
     access_mode: AccessMode,
     access_network_path: Option<TransitStreetPath>,
 ) -> Result<(u32, Vec<TransitLeg>)> {
-    let bundle = runtime.bundle;
-    let access_stop = &bundle.stops[start_state.stop_index as usize];
+    let origin = &request.origin;
     let mut previous_arrival_s = departure_s.saturating_add(access_time_s);
-    let mut legs = vec![TransitLeg {
-        leg_type: TransitLegType::Access,
-        from_id: request.origin.id.clone(),
-        to_id: access_stop.stop_id.clone(),
-        from_name: request.origin.id.clone(),
-        to_name: access_stop.name.clone(),
-        departure_s,
-        arrival_s: previous_arrival_s,
-        mode: None,
-        street_mode: Some(access_mode),
-        route_id: None,
-        route_short_name: None,
-        trip_id: None,
-        run_index: None,
-        headsign: None,
-        geometry: street_geometry_if_requested(
-            request,
-            access_network_path.as_ref(),
-            [request.origin.lon, request.origin.lat],
-            [access_stop.lon, access_stop.lat],
-        ),
-        geometry_elevation_source: None,
-        network_path: access_network_path,
-    }];
+    let mut legs = vec![street_leg(
+        request,
+        TransitLegType::Access,
+        LegEnd::point(&origin.id, origin.lon, origin.lat),
+        LegEnd::stop(network, start_state.stop_index),
+        (departure_s, previous_arrival_s),
+        access_mode,
+        access_network_path,
+    )];
 
     let mut cursor = start_state;
     loop {
@@ -218,33 +251,10 @@ pub(crate) fn reconstruct_arrive_by_legs<S: BuildHasher>(
         match step {
             BackwardStep::Board { next } => cursor = *next,
             BackwardStep::Ride { connection, next } => {
-                let from = &bundle.stops[connection.from_stop_index as usize];
-                let to = &bundle.stops[connection.to_stop_index as usize];
-                let route = &bundle.routes[connection.route_index as usize];
-                let trip = &bundle.trips[connection.trip_index as usize];
-                legs.push(TransitLeg {
-                    leg_type: TransitLegType::Transit,
-                    from_id: from.stop_id.clone(),
-                    to_id: to.stop_id.clone(),
-                    from_name: from.name.clone(),
-                    to_name: to.name.clone(),
-                    departure_s: connection.departure_s,
-                    arrival_s: connection.arrival_s,
-                    mode: Some(route.mode),
-                    street_mode: None,
-                    route_id: Some(route.route_id.clone()),
-                    route_short_name: Some(route.short_name.clone()),
-                    trip_id: Some(trip.trip_id.clone()),
-                    run_index: Some(connection.run_index),
-                    headsign: Some(trip.headsign.clone()),
-                    geometry: transit_connection_geometry_if_requested(
-                        request,
-                        bundle,
-                        *connection,
-                    ),
-                    geometry_elevation_source: None,
-                    network_path: None,
-                });
+                let BackwardStance::Aboard(connection_index) = cursor.stance else {
+                    bail!("arrive-by journey chain rides without a vehicle");
+                };
+                legs.push(ride_leg(network, request, connection_index, connection));
                 previous_arrival_s = connection.arrival_s;
                 cursor = *next;
             }
@@ -253,36 +263,18 @@ pub(crate) fn reconstruct_arrive_by_legs<S: BuildHasher>(
                 travel_time_s,
                 network_transfer,
             } => {
-                let network_path = runtime.transfer_path(*network_transfer)?;
-                let from = &bundle.stops[cursor.stop_index as usize];
-                let to = &bundle.stops[next.stop_index as usize];
-                let transfer_departure_s =
-                    previous_arrival_s.saturating_add(request.modes.transfer_slack_s);
-                previous_arrival_s = transfer_departure_s.saturating_add(*travel_time_s);
-                legs.push(TransitLeg {
-                    leg_type: TransitLegType::Transfer,
-                    from_id: from.stop_id.clone(),
-                    to_id: to.stop_id.clone(),
-                    from_name: from.name.clone(),
-                    to_name: to.name.clone(),
-                    departure_s: transfer_departure_s,
-                    arrival_s: previous_arrival_s,
-                    mode: None,
-                    street_mode: Some(AccessMode::Walk),
-                    route_id: None,
-                    route_short_name: None,
-                    trip_id: None,
-                    run_index: None,
-                    headsign: None,
-                    geometry: street_geometry_if_requested(
-                        request,
-                        network_path.as_ref(),
-                        [from.lon, from.lat],
-                        [to.lon, to.lat],
+                let leg = transfer_leg(
+                    network,
+                    request,
+                    (cursor.stop_index, next.stop_index),
+                    (
+                        previous_arrival_s.saturating_add(request.modes.transfer_slack_s),
+                        *travel_time_s,
                     ),
-                    geometry_elevation_source: None,
-                    network_path,
-                });
+                    *network_transfer,
+                )?;
+                previous_arrival_s = leg.arrival_s;
+                legs.push(leg);
                 cursor = *next;
             }
             BackwardStep::Egress {
@@ -290,39 +282,24 @@ pub(crate) fn reconstruct_arrive_by_legs<S: BuildHasher>(
                 mode,
                 network_path,
             } => {
-                let from = &bundle.stops[cursor.stop_index as usize];
+                let destination = &request.destination;
                 let arrival_s = previous_arrival_s.saturating_add(*time_s);
-                legs.push(TransitLeg {
-                    leg_type: TransitLegType::Egress,
-                    from_id: from.stop_id.clone(),
-                    to_id: request.destination.id.clone(),
-                    from_name: from.name.clone(),
-                    to_name: request.destination.id.clone(),
-                    departure_s: previous_arrival_s,
-                    arrival_s,
-                    mode: None,
-                    street_mode: Some(*mode),
-                    route_id: None,
-                    route_short_name: None,
-                    trip_id: None,
-                    run_index: None,
-                    headsign: None,
-                    geometry: street_geometry_if_requested(
-                        request,
-                        network_path.as_ref(),
-                        [from.lon, from.lat],
-                        [request.destination.lon, request.destination.lat],
-                    ),
-                    geometry_elevation_source: None,
-                    network_path: network_path.clone(),
-                });
+                legs.push(street_leg(
+                    request,
+                    TransitLegType::Egress,
+                    LegEnd::stop(network, cursor.stop_index),
+                    LegEnd::point(&destination.id, destination.lon, destination.lat),
+                    (previous_arrival_s, arrival_s),
+                    *mode,
+                    network_path.clone(),
+                ));
                 return Ok((arrival_s, legs));
             }
         }
     }
 }
 
-pub(crate) fn coalesce_transit_legs(legs: &mut Vec<TransitLeg>) {
+pub fn coalesce_transit_legs(legs: &mut Vec<TransitLeg>) {
     let mut coalesced = Vec::<TransitLeg>::new();
     for leg in legs.drain(..) {
         if let Some(last) = coalesced.last_mut()
@@ -330,7 +307,12 @@ pub(crate) fn coalesce_transit_legs(legs: &mut Vec<TransitLeg>) {
             && leg.leg_type == TransitLegType::Transit
             && last.run_index == leg.run_index
             && last.to_id == leg.from_id
+            && last.feed_id == leg.feed_id
         {
+            if let (Some(last), Some(leg)) = (last.realtime.as_mut(), leg.realtime.as_ref()) {
+                last.scheduled_arrival_s = leg.scheduled_arrival_s;
+                last.arrival_delay_s = leg.arrival_delay_s;
+            }
             last.to_id = leg.to_id;
             last.to_name = leg.to_name;
             last.arrival_s = leg.arrival_s;
@@ -390,22 +372,9 @@ pub(crate) fn split_indoor_legs(legs: &mut Vec<TransitLeg>) {
         }
         let mut indoor = TransitLeg {
             leg_type: TransitLegType::Indoor,
-            from_id: String::new(),
-            to_id: String::new(),
-            from_name: String::new(),
-            to_name: String::new(),
-            departure_s: 0,
-            arrival_s: 0,
-            mode: None,
-            street_mode: None,
-            route_id: None,
-            route_short_name: None,
-            trip_id: None,
-            run_index: None,
-            headsign: None,
             geometry: part.geometry.clone(),
             geometry_elevation_source: Some("indoor".into()),
-            network_path: None,
+            ..TransitLeg::default()
         };
         let entrance = (part.entrance_id.clone(), part.entrance_name.clone());
         let path = crate::model::TransitStreetPath {
@@ -440,19 +409,21 @@ pub(crate) fn split_indoor_legs(legs: &mut Vec<TransitLeg>) {
     *legs = out;
 }
 
-pub(crate) fn build_transit_route_stops(legs: &[TransitLeg]) -> Vec<TransitRouteStop> {
+pub fn build_transit_route_stops(legs: &[TransitLeg]) -> Vec<TransitRouteStop> {
     let mut stops = Vec::new();
     for leg in legs
         .iter()
         .filter(|leg| leg.leg_type == TransitLegType::Transit)
     {
+        let live = leg.realtime.as_deref();
+        let scheduled_departure_s = live.and_then(|live| live.scheduled_departure_s);
+        let scheduled_arrival_s = live.and_then(|live| live.scheduled_arrival_s);
         let Some((&from, &to)) = leg.geometry.first().zip(leg.geometry.last()) else {
             continue;
         };
-        if stops
-            .last()
-            .is_none_or(|stop: &TransitRouteStop| stop.stop_id != leg.from_id)
-        {
+        if stops.last().is_none_or(|stop: &TransitRouteStop| {
+            stop.stop_id != leg.from_id || stop.feed_id != leg.feed_id
+        }) {
             stops.push(TransitRouteStop {
                 sequence: stops.len() as u32 + 1,
                 stop_id: leg.from_id.clone(),
@@ -467,6 +438,9 @@ pub(crate) fn build_transit_route_stops(legs: &[TransitLeg]) -> Vec<TransitRoute
                 route_short_name: leg.route_short_name.clone(),
                 trip_id: leg.trip_id.clone(),
                 headsign: leg.headsign.clone(),
+                feed_id: leg.feed_id.clone(),
+                scheduled_arrival_s: None,
+                scheduled_departure_s,
             });
         } else if let Some(previous) = stops.last_mut() {
             previous.departure_s = Some(leg.departure_s);
@@ -475,6 +449,7 @@ pub(crate) fn build_transit_route_stops(legs: &[TransitLeg]) -> Vec<TransitRoute
             previous.route_short_name = leg.route_short_name.clone();
             previous.trip_id = leg.trip_id.clone();
             previous.headsign = leg.headsign.clone();
+            previous.scheduled_departure_s = scheduled_departure_s;
         }
         stops.push(TransitRouteStop {
             sequence: stops.len() as u32 + 1,
@@ -490,14 +465,15 @@ pub(crate) fn build_transit_route_stops(legs: &[TransitLeg]) -> Vec<TransitRoute
             route_short_name: leg.route_short_name.clone(),
             trip_id: leg.trip_id.clone(),
             headsign: leg.headsign.clone(),
+            feed_id: leg.feed_id.clone(),
+            scheduled_arrival_s,
+            scheduled_departure_s: None,
         });
     }
     stops
 }
 
-pub(crate) fn build_transit_route_stop_segments(
-    legs: &[TransitLeg],
-) -> Vec<TransitRouteStopSegment> {
+pub fn build_transit_route_stop_segments(legs: &[TransitLeg]) -> Vec<TransitRouteStopSegment> {
     legs.iter()
         .filter(|leg| leg.leg_type == TransitLegType::Transit)
         .enumerate()
@@ -517,26 +493,27 @@ pub(crate) fn build_transit_route_stop_segments(
             headsign: leg.headsign.clone(),
             geometry: leg.geometry.clone(),
             geometry_elevation_source: leg.geometry_elevation_source.clone(),
+            feed_id: leg.feed_id.clone(),
         })
         .collect()
 }
 
-pub(crate) fn transit_leg_minimums_enabled(modes: &TransitModeOptions) -> bool {
+pub fn transit_leg_minimums_enabled(modes: &TransitModeOptions) -> bool {
     modes.min_transit_leg_duration_s > 0 || modes.min_transit_leg_distance_m > 0.0
 }
 
-pub(crate) fn transit_legs_satisfy_minimums(
-    bundle: &TransitBundle,
+pub(crate) fn transit_legs_satisfy_minimums<N: SearchNetwork>(
+    network: &N,
     legs: &[TransitLeg],
     modes: &TransitModeOptions,
 ) -> bool {
     legs.iter()
         .filter(|leg| leg.leg_type == TransitLegType::Transit)
-        .all(|leg| transit_leg_satisfies_minimums(bundle, leg, modes))
+        .all(|leg| transit_leg_satisfies_minimums(network, leg, modes))
 }
 
-fn transit_leg_satisfies_minimums(
-    bundle: &TransitBundle,
+fn transit_leg_satisfies_minimums<N: SearchNetwork>(
+    network: &N,
     leg: &TransitLeg,
     modes: &TransitModeOptions,
 ) -> bool {
@@ -547,7 +524,7 @@ fn transit_leg_satisfies_minimums(
     let duration_ok = modes.min_transit_leg_duration_s == 0
         || leg.arrival_s.saturating_sub(leg.departure_s) >= modes.min_transit_leg_duration_s;
     let distance_ok = modes.min_transit_leg_distance_m <= 0.0
-        || transit_leg_distance_m(bundle, leg)
+        || transit_leg_distance_m(network, leg)
             .is_some_and(|distance_m| distance_m >= modes.min_transit_leg_distance_m);
 
     if modes.min_transit_leg_duration_s > 0 && modes.min_transit_leg_distance_m > 0.0 {
@@ -557,16 +534,14 @@ fn transit_leg_satisfies_minimums(
     }
 }
 
-fn transit_leg_distance_m(bundle: &TransitBundle, leg: &TransitLeg) -> Option<f64> {
+fn transit_leg_distance_m<N: SearchNetwork>(network: &N, leg: &TransitLeg) -> Option<f64> {
     if leg.geometry.len() >= 2 {
         return Some(linestring_distance_m(&leg.geometry));
     }
 
-    let from = bundle
-        .stops
-        .iter()
-        .find(|stop| stop.stop_id == leg.from_id)?;
-    let to = bundle.stops.iter().find(|stop| stop.stop_id == leg.to_id)?;
+    let feed_id = leg.feed_id.as_deref();
+    let from = network.find_stop(feed_id, &leg.from_id)?;
+    let to = network.find_stop(feed_id, &leg.to_id)?;
     Some(haversine_m(from.lon, from.lat, to.lon, to.lat))
 }
 
@@ -577,7 +552,7 @@ fn linestring_distance_m(points: &[[f64; 3]]) -> f64 {
         .sum()
 }
 
-pub(crate) fn summarize_legs(
+pub fn summarize_legs(
     departure_s: u32,
     arrival_s: u32,
     legs: &[TransitLeg],
@@ -622,9 +597,9 @@ fn geometry_if_requested(
     }
 }
 
-fn street_geometry_if_requested(
+pub fn street_geometry_if_requested(
     request: &TransitRouteRequest,
-    path: Option<&crate::model::TransitStreetPath>,
+    path: Option<&TransitStreetPath>,
     from: [f64; 2],
     to: [f64; 2],
 ) -> Vec<[f64; 3]> {
@@ -637,13 +612,13 @@ fn street_geometry_if_requested(
     geometry_if_requested(request, from, to)
 }
 
-fn transit_connection_geometry_if_requested(
+fn transit_connection_geometry_if_requested<N: SearchNetwork>(
     request: &TransitRouteRequest,
-    bundle: &TransitBundle,
+    network: &N,
     connection: TransitConnection,
 ) -> Vec<[f64; 3]> {
     if transit_geometry_requested(request) {
-        transit_connection_geometry(bundle, connection)
+        transit_connection_geometry(network, connection)
             .into_iter()
             .map(|point| [point[0], point[1], 0.0])
             .collect()
@@ -652,66 +627,65 @@ fn transit_connection_geometry_if_requested(
     }
 }
 
-fn transit_geometry_requested(request: &TransitRouteRequest) -> bool {
+pub fn transit_geometry_requested(request: &TransitRouteRequest) -> bool {
     request.returns.include_geometry
         || request.returns.include_stops
         || request.returns.include_stop_segments
 }
 
-pub(crate) fn transit_connection_geometry(
-    bundle: &TransitBundle,
+pub(crate) fn transit_connection_geometry<N: SearchNetwork>(
+    network: &N,
     connection: TransitConnection,
 ) -> Vec<[f64; 2]> {
-    transit_connection_geometry_cached(bundle, connection, &mut ShapePointIndexCache::default())
+    transit_connection_geometry_cached(network, connection, &mut ShapePointIndexCache::default())
 }
 
 /// Memoizes the nearest-shape-point search per (shape, stop) pair. Segment
 /// materialization touches the same trip shapes many times; without the cache
-/// every segment re-scans the full shape polyline twice.
+/// every segment re-scans the full shape polyline twice. A circular line
+/// passes a stop more than once, so a stop can have several nearest points.
 #[derive(Default)]
 pub(crate) struct ShapePointIndexCache {
-    indexes: HashMap<(u32, u32), usize>,
+    indexes: HashMap<(u32, u32), Vec<usize>>,
 }
 
 impl ShapePointIndexCache {
-    fn index(
-        &mut self,
-        shape: &TransitShape,
-        shape_index: u32,
-        stop_index: u32,
-        point: [f64; 2],
-    ) -> usize {
-        *self
-            .indexes
+    fn find(&mut self, shape: &TransitShape, shape_index: u32, stop_index: u32, point: [f64; 2]) {
+        self.indexes
             .entry((shape_index, stop_index))
-            .or_insert_with(|| nearest_shape_point_index(&shape.points, point))
+            .or_insert_with(|| nearest_shape_point_indexes(&shape.points, point));
+    }
+
+    fn get(&self, shape_index: u32, stop_index: u32) -> &[usize] {
+        &self.indexes[&(shape_index, stop_index)]
     }
 }
 
-pub(crate) fn transit_connection_geometry_cached(
-    bundle: &TransitBundle,
+pub(crate) fn transit_connection_geometry_cached<N: SearchNetwork>(
+    network: &N,
     connection: TransitConnection,
     cache: &mut ShapePointIndexCache,
 ) -> Vec<[f64; 2]> {
-    let from = &bundle.stops[connection.from_stop_index as usize];
-    let to = &bundle.stops[connection.to_stop_index as usize];
+    let from = network.stop(connection.from_stop_index);
+    let to = network.stop(connection.to_stop_index);
     let from_point = [from.lon, from.lat];
     let to_point = [to.lon, to.lat];
-    let Some(shape_index) = bundle.trips[connection.trip_index as usize].shape_index else {
-        return vec![from_point, to_point];
-    };
-    let Some(shape) = bundle.shapes.get(shape_index as usize) else {
+    let Some((shape_index, shape)) = network.trip_shape(connection.trip_index) else {
         return vec![from_point, to_point];
     };
     if shape.points.len() < 2 {
         return vec![from_point, to_point];
     }
-    let from_index = cache.index(shape, shape_index, connection.from_stop_index, from_point);
-    let to_index = cache.index(shape, shape_index, connection.to_stop_index, to_point);
+    cache.find(shape, shape_index, connection.from_stop_index, from_point);
+    cache.find(shape, shape_index, connection.to_stop_index, to_point);
+    let (from_index, to_index) = shape_visit(
+        cache.get(shape_index, connection.from_stop_index),
+        cache.get(shape_index, connection.to_stop_index),
+    );
     shape_geometry_between_stops(shape, from_point, to_point, from_index, to_index)
 }
 
-fn shape_geometry_between_stops(
+pub fn shape_geometry_between_stops(
     shape: &TransitShape,
     from: [f64; 2],
     to: [f64; 2],
@@ -721,12 +695,12 @@ fn shape_geometry_between_stops(
     let mut geometry = Vec::new();
     push_unique_point(&mut geometry, from);
     if from_index <= to_index {
-        for point in &shape.points[from_index..=to_index] {
-            push_unique_point(&mut geometry, *point);
+        for index in from_index..=to_index {
+            push_unique_point(&mut geometry, shape.points.get(index));
         }
     } else {
-        for point in shape.points[to_index..=from_index].iter().rev() {
-            push_unique_point(&mut geometry, *point);
+        for index in (to_index..=from_index).rev() {
+            push_unique_point(&mut geometry, shape.points.get(index));
         }
     }
     push_unique_point(&mut geometry, to);
@@ -737,15 +711,48 @@ fn shape_geometry_between_stops(
     }
 }
 
-fn nearest_shape_point_index(points: &[[f64; 2]], target: [f64; 2]) -> usize {
-    points
-        .iter()
-        .enumerate()
-        .min_by(|(_, left), (_, right)| {
-            point_distance_key(**left, target).total_cmp(&point_distance_key(**right, target))
-        })
-        .map(|(index, _)| index)
-        .unwrap_or_default()
+/// The part of a shape between two stops that follow each other in a trip:
+/// the shortest stretch that runs forwards, or the first point of each when
+/// the shape never runs from one to the other.
+pub fn shape_visit(from: &[usize], to: &[usize]) -> (usize, usize) {
+    let mut best = (from[0], to[0]);
+    if from.len() == 1 && to.len() == 1 {
+        return best;
+    }
+    let mut shortest = usize::MAX;
+    for &to_index in to {
+        // Both lists are in shape order: the last visit before this one.
+        let before = from.partition_point(|&index| index < to_index);
+        if before > 0 && to_index - from[before - 1] < shortest {
+            shortest = to_index - from[before - 1];
+            best = (from[before - 1], to_index);
+        }
+    }
+    best
+}
+
+/// The points of a shape nearest to a place, in shape order: several when
+/// the shape passes the same point more than once, never none.
+pub fn nearest_shape_point_indexes(points: &TransitShapePoints, target: [f64; 2]) -> Vec<usize> {
+    let mut nearest = f64::INFINITY;
+    let mut indexes = vec![0];
+    points.for_each(|index, point| {
+        // The latitude difference alone is a lower bound of the distance, and
+        // rules most points out without the cosine.
+        let dy = point[1] - target[1];
+        if dy * dy > nearest {
+            return;
+        }
+        let distance = point_distance_key(point, target);
+        if distance < nearest {
+            nearest = distance;
+            indexes.clear();
+            indexes.push(index);
+        } else if distance == nearest && indexes.last() != Some(&index) {
+            indexes.push(index);
+        }
+    });
+    indexes
 }
 
 fn point_distance_key(left: [f64; 2], right: [f64; 2]) -> f64 {
@@ -765,17 +772,24 @@ fn push_unique_point(points: &mut Vec<[f64; 2]>, point: [f64; 2]) {
     }
 }
 
-pub(crate) fn seconds_for_distance(distance_m: f64, speed_kph: f64) -> u32 {
+/// Walks between stops are priced with it in the inner loops, so it stays
+/// inline, and rounds up without the library call of `ceil`.
+#[inline]
+pub fn seconds_for_distance(distance_m: f64, speed_kph: f64) -> u32 {
     if speed_kph <= 0.0 {
         return u32::MAX / 4;
     }
     if distance_m == 0.0 && speed_kph.is_finite() {
         return 0;
     }
-    ((distance_m / (speed_kph * 1000.0 / 3600.0)).ceil() as u32).max(1)
+    let time_s = distance_m / (speed_kph * 1000.0 / 3600.0);
+    let whole_s = time_s as u32;
+    whole_s
+        .saturating_add(u32::from(f64::from(whole_s) < time_s))
+        .max(1)
 }
 
-pub(crate) fn haversine_m(lon_a: f64, lat_a: f64, lon_b: f64, lat_b: f64) -> f64 {
+pub fn haversine_m(lon_a: f64, lat_a: f64, lon_b: f64, lat_b: f64) -> f64 {
     let earth_radius_m = 6_371_000.0_f64;
     let lat1 = lat_a.to_radians();
     let lat2 = lat_b.to_radians();
@@ -783,4 +797,25 @@ pub(crate) fn haversine_m(lon_a: f64, lat_a: f64, lon_b: f64, lat_b: f64) -> f64
     let dlon = (lon_b - lon_a).to_radians();
     let a = (dlat / 2.0).sin().powi(2) + lat1.cos() * lat2.cos() * (dlon / 2.0).sin().powi(2);
     2.0 * earth_radius_m * a.clamp(0.0, 1.0).sqrt().asin()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::seconds_for_distance;
+
+    #[test]
+    fn walking_times_round_up() {
+        for speed_kph in [4.5, 4.8, 5.0, 15.0, 0.001, f64::INFINITY, f64::NAN] {
+            let distances = (0..20_000).map(|step| f64::from(step) * 0.0625);
+            for distance_m in distances.chain([1e-12, 1e9, 1e300, f64::NAN, f64::INFINITY]) {
+                let expected = if distance_m == 0.0 && speed_kph.is_finite() {
+                    0
+                } else {
+                    ((distance_m / (speed_kph * 1000.0 / 3600.0)).ceil() as u32).max(1)
+                };
+                let time_s = seconds_for_distance(distance_m, speed_kph);
+                assert_eq!(time_s, expected, "{distance_m} m at {speed_kph} km/h");
+            }
+        }
+    }
 }

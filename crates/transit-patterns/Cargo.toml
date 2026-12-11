@@ -1,0 +1,30 @@
+[package]
+name = "netweevil-transit-patterns"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+description = "Pattern timetable and router for very large GTFS feeds in NetWeevil"
+repository.workspace = true
+keywords.workspace = true
+categories.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+bincode.workspace = true
+bytemuck.workspace = true
+chrono-tz.workspace = true
+csv.workspace = true
+memmap2.workspace = true
+netweevil-core = { path = "../core" }
+netweevil-transit = { path = "../transit" }
+rayon.workspace = true
+serde.workspace = true
+time.workspace = true
+zip.workspace = true
+
+[dev-dependencies]
+serde_json.workspace = true
+
+[lints]
+workspace = true

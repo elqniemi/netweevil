@@ -16,10 +16,12 @@ pub mod dem;
 mod elevation;
 mod geopackage;
 mod guidance;
+mod heap;
 mod import;
 pub mod indoor;
 mod mapping;
 mod memory;
+pub mod network_edit;
 mod opening_hours;
 mod osm_change;
 mod osm_features;
@@ -36,6 +38,7 @@ mod update;
 mod vehicle_tags;
 mod wkb;
 
+pub use acceleration::extended_acceleration;
 pub use audit::{
     AttributeDrift, AttributeSchemaDrift, DatasetAuditReport, EdgeAttributeLinkDrift,
     GeometryDrift, GeometrySegment, audit_geopackage_dataset,
@@ -44,6 +47,7 @@ pub use compact::{
     CompactionMode, CompactionOptions, DEFAULT_COMPACTION_TOLERANCE_M, MAX_COMPACTION_TOLERANCE_M,
 };
 pub use dem::ElevationSampler;
+pub use heap::return_freed_memory_early;
 pub use import::{
     DatasetImportOptions, DatasetImportProgress, DatasetImportStage, DemImportOptions,
     detect_source_format, import_dataset,

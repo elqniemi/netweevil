@@ -9,7 +9,6 @@ use netweevil_site::build_site;
 use serde_json::{Value, json};
 
 use super::*;
-use crate::simulation::SimulationRegistry;
 use crate::state::Workspace;
 
 fn state_with_demo_site() -> ApiState {
@@ -42,10 +41,7 @@ fn state_with_demo_site() -> ApiState {
         source,
     )
     .unwrap();
-    ApiState {
-        workspace: Arc::new(Workspace::new(paths, None)),
-        simulations: Arc::new(SimulationRegistry::default()),
-    }
+    ApiState::new(Arc::new(Workspace::new(paths, None)))
 }
 
 async fn body(response: Response) -> Value {

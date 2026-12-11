@@ -6,6 +6,7 @@
 //! edge-transition arrays cost no load time and stay file-backed.
 
 mod codec;
+mod dataset_states;
 pub mod indoor;
 pub mod manifest;
 mod sectioned;
@@ -26,6 +27,9 @@ use serde::{Deserialize, Serialize};
 
 use crate::manifest::{CompiledProfileManifest, DatasetManifest, RunManifest};
 
+pub use dataset_states::{
+    DatasetState, dataset_states, delete_dataset_states, restore_dataset_state, save_dataset_state,
+};
 pub use traffic::{
     TrafficManifest, read_traffic_bundle, read_traffic_manifest, read_traffic_manifests,
     traffic_bundle_path, traffic_manifest_dir, write_traffic_bundle, write_traffic_manifest,
@@ -62,11 +66,29 @@ pub struct WorkspacePaths {
     pub indoor_bundles_dir: PathBuf,
     /// H3 cell layers: named values per cell, one JSON document per layer.
     pub cell_layers_dir: PathBuf,
+    /// The updated feed catalogue, the records and files of its downloads,
+    /// and the user's keys.
+    pub transit_catalog_dir: PathBuf,
     /// Active dataset/profile/feed selection used when `api serve` runs without arguments.
     pub workspace_config_path: PathBuf,
 }
 
 impl WorkspacePaths {
+    /// Feed sets, realtime sources, and links between transit feeds.
+    pub fn transit_networks_dir(&self) -> PathBuf {
+        self.state_dir.join("transit-networks")
+    }
+
+    /// Timetable edits: a directory for each, with a file for each version.
+    pub fn transit_edits_dir(&self) -> PathBuf {
+        self.state_dir.join("transit_edits")
+    }
+
+    /// Track networks of the datasets, which lines of edits can follow.
+    pub fn track_bundles_dir(&self) -> PathBuf {
+        self.bundles_dir.join("tracks")
+    }
+
     pub fn discover(root: impl AsRef<Path>) -> Result<Self> {
         let root = root.as_ref().to_path_buf();
         let state_dir = root.join(".netweevil");
@@ -91,6 +113,7 @@ impl WorkspacePaths {
             indoor_sites_dir: state_dir.join("indoor_sites"),
             indoor_bundles_dir: state_dir.join("bundles").join("indoor"),
             cell_layers_dir: state_dir.join("cell_layers"),
+            transit_catalog_dir: state_dir.join("transit_catalog"),
             workspace_config_path: state_dir.join("workspace.json"),
             state_dir,
         };
@@ -120,6 +143,7 @@ impl WorkspacePaths {
             &self.indoor_sites_dir,
             &self.indoor_bundles_dir,
             &self.cell_layers_dir,
+            &self.transit_catalog_dir,
         ] {
             fs::create_dir_all(dir)
                 .with_context(|| format!("creating workspace directory {}", dir.display()))?;
@@ -172,6 +196,11 @@ impl WorkspacePaths {
                 "Routing profiles created in the console, as editable YAML files.",
             ),
             entry(
+                "planner",
+                &self.state_dir.join("planner"),
+                "Parts, scenarios and plans of the scenario planner: one JSON file per version.",
+            ),
+            entry(
                 "compiled_profiles",
                 &self.compiled_profiles_dir,
                 "Manifests of profiles compiled against a dataset (rebuilt automatically when a profile changes).",
@@ -195,6 +224,11 @@ impl WorkspacePaths {
                 "cell_layers",
                 &self.cell_layers_dir,
                 "H3 cell layers: named values per cell, imported from tables or painted.",
+            ),
+            entry(
+                "transit_catalog",
+                &self.transit_catalog_dir,
+                "The updated transit feed catalogue, the timetables downloaded for catalogue references, and your feed keys.",
             ),
             entry(
                 "bundles",
@@ -629,7 +663,10 @@ pub fn prune_bundle_cache(paths: &WorkspacePaths, dry_run: bool) -> Result<Cache
             }
         }
     }
-    for dataset in datasets.values() {
+    // Saved states of datasets can come back, so their bundles stay too.
+    let states = dataset_states::all_dataset_states(paths)?;
+    let states = states.iter().map(|state| &state.manifest);
+    for dataset in datasets.values().chain(states) {
         for bundle in [
             &dataset.topology_bundle,
             &dataset.edge_name_bundle,

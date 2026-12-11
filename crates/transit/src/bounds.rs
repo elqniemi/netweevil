@@ -11,18 +11,18 @@
 //! no earlier than a given time can be in. The searches move the deadline
 //! and repeat when an estimate proves wrong, so results never depend on it.
 
-use crate::legs::seconds_for_distance;
+use crate::csr::Csr;
 use crate::model::{TransitBundle, TransitModeOptions};
 use crate::runtime::{StopCandidate, StreetCandidate};
 
 /// Timetable facts the passes need, computed once per feed.
-pub(crate) struct TimetableShape {
+pub struct TimetableShape {
     /// True when `bundle.connections` is ordered by departure time.
-    pub(crate) connections_sorted: bool,
-    pub(crate) run_count: usize,
+    pub connections_sorted: bool,
+    pub run_count: usize,
     /// Longest single connection, to turn an arrival floor into a departure
     /// floor.
-    pub(crate) max_ride_s: u32,
+    pub max_ride_s: u32,
 }
 
 impl TimetableShape {
@@ -49,28 +49,24 @@ impl TimetableShape {
 }
 
 /// Transfer walks that end at a stop, for searching towards the origin.
-pub(crate) enum ReverseWalks<'a> {
+pub enum ReverseWalks<'a> {
     /// Straight-line transfers are symmetric: the forward lists serve.
-    Symmetric(&'a [Vec<StopCandidate>]),
+    Symmetric(&'a Csr<StopCandidate>),
     /// Directed tables: `(from_stop, slot)` into the forward lists.
     Directed {
-        forward: &'a [Vec<StopCandidate>],
-        reverse: &'a [Vec<(u32, u32)>],
+        forward: &'a Csr<StopCandidate>,
+        reverse: &'a Csr<(u32, u32)>,
     },
 }
 
 impl ReverseWalks<'_> {
-    fn for_each(
+    pub fn for_each(
         &self,
         stop_index: u32,
         modes: &TransitModeOptions,
         mut visit: impl FnMut(u32, u32),
     ) {
-        let walk_s = |candidate: &StopCandidate| {
-            candidate
-                .transfer_time_s
-                .unwrap_or_else(|| seconds_for_distance(candidate.distance_m, modes.walk_speed_kph))
-        };
+        let walk_s = |candidate: &StopCandidate| candidate.walk_s(modes.walk_speed_kph);
         match self {
             Self::Symmetric(forward) => {
                 for candidate in forward[stop_index as usize]
@@ -95,22 +91,21 @@ impl ReverseWalks<'_> {
 }
 
 /// `(from_stop, slot)` lists of the transfers that end at each stop.
-pub(crate) fn reverse_transfer_slots(forward: &[Vec<StopCandidate>]) -> Vec<Vec<(u32, u32)>> {
-    let mut reverse = vec![Vec::new(); forward.len()];
-    for (from_stop, candidates) in forward.iter().enumerate() {
-        for (slot, candidate) in candidates.iter().enumerate() {
-            if candidate.stop_index as usize != from_stop
-                && let Some(incoming) = reverse.get_mut(candidate.stop_index as usize)
-            {
-                incoming.push((from_stop as u32, slot as u32));
-            }
-        }
-    }
-    reverse
+pub(crate) fn reverse_transfer_slots(forward: &Csr<StopCandidate>) -> Csr<(u32, u32)> {
+    let stops = forward.len() as u32;
+    Csr::group(
+        forward.len(),
+        forward
+            .entries()
+            .filter(move |(from_stop, _, candidate)| {
+                candidate.stop_index != *from_stop && candidate.stop_index < stops
+            })
+            .map(|(from_stop, slot, candidate)| (candidate.stop_index, (from_stop, slot))),
+    )
 }
 
 /// What the timetable pass learned about a depart-after request.
-pub(crate) enum ArrivalEstimate {
+pub enum ArrivalEstimate {
     /// No journey exists, whatever the transfer limit and transfer rules.
     Unreachable,
     /// The pass found a journey arriving at this time. It ignores the transfer
@@ -128,7 +123,7 @@ pub(crate) fn earliest_arrival_estimate(
     bundle: &TransitBundle,
     shape: &TimetableShape,
     allowed_routes: &[bool],
-    transfers: &[Vec<StopCandidate>],
+    transfers: &Csr<StopCandidate>,
     access: &[StreetCandidate],
     egress: &[StreetCandidate],
     modes: &TransitModeOptions,
@@ -190,9 +185,7 @@ pub(crate) fn earliest_arrival_estimate(
                 .iter()
                 .take_while(|transfer| transfer.distance_m <= modes.max_transfer_distance_m)
             {
-                let walk_s = transfer.transfer_time_s.unwrap_or_else(|| {
-                    seconds_for_distance(transfer.distance_m, modes.walk_speed_kph)
-                });
+                let walk_s = transfer.walk_s(modes.walk_speed_kph);
                 let slot = &mut ready[transfer.stop_index as usize];
                 *slot = (*slot).min(alighted_s.saturating_add(walk_s));
             }
@@ -218,7 +211,7 @@ fn bit_set(bits: &[u64], first_connection: usize, connection_index: u32) -> bool
 /// ignoring the transfer limit and `transfers.txt` rules (so the set errs on
 /// the side of keeping states). Built by one pass over the connections in
 /// decreasing departure order.
-pub(crate) struct Reachability {
+pub struct Reachability {
     /// First connection index the pass covers; `useful` bits start there.
     first_connection: usize,
     /// Connections worth being aboard: the rider can alight and finish, or
@@ -359,7 +352,7 @@ pub(crate) fn reachability(
 /// Which timetable states a rider who leaves the origin no earlier than a
 /// given time can be in, ignoring the transfer limit and `transfers.txt`
 /// rules. Built by one pass over the connections in departure order.
-pub(crate) struct ForwardReach {
+pub struct ForwardReach {
     first_connection: usize,
     /// Connections the rider can be aboard.
     useful: Vec<u64>,
@@ -395,7 +388,7 @@ pub(crate) fn forward_reach(
     bundle: &TransitBundle,
     shape: &TimetableShape,
     allowed_routes: &[bool],
-    transfers: &[Vec<StopCandidate>],
+    transfers: &Csr<StopCandidate>,
     access: &[StreetCandidate],
     modes: &TransitModeOptions,
     earliest_departure_s: u32,
@@ -453,9 +446,7 @@ pub(crate) fn forward_reach(
                 .iter()
                 .take_while(|transfer| transfer.distance_m <= modes.max_transfer_distance_m)
             {
-                let walk_s = transfer.transfer_time_s.unwrap_or_else(|| {
-                    seconds_for_distance(transfer.distance_m, modes.walk_speed_kph)
-                });
+                let walk_s = transfer.walk_s(modes.walk_speed_kph);
                 let slot = &mut earliest_on_foot[transfer.stop_index as usize];
                 *slot = (*slot).min(ready_s.saturating_add(walk_s));
             }

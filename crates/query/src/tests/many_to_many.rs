@@ -103,7 +103,7 @@ fn restricted_astar_matches_restricted_dijkstra_on_random_graphs() {
             .collect();
         let mut edges = Vec::new();
         let mut metrics = test_metrics();
-        metrics.edge_metrics.clear();
+        metrics.edge_metrics.make_mut().clear();
         for edge_index in 0..28 {
             let mut edge = topology.edge(0);
             edge.edge_id = EdgeId(edge_index);

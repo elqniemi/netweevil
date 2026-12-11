@@ -8,18 +8,18 @@
 
 use std::collections::{HashMap, HashSet};
 use std::fs::{self, File};
-use std::io::{BufReader, BufWriter, Read, Write};
-use std::path::{Path, PathBuf};
+use std::io::{BufWriter, Read, Write};
+use std::path::Path;
 
 use anyhow::{Context, Result, anyhow, bail, ensure};
-use csv::ByteRecord;
+use csv::{ByteRecord, StringRecord};
 use serde::{Deserialize, Serialize};
 use time::Date;
-use zip::ZipArchive;
 
+use crate::feed::{GtfsFeed, GtfsFiles};
 use crate::gtfs::{
-    GtfsFiles, StopTimeRow, build_bundle_from_files, interpolate_stop_times, parse_gtfs_date,
-    parse_iso_date,
+    FilteredStopTimes, FilteredTables, ShapeColumns, ShapeRows, StopTimeRow, build_bundle,
+    interpolate_stop_times, parse_gtfs_date, parse_iso_date,
 };
 use crate::model::{TransitBundle, TransitImportOptions};
 use crate::region::GtfsRegion;
@@ -73,6 +73,18 @@ pub struct GtfsClipOptions {
     pub route_types: Vec<u32>,
     /// `route_id` values to keep; empty keeps all.
     pub routes: Vec<String>,
+    /// `agency_name` values to keep; empty keeps all. A name that the feed
+    /// does not have gives a note and not an error, here and below: a feed
+    /// catalogue names agencies of an earlier edition.
+    pub keep_agency_names: Vec<String>,
+    /// `agency_name` values to leave out.
+    pub drop_agency_names: Vec<String>,
+    /// Leaves out `shapes.txt` and the references to it.
+    pub drop_shapes: bool,
+    /// Continues the services that run until the last date of `calendar.txt`
+    /// to the end of the service window. This makes up service days that the
+    /// publisher does not give.
+    pub extend_calendar: bool,
 }
 
 impl Default for GtfsClipOptions {
@@ -86,6 +98,10 @@ impl Default for GtfsClipOptions {
             agencies: Vec::new(),
             route_types: Vec::new(),
             routes: Vec::new(),
+            keep_agency_names: Vec::new(),
+            drop_agency_names: Vec::new(),
+            drop_shapes: false,
+            extend_calendar: false,
         }
     }
 }
@@ -143,10 +159,16 @@ pub fn clip_gtfs(
     }
     let file = File::create(target).with_context(|| format!("creating {}", target.display()))?;
     let mut sink = ZipSink {
-        writer: zip::ZipWriter::new(BufWriter::with_capacity(1 << 20, file)),
+        writer: Some(zip::ZipWriter::new(BufWriter::with_capacity(1 << 20, file))),
+        table: None,
     };
     let result = run(source, options, &mut sink).and_then(|report| {
-        let mut writer = sink.writer.finish().context("finishing the GTFS zip")?;
+        let mut writer = sink
+            .writer
+            .take()
+            .context("a table of the GTFS zip is still open")?
+            .finish()
+            .context("finishing the GTFS zip")?;
         writer.flush()?;
         Ok(report)
     });
@@ -166,14 +188,9 @@ pub fn import_gtfs_clipped(
     let mut clip = clip.clone();
     clip.service_start_date = Some(options.service_start_date.clone());
     clip.service_days = Some(options.service_days);
-    let mut sink = MemorySink::default();
+    let mut sink = ImportSink::default();
     let report = run(path.as_ref(), &clip, &mut sink)?;
-    let mut files = GtfsFiles::default();
-    for (name, bytes) in sink.files {
-        let text = String::from_utf8(bytes).with_context(|| format!("{name} is not UTF-8"))?;
-        files.insert(name, text);
-    }
-    let mut bundle = build_bundle_from_files(files, options)?;
+    let mut bundle = build_bundle(GtfsFeed::Memory(sink.files), sink.filtered, options)?;
     bundle.import_diagnostics.push(report.summary());
     Ok((bundle, report))
 }
@@ -213,84 +230,6 @@ const REQUIRED: [&str; 5] = [
     "stop_times.txt",
 ];
 
-enum Source {
-    Dir(PathBuf),
-    Zip(Box<ZipArchive<BufReader<File>>>),
-}
-
-impl Source {
-    fn open(path: &Path) -> Result<Self> {
-        if path.is_dir() {
-            return Ok(Self::Dir(path.to_path_buf()));
-        }
-        let file = File::open(path).with_context(|| format!("opening {}", path.display()))?;
-        let archive = ZipArchive::new(BufReader::new(file)).context("opening GTFS zip")?;
-        Ok(Self::Zip(Box::new(archive)))
-    }
-
-    /// The files of the feed, in the order of the source.
-    fn names(&self) -> Result<Vec<String>> {
-        match self {
-            Self::Dir(dir) => {
-                let mut names = Vec::new();
-                for entry in fs::read_dir(dir)? {
-                    let entry = entry?;
-                    if entry.file_type()?.is_file()
-                        && let Some(name) = entry.file_name().to_str()
-                    {
-                        names.push(name.to_string());
-                    }
-                }
-                names.sort();
-                Ok(names)
-            }
-            Self::Zip(archive) => Ok(archive
-                .file_names()
-                .filter(|name| !name.ends_with('/'))
-                .map(str::to_string)
-                .collect()),
-        }
-    }
-
-    fn has(&self, name: &str) -> bool {
-        match self {
-            Self::Dir(dir) => dir.join(name).is_file(),
-            Self::Zip(archive) => archive.index_for_name(name).is_some(),
-        }
-    }
-
-    /// Size of the file in bytes, uncompressed; 0 when unknown.
-    fn size(&mut self, name: &str) -> u64 {
-        match self {
-            Self::Dir(dir) => fs::metadata(dir.join(name)).map_or(0, |meta| meta.len()),
-            Self::Zip(archive) => archive.by_name(name).map_or(0, |file| file.size()),
-        }
-    }
-
-    fn read(&mut self, name: &str) -> Result<Option<Box<dyn Read + '_>>> {
-        match self {
-            Self::Dir(dir) => {
-                let path = dir.join(name);
-                if !path.is_file() {
-                    return Ok(None);
-                }
-                let file =
-                    File::open(&path).with_context(|| format!("opening {}", path.display()))?;
-                Ok(Some(Box::new(file)))
-            }
-            Self::Zip(archive) => {
-                if archive.index_for_name(name).is_none() {
-                    return Ok(None);
-                }
-                let file = archive
-                    .by_name(name)
-                    .with_context(|| format!("reading {name} from GTFS zip"))?;
-                Ok(Some(Box::new(file)))
-            }
-        }
-    }
-}
-
 /// A file of this size gets a zip64 entry. The output of the filter is at
 /// most a little larger than its input.
 const LARGE_FILE_BYTES: u64 = 1 << 30;
@@ -298,17 +237,46 @@ const LARGE_FILE_BYTES: u64 = 1 << 30;
 trait Sink {
     /// False when nothing reads the file later, so the filter can skip it.
     fn wants(&self, name: &str) -> bool;
-    /// `large` is true for a file that can pass the 4 GiB limit of a plain
-    /// zip entry.
-    fn begin(&mut self, name: &str, large: bool) -> Result<()>;
-    fn out(&mut self) -> &mut dyn Write;
+    /// Starts a table. `large` is true for a file that can pass the 4 GiB
+    /// limit of a plain zip entry.
+    fn begin(&mut self, name: &str, header: &ByteRecord, large: bool) -> Result<()>;
+    fn row(&mut self, record: &ByteRecord) -> Result<()>;
     fn end(&mut self) -> Result<()>;
-    /// Drops the file that `begin` started.
+    /// Drops the table that `begin` started.
     fn abort(&mut self) -> Result<()>;
+    /// Takes over a whole file as it is.
+    fn copy(&mut self, name: &str, read: &mut dyn Read, large: bool) -> Result<()>;
 }
 
+type ZipOut = zip::ZipWriter<BufWriter<File>>;
+
 struct ZipSink {
-    writer: zip::ZipWriter<BufWriter<File>>,
+    /// The archive between two files; inside `table` while one is open.
+    writer: Option<ZipOut>,
+    table: Option<csv::Writer<ZipOut>>,
+}
+
+impl ZipSink {
+    fn between_files(&mut self) -> Result<&mut ZipOut> {
+        self.writer
+            .as_mut()
+            .context("a table of the GTFS zip is still open")
+    }
+
+    fn start_file(&mut self, name: &str, large: bool) -> Result<()> {
+        let options = zip::write::SimpleFileOptions::default()
+            .compression_method(zip::CompressionMethod::Deflated)
+            .large_file(large);
+        self.between_files()?
+            .start_file(name, options)
+            .with_context(|| format!("adding {name} to the GTFS zip"))
+    }
+
+    fn open_table(&mut self) -> Result<&mut csv::Writer<ZipOut>> {
+        self.table
+            .as_mut()
+            .context("no table of the GTFS zip is open")
+    }
 }
 
 impl Sink for ZipSink {
@@ -316,66 +284,162 @@ impl Sink for ZipSink {
         true
     }
 
-    fn begin(&mut self, name: &str, large: bool) -> Result<()> {
-        let options = zip::write::SimpleFileOptions::default()
-            .compression_method(zip::CompressionMethod::Deflated)
-            .large_file(large);
-        self.writer
-            .start_file(name, options)
-            .with_context(|| format!("adding {name} to the GTFS zip"))
+    fn begin(&mut self, name: &str, header: &ByteRecord, large: bool) -> Result<()> {
+        self.start_file(name, large)?;
+        self.table = self
+            .writer
+            .take()
+            .map(|writer| csv::WriterBuilder::new().flexible(true).from_writer(writer));
+        self.row(header)
     }
 
-    fn out(&mut self) -> &mut dyn Write {
-        &mut self.writer
+    fn row(&mut self, record: &ByteRecord) -> Result<()> {
+        Ok(self.open_table()?.write_byte_record(record)?)
     }
 
     fn end(&mut self) -> Result<()> {
+        self.open_table()?.flush()?;
+        self.writer = self
+            .table
+            .take()
+            .map(|table| table.into_inner().map_err(|error| error.into_error()))
+            .transpose()?;
         Ok(())
     }
 
     fn abort(&mut self) -> Result<()> {
-        self.writer
+        self.end()?;
+        self.between_files()?
             .abort_file()
             .context("dropping a GTFS zip entry")
     }
+
+    fn copy(&mut self, name: &str, read: &mut dyn Read, large: bool) -> Result<()> {
+        self.start_file(name, large)?;
+        std::io::copy(read, self.between_files()?)?;
+        Ok(())
+    }
 }
 
-/// Keeps the files that the importer reads.
+/// Keeps the files that the importer reads: the two tables that grow with the
+/// feed in the form the importer needs, and the others as text.
 #[derive(Default)]
-struct MemorySink {
-    files: Vec<(&'static str, Vec<u8>)>,
-    open: Option<(&'static str, Vec<u8>)>,
-    scratch: Vec<u8>,
+struct ImportSink {
+    files: GtfsFiles,
+    filtered: FilteredTables,
+    open: Option<OpenTable>,
+    /// The current row as text.
+    record: StringRecord,
 }
 
-impl Sink for MemorySink {
+struct OpenTable {
+    name: &'static str,
+    columns: usize,
+    rows: OpenRows,
+}
+
+enum OpenRows {
+    StopTimes(crate::gtfs::StopTimeColumns, FilteredStopTimes),
+    Shapes(ShapeColumns, ShapeRows),
+    Text(csv::Writer<Vec<u8>>),
+}
+
+fn imported_name(name: &str) -> Result<&'static str> {
+    GtfsFiles::names()
+        .into_iter()
+        .find(|candidate| *candidate == name)
+        .ok_or_else(|| anyhow!("the importer does not read {name}"))
+}
+
+fn utf8_table(name: &str, bytes: Vec<u8>) -> Result<String> {
+    String::from_utf8(bytes).with_context(|| format!("{name} is not UTF-8"))
+}
+
+impl Sink for ImportSink {
     fn wants(&self, name: &str) -> bool {
         GtfsFiles::names().contains(&name)
     }
 
-    fn begin(&mut self, name: &str, _large: bool) -> Result<()> {
-        let name = GtfsFiles::names()
-            .into_iter()
-            .find(|candidate| *candidate == name)
-            .ok_or_else(|| anyhow!("the importer does not read {name}"))?;
-        self.open = Some((name, Vec::new()));
+    fn begin(&mut self, name: &str, header: &ByteRecord, _large: bool) -> Result<()> {
+        let name = imported_name(name)?;
+        let text_header = || {
+            StringRecord::from_byte_record(header.clone())
+                .map_err(|_| anyhow!("{name} is not UTF-8"))
+        };
+        let rows = match name {
+            "stop_times.txt" => OpenRows::StopTimes(
+                crate::gtfs::StopTimeColumns::find(&text_header()?)?,
+                FilteredStopTimes::default(),
+            ),
+            "shapes.txt" => {
+                OpenRows::Shapes(ShapeColumns::find(&text_header()?)?, ShapeRows::default())
+            }
+            _ => {
+                let mut writer = csv::WriterBuilder::new()
+                    .flexible(true)
+                    .from_writer(Vec::new());
+                writer.write_byte_record(header)?;
+                OpenRows::Text(writer)
+            }
+        };
+        self.open = Some(OpenTable {
+            name,
+            columns: header.len(),
+            rows,
+        });
         Ok(())
     }
 
-    fn out(&mut self) -> &mut dyn Write {
-        match self.open.as_mut() {
-            Some((_, bytes)) => bytes,
-            None => &mut self.scratch,
+    fn row(&mut self, record: &ByteRecord) -> Result<()> {
+        let table = self.open.as_mut().context("no table is open")?;
+        if let OpenRows::Text(writer) = &mut table.rows {
+            return Ok(writer.write_byte_record(record)?);
+        }
+        ensure!(
+            record.len() == table.columns,
+            "{} has a row with {} fields, but the header has {}",
+            table.name,
+            record.len(),
+            table.columns
+        );
+        self.record.clear();
+        for field in record {
+            self.record.push_field(
+                std::str::from_utf8(field)
+                    .with_context(|| format!("{} is not UTF-8", table.name))?,
+            );
+        }
+        match &mut table.rows {
+            OpenRows::StopTimes(columns, rows) => rows.push(columns, &self.record),
+            OpenRows::Shapes(columns, rows) => rows.push(columns, &self.record),
+            OpenRows::Text(_) => Ok(()),
         }
     }
 
     fn end(&mut self) -> Result<()> {
-        self.files.extend(self.open.take());
+        let table = self.open.take().context("no table is open")?;
+        match table.rows {
+            OpenRows::StopTimes(_, rows) => self.filtered.stop_times = Some(rows),
+            OpenRows::Shapes(_, rows) => self.filtered.shapes = Some(rows),
+            OpenRows::Text(writer) => {
+                let bytes = writer.into_inner().map_err(|error| error.into_error())?;
+                self.files
+                    .insert(table.name, utf8_table(table.name, bytes)?);
+            }
+        }
         Ok(())
     }
 
     fn abort(&mut self) -> Result<()> {
         self.open = None;
+        Ok(())
+    }
+
+    fn copy(&mut self, name: &str, read: &mut dyn Read, _large: bool) -> Result<()> {
+        let mut bytes = Vec::new();
+        read.read_to_end(&mut bytes)?;
+        self.files
+            .insert(imported_name(name)?, utf8_table(name, bytes)?);
         Ok(())
     }
 }
@@ -389,7 +453,7 @@ struct Table<'a> {
 }
 
 impl<'a> Table<'a> {
-    fn open(source: &'a mut Source, name: &str) -> Result<Option<Self>> {
+    fn open(source: &'a mut GtfsFeed, name: &str) -> Result<Option<Self>> {
         let Some(read) = source.read(name)? else {
             return Ok(None);
         };
@@ -460,7 +524,7 @@ fn replaced(record: &ByteRecord, changes: &[(Option<usize>, &[u8])]) -> ByteReco
 }
 
 struct Io<'a> {
-    source: Source,
+    source: GtfsFeed,
     sink: &'a mut dyn Sink,
     report: GtfsClipReport,
     handled: HashSet<String>,
@@ -505,22 +569,15 @@ impl Io<'_> {
             return Ok(());
         };
         let columns = setup(&table)?;
-        self.sink.begin(name, large)?;
+        self.sink.begin(name, &table.header(), large)?;
         let (mut rows, mut kept) = (0_u64, 0_u64);
-        {
-            let mut writer = csv::WriterBuilder::new()
-                .flexible(true)
-                .from_writer(self.sink.out());
-            writer.write_byte_record(&table.header())?;
-            let mut record = ByteRecord::new();
-            while table.next(&mut record)? {
-                rows += 1;
-                if keep(&columns, &mut record)? {
-                    writer.write_byte_record(&record)?;
-                    kept += 1;
-                }
+        let mut record = ByteRecord::new();
+        while table.next(&mut record)? {
+            rows += 1;
+            if keep(&columns, &mut record)? {
+                self.sink.row(&record)?;
+                kept += 1;
             }
-            writer.flush()?;
         }
         drop(table);
         if kept == 0 && !REQUIRED.contains(&name) {
@@ -710,7 +767,7 @@ fn text(raw: &[u8]) -> String {
 
 fn run(path: &Path, options: &GtfsClipOptions, sink: &mut dyn Sink) -> Result<GtfsClipReport> {
     let mut io = Io {
-        source: Source::open(path)?,
+        source: GtfsFeed::open(path)?,
         sink,
         report: GtfsClipReport {
             trips: options.trips,
@@ -721,16 +778,25 @@ fn run(path: &Path, options: &GtfsClipOptions, sink: &mut dyn Sink) -> Result<Gt
         handled: HashSet::new(),
     };
     for name in REQUIRED {
-        ensure!(io.source.has(name), "GTFS feed is missing required {name}");
+        io.source.require(name)?;
     }
     let window = service_window(options)?;
     let mut stops = read_stops(&mut io, options.region.as_ref())?;
     let route_filter = read_route_filter(&mut io, options)?;
+    let extended = match &window {
+        Some(window) if options.extend_calendar => extended_calendar(&mut io, window)?,
+        _ => None,
+    };
     let active = match &window {
-        Some(window) => Some(active_services(&mut io, window)?),
+        Some(window) => Some(active_services(&mut io, window, extended)?),
         None => None,
     };
-    let mut trips = read_trips(&mut io, route_filter.as_ref(), active.as_ref())?;
+    let mut trips = read_trips(
+        &mut io,
+        route_filter.as_ref(),
+        active.as_ref(),
+        options.drop_shapes,
+    )?;
     mark_trip_references(&mut io, &mut trips)?;
 
     let outcome = clip_stop_times(&mut io, options, &mut stops, &mut trips)?;
@@ -764,11 +830,15 @@ fn run(path: &Path, options: &GtfsClipOptions, sink: &mut dyn Sink) -> Result<Gt
     keep_stop_structure(&mut stops);
 
     let stop_fields = write_stops(&mut io, &stops)?;
-    write_trips(&mut io, &trips)?;
+    write_trips(&mut io, &trips, options.drop_shapes)?;
     let route_fields = write_routes(&mut io, &trips, &route_kept)?;
     write_agencies(&mut io, &route_fields)?;
-    write_calendars(&mut io, &trips, &service_kept, window.as_ref())?;
-    write_shapes(&mut io, &trips, &stops, &outcome.shape_needs)?;
+    write_calendars(&mut io, &trips, &service_kept, window.as_ref(), extended)?;
+    if options.drop_shapes {
+        io.handled.insert("shapes.txt".to_string());
+    } else {
+        write_shapes(&mut io, &trips, &stops, &outcome.shape_needs)?;
+    }
     write_frequencies(&mut io, &trips, &outcome)?;
     write_transfers(&mut io, &trips, &stops, &route_kept)?;
     write_stations(&mut io, &stops, &stop_fields)?;
@@ -878,18 +948,51 @@ fn read_stops(io: &mut Io<'_>, region: Option<&GtfsRegion>) -> Result<Stops> {
 /// The routes that pass the agency, route type and route filters; `None`
 /// when there is no such filter.
 fn read_route_filter(io: &mut Io<'_>, options: &GtfsClipOptions) -> Result<Option<HashSet<Id>>> {
-    if options.agencies.is_empty() && options.route_types.is_empty() && options.routes.is_empty() {
+    if options.agencies.is_empty()
+        && options.route_types.is_empty()
+        && options.routes.is_empty()
+        && options.keep_agency_names.is_empty()
+        && options.drop_agency_names.is_empty()
+    {
         return Ok(None);
     }
     let mut agencies = Vec::<Id>::new();
+    let mut names = Vec::<String>::new();
     io.scan("agency.txt", |table| {
-        let id = table.col("agency_id");
+        let (id, name) = (table.col("agency_id"), table.col("agency_name"));
         let mut record = ByteRecord::new();
         while table.next(&mut record)? {
             agencies.push(field(&record, id).into());
+            names.push(text(field(&record, name).trim_ascii()));
         }
         Ok(())
     })?;
+    for (option, wanted) in [
+        ("keep", &options.keep_agency_names),
+        ("drop", &options.drop_agency_names),
+    ] {
+        let unknown = wanted
+            .iter()
+            .filter(|wanted| !names.iter().any(|name| name == wanted.trim()))
+            .map(String::as_str)
+            .collect::<Vec<_>>();
+        if !unknown.is_empty() {
+            io.report.notes.push(format!(
+                "agency names to {option} that the feed does not have: {}",
+                unknown.join(", ")
+            ));
+        }
+    }
+    let ids_of = |wanted: &[String]| {
+        agencies
+            .iter()
+            .zip(&names)
+            .filter(|(_, name)| wanted.iter().any(|wanted| wanted.trim() == *name))
+            .map(|(id, _)| id.clone())
+            .collect::<HashSet<_>>()
+    };
+    let keep_names = ids_of(&options.keep_agency_names);
+    let drop_names = ids_of(&options.drop_agency_names);
     let unknown = options
         .agencies
         .iter()
@@ -937,20 +1040,24 @@ fn read_route_filter(io: &mut Io<'_>, options: &GtfsClipOptions) -> Result<Optio
                     continue;
                 }
             }
-            if !options.agencies.is_empty() {
-                let mut agency_id = field(&record, agency);
-                if agency_id.is_empty()
-                    && let Some(only) = only_agency.as_deref()
-                {
-                    agency_id = only;
-                }
-                if !options
+            let mut agency_id = field(&record, agency);
+            if agency_id.is_empty()
+                && let Some(only) = only_agency.as_deref()
+            {
+                agency_id = only;
+            }
+            if !options.agencies.is_empty()
+                && !options
                     .agencies
                     .iter()
                     .any(|wanted| wanted.as_bytes() == agency_id)
-                {
-                    continue;
-                }
+            {
+                continue;
+            }
+            if drop_names.contains(agency_id)
+                || !options.keep_agency_names.is_empty() && !keep_names.contains(agency_id)
+            {
+                continue;
             }
             kept.insert(route_id.into());
         }
@@ -968,8 +1075,45 @@ fn read_route_filter(io: &mut Io<'_>, options: &GtfsClipOptions) -> Result<Optio
     Ok(Some(kept))
 }
 
+/// The last date of `calendar.txt`, when it lies before the end of the
+/// window: the services that end on it continue.
+fn extended_calendar(io: &mut Io<'_>, window: &Window) -> Result<Option<Date>> {
+    let mut last = None::<Date>;
+    io.scan("calendar.txt", |table| {
+        let end = table.need("end_date")?;
+        let mut record = ByteRecord::new();
+        while table.next(&mut record)? {
+            last = last.max(gtfs_date(field(&record, Some(end))));
+        }
+        Ok(())
+    })?;
+    let note = match last {
+        None => "the calendar was not extended: the feed has no calendar.txt".to_string(),
+        Some(last) if last >= window.end => return Ok(None),
+        Some(last) => format!(
+            "service days after {last} are not from the publisher: the weekly calendar was extended to {}",
+            window.end
+        ),
+    };
+    io.report.notes.push(note);
+    Ok(last)
+}
+
+/// The end of a service, with the calendar extended.
+fn service_end(end: Date, window: &Window, extended: Option<Date>) -> Date {
+    if extended == Some(end) {
+        window.end
+    } else {
+        end
+    }
+}
+
 /// The services that run on one or more days of the window.
-fn active_services(io: &mut Io<'_>, window: &Window) -> Result<HashSet<Id>> {
+fn active_services(
+    io: &mut Io<'_>,
+    window: &Window,
+    extended: Option<Date>,
+) -> Result<HashSet<Id>> {
     let words = (window.days as usize).div_ceil(64);
     let mut days = HashMap::<Id, Vec<u64>>::new();
     io.scan("calendar.txt", |table| {
@@ -992,6 +1136,7 @@ fn active_services(io: &mut Io<'_>, window: &Window) -> Result<HashSet<Id>> {
             ) else {
                 continue;
             };
+            let to = service_end(to, window, extended);
             let (from, to) = (from.max(window.start), to.min(window.end));
             let mut date = from;
             while date <= to {
@@ -1048,13 +1193,14 @@ fn read_trips(
     io: &mut Io<'_>,
     route_filter: Option<&HashSet<Id>>,
     active: Option<&HashSet<Id>>,
+    drop_shapes: bool,
 ) -> Result<Trips> {
     let mut trips = Trips::default();
     io.scan("trips.txt", |table| {
         let route = table.need("route_id")?;
         let service = table.need("service_id")?;
         let id = table.need("trip_id")?;
-        let shape = table.col("shape_id");
+        let shape = table.col("shape_id").filter(|_| !drop_shapes);
         let mut record = ByteRecord::new();
         while table.next(&mut record)? {
             let route_id = field(&record, Some(route));
@@ -1293,6 +1439,12 @@ impl Decider<'_> {
         }
         let departure = |index: usize| filled[index].1.or(rows[index].departure);
 
+        // Live data names the calls of a trip by the `stop_sequence` of the
+        // source, so a shortened trip keeps it where it can.
+        let increasing = (0..count)
+            .filter(|index| keeps(*index))
+            .map(|index| rows[index].sequence)
+            .is_sorted_by(|left, right| left < right);
         let mut next_sequence = 0;
         let (mut first_kept, mut last_kept) = (usize::MAX, 0);
         for index in (0..count).filter(|index| keeps(*index)) {
@@ -1305,7 +1457,11 @@ impl Decider<'_> {
             }
             kept.push(KeptRow {
                 tag: row.tag,
-                sequence: next_sequence,
+                sequence: if increasing {
+                    row.sequence
+                } else {
+                    next_sequence
+                },
                 arrival: filled[index].0.filter(|_| row.arrival.is_none()),
                 departure: filled[index].1.filter(|_| row.departure.is_none()),
                 interpolated: row.arrival.is_none()
@@ -1422,8 +1578,6 @@ fn clip_stop_times(
         stops,
         outcome: StopTimesOutcome::default(),
     };
-    let large = io.large(name);
-    io.sink.begin(name, large)?;
     let counts = match stop_times_grouped(io, &mut decider, trips)? {
         Some(counts) => {
             io.report.stop_times_passes = 1;
@@ -1438,7 +1592,6 @@ fn clip_stop_times(
             for trip in trips.by_id.values_mut() {
                 trip.flags &= !(SEEN | KEPT | MODIFIED);
             }
-            io.sink.begin(name, large)?;
             io.report.stop_times_passes = 2;
             io.report.notes.push(
                 "stop_times.txt does not keep the rows of each trip together; the filter read it two times"
@@ -1465,14 +1618,12 @@ fn stop_times_grouped(
     decider: &mut Decider<'_>,
     trips: &mut Trips,
 ) -> Result<Option<(u64, u64)>> {
+    let large = io.large("stop_times.txt");
     let Some(mut table) = Table::open(&mut io.source, "stop_times.txt")? else {
         bail!("GTFS feed is missing required stop_times.txt");
     };
     let columns = StopTimeColumns::find(&table)?;
-    let mut writer = csv::WriterBuilder::new()
-        .flexible(true)
-        .from_writer(io.sink.out());
-    writer.write_byte_record(&table.header())?;
+    io.sink.begin("stop_times.txt", &table.header(), large)?;
 
     let (mut rows, mut kept_rows) = (0_u64, 0_u64);
     let mut slots = vec![Slot::default()];
@@ -1517,14 +1668,14 @@ fn stop_times_grouped(
                 Verdict::Drop => {}
                 Verdict::Unchanged => {
                     for slot in &slots[..len] {
-                        writer.write_byte_record(&slot.record)?;
+                        io.sink.row(&slot.record)?;
                     }
                     kept_rows += len as u64;
                 }
                 Verdict::Shortened => {
                     for row in &kept {
                         let record = &slots[row.tag as usize].record;
-                        writer.write_byte_record(&shortened_record(record, &columns, row))?;
+                        io.sink.row(&shortened_record(record, &columns, row))?;
                     }
                     kept_rows += kept.len() as u64;
                 }
@@ -1553,7 +1704,6 @@ fn stop_times_grouped(
             }
         };
     }
-    writer.flush()?;
     Ok(Some((rows, kept_rows)))
 }
 
@@ -1598,14 +1748,12 @@ fn stop_times_ungrouped(
         }
     }
 
+    let large = io.large("stop_times.txt");
     let Some(mut table) = Table::open(&mut io.source, "stop_times.txt")? else {
         bail!("GTFS feed is missing required stop_times.txt");
     };
     let columns = StopTimeColumns::find(&table)?;
-    let mut writer = csv::WriterBuilder::new()
-        .flexible(true)
-        .from_writer(io.sink.out());
-    writer.write_byte_record(&table.header())?;
+    io.sink.begin("stop_times.txt", &table.header(), large)?;
     let (mut rows, mut kept_rows) = (0_u64, 0_u64);
     let mut record = ByteRecord::new();
     while table.next(&mut record)? {
@@ -1618,15 +1766,14 @@ fn stop_times_ungrouped(
             continue;
         }
         if trip.flags & MODIFIED == 0 {
-            writer.write_byte_record(&record)?;
+            io.sink.row(&record)?;
         } else if let Some(patch) = patches.get(&row) {
-            writer.write_byte_record(&shortened_record(&record, &columns, patch))?;
+            io.sink.row(&shortened_record(&record, &columns, patch))?;
         } else {
             continue;
         }
         kept_rows += 1;
     }
-    writer.flush()?;
     Ok((rows, kept_rows))
 }
 
@@ -1700,11 +1847,20 @@ fn write_stops(io: &mut Io<'_>, stops: &Stops) -> Result<StopFields> {
     Ok(fields)
 }
 
-fn write_trips(io: &mut Io<'_>, trips: &Trips) -> Result<()> {
+fn write_trips(io: &mut Io<'_>, trips: &Trips, drop_shapes: bool) -> Result<()> {
     io.rewrite(
         "trips.txt",
-        |table| table.need("trip_id"),
-        |id, record| Ok(trips.is_kept(field(record, Some(*id)))),
+        |table| {
+            let shape = table.col("shape_id").filter(|_| drop_shapes);
+            Ok((table.need("trip_id")?, shape))
+        },
+        |(id, dropped_shape), record| {
+            let kept = trips.is_kept(field(record, Some(*id)));
+            if kept && dropped_shape.is_some() {
+                *record = replaced(record, &[(*dropped_shape, b"")]);
+            }
+            Ok(kept)
+        },
     )
 }
 
@@ -1777,6 +1933,7 @@ fn write_calendars(
     trips: &Trips,
     service_kept: &[bool],
     window: Option<&Window>,
+    extended: Option<Date>,
 ) -> Result<()> {
     // Fare timeframes name services too.
     let mut timeframe_services = HashSet::<Id>::new();
@@ -1817,6 +1974,7 @@ fn write_calendars(
             ) else {
                 return Ok(true);
             };
+            let to = service_end(to, window, extended);
             let (from, to) = (from.max(window.start), to.min(window.end));
             if from > to {
                 return Ok(false);
@@ -1863,14 +2021,10 @@ fn write_shapes(io: &mut Io<'_>, trips: &Trips, stops: &Stops, needs: &[ShapeNee
     let sequence_column = table.col("shape_pt_sequence");
     let (lat, lon) = (table.col("shape_pt_lat"), table.col("shape_pt_lon"));
     let distance = table.col("shape_dist_traveled");
-    io.sink.begin(name, large)?;
+    io.sink.begin(name, &table.header(), large)?;
     let (mut rows, mut kept) = (0_u64, 0_u64);
     let mut shortened = 0_u64;
     {
-        let mut writer = csv::WriterBuilder::new()
-            .flexible(true)
-            .from_writer(io.sink.out());
-        writer.write_byte_record(&table.header())?;
         // Points of the shapes to shorten; the other shapes pass through.
         let mut held = HashMap::<u32, Vec<ByteRecord>>::new();
         let mut record = ByteRecord::new();
@@ -1881,7 +2035,7 @@ fn write_shapes(io: &mut Io<'_>, trips: &Trips, stops: &Stops, needs: &[ShapeNee
                 continue;
             };
             if need.whole {
-                writer.write_byte_record(&record)?;
+                io.sink.row(&record)?;
                 kept += 1;
             } else if let Some(index) = trips.shapes.get(shape_id) {
                 held.entry(index).or_default().push(record.clone());
@@ -1897,11 +2051,10 @@ fn write_shapes(io: &mut Io<'_>, trips: &Trips, stops: &Stops, needs: &[ShapeNee
                 shortened += 1;
             }
             for point in &points[range.0..=range.1] {
-                writer.write_byte_record(point)?;
+                io.sink.row(point)?;
                 kept += 1;
             }
         }
-        writer.flush()?;
     }
     drop(table);
     if kept == 0 {
@@ -2332,10 +2485,9 @@ fn copy_other_files(io: &mut Io<'_>) -> Result<()> {
         }
         let large = io.large(&name);
         if let Some(mut read) = io.source.read(&name)? {
-            io.sink.begin(&name, large)?;
-            std::io::copy(&mut read, io.sink.out()).with_context(|| format!("copying {name}"))?;
-            drop(read);
-            io.sink.end()?;
+            io.sink
+                .copy(&name, &mut read, large)
+                .with_context(|| format!("copying {name}"))?;
         }
     }
     Ok(())

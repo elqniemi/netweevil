@@ -1,16 +1,16 @@
 //! Compact sectioned bundle format.
 //!
-//! Small and enum-heavy fields live in bincode sections; numeric columns use
-//! the lossless encodings in [`crate::codec`] (constant, identity, delta and
-//! varint, fixed-point coordinates, interned records). Structures that can be
-//! rebuilt from other columns (spatial grid, edge components) are recomputed
-//! at load whenever the writer verified that the rebuild reproduces them
-//! exactly; otherwise they are stored.
+//! Every array a query reads is a raw section: little-endian values in the
+//! layout the engine uses, uncompressed and 64-byte aligned within the file,
+//! so a reader hands them out as [`Column`]s borrowing the memory-mapped
+//! file. Loading a bundle neither decodes nor reads them. Writers check what
+//! they store; readers check the lengths and the ends of offset arrays and
+//! leave the values alone, because looking at them would page in the file.
 //!
-//! Large fixed-width arrays that queries read directly (the CCH hierarchy,
-//! customized weights, the edge-transition CSR) are raw sections instead:
-//! little-endian values, uncompressed and 64-byte aligned within the file, so
-//! a reader hands them out as [`Column`]s borrowing the memory-mapped file.
+//! Small and enum-heavy fields live in bincode sections, and columns that
+//! queries rarely read (names, feature attributes, the source snapshot) use
+//! the lossless encodings in [`crate::codec`] (constant, identity, delta and
+//! varint, fixed-point coordinates, interned records).
 //!
 //! Layout: the 8-byte magic [`CURRENT_MAGIC`] followed by length-prefixed
 //! sections (`u64` little-endian byte length + payload). The two high bits
@@ -31,7 +31,7 @@ use std::sync::Arc;
 
 use anyhow::{Context, Result, bail};
 #[cfg(not(target_family = "wasm"))]
-use memmap2::Mmap;
+use netweevil_core::MappedFile;
 use netweevil_core::{
     ACCELERATION_BUNDLE_SCHEMA_VERSION, COMPILED_PROFILE_BUNDLE_SCHEMA_VERSION, CacheBundleId,
     Column, CompiledAcceleration, CompiledCostComponent, CompiledEdgeMetric, CompiledProfileBundle,
@@ -40,8 +40,9 @@ use netweevil_core::{
     EDGE_NAME_BUNDLE_SCHEMA_VERSION, ELEVATION_RASTER_SCHEMA_VERSION, EdgeBasedTopology,
     EdgeGuidance, EdgeNameBundle, EdgeProfileAttributes, ElevationRasterHeader,
     FeatureAttributeColumn, FeatureAttributeColumnData, FeatureAttributeDefinition,
-    FeatureAttributeTable, NodeId, NodeSpatialIndex, RoutingEdge, TOPOLOGY_BUNDLE_SCHEMA_VERSION,
-    TopologyBundle, TopologyEdgeLayers, TopologyNode, TravelMode, VehicleRestrictionTable,
+    FeatureAttributeTable, KeyedColumn, NO_FEATURE_ROW, NodeSpatialIndex, RoutingGraphArrays,
+    TOPOLOGY_BUNDLE_SCHEMA_VERSION, TopologyBounds, TopologyBundle, TopologyEdgeLayers, TravelMode,
+    VehicleRestrictionTable,
 };
 use rayon::prelude::*;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
@@ -50,7 +51,7 @@ use crate::codec;
 
 /// The magic every bundle carries. Files that do not start with it are
 /// rejected; there is no second format to fall back to.
-const CURRENT_MAGIC: &[u8; 8] = b"NWSECB08";
+const CURRENT_MAGIC: &[u8; 8] = b"NWSECB09";
 const MAGIC_LEN: usize = CURRENT_MAGIC.len();
 
 /// Error for a file that is not a current sectioned bundle.
@@ -249,10 +250,6 @@ impl SectionWriter {
         self.write_section(codec::encode_f64s(values))
     }
 
-    fn write_f32s(&mut self, values: &[f32]) -> Result<()> {
-        self.write_section(codec::encode_f32s(values))
-    }
-
     /// Writes `values` as a bincode table of distinct records plus a
     /// per-element index column.
     fn write_interned<T: Serialize>(&mut self, values: &[T]) -> Result<()> {
@@ -309,13 +306,74 @@ pub(crate) trait SharedBytes: Any + Send + Sync {
 }
 
 #[cfg(not(target_family = "wasm"))]
-impl SharedBytes for Mmap {
+impl SharedBytes for MappedFile {
     fn bytes(&self) -> &[u8] {
         self
     }
 }
 
-impl SharedBytes for Vec<u8> {
+/// A buffer whose start is aligned like a memory map's is for raw sections,
+/// so that they are borrowed from it and never copied.
+#[cfg(any(test, target_family = "wasm"))]
+pub(crate) struct AlignedBytes {
+    start: std::ptr::NonNull<u8>,
+    len: usize,
+}
+
+// SAFETY: the buffer is owned, and shared references only read it.
+#[cfg(any(test, target_family = "wasm"))]
+unsafe impl Send for AlignedBytes {}
+// SAFETY: as above.
+#[cfg(any(test, target_family = "wasm"))]
+unsafe impl Sync for AlignedBytes {}
+
+#[cfg(any(test, target_family = "wasm"))]
+impl AlignedBytes {
+    fn layout(len: usize) -> Option<std::alloc::Layout> {
+        std::alloc::Layout::from_size_align(len.max(1), RAW_ALIGNMENT).ok()
+    }
+
+    /// A zeroed buffer of `len` bytes, or `None` when there is not enough
+    /// memory.
+    pub(crate) fn zeroed(len: usize) -> Option<Self> {
+        // SAFETY: the layout's size is at least one byte.
+        let start = unsafe { std::alloc::alloc_zeroed(Self::layout(len)?) };
+        Some(Self {
+            start: std::ptr::NonNull::new(start)?,
+            len,
+        })
+    }
+}
+
+#[cfg(any(test, target_family = "wasm"))]
+impl std::ops::Deref for AlignedBytes {
+    type Target = [u8];
+
+    fn deref(&self) -> &[u8] {
+        // SAFETY: the buffer holds `len` initialized bytes.
+        unsafe { std::slice::from_raw_parts(self.start.as_ptr(), self.len) }
+    }
+}
+
+#[cfg(any(test, target_family = "wasm"))]
+impl std::ops::DerefMut for AlignedBytes {
+    fn deref_mut(&mut self) -> &mut [u8] {
+        // SAFETY: as in `deref`, and `self` is borrowed mutably.
+        unsafe { std::slice::from_raw_parts_mut(self.start.as_ptr(), self.len) }
+    }
+}
+
+#[cfg(any(test, target_family = "wasm"))]
+impl Drop for AlignedBytes {
+    fn drop(&mut self) {
+        let layout = Self::layout(self.len).expect("layout of an existing buffer");
+        // SAFETY: `start` was allocated with this layout.
+        unsafe { std::alloc::dealloc(self.start.as_ptr(), layout) }
+    }
+}
+
+#[cfg(any(test, target_family = "wasm"))]
+impl SharedBytes for AlignedBytes {
     fn bytes(&self) -> &[u8] {
         self
     }
@@ -410,22 +468,6 @@ impl<'a> SectionReader<'a> {
         Ok(reader)
     }
 
-    /// Moves the next `count` sections into their own reader, so they can
-    /// be decoded on another thread.
-    fn take(&mut self, count: usize) -> Result<SectionReader<'a>> {
-        let sections = (0..count)
-            .map(|_| {
-                self.sections
-                    .next()
-                    .context("truncated bundle: missing section")
-            })
-            .collect::<Result<Vec<_>>>()?;
-        Ok(SectionReader {
-            sections: sections.into_iter(),
-            owner: self.owner.clone(),
-        })
-    }
-
     fn next_section(&mut self) -> Result<Cow<'a, [u8]>> {
         match self
             .sections
@@ -473,10 +515,6 @@ impl<'a> SectionReader<'a> {
 
     fn read_f64s(&mut self) -> Result<Vec<f64>> {
         codec::decode_f64s(&self.next_section()?)
-    }
-
-    fn read_f32s(&mut self) -> Result<Vec<f32>> {
-        codec::decode_f32s(&self.next_section()?)
     }
 
     fn read_interned<T: DeserializeOwned + Clone>(&mut self) -> Result<Vec<T>> {
@@ -544,11 +582,11 @@ pub(crate) fn has_current_magic(path: &Path) -> bool {
 /// The bytes of a whole file: a memory map, or on wasm, where files cannot
 /// be mapped, a buffer the file was read into.
 #[cfg(not(target_family = "wasm"))]
-pub(crate) type FileBytes = Mmap;
+pub(crate) type FileBytes = MappedFile;
 #[cfg(target_family = "wasm")]
-pub(crate) type FileBytes = Vec<u8>;
+pub(crate) type FileBytes = AlignedBytes;
 
-/// Reads the file into memory. The buffer is reserved fallibly, so a file
+/// Reads the file into memory. The buffer is allocated fallibly, so a file
 /// that does not fit is an error the caller can report, not an abort.
 #[cfg(target_family = "wasm")]
 pub(crate) fn map_file(path: &Path) -> Result<FileBytes> {
@@ -557,18 +595,15 @@ pub(crate) fn map_file(path: &Path) -> Result<FileBytes> {
         .metadata()
         .with_context(|| format!("reading metadata of {}", path.display()))?
         .len();
-    let mut bytes = Vec::new();
-    let reserved = usize::try_from(size)
-        .ok()
-        .is_some_and(|size| bytes.try_reserve_exact(size).is_ok());
-    if !reserved {
+    let buffer = usize::try_from(size).ok().and_then(AlignedBytes::zeroed);
+    let Some(mut bytes) = buffer else {
         bail!(
             "not enough memory to load {} ({} MB)",
             path.display(),
             size / (1 << 20)
         );
-    }
-    file.read_to_end(&mut bytes)
+    };
+    file.read_exact(&mut bytes)
         .with_context(|| format!("reading {}", path.display()))?;
     Ok(bytes)
 }
@@ -579,7 +614,7 @@ pub(crate) fn map_file(path: &Path) -> Result<FileBytes> {
     // SAFETY: bundle writers replace files by renaming a complete temporary
     // file into place and never write to or truncate a published file, so
     // the mapped bytes do not change while mapped.
-    unsafe { Mmap::map(&file) }.with_context(|| format!("memory-mapping {}", path.display()))
+    unsafe { MappedFile::map(file) }.with_context(|| format!("memory-mapping {}", path.display()))
 }
 
 /// [`map_file`] as shared bundle bytes for [`SectionReader::shared`].
@@ -609,14 +644,6 @@ fn ensure_len(name: &str, actual: usize, expected: usize) -> Result<()> {
     Ok(())
 }
 
-/// A structure the reader can rebuild from other sections. `Derived` is
-/// written only when the writer checked that the rebuild is identical.
-#[derive(Serialize, Deserialize)]
-enum Stored<T> {
-    Derived,
-    Explicit(T),
-}
-
 // --- Dataset acceleration bundle -----------------------------------------
 
 #[derive(Serialize, Deserialize)]
@@ -637,11 +664,7 @@ pub(crate) fn write_acceleration_sectioned(
     writer.finish()
 }
 
-/// Tag of an acceleration bundle whose three offset arrays are 64-bit.
-const ACCELERATION_TAG_WIDE: &str = "acceleration";
-/// Tag of an acceleration bundle with a width flag before its arrays:
-/// offsets are 32-bit when the flag is set.
-const ACCELERATION_TAG: &str = "acceleration_v2";
+const ACCELERATION_TAG: &str = "acceleration";
 
 fn write_offsets(writer: &mut SectionWriter, offsets: &CsrOffsets, narrow: bool) -> Result<()> {
     match (offsets, narrow) {
@@ -664,27 +687,13 @@ fn encode_acceleration(
     writer: &mut SectionWriter,
     bundle: &DatasetAccelerationBundle,
 ) -> Result<()> {
-    encode_acceleration_as(writer, bundle, false)
-}
-
-/// Writes `bundle`; `legacy` selects the layout of [`ACCELERATION_TAG_WIDE`],
-/// which only tests of old-bundle loading write.
-fn encode_acceleration_as(
-    writer: &mut SectionWriter,
-    bundle: &DatasetAccelerationBundle,
-    legacy: bool,
-) -> Result<()> {
     let offsets = [
         &bundle.upward_first_out,
         &bundle.downward_first_in,
         &bundle.downward_first_out,
     ];
-    let narrow = !legacy && offsets.iter().all(|offsets| offsets.is_narrow());
-    writer.write_bincode(&if legacy {
-        ACCELERATION_TAG_WIDE
-    } else {
-        ACCELERATION_TAG
-    })?;
+    let narrow = offsets.iter().all(|offsets| offsets.is_narrow());
+    writer.write_bincode(&ACCELERATION_TAG)?;
     writer.write_bincode(&AccelerationHeader {
         schema_version: bundle.schema_version,
         source_topology_bundle_id: bundle.source_topology_bundle_id.clone(),
@@ -692,9 +701,8 @@ fn encode_acceleration_as(
         stats: bundle.stats.clone(),
         hierarchy_key: bundle.hierarchy_key,
     })?;
-    if !legacy {
-        writer.write_bincode(&narrow)?;
-    }
+    // Whether the three offset arrays are 32-bit.
+    writer.write_bincode(&narrow)?;
     writer.write_raw::<u32>(&bundle.edge_order)?;
     writer.write_raw::<u32>(&bundle.edge_rank)?;
     write_offsets(writer, &bundle.upward_first_out, narrow)?;
@@ -723,14 +731,14 @@ pub(crate) fn read_acceleration_sectioned(
 ) -> Result<DatasetAccelerationBundle> {
     let mut reader = SectionReader::shared(bytes, path)?;
     let tag: String = reader.read_bincode()?;
-    if tag != ACCELERATION_TAG && tag != ACCELERATION_TAG_WIDE {
+    if tag != ACCELERATION_TAG {
         bail!("expected an acceleration bundle, found '{tag}'");
     }
     let header: AccelerationHeader = reader.read_bincode()?;
     if header.schema_version != ACCELERATION_BUNDLE_SCHEMA_VERSION {
         return Err(unsupported_format_error(path));
     }
-    let narrow = tag == ACCELERATION_TAG && reader.read_bincode::<bool>()?;
+    let narrow = reader.read_bincode::<bool>()?;
     let bundle = DatasetAccelerationBundle {
         schema_version: header.schema_version,
         source_topology_bundle_id: header.source_topology_bundle_id,
@@ -849,8 +857,9 @@ pub(crate) fn read_edge_names_sectioned(bytes: &[u8], path: &Path) -> Result<Edg
 
 // --- Compiled profile bundle ----------------------------------------------
 //
-// Per-edge metrics plus the customized CCH weight sets the compile produced
-// (empty sets stay empty), keyed by the hierarchy they were customized on.
+// Per-edge metrics, the customized CCH weight sets the compile produced
+// (empty sets stay empty), keyed by the hierarchy they were customized on,
+// and the search arrays of the routing engine.
 
 #[derive(Serialize, Deserialize)]
 struct CompiledProfileHeader {
@@ -862,6 +871,9 @@ struct CompiledProfileHeader {
     acceleration: Option<CompiledAccelerationHeader>,
     temporal: CompiledTemporalProfile,
     components: Vec<CompiledCostComponentHeader>,
+    /// Number of component columns; components with equal values share one.
+    component_columns: u32,
+    routing_graph: Option<RoutingGraphHeader>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -870,6 +882,7 @@ struct CompiledAccelerationHeader {
     source_acceleration_bundle_id: CacheBundleId,
     source_hierarchy_key: u64,
     algorithm: String,
+    cost_weights_overflow: bool,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -879,6 +892,182 @@ struct CompiledCostComponentHeader {
     scales_with_travel_time: bool,
     overlay_name: Option<String>,
     invert_overlay: bool,
+    column: u32,
+}
+
+/// Fingerprint of a stored array. Arrays of two bundles with equal
+/// fingerprints and lengths hold the same values, which lets profiles on
+/// one dataset share them without reading them.
+fn fingerprint<T: bytemuck::Pod>(values: &[T]) -> u128 {
+    twox_hash::XxHash3_128::oneshot(bytemuck::cast_slice(values))
+}
+
+/// The fingerprints of the routing graph arrays, in file order.
+#[derive(Serialize, Deserialize)]
+struct RoutingGraphHeader {
+    turn_second_values: Vec<f64>,
+    fingerprints: Vec<u128>,
+}
+
+const ROUTING_GRAPH_ARRAYS: usize = 14;
+
+fn routing_graph_header(arrays: &RoutingGraphArrays) -> RoutingGraphHeader {
+    let keyed =
+        |column: &KeyedColumn<u32>| column.key.unwrap_or_else(|| fingerprint(&column.values));
+    let fingerprints = (0..ROUTING_GRAPH_ARRAYS)
+        .into_par_iter()
+        .map(|index| match index {
+            0 => keyed(&arrays.first_out),
+            1 => keyed(&arrays.edge_order),
+            2 => keyed(&arrays.incoming_first_out),
+            3 => keyed(&arrays.incoming_edge_order),
+            4 => fingerprint(&arrays.edge_costs.values),
+            5 => keyed(&arrays.transition_first_out),
+            6 => keyed(&arrays.transition_edges),
+            7 => fingerprint(&arrays.transition_costs.values),
+            8 => keyed(&arrays.reverse_transition_first_out),
+            9 => keyed(&arrays.reverse_transition_edges),
+            10 => keyed(&arrays.reverse_transition_forward),
+            11 => fingerprint(&arrays.tree_nodes.values),
+            12 => keyed(&arrays.tree_edges),
+            _ => fingerprint(&arrays.turn_second_classes.values),
+        })
+        .collect();
+    RoutingGraphHeader {
+        turn_second_values: arrays.turn_second_values.clone(),
+        fingerprints,
+    }
+}
+
+/// Checks what readers of the arrays rely on without looking at it.
+fn validate_routing_graph(arrays: &RoutingGraphArrays, edge_count: usize) -> Result<()> {
+    let node_count = arrays.first_out.values.len().saturating_sub(1);
+    arrays
+        .validate(node_count, edge_count)
+        .map_err(anyhow::Error::msg)?;
+    let transitions = arrays.transition_edges.values.len();
+    let ascending =
+        |offsets: &KeyedColumn<u32>| offsets.values.par_windows(2).all(|pair| pair[0] <= pair[1]);
+    let below = |indexes: &KeyedColumn<u32>, limit: usize| {
+        indexes
+            .values
+            .par_iter()
+            .all(|index| (*index as usize) < limit)
+    };
+    let nodes = &arrays.tree_nodes.values;
+    let ids = arrays.tree_edges.values.len() as u64;
+    let consistent = [
+        &arrays.first_out,
+        &arrays.incoming_first_out,
+        &arrays.transition_first_out,
+        &arrays.reverse_transition_first_out,
+    ]
+    .into_iter()
+    .all(ascending)
+        && [
+            &arrays.edge_order,
+            &arrays.incoming_edge_order,
+            &arrays.transition_edges,
+            &arrays.reverse_transition_edges,
+            &arrays.tree_edges,
+        ]
+        .into_iter()
+        .all(|edges| below(edges, edge_count))
+        && below(&arrays.reverse_transition_forward, transitions)
+        && arrays
+            .turn_second_classes
+            .values
+            .par_iter()
+            .all(|class| usize::from(*class) < arrays.turn_second_values.len())
+        && nodes.par_iter().enumerate().all(|(index, node)| {
+            if node.count == 0 {
+                // Children follow their parent, so a descent ends.
+                node.first as usize > index && (node.first as usize) + 1 < nodes.len()
+            } else {
+                u64::from(node.first) + u64::from(node.count) <= ids
+            }
+        });
+    if !consistent {
+        bail!("routing graph arrays are inconsistent");
+    }
+    Ok(())
+}
+
+fn write_routing_graph(writer: &mut SectionWriter, arrays: &RoutingGraphArrays) -> Result<()> {
+    writer.write_raw(&arrays.first_out.values)?;
+    writer.write_raw(&arrays.edge_order.values)?;
+    writer.write_raw(&arrays.incoming_first_out.values)?;
+    writer.write_raw(&arrays.incoming_edge_order.values)?;
+    writer.write_raw(&arrays.edge_costs.values)?;
+    writer.write_raw(&arrays.transition_first_out.values)?;
+    writer.write_raw(&arrays.transition_edges.values)?;
+    writer.write_raw(&arrays.transition_costs.values)?;
+    writer.write_raw(&arrays.reverse_transition_first_out.values)?;
+    writer.write_raw(&arrays.reverse_transition_edges.values)?;
+    writer.write_raw(&arrays.reverse_transition_forward.values)?;
+    writer.write_raw(&arrays.tree_nodes.values)?;
+    writer.write_raw(&arrays.tree_edges.values)?;
+    writer.write_raw(&arrays.turn_second_classes.values)
+}
+
+fn read_routing_graph(
+    reader: &mut SectionReader<'_>,
+    header: RoutingGraphHeader,
+) -> Result<RoutingGraphArrays> {
+    ensure_len(
+        "routing graph fingerprints",
+        header.fingerprints.len(),
+        ROUTING_GRAPH_ARRAYS,
+    )?;
+    let mut keys = header.fingerprints.into_iter();
+    fn next<T: bytemuck::Pod>(
+        reader: &mut SectionReader<'_>,
+        keys: &mut std::vec::IntoIter<u128>,
+    ) -> Result<KeyedColumn<T>> {
+        Ok(KeyedColumn {
+            values: reader.read_raw()?,
+            key: keys.next(),
+        })
+    }
+    Ok(RoutingGraphArrays {
+        first_out: next(reader, &mut keys)?,
+        edge_order: next(reader, &mut keys)?,
+        incoming_first_out: next(reader, &mut keys)?,
+        incoming_edge_order: next(reader, &mut keys)?,
+        edge_costs: next(reader, &mut keys)?,
+        transition_first_out: next(reader, &mut keys)?,
+        transition_edges: next(reader, &mut keys)?,
+        transition_costs: next(reader, &mut keys)?,
+        reverse_transition_first_out: next(reader, &mut keys)?,
+        reverse_transition_edges: next(reader, &mut keys)?,
+        reverse_transition_forward: next(reader, &mut keys)?,
+        tree_nodes: next(reader, &mut keys)?,
+        tree_edges: next(reader, &mut keys)?,
+        turn_second_values: header.turn_second_values,
+        turn_second_classes: next(reader, &mut keys)?,
+    })
+}
+
+/// For each component, the index of its column among the distinct columns
+/// of the profile: some components of a profile hold the same values.
+fn distinct_component_columns(components: &[CompiledCostComponent]) -> (Vec<u32>, Vec<&[f32]>) {
+    let bits = bytemuck::cast_slice::<f32, u32>;
+    let mut distinct: Vec<&[f32]> = Vec::new();
+    let indexes = components
+        .iter()
+        .map(|component| {
+            let values: &[f32] = &component.edge_values;
+            let index = distinct
+                .iter()
+                .position(|column| bits(column) == bits(values))
+                .unwrap_or_else(|| {
+                    distinct.push(values);
+                    distinct.len() - 1
+                });
+            index as u32
+        })
+        .collect();
+    (indexes, distinct)
 }
 
 pub(crate) fn write_compiled_profile_sectioned(
@@ -894,6 +1083,19 @@ fn encode_compiled_profile(
     writer: &mut SectionWriter,
     bundle: &CompiledProfileBundle,
 ) -> Result<()> {
+    let edge_count = bundle.edge_metrics.len();
+    for component in &bundle.components {
+        ensure_len(
+            "compiled profile component",
+            component.edge_values.len(),
+            edge_count,
+        )?;
+    }
+    let (component_indexes, component_columns) = distinct_component_columns(&bundle.components);
+    let routing_graph = bundle.routing_graph();
+    if let Some(arrays) = routing_graph {
+        validate_routing_graph(arrays, edge_count)?;
+    }
     writer.write_bincode(&"compiled_profile")?;
     writer.write_bincode(&CompiledProfileHeader {
         schema_version: bundle.schema_version,
@@ -909,6 +1111,7 @@ fn encode_compiled_profile(
                 source_acceleration_bundle_id: acceleration.source_acceleration_bundle_id.clone(),
                 source_hierarchy_key: acceleration.source_hierarchy_key,
                 algorithm: acceleration.algorithm.clone(),
+                cost_weights_overflow: acceleration.has_cost_weight_overflow(),
             }),
         temporal: CompiledTemporalProfile {
             rules: Default::default(),
@@ -917,28 +1120,22 @@ fn encode_compiled_profile(
         components: bundle
             .components
             .iter()
-            .map(|component| CompiledCostComponentHeader {
+            .zip(component_indexes)
+            .map(|(component, column)| CompiledCostComponentHeader {
                 name: component.name.clone(),
                 weight: component.weight,
                 scales_with_travel_time: component.scales_with_travel_time,
                 overlay_name: component.overlay_name.clone(),
                 invert_overlay: component.invert_overlay,
+                column,
             })
             .collect(),
+        component_columns: component_columns.len() as u32,
+        routing_graph: routing_graph.map(routing_graph_header),
     })?;
-    // The edge-id column predates metrics being addressed by position; it
-    // now holds the positions, which readers only use for its length.
-    writer.write_u32s(&(0..bundle.edge_metrics.len() as u32).collect::<Vec<_>>())?;
-    // Travel times and costs derive from a few speed classes and integer
-    // lengths, so (time, cost) pairs repeat heavily.
-    writer.write_interned(&bundle.edge_metrics)?;
-    for component in &bundle.components {
-        ensure_len(
-            "compiled profile component",
-            component.edge_values.len(),
-            bundle.edge_metrics.len(),
-        )?;
-        writer.write_interned(&component.edge_values)?;
+    writer.write_raw(&bundle.edge_metrics)?;
+    for column in component_columns {
+        writer.write_raw(column)?;
     }
     let rules = &bundle.temporal.rules;
     rules
@@ -964,27 +1161,10 @@ fn encode_compiled_profile(
             writer.write_raw::<u32>(weights)?;
         }
     }
-    Ok(())
-}
-
-/// `values` as a shared component column: a live column with the same bits
-/// read earlier in this process (profiles on one dataset often repeat
-/// components, and some components repeat within a profile), or a new one.
-/// Entries are weak, so columns live only as long as their profiles.
-fn shared_component_column(values: Vec<f32>) -> std::sync::Arc<[f32]> {
-    use std::sync::{Arc, Mutex, PoisonError, Weak};
-    static COLUMNS: Mutex<Vec<Weak<[f32]>>> = Mutex::new(Vec::new());
-    let mut columns = COLUMNS.lock().unwrap_or_else(PoisonError::into_inner);
-    columns.retain(|column| column.strong_count() > 0);
-    let bits = bytemuck::cast_slice::<f32, u32>(&values);
-    if let Some(column) = columns.iter().filter_map(Weak::upgrade).find(|column| {
-        column.len() == values.len() && bytemuck::cast_slice::<f32, u32>(column) == bits
-    }) {
-        return column;
+    if let Some(arrays) = routing_graph {
+        write_routing_graph(writer, arrays)?;
     }
-    let column: Arc<[f32]> = values.into();
-    columns.push(Arc::downgrade(&column));
-    column
+    Ok(())
 }
 
 pub(crate) fn read_compiled_profile_sectioned(
@@ -1001,27 +1181,35 @@ pub(crate) fn read_compiled_profile_sectioned(
         return Err(unsupported_format_error(path));
     }
 
-    let edge_count = reader.read_u32s()?.len();
-    let edge_metrics: Vec<CompiledEdgeMetric> = reader.read_interned()?;
-    ensure_len("compiled edge metrics", edge_metrics.len(), edge_count)?;
-
-    let mut components = Vec::with_capacity(header.components.len());
-    for component in header.components {
-        let edge_values: Vec<f32> = reader.read_interned()?;
-        ensure_len(
-            "compiled profile component",
-            edge_values.len(),
-            edge_metrics.len(),
-        )?;
-        components.push(CompiledCostComponent {
-            name: component.name,
-            weight: component.weight,
-            edge_values: shared_component_column(edge_values),
-            scales_with_travel_time: component.scales_with_travel_time,
-            overlay_name: component.overlay_name,
-            invert_overlay: component.invert_overlay,
-        });
-    }
+    let edge_metrics: Column<CompiledEdgeMetric> = reader.read_raw()?;
+    let columns = (0..header.component_columns)
+        .map(|_| {
+            let column: Column<f32> = reader.read_raw()?;
+            ensure_len(
+                "compiled profile component",
+                column.len(),
+                edge_metrics.len(),
+            )?;
+            Ok(column)
+        })
+        .collect::<Result<Vec<_>>>()?;
+    let components = header
+        .components
+        .into_iter()
+        .map(|component| {
+            Ok(CompiledCostComponent {
+                name: component.name,
+                weight: component.weight,
+                edge_values: columns
+                    .get(component.column as usize)
+                    .cloned()
+                    .context("compiled profile component has no column")?,
+                scales_with_travel_time: component.scales_with_travel_time,
+                overlay_name: component.overlay_name,
+                invert_overlay: component.invert_overlay,
+            })
+        })
+        .collect::<Result<Vec<_>>>()?;
     let mut temporal = header.temporal;
     temporal.rules = CompiledTemporalRules {
         rule_sets: reader.read_bincode()?,
@@ -1051,11 +1239,16 @@ pub(crate) fn read_compiled_profile_sectioned(
                 time_downward_weight: reader.read_raw()?,
                 distance_upward_weight: reader.read_raw()?,
                 distance_downward_weight: reader.read_raw()?,
+                cost_weights_overflow: Some(acceleration.cost_weights_overflow),
             })
         })
         .transpose()?;
+    let routing_graph = header
+        .routing_graph
+        .map(|graph| read_routing_graph(&mut reader, graph))
+        .transpose()?;
 
-    Ok(CompiledProfileBundle {
+    let mut bundle = CompiledProfileBundle {
         schema_version: header.schema_version,
         profile_id: header.profile_id,
         metric_key: netweevil_core::fresh_metric_key(),
@@ -1067,7 +1260,12 @@ pub(crate) fn read_compiled_profile_sectioned(
         acceleration,
         edge_metrics,
         vehicle,
-    })
+        stored_routing_graph: None,
+    };
+    if let Some(arrays) = routing_graph {
+        bundle.attach_routing_graph(arrays);
+    }
+    Ok(bundle)
 }
 
 // --- Source snapshot bundle -------------------------------------------------
@@ -1450,187 +1648,96 @@ fn ensure_edge_based_topology(
     )
 }
 
-fn derived_edge_component_ids(
-    node_component_ids: &[u32],
-    routing: &[RoutingEdge],
-) -> Option<Vec<u32>> {
-    routing
-        .iter()
-        .map(|edge| node_component_ids.get(edge.from.0 as usize).copied())
-        .collect()
-}
-
 pub(crate) fn write_topology_sectioned(path: &Path, bundle: &TopologyBundle) -> Result<()> {
     let mut writer = SectionWriter::create(path)?;
     encode_topology(&mut writer, bundle)?;
     writer.finish()
 }
 
-/// Tag of a topology bundle that always stores its adjacency arrays.
-const TOPOLOGY_TAG_STORED_TRANSITIONS: &str = "topology";
-/// Tag of a topology bundle with a flag before its adjacency arrays: the
-/// node adjacency and the edge-transition table are left out when the
-/// reader can rebuild them from the edge endpoints.
-const TOPOLOGY_TAG: &str = "topology_v2";
-/// Tag of a topology bundle whose edges have interior geometry (junction
-/// compaction): the layout of [`TOPOLOGY_TAG`] followed by the edge shape
-/// columns. Readers that do not know the tag refuse the bundle, so none
-/// draws such an edge as a straight line.
-const TOPOLOGY_TAG_SHAPES: &str = "topology_v3";
+const TOPOLOGY_TAG: &str = "topology";
 
-/// The adjacency that [`EdgeBasedTopology::build`] gives for `routing`.
-fn derived_edge_based_topology(node_count: usize, routing: &[RoutingEdge]) -> EdgeBasedTopology {
-    EdgeBasedTopology::build(node_count, routing.len(), |edge| {
-        (routing[edge].from.0, routing[edge].to.0)
-    })
+/// The fields of a [`NodeSpatialIndex`] besides its arrays.
+#[derive(Serialize, Deserialize)]
+struct SpatialIndexHeader {
+    bounds: TopologyBounds,
+    columns: u32,
+    rows: u32,
+    cell_width_deg: f64,
+    cell_height_deg: f64,
 }
 
-fn encode_topology(writer: &mut SectionWriter, bundle: &TopologyBundle) -> Result<()> {
-    encode_topology_as(writer, bundle, false)
-}
-
-/// Writes `bundle`; `legacy` selects the layout of
-/// [`TOPOLOGY_TAG_STORED_TRANSITIONS`], which only tests of old-bundle
-/// loading write.
-fn encode_topology_as(
-    writer: &mut SectionWriter,
-    bundle: &TopologyBundle,
-    legacy: bool,
-) -> Result<()> {
+/// Checks everything readers rely on without looking at it: lengths, and
+/// that every stored index refers to something.
+fn validate_topology(bundle: &TopologyBundle) -> Result<()> {
     let layers = &bundle.edge_layers;
+    let node_count = bundle.nodes.len();
     let edge_count = layers.routing.len();
     layers.validate().map_err(anyhow::Error::msg)?;
-    let shapes = &layers.shapes;
-    shapes.validate(edge_count).map_err(anyhow::Error::msg)?;
-    writer.write_bincode(&if legacy {
-        TOPOLOGY_TAG_STORED_TRANSITIONS
-    } else if shapes.is_empty() {
-        TOPOLOGY_TAG
-    } else {
-        TOPOLOGY_TAG_SHAPES
-    })?;
-    writer.write_bincode(&TopologyHeader {
-        schema_version: bundle.schema_version,
-        source_path: bundle.source_path.clone(),
-        turn_restrictions: bundle.turn_restrictions.clone(),
-        names: bundle.names.clone(),
-        node_count: bundle.nodes.len() as u64,
-        edge_count: edge_count as u64,
-        admin_source: bundle.regions.admin_source.clone(),
-        admin_areas: bundle.regions.admin_areas.clone(),
-        timezones: bundle.regions.timezones.clone(),
-        dem: bundle.elevation.dem.clone(),
-    })?;
-
-    // Nodes: coordinates are usually OSM decimicro degrees and elevation
-    // absent; the codecs collapse both.
-    let column = |f: fn(&TopologyNode) -> f64| bundle.nodes.iter().map(f).collect::<Vec<_>>();
-    writer.write_f64s(&column(TopologyNode::lon))?;
-    writer.write_f64s(&column(TopologyNode::lat))?;
-    writer.write_f64s(&column(TopologyNode::z))?;
-    let spatial_index = match &bundle.spatial_index {
-        None => Some(None),
-        Some(index) if NodeSpatialIndex::build(&bundle.nodes).as_ref() == Some(index) => None,
-        Some(index) => Some(Some(index.clone())),
-    };
-    match spatial_index {
-        None => writer.write_bincode(&Stored::<Option<NodeSpatialIndex>>::Derived)?,
-        Some(index) => writer.write_bincode(&Stored::Explicit(index))?,
-    }
-
-    // Routing records, then the cold per-edge columns.
-    let routing = &layers.routing;
-    let u32s = |f: fn(&RoutingEdge) -> u32| routing.iter().map(f).collect::<Vec<_>>();
-    writer.write_u32s(&u32s(|edge| edge.from.0))?;
-    writer.write_u32s(&u32s(|edge| edge.to.0))?;
-    writer.write_u32s(&u32s(|edge| edge.length_m))?;
-    writer.write_u32s(&u32s(RoutingEdge::temporal_rule_raw))?;
-    writer.write_u32s(&u32s(|edge| edge.flags))?;
-    writer.write_i64s(&layers.source_way_ids)?;
-    // Elevation columns that are empty in memory are zero everywhere.
-    for values in [&layers.ascent_m, &layers.descent_m] {
-        if values.is_empty() {
-            writer.write_f32s(&vec![0.0; edge_count])?;
-        } else {
-            writer.write_f32s(values)?;
-        }
-    }
-    writer.write_u32s(&layers.feature_rows)?;
-    writer.write_i64s(
-        &layers
-            .source_directions
-            .iter()
-            .map(|direction| i64::from(*direction))
-            .collect::<Vec<_>>(),
-    )?;
-
-    // Profile attribute rows are interned; names are a sentinel column.
-    writer.write_bincode(&layers.profile_rows())?;
-    writer.write_u32s(layers.profile_row_index())?;
-    writer.write_u32s(&layers.name_indexes)?;
-    // Physical vehicle restrictions are sparse: a small record table plus
-    // edge-sorted rows, which delta-encode to about a byte each.
-    let vehicle_restrictions = &layers.vehicle_restrictions;
-    vehicle_restrictions
+    layers
+        .shapes
         .validate(edge_count)
         .map_err(anyhow::Error::msg)?;
-    writer.write_bincode(&vehicle_restrictions.restrictions)?;
-    writer.write_u32s(&vehicle_restrictions.edges)?;
-    writer.write_u32s(&vehicle_restrictions.edge_restrictions)?;
-
-    let ebt = &bundle.edge_based_topology;
-    ensure_edge_based_topology(ebt, bundle.nodes.len(), edge_count)?;
-    // The node adjacency lists each node's edges in index order, and every
-    // edge continues into every edge that leaves its head node, so both
-    // tables follow from the edge endpoints. They are left out when the
-    // rebuild gives exactly the arrays in memory.
-    let derived_transitions =
-        !legacy && derived_edge_based_topology(bundle.nodes.len(), routing) == *ebt;
-    if !legacy {
-        if derived_transitions {
-            writer.write_bincode(&Stored::<()>::Derived)?;
-        } else {
-            writer.write_bincode(&Stored::Explicit(()))?;
-        }
-    }
-    if !derived_transitions {
-        for column in [
-            &ebt.node_first_out,
-            &ebt.node_edge_order,
-            &ebt.edge_transition_first_out,
-            &ebt.edge_transition_edges,
-        ] {
-            writer.write_raw::<u32>(column)?;
-        }
-    }
-    writer.write_u32s(&bundle.node_component_ids)?;
-    if (bundle.edge_component_ids.is_empty() && edge_count != 0)
-        || derived_edge_component_ids(&bundle.node_component_ids, routing).as_ref()
-            == Some(&bundle.edge_component_ids)
+    layers
+        .vehicle_restrictions
+        .validate(edge_count)
+        .map_err(anyhow::Error::msg)?;
+    if layers
+        .routing
+        .par_iter()
+        .any(|edge| edge.from.0 as usize >= node_count || edge.to.0 as usize >= node_count)
     {
-        writer.write_bincode(&Stored::<()>::Derived)?;
-    } else {
-        writer.write_bincode(&Stored::Explicit(()))?;
-        writer.write_u32s(&bundle.edge_component_ids)?;
+        bail!("topology edge references a missing node");
     }
-    write_feature_attributes(writer, &bundle.feature_attributes)?;
-    writer.write_bincode(&bundle.temporal_rule_sets)?;
+    let adjacency = &bundle.edge_based_topology;
+    ensure_edge_based_topology(adjacency, node_count, edge_count)?;
+    let ascending = |offsets: &[u32]| offsets.par_windows(2).all(|pair| pair[0] <= pair[1]);
+    let edges_exist = |edges: &[u32]| edges.par_iter().all(|edge| (*edge as usize) < edge_count);
+    if !ascending(&adjacency.node_first_out)
+        || !ascending(&adjacency.edge_transition_first_out)
+        || !edges_exist(&adjacency.node_edge_order)
+        || !edges_exist(&adjacency.edge_transition_edges)
+    {
+        bail!("topology adjacency is inconsistent");
+    }
+    if let Some(index) = &bundle.spatial_index {
+        ensure_len(
+            "spatial index cells",
+            index.cells.len(),
+            index.columns as usize * index.rows as usize,
+        )?;
+        let nodes_exist = index
+            .node_ids
+            .par_iter()
+            .all(|node| (*node as usize) < node_count);
+        let cells_fit = index.cells.par_iter().all(|cell| {
+            u64::from(cell.node_start) + u64::from(cell.node_len) <= index.node_ids.len() as u64
+        });
+        if !nodes_exist || !cells_fit {
+            bail!("node spatial index is inconsistent");
+        }
+    }
+    ensure_optional_columns(bundle)
+}
 
-    // Region and elevation columns are empty when the layer was not
-    // imported; nodes in one area or zone collapse to a constant.
+/// Checks the length of the columns that are empty when the layer they
+/// belong to was not imported.
+fn ensure_optional_columns(bundle: &TopologyBundle) -> Result<()> {
+    let node_count = bundle.nodes.len();
+    let edge_count = bundle.edge_layers.routing.len();
     let regions = &bundle.regions;
     let elevation = &bundle.elevation;
     for (name, len, expected) in [
         (
-            "node admin areas",
-            regions.node_admin_area.len(),
-            bundle.nodes.len(),
+            "edge components",
+            bundle.edge_component_ids.len(),
+            edge_count,
         ),
         (
-            "node timezones",
-            regions.node_timezone.len(),
-            bundle.nodes.len(),
+            "node admin areas",
+            regions.node_admin_area.len(),
+            node_count,
         ),
+        ("node timezones", regions.node_timezone.len(), node_count),
         (
             "edge uphill grades",
             elevation.edge_max_uphill_permille.len(),
@@ -1646,39 +1753,111 @@ fn encode_topology_as(
             ensure_len(name, len, expected)?;
         }
     }
-    writer.write_u32s(&regions.node_admin_area)?;
-    writer.write_u32s(&regions.node_timezone)?;
-    let widen = |values: &[u16]| {
-        values
-            .iter()
-            .map(|value| u32::from(*value))
-            .collect::<Vec<_>>()
-    };
-    writer.write_u32s(&widen(&elevation.edge_max_uphill_permille))?;
-    writer.write_u32s(&widen(&elevation.edge_max_downhill_permille))?;
-    if !legacy && !shapes.is_empty() {
-        // Points of one polyline are near each other, so the coordinate
-        // columns delta-encode to a byte or two per value.
-        let (edge_rows, first_point, lon_e7, lat_e7, share, z) = shapes.columns();
-        let widen = |values: &[i32]| values.iter().map(|v| i64::from(*v)).collect::<Vec<_>>();
-        writer.write_u32s(edge_rows)?;
-        writer.write_u32s(first_point)?;
-        writer.write_i64s(&widen(lon_e7))?;
-        writer.write_i64s(&widen(lat_e7))?;
-        writer.write_f32s(share)?;
-        writer.write_f32s(z)?;
-    }
     Ok(())
+}
+
+fn encode_topology(writer: &mut SectionWriter, bundle: &TopologyBundle) -> Result<()> {
+    validate_topology(bundle)?;
+    let layers = &bundle.edge_layers;
+    let routing = &layers.routing;
+    writer.write_bincode(&TOPOLOGY_TAG)?;
+    writer.write_bincode(&TopologyHeader {
+        schema_version: bundle.schema_version,
+        source_path: bundle.source_path.clone(),
+        turn_restrictions: bundle.turn_restrictions.clone(),
+        names: bundle.names.clone(),
+        node_count: bundle.nodes.len() as u64,
+        edge_count: routing.len() as u64,
+        admin_source: bundle.regions.admin_source.clone(),
+        admin_areas: bundle.regions.admin_areas.clone(),
+        timezones: bundle.regions.timezones.clone(),
+        dem: bundle.elevation.dem.clone(),
+    })?;
+
+    writer.write_raw(&bundle.nodes)?;
+    let index = bundle.spatial_index.as_ref();
+    writer.write_bincode(&index.map(|index| SpatialIndexHeader {
+        bounds: index.bounds,
+        columns: index.columns,
+        rows: index.rows,
+        cell_width_deg: index.cell_width_deg,
+        cell_height_deg: index.cell_height_deg,
+    }))?;
+    writer.write_raw(index.map_or(&[][..], |index| &index.cells))?;
+    writer.write_raw(index.map_or(&[][..], |index| &index.node_ids))?;
+
+    writer.write_raw(routing)?;
+    writer.write_raw(&layers.source_way_ids)?;
+    // A column that holds one value for every edge is left empty when its
+    // accessor gives that value for an empty column.
+    let flat = [&layers.ascent_m, &layers.descent_m]
+        .iter()
+        .all(|values| values.par_iter().all(|value| value.to_bits() == 0));
+    for values in [&layers.ascent_m, &layers.descent_m] {
+        writer.write_raw(if flat { &[][..] } else { values })?;
+    }
+    let no_features = layers
+        .feature_rows
+        .par_iter()
+        .all(|row| *row == NO_FEATURE_ROW);
+    writer.write_raw(if no_features {
+        &[][..]
+    } else {
+        &layers.feature_rows
+    })?;
+    writer.write_raw(&layers.source_directions)?;
+
+    // Profile attribute rows are interned; names are a sentinel column.
+    writer.write_bincode(&layers.profile_rows())?;
+    writer.write_raw(layers.profile_row_index())?;
+    writer.write_raw(&layers.name_indexes)?;
+    // Physical vehicle restrictions are sparse: a small record table plus
+    // edge-sorted rows, which delta-encode to about a byte each.
+    let vehicle_restrictions = &layers.vehicle_restrictions;
+    writer.write_bincode(&vehicle_restrictions.restrictions)?;
+    writer.write_u32s(&vehicle_restrictions.edges)?;
+    writer.write_u32s(&vehicle_restrictions.edge_restrictions)?;
+
+    let adjacency = &bundle.edge_based_topology;
+    for column in [
+        &adjacency.node_first_out,
+        &adjacency.node_edge_order,
+        &adjacency.edge_transition_first_out,
+        &adjacency.edge_transition_edges,
+    ] {
+        writer.write_raw(column)?;
+    }
+    let node_components = &bundle.node_component_ids;
+    writer.write_raw(node_components)?;
+    let edge_components = &bundle.edge_component_ids;
+    let from_tail = edge_components
+        .par_iter()
+        .zip(routing.par_iter())
+        .all(|(component, edge)| node_components.get(edge.from.0 as usize) == Some(component));
+    writer.write_raw(if from_tail { &[][..] } else { edge_components })?;
+    write_feature_attributes(writer, &bundle.feature_attributes)?;
+    writer.write_bincode(&bundle.temporal_rule_sets)?;
+
+    // Empty when the layer was not imported.
+    writer.write_raw(&bundle.regions.node_admin_area)?;
+    writer.write_raw(&bundle.regions.node_timezone)?;
+    writer.write_raw(&bundle.elevation.edge_max_uphill_permille)?;
+    writer.write_raw(&bundle.elevation.edge_max_downhill_permille)?;
+    let (edge_rows, first_point, lon_e7, lat_e7, share, z) = layers.shapes.columns();
+    writer.write_raw(edge_rows)?;
+    writer.write_raw(first_point)?;
+    writer.write_raw(lon_e7)?;
+    writer.write_raw(lat_e7)?;
+    writer.write_raw(share)?;
+    writer.write_raw(z)
 }
 
 pub(crate) fn read_topology_sectioned(bytes: &BundleBytes, path: &Path) -> Result<TopologyBundle> {
     let mut reader = SectionReader::shared(bytes, path)?;
     let tag: String = reader.read_bincode()?;
-    if tag != TOPOLOGY_TAG && tag != TOPOLOGY_TAG_STORED_TRANSITIONS && tag != TOPOLOGY_TAG_SHAPES {
+    if tag != TOPOLOGY_TAG {
         bail!("expected a topology bundle, found '{tag}'");
     }
-    let flagged_transitions = tag != TOPOLOGY_TAG_STORED_TRANSITIONS;
-    let has_shapes = tag == TOPOLOGY_TAG_SHAPES;
     let header: TopologyHeader = reader.read_bincode()?;
     if header.schema_version != TOPOLOGY_BUNDLE_SCHEMA_VERSION {
         return Err(unsupported_format_error(path));
@@ -1686,224 +1865,88 @@ pub(crate) fn read_topology_sectioned(bytes: &BundleBytes, path: &Path) -> Resul
     let node_count = usize::try_from(header.node_count).context("node count overflow")?;
     let edge_count = usize::try_from(header.edge_count).context("edge count overflow")?;
 
-    // Nodes, routing columns and the profile/name columns are
-    // independent: decode the three groups concurrently. Each column is
-    // decoded straight into its final array.
-    let mut node_reader = reader.take(4)?;
-    let mut routing_reader = reader.take(10)?;
-    let mut layer_reader = reader.take(6)?;
-    let (nodes, (routing, layers)) = rayon::join(
-        move || -> Result<_> {
-            let reader = &mut node_reader;
-            let lons = reader.read_f64s()?;
-            ensure_len("longitudes", lons.len(), node_count)?;
-            let mut nodes: Vec<TopologyNode> = lons
-                .into_iter()
-                .map(|lon| TopologyNode::new(lon, 0.0, f64::NAN))
-                .collect();
-            let lats = reader.read_f64s()?;
-            ensure_len("latitudes", lats.len(), node_count)?;
-            for (node, lat) in nodes.iter_mut().zip(lats) {
-                node.set_lat(lat);
-            }
-            let elevations = reader.read_f64s()?;
-            ensure_len("elevations", elevations.len(), node_count)?;
-            for (node, z) in nodes.iter_mut().zip(elevations) {
-                node.set_z(z);
-            }
-            let spatial_index = match reader.read_bincode::<Stored<Option<NodeSpatialIndex>>>()? {
-                Stored::Derived => Some(
-                    NodeSpatialIndex::build(&nodes).context("derived spatial index needs nodes")?,
-                ),
-                Stored::Explicit(index) => index,
-            };
+    let nodes = reader.read_raw()?;
+    ensure_len("nodes", nodes.len(), node_count)?;
+    let index_header: Option<SpatialIndexHeader> = reader.read_bincode()?;
+    let cells = reader.read_raw()?;
+    let node_ids = reader.read_raw()?;
+    let spatial_index = index_header
+        .map(|index| -> Result<_> {
+            ensure_len(
+                "spatial index cells",
+                cells.len(),
+                index.columns as usize * index.rows as usize,
+            )?;
+            Ok(NodeSpatialIndex {
+                bounds: index.bounds,
+                columns: index.columns,
+                rows: index.rows,
+                cell_width_deg: index.cell_width_deg,
+                cell_height_deg: index.cell_height_deg,
+                cells,
+                node_ids,
+            })
+        })
+        .transpose()?;
 
-            Ok((nodes, spatial_index))
-        },
-        move || {
-            rayon::join(
-                move || -> Result<_> {
-                    let reader = &mut routing_reader;
-                    let mut routing = vec![RoutingEdge::default(); edge_count];
-                    let mut fill = |name: &str, set: fn(&mut RoutingEdge, u32)| -> Result<()> {
-                        let values = reader.read_u32s()?;
-                        ensure_len(name, values.len(), edge_count)?;
-                        for (edge, value) in routing.iter_mut().zip(values) {
-                            set(edge, value);
-                        }
-                        Ok(())
-                    };
-                    fill("edge tails", |edge, value| edge.from = NodeId(value))?;
-                    fill("edge heads", |edge, value| edge.to = NodeId(value))?;
-                    fill("lengths", |edge, value| edge.length_m = value)?;
-                    fill("temporal rule ids", RoutingEdge::set_temporal_rule_raw)?;
-                    fill("flags", |edge, value| edge.flags = value)?;
-                    let source_way_ids = reader.read_i64s()?;
-                    let ascent_m = reader.read_f32s()?;
-                    let descent_m = reader.read_f32s()?;
-                    let feature_rows = reader.read_u32s()?;
-                    let source_directions =
-                        codec::decode_i64s_as(&reader.next_section()?, |value| {
-                            i8::try_from(value).context("source direction out of range")
-                        })?;
-                    for (name, len) in [
-                        ("way ids", source_way_ids.len()),
-                        ("ascents", ascent_m.len()),
-                        ("descents", descent_m.len()),
-                        ("feature rows", feature_rows.len()),
-                        ("source directions", source_directions.len()),
-                    ] {
-                        ensure_len(name, len, edge_count)?;
-                    }
-
-                    Ok((
-                        routing,
-                        source_way_ids,
-                        ascent_m,
-                        descent_m,
-                        feature_rows,
-                        source_directions,
-                    ))
-                },
-                move || -> Result<_> {
-                    let reader = &mut layer_reader;
-                    let profile_rows: Vec<EdgeProfileAttributes> = reader.read_bincode()?;
-                    let profile_row_index = reader.read_u32s()?;
-                    let name_indexes = reader.read_u32s()?;
-                    ensure_len("edge profile rows", profile_row_index.len(), edge_count)?;
-                    ensure_len("edge names", name_indexes.len(), edge_count)?;
-                    let vehicle_restrictions = VehicleRestrictionTable {
-                        restrictions: reader.read_bincode()?,
-                        edges: reader.read_u32s()?,
-                        edge_restrictions: reader.read_u32s()?,
-                    };
-                    vehicle_restrictions
-                        .validate(edge_count)
-                        .map_err(anyhow::Error::msg)?;
-
-                    Ok((
-                        profile_rows,
-                        profile_row_index,
-                        name_indexes,
-                        vehicle_restrictions,
-                    ))
-                },
-            )
-        },
-    );
-    let (nodes, spatial_index) = nodes?;
-    let (routing, source_way_ids, ascent_m, descent_m, feature_rows, source_directions) = routing?;
-    let (profile_rows, profile_row_index, name_indexes, vehicle_restrictions) = layers?;
     let mut edge_layers = TopologyEdgeLayers::default();
-    edge_layers.routing = routing;
-    edge_layers.source_way_ids = source_way_ids;
-    edge_layers.ascent_m = ascent_m;
-    edge_layers.descent_m = descent_m;
-    edge_layers.feature_rows = feature_rows;
-    edge_layers.source_directions = source_directions;
-    edge_layers.set_profile_columns(profile_rows, profile_row_index);
-    edge_layers.name_indexes = name_indexes;
-    edge_layers.vehicle_restrictions = vehicle_restrictions;
-    edge_layers.validate().map_err(anyhow::Error::msg)?;
-    edge_layers.elide_zero_elevation_columns();
-    let routing = &edge_layers.routing;
+    edge_layers.routing = reader.read_raw()?;
+    ensure_len("routing edges", edge_layers.routing.len(), edge_count)?;
+    edge_layers.source_way_ids = reader.read_raw()?;
+    edge_layers.ascent_m = reader.read_raw()?;
+    edge_layers.descent_m = reader.read_raw()?;
+    edge_layers.feature_rows = reader.read_raw()?;
+    edge_layers.source_directions = reader.read_raw()?;
+    let profile_rows: Vec<EdgeProfileAttributes> = reader.read_bincode()?;
+    edge_layers.set_profile_columns(profile_rows, reader.read_raw::<u32>()?);
+    edge_layers.name_indexes = reader.read_raw()?;
+    edge_layers.vehicle_restrictions = VehicleRestrictionTable {
+        restrictions: reader.read_bincode()?,
+        edges: reader.read_u32s()?,
+        edge_restrictions: reader.read_u32s()?,
+    };
+    edge_layers
+        .vehicle_restrictions
+        .validate(edge_count)
+        .map_err(anyhow::Error::msg)?;
+    edge_layers.validate_lengths().map_err(anyhow::Error::msg)?;
 
-    let stored_transitions = !flagged_transitions
-        || matches!(reader.read_bincode::<Stored<()>>()?, Stored::Explicit(()));
-    let edge_based_topology = if stored_transitions {
-        EdgeBasedTopology {
-            node_first_out: reader.read_raw()?,
-            node_edge_order: reader.read_raw()?,
-            edge_transition_first_out: reader.read_raw()?,
-            edge_transition_edges: reader.read_raw()?,
-        }
-    } else {
-        if routing
-            .iter()
-            .any(|edge| edge.from.0 as usize >= node_count || edge.to.0 as usize >= node_count)
-        {
-            bail!("topology edge references a missing node");
-        }
-        derived_edge_based_topology(node_count, routing)
+    let edge_based_topology = EdgeBasedTopology {
+        node_first_out: reader.read_raw()?,
+        node_edge_order: reader.read_raw()?,
+        edge_transition_first_out: reader.read_raw()?,
+        edge_transition_edges: reader.read_raw()?,
+        rows: Default::default(),
     };
     ensure_edge_based_topology(&edge_based_topology, node_count, edge_count)?;
-    let rest = (|| -> Result<_> {
-        let node_component_ids = reader.read_u32s()?;
-        let edge_component_ids = match reader.read_bincode::<Stored<()>>()? {
-            // Left empty: an edge then has the component of its tail node.
-            Stored::Derived => {
-                if routing
-                    .iter()
-                    .any(|edge| edge.from.0 as usize >= node_component_ids.len())
-                {
-                    bail!("edge components reference missing nodes");
-                }
-                Vec::new()
-            }
-            Stored::Explicit(()) => reader.read_u32s()?,
-        };
-        let feature_attributes = read_feature_attributes(&mut reader)?;
-        let temporal_rule_sets = reader.read_bincode()?;
-        let node_admin_area = reader.read_u32s()?;
-        let node_timezone = reader.read_u32s()?;
-        let narrow = |values: Vec<u32>| -> Result<Vec<u16>> {
-            values
-                .into_iter()
-                .map(|value| u16::try_from(value).context("edge grade out of range"))
-                .collect()
-        };
-        let uphill = narrow(reader.read_u32s()?)?;
-        let downhill = narrow(reader.read_u32s()?)?;
-        for (name, len, expected) in [
-            ("node admin areas", node_admin_area.len(), node_count),
-            ("node timezones", node_timezone.len(), node_count),
-            ("edge uphill grades", uphill.len(), edge_count),
-            ("edge downhill grades", downhill.len(), edge_count),
-        ] {
-            if len != 0 {
-                ensure_len(name, len, expected)?;
-            }
-        }
-        let shapes = if has_shapes {
-            let narrow = |values: Vec<i64>| -> Result<Vec<i32>> {
-                values
-                    .into_iter()
-                    .map(|value| i32::try_from(value).context("edge shape coordinate out of range"))
-                    .collect()
-            };
-            netweevil_core::EdgeShapes::from_columns(
-                reader.read_u32s()?,
-                reader.read_u32s()?,
-                narrow(reader.read_i64s()?)?,
-                narrow(reader.read_i64s()?)?,
-                reader.read_f32s()?,
-                reader.read_f32s()?,
-                edge_count,
-            )
-            .map_err(anyhow::Error::msg)?
-        } else {
-            netweevil_core::EdgeShapes::default()
-        };
-        Ok((
-            node_component_ids,
-            edge_component_ids,
-            feature_attributes,
-            temporal_rule_sets,
-            (node_admin_area, node_timezone, uphill, downhill),
-            shapes,
-        ))
-    })();
-    let (
-        node_component_ids,
-        edge_component_ids,
-        feature_attributes,
-        temporal_rule_sets,
-        (node_admin_area, node_timezone, uphill, downhill),
-        shapes,
-    ) = rest?;
-    edge_layers.shapes = shapes;
+    let node_component_ids = reader.read_raw()?;
+    let edge_component_ids = reader.read_raw()?;
+    let feature_attributes = read_feature_attributes(&mut reader)?;
+    let temporal_rule_sets = reader.read_bincode()?;
+    let regions = netweevil_core::TopologyRegions {
+        admin_source: header.admin_source,
+        admin_areas: header.admin_areas,
+        node_admin_area: reader.read_raw()?,
+        timezones: header.timezones,
+        node_timezone: reader.read_raw()?,
+    };
+    let elevation = netweevil_core::TopologyElevation {
+        dem: header.dem,
+        edge_max_uphill_permille: reader.read_raw()?,
+        edge_max_downhill_permille: reader.read_raw()?,
+    };
+    edge_layers.shapes = netweevil_core::EdgeShapes::from_columns(
+        reader.read_raw()?,
+        reader.read_raw()?,
+        reader.read_raw()?,
+        reader.read_raw()?,
+        reader.read_raw()?,
+        reader.read_raw()?,
+        edge_count,
+    )
+    .map_err(anyhow::Error::msg)?;
 
-    Ok(TopologyBundle {
+    let bundle = TopologyBundle {
         schema_version: header.schema_version,
         source_path: header.source_path,
         nodes,
@@ -1916,19 +1959,11 @@ pub(crate) fn read_topology_sectioned(bytes: &BundleBytes, path: &Path) -> Resul
         edge_component_ids,
         feature_attributes,
         temporal_rule_sets,
-        regions: netweevil_core::TopologyRegions {
-            admin_source: header.admin_source,
-            admin_areas: header.admin_areas,
-            node_admin_area,
-            timezones: header.timezones,
-            node_timezone,
-        },
-        elevation: netweevil_core::TopologyElevation {
-            dem: header.dem,
-            edge_max_uphill_permille: uphill,
-            edge_max_downhill_permille: downhill,
-        },
-    })
+        regions,
+        elevation,
+    };
+    ensure_optional_columns(&bundle)?;
+    Ok(bundle)
 }
 
 // --- Elevation raster bundle ----------------------------------------------

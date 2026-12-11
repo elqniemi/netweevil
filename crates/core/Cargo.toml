@@ -13,6 +13,11 @@ categories.workspace = true
 bytemuck.workspace = true
 serde.workspace = true
 
+[target.'cfg(not(target_family = "wasm"))'.dependencies]
+memmap2.workspace = true
+
+[target.'cfg(unix)'.dependencies]
+libc.workspace = true
 
 [lints]
 workspace = true

@@ -1,0 +1,23 @@
+[package]
+name = "netweevil-fetch"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+description = "File downloads for NetWeevil: a transport interface, redirects, retries and resume"
+repository.workspace = true
+keywords.workspace = true
+categories.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+httpdate.workspace = true
+md5.workspace = true
+url.workspace = true
+
+# The native transport. The browser build supplies its own transport.
+[target.'cfg(not(target_family = "wasm"))'.dependencies]
+ureq.workspace = true
+
+[lints]
+workspace = true

@@ -58,6 +58,7 @@ export interface TransitFeedInfo {
   trip_count: number;
   connection_count: number;
   bound_stop_count: number;
+  timetable?: "patterns";
   transfer_profile_ids: string[];
 }
 
@@ -225,6 +226,7 @@ export interface TransitFeedSummary {
   stop_count: number;
   route_count: number;
   trip_count: number;
+  timetable?: "patterns";
   bundle_path: string;
   loaded: boolean;
   scenario_id: string | null;
@@ -241,7 +243,7 @@ export interface JobRecord {
   job_id: string;
   kind: string;
   label: string;
-  state: "running" | "done" | "failed";
+  state: "running" | "done" | "failed" | "cancelled";
   stage: string;
   message: string;
   percent?: number;

@@ -161,8 +161,8 @@ function sleep(ms: number, signal?: AbortSignal): Promise<void> {
 
 /**
  * Follows a job until it ends and returns its result in place of the
- * response that started it. The timing covers the whole job. The server has
- * no cancel for a job: an aborted run stops following it.
+ * response that started it. The timing covers the whole job. An aborted
+ * run stops following the job and does not cancel it.
  */
 async function followJob(base: string, tool: ToolDef, jobId: string, started: ApiResponse, signal?: AbortSignal): Promise<ApiResponse> {
   const t0 = performance.now() - started.timing.totalMs;
@@ -177,8 +177,8 @@ async function followJob(base: string, tool: ToolDef, jobId: string, started: Ap
         continue;
       }
       const timing: Timing = { ...started.timing, totalMs: performance.now() - t0, responseBytes: polled.timing.responseBytes, parseMs: polled.timing.parseMs };
-      if (job.state === "failed") {
-        const message = job.error ?? "The job failed";
+      if (job.state === "failed" || job.state === "cancelled") {
+        const message = job.error ?? (job.state === "cancelled" ? "The job was cancelled" : "The job failed");
         throw new ApiError(message, 0, { error: message } as ApiErrorBody, { ...timing, ok: false, error: message });
       }
       return { data: job.result ?? null, headers: polled.headers, timing, rawText: JSON.stringify(job.result ?? null) };

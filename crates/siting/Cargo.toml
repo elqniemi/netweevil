@@ -15,6 +15,7 @@ netweevil-facility = { path = "../facility" }
 netweevil-h3 = { path = "../h3" }
 netweevil-query = { path = "../query" }
 netweevil-transit = { path = "../transit" }
+netweevil-transit-network = { path = "../transit-network" }
 rayon.workspace = true
 rusqlite.workspace = true
 rustc-hash.workspace = true

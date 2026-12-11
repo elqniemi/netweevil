@@ -61,7 +61,7 @@ const HINT_HEADERS = ["x-netweevil-profile-cache", "x-netweevil-profile-prepare-
 
 export interface RequestOptions {
   tool: string;
-  method?: "GET" | "POST" | "DELETE";
+  method?: "GET" | "POST" | "PUT" | "DELETE";
   body?: unknown;
   tag?: string;
   signal?: AbortSignal;

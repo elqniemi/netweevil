@@ -7,8 +7,8 @@ transport journeys. A journey has three parts:
 2. one or more transit rides, with transfers between them;
 3. an egress leg from the last stop to the destination.
 
-The guide also covers transit service areas, stop
-bindings, network transfer tables, service-day time rules and GTFS transfer
+The guide also covers journeys over several feeds, live data, transit service
+areas, stop bindings, network transfer tables, service-day time rules and GTFS transfer
 rules.
 
 ```mermaid
@@ -26,6 +26,12 @@ flowchart LR
   have a valid IANA `agency_timezone`.
 - For network access, egress or transfers: an imported street dataset and a
   compiled foot profile. See [Datasets](datasets.md).
+
+!!! tip
+    NetWeevil knows the addresses of about 2,300 public timetables.
+    `netweevil transit fetch fi/hsl --import` downloads and imports one, and
+    `--feed catalog:fi/hsl` uses one directly. See
+    [Transit feed catalogue](transit-catalogue.md).
 
 ## Import a GTFS feed
 
@@ -46,9 +52,11 @@ flowchart LR
 | --- | --- | --- |
 | `<SOURCE>` | required | GTFS zip archive or directory |
 | `--name` | required | Id of the new feed |
-| `--service-start` | required | First service date (`YYYY-MM-DD`) |
-| `--service-days` | 7 | Number of service days to import |
+| `--timetable` | `connections` | How the timetable is stored: `connections` or `patterns`. See [Choose a timetable layout](#choose-a-timetable-layout) |
+| `--service-start` | required | First service date (`YYYY-MM-DD`). Optional with `--timetable patterns` |
+| `--service-days` | 7 | Number of service days to import. With `--timetable patterns`: the rest of the calendar |
 | `--stop-bindings` | none | JSON or CSV stop binding table, applied before the bundle is written |
+| `--realtime` | off | Keep the details that [live data](#live-data) needs |
 
 The import accepts a UTF-8 BOM and stop times after 24:00. It interpolates
 blank intermediate stop times when the trip has timed endpoints.
@@ -59,8 +67,91 @@ blank intermediate stop times when the trip has timed endpoints.
     bundle and removes its registered transfer tables.
 
 The console import endpoint is `POST /v1/workspace/transit/import` with
-`{source, name, service_start, service_days}`. `source` is the name of a file
+`{source, name, service_start, service_days, timetable}`. `source` is the name of a file
 in `.netweevil/uploads/`. The endpoint starts a job.
+
+The import reads the tables of the zip row by row and keeps the timetable in
+a packed form, so the memory it takes follows the trips of the chosen service
+days and not the size of the text. Measured on Linux with 16 threads: a feed
+of the Netherlands (275.6 MB zip, 1.2 GB of `stop_times.txt`, 13.7 million
+departures in 7 days) imports in 11 s with a peak of 745 MB.
+
+### Choose a timetable layout
+
+The default layout, `connections`, has one record for each ride between two
+stops on each service date. All records are in memory. Its size grows with
+the number of service days. It supports every feature.
+
+The layout `patterns` groups the trips that call at the same stops. It has
+each trip one time, with a set of the dates on which the trip runs. The
+router reads the timetable in place from the file, so the operating system
+loads only the parts that queries use. Use it when the feed is very large,
+when you need a long calendar, or when memory is small.
+
+```bash
+netweevil transit import datasets/gtfs-nl.zip \
+  --name nl_year \
+  --timetable patterns
+```
+
+Without `--service-start`, the import takes the whole calendar, up to 1,100
+days. A longer calendar gives an error; set a window for it. The region and
+filter options work with both layouts. The API field is `timetable`. In the
+console, the transit step of Setup has the list "Service days".
+
+Both layouts use the same rules for boarding, slack, transfers, service days
+and street legs. They find the same arrival time (the same departure time
+for arrive-by). When several journeys arrive at that time, `patterns`
+returns one with the fewest transfers. `connections` can return one with
+more transfers, so the legs can differ.
+
+| Feature | `connections` | `patterns` |
+| --- | --- | --- |
+| Depart-after and arrive-by routes, transit directions | Yes | Yes |
+| Straight-line and network street legs, indoor ends | Yes | Yes |
+| Stop bindings and network transfer tables | Yes | Yes |
+| GTFS transfer rules, frequencies, time zones | Yes | Yes |
+| Service areas of stops and street isochrones | Yes | Yes |
+| `returns.include_stop_segments` of a service area | Yes | No |
+| `alternatives.max_routes` above 1 | Yes | No |
+| Fares and cost-aware search | Yes | No |
+| `min_transit_leg_duration_s` and `min_transit_leg_distance_m` | Yes | No |
+| Location-allocation with a transit mode | Yes | No |
+| Several feeds in one request, live data | Yes | No |
+| Base feed of a GTFS editor scenario, stop patterns of a route | Yes | No |
+
+A request for a feature without support gives an error that names the
+feature. `returns.include_stop_segments` is `true` by default in a service
+area; set it to `false` for a feed in the `patterns` layout.
+
+The numbers below are for the national feed of the Netherlands (1.2 GB of
+stop times, a calendar of 369 days) on a 16-thread computer with 64 GB of
+memory. The queries are 1,000 random requests at random times of day.
+
+| | `connections`, 7 days | `patterns`, 7 days | `connections`, 369 days | `patterns`, 369 days |
+| --- | --- | --- | --- | --- |
+| Import time | 25 s | 6.6 s | 181 s | 8.4 s |
+| Highest memory of the import | 2.8 GB | 0.23 GB | 25.4 GB | 0.28 GB |
+| Timetable file | 220 MB | 106 MB | 434 MB | 149 MB |
+| Load time | 2.2 s | below 1 ms | 57 s | below 1 ms |
+| Highest memory of the load | 1.4 GB | 8 MB | 30.8 GB | 8 MB |
+| Process memory after the queries | 0.78 GB | 8 MB | 19.4 GB | 8 MB |
+| Mapped file pages after the queries | 6 MB | 45 MB | 6 MB | 70 MB |
+| Depart-after query, median and mean | 1.9 ms, 6.3 ms | 0.5 ms, 2.4 ms | 4.5 ms, 10.4 ms | 0.7 ms, 3.4 ms |
+| Depart-after query, 95th percentile | 25 ms | 12 ms | 44 ms | 18 ms |
+| Arrive-by query, median and mean | 4.9 ms, 9.6 ms | 0.5 ms, 2.4 ms | not measured | 0.7 ms, 3.8 ms |
+| Arrive-by query, 95th percentile | 38 ms | 12 ms | not measured | 19 ms |
+
+The queries of `connections` with 369 days are 3,000 requests of the same
+kind. The operating system can drop mapped file pages when other programs
+need memory. The memory of `connections` is about 4.4 GB for 56 days and
+7.9 GB for 112 days. A computer with 8 GB of memory cannot import 56 days in
+that layout.
+
+All numbers of `connections` in this section are from before the import read
+the tables row by row and before a loaded timetable took less memory. The
+import of 7 days now takes the 11 s and 745 MB given above. The other numbers
+were not measured again; the memory is lower now.
 
 ### Import a part of a feed
 
@@ -211,6 +302,9 @@ in the report.
 
     2. Send `{feed_id, pedestrian_profile_id?, access_profile_id?,
        egress_profile_id?, request}` to `POST /v1/transit-route`.
+
+[Journeys over several feeds](#journeys-over-several-feeds) and
+[live data](#live-data) have their own parts below.
 
 `GET /v1/service` reports each loaded feed with its bound-stop count and its
 available transfer profile ids.
@@ -535,6 +629,224 @@ fails with an error. `alternatives` is not used: the Pareto set fills
 A plain request with fares costs the same time as one without. A cost-aware
 request takes longer: about 5 to 25 ms on feeds with 600,000 to 860,000
 connections for a two-hour window, against about 2 ms for a plain request.
+
+## Journeys over several feeds
+
+One request can search several feeds as one network. A journey can then
+change from a line of one feed to a line of another.
+
+=== "CLI"
+
+    ```bash
+    netweevil analyze transit-route --feed bus --feed rail \
+      --request journey.json --out result.json
+    ```
+
+=== "HTTP"
+
+    ```bash
+    curl -s -X POST http://127.0.0.1:8080/v1/transit-route \
+      -H 'content-type: application/json' \
+      --data @examples/api/transit_route_several_feeds.json
+    ```
+
+`feed_ids` takes the place of `feed_id` in `POST /v1/transit-route`,
+`/v1/transit-directions`, `/v1/transit-service-area` and in a transit mode of
+[location-allocation](location-allocation.md#transit-layers). The feeds must
+be loaded and have the default timetable layout. The order of the ids has no
+effect.
+
+To name the feeds once, save a feed set. Then use `--feed-set north` or
+`"feed_set": "north"`:
+
+```bash
+netweevil transit feed-set save north --feed bus --feed rail
+netweevil transit feed-set list
+```
+
+The API has `GET /v1/transit-feed-sets`, and `PUT` and `DELETE
+/v1/transit-feed-sets/{set_id}`.
+
+In the result, each leg has `feed_id`, `from_feed_id` and `to_feed_id`, and
+each stop has `feed_id`. Ids are the ids of that feed. `result.feeds` lists
+the feeds with their imported dates. `in_service: false` means that the
+imported dates of the feed do not have the requested time. Import dates that
+overlap.
+
+When the feeds have different time zones, give `time.datetime` with an
+offset. Without one, the request works only when the time is the same moment
+in all the zones.
+
+### Transfers between feeds
+
+Stops of different feeds get a transfer when they are within
+`modes.max_transfer_distance_m`. The transfer leg has `link`, the reason:
+
+| `link` | Meaning |
+| --- | --- |
+| `correction` | Your correction file has the link |
+| `same_id` | Both stops have the same shared identifier |
+| `same_station` | The stops are in the same station |
+| `same_name` | The names are equal and the stops are at most 250 m apart |
+| `nearby` | Only the distance |
+
+Import the feeds with `--realtime` to keep the station ids and the shared
+identifiers of the stops. Without them more links have the reason
+`same_name` or `nearby`.
+
+Look at the links before you rely on them:
+
+```bash
+netweevil transit links list --feed bus --feed rail --out links.csv
+```
+
+`POST /v1/transit-links` gives the same list. To add a link, set its time or
+forbid it, write a correction file. The command replaces all corrections:
+
+```json
+{
+  "schema_version": 1,
+  "links": [
+    {"from": {"feed_id": "rail", "stop_id": "platform_2"},
+     "to": {"feed_id": "bus", "stop_id": "bay_c"},
+     "time_s": 240, "distance_m": 180, "both_ways": true},
+    {"from": {"feed_id": "rail", "stop_id": "platform_2"},
+     "to": {"feed_id": "bus", "stop_id": "far_side"}, "forbidden": true}
+  ]
+}
+```
+
+```bash
+netweevil transit links correct corrections.json
+```
+
+`PUT /v1/transit-links/corrections` does the same. A server that runs reads
+the file of the CLI when its feeds change or when it starts. A link of a
+correction still obeys `max_transfer_distance_m`. Its length is `distance_m`,
+or the straight line.
+
+Without a table the walks are straight lines. With a street dataset, route
+them once for each pair of feeds, with the same profile as the
+[transfer tables](#network-transfer-tables) inside the feeds:
+
+```bash
+netweevil transit links build --feed bus --feed rail \
+  --dataset groningen --profile examples/profiles/pedestrian_research_v1.yml
+```
+
+Then set `modes.transfer_profile_id`. After a new import of one feed, run
+the command again: it builds only the pairs of that feed.
+
+### The same line in two feeds
+
+A national feed and a local feed often have the same trips. Of runs with the
+same line, stops and times, one copy counts. The copy with more stops stays,
+else the one with live data, else the one of the smaller feed.
+`result.feeds[].merged_run_count` says how many were left out. Use
+`--keep-duplicates` or `"duplicates": "keep"` to search all copies.
+
+### Fares of several feeds
+
+Each ride is priced with the rules of its own feed. A ticket is not valid in
+another feed, unless the request has a fare model with
+`transfer.across_feeds: true`. `fares.feeds` sets other rules for one feed:
+
+```json
+"fares": {
+  "feeds": {"rail": {"model": {"currency": "EUR", "boarding_fare": 2.8, "per_km": 0.19}}},
+  "currency": "EUR",
+  "exchange_rates": {"GBP": 1.15}
+}
+```
+
+When the feeds have different currencies, `summary.fare.by_currency` has one
+amount for each and `fare` is `null`. With `fares.currency` and
+`fares.exchange_rates`, all amounts are converted. `fares.optimize`,
+`fares.cap` and `fares.street` need one currency.
+
+## Live data
+
+Requests can use GTFS Realtime data: delays, cancelled trips, added trips,
+skipped stops and alerts. Vehicle positions are not used, and NetWeevil makes
+no predictions of its own.
+
+A feed of the [feed catalogue](transit-catalogue.md#live-data) has its
+sources from the catalogue: steps 1 and 2 are then not needed.
+
+1. Import the feed with the details that live data needs. This adds 2 % to
+   5 % to the file. In the API the field is `realtime_details: true`.
+
+    ```bash
+    netweevil transit import gtfs-bus.zip --name bus \
+      --service-start 2026-12-14 --service-days 7 --realtime
+    ```
+
+2. Add the addresses of the producer. One feed can have several, for example
+   one for trip updates and one for alerts. Use `--header` for a key.
+
+    ```bash
+    netweevil transit realtime add bus https://producer.example/tripUpdates.pb \
+      --header 'X-Api-Key: ...'
+    netweevil transit realtime check bus
+    ```
+
+    `check` reads the sources once and prints how many trip updates fit the
+    timetable.
+
+3. Use the data. The CLI reads the sources once for each command:
+
+    ```bash
+    netweevil analyze transit-route --feed bus --realtime auto \
+      --request journey.json --out result.json
+    ```
+
+    The API reads them in the background when it runs with
+    `--transit-realtime`. The default is every 60 seconds; `--transit-realtime
+    30` is the shortest. Then send `"realtime": "auto"`, as in
+    `examples/api/transit_route_realtime.json`.
+
+| `realtime` | Meaning |
+| --- | --- |
+| `off` | The schedule. The default |
+| `auto` | Live data of each feed that has some in time, else the schedule |
+| `required` | The request fails when a feed of the journey has no live data in time. The status of the API is 503 |
+
+The field works for routes, directions, service areas and
+location-allocation, with `arrive_by` or without it.
+
+The times of the journey are the expected ones. The result also has:
+
+- `legs[].realtime`: `status` (`live`, `no_data`, `added` or `replaced`),
+  the scheduled times and the delays in seconds;
+- `stops[].scheduled_arrival_s` and `scheduled_departure_s`;
+- `result.realtime.feeds[]`: if the live data of the feed was used, its time
+  and age, or the reason why it was not used;
+- `result.realtime.cancellations` and `alerts` for the stops and lines of the
+  journey. Service areas do not have them.
+
+```json
+"realtime": {
+  "mode": "auto", "used": true,
+  "feeds": [{"feed_id": "bus", "used": true, "data_time": "2026-12-14T07:58:10Z", "age_s": 41}]
+}
+```
+
+Data older than 5 minutes is not used. `GET /v1/transit-realtime` shows each
+source: the last success, the age of the data, the share of the trip updates
+that fit (`match_rate`) and the last error. A low `match_rate` usually means
+that the GTFS file and the live data are from different versions of the
+timetable. Import the current file.
+
+A feed from an older import loads and works as before. With `realtime:
+auto` the reason is then that you must import it again with `--realtime`.
+
+!!! note
+    Addresses and headers are in
+    `.netweevil/transit-networks/realtime-sources.json`. Only your user can
+    read the file. A server reads it when it starts and when its feeds change.
+
+[Transit feeds](../concepts/transit-feeds.md) has the rules for matching,
+the rules for delays and the measured cost.
 
 ## Time zones and service days
 
@@ -957,6 +1269,22 @@ interpolation uses the leg endpoints.
     the actual 3D network. Unknown source elevations stay marked as unknown.
     A display height of zero is not a measurement.
 
+## Change the timetable
+
+An edit is a small document that changes the timetable without a new import: more departures, a closed
+stop, a new line. Put `edits` beside the feed in a request, or use `--edit` on the command line. See
+[Edit a timetable](transit-edits.md).
+
+### Edit in the GUIs
+
+The [web console](../tools/web-console.md#timetable-editor) and the
+[browser app](browser-app.md#timetable-editor) have a timetable editor for
+these documents. It draws new lines on the map, changes the service of a
+mode, line or map area in a few clicks, keeps variants side by side, and
+shows the report, the vehicles and a journey with and without the edit
+while you edit. The transit tools have a **Timetable edits** field that
+adds `edits` to their requests.
+
 ## GTFS editor
 
 The web console has a GTFS editor. Use it to draw new lines on the map, copy
@@ -964,6 +1292,14 @@ routes as express variants, and give them a timetable: days, headway windows
 and extra departures. A scenario builds into a separate feed, either on top
 of an imported feed or from scratch. The imported feed and its zip do not
 change. "Revert" removes the built feed.
+
+A stop of a line can have a `path`: the way from the previous stop as
+`[lon, lat]` points, both stops included. The built feed and the exported
+`shapes.txt` follow it, and the running time comes from its length when
+`travel_s` is not given. A path that does not start and end at its two
+stops is not used. The [browser app](browser-app.md#gtfs-editor) writes
+paths along the streets. The web console draws its lines straight and does
+not write paths.
 
 | Endpoint | Purpose |
 | --- | --- |
@@ -979,8 +1315,17 @@ change. "Revert" removes the built feed.
 Scenario documents are JSON files in `.netweevil/gtfs_scenarios/<id>.json`.
 Exported archives are `<id>.gtfs.zip` in the same folder.
 
+A scenario can be opened as a [timetable edit](transit-edits.md), with the same
+trips: `netweevil transit edit from-scenario` or
+`POST /v1/transit-edits/convert/scenario`. `netweevil scenario convert` and
+`POST /v1/planner/convert` with `gtfs_scenario` make a planner scenario of
+it. The transit endpoints take `scenario` and `plan` of the
+[scenario planner](scenario-planner.md#change-the-timetable).
+
 ## Related pages
 
+- [Transit feed catalogue](transit-catalogue.md)
+- [Edit a timetable](transit-edits.md)
 - [Multilayer and temporal routing](multilayer-temporal-routing.md) for 3D
   pedestrian networks.
 - [Hong Kong tutorial](hong-kong-tutorial.md) for a full transit example.

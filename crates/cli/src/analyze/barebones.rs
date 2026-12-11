@@ -2,19 +2,14 @@
 //! for a route request file.
 
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 
 use anyhow::{Context, Result, bail};
 use netweevil_persist::manifest::{RunKind, RunStatus, new_run_manifest};
 use netweevil_persist::{WorkspacePaths, write_json, write_run_manifest};
 use netweevil_profile::ProfileDocument;
-use netweevil_query::{
-    BarebonesRoute, BarebonesRouteRequest, EngineMode, PreparedRoutingEngine, RouteRequest,
-};
+use netweevil_query::{BarebonesRoute, BarebonesRouteRequest, EngineMode, RouteRequest};
 
-use super::{
-    StoredRun, engine_description_from, load_route_execution_inputs, record_effective_request,
-};
+use super::{StoredRun, engine_description_from, prepared_engine, record_effective_request};
 use crate::{algorithm_info, software_info};
 
 /// Routes a static request with the barebones engine and stores the result
@@ -39,14 +34,7 @@ pub(super) fn run_barebones_route_analysis(
         );
     }
     let barebones = BarebonesRouteRequest::from_route_request(request)?;
-    let (topology, acceleration, compiled_manifest, compiled_bundle) =
-        load_route_execution_inputs(paths, dataset_id, profile)?;
-    let prepared = PreparedRoutingEngine::new(
-        Arc::new(topology),
-        Arc::new(compiled_bundle),
-        acceleration.map(Arc::new),
-    )
-    .context("preparing routing engine")?;
+    let (prepared, compiled_manifest) = prepared_engine(paths, dataset_id, profile)?;
     let engine = engine_description_from(&prepared);
     let result = prepared
         .execute_barebones_route(&barebones, EngineMode::Auto)

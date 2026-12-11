@@ -7,6 +7,8 @@
 export const PAGE_BYTES = 65536;
 /** A 32-bit WebAssembly memory cannot grow past this. */
 export const WASM_LIMIT_BYTES = 4 * 1024 ** 3;
+/** The largest maximum browsers accept for a 64-bit memory. The 64-bit engine module is linked for it too. */
+export const WASM64_LIMIT_BYTES = 16 * 1024 ** 3;
 const GIB = 1024 ** 3;
 const MIB = 1024 ** 2;
 
@@ -26,20 +28,29 @@ export interface MemoryBudget {
  * smaller sibling so an older laptop is not overcommitted. `automaticBytes`
  * is the limit the memory probe arrived at (`probe.ts`); it replaces the
  * rule when the probe has run. A limit the user set wins over both and has
- * no upper bound: above 4 GB it is spread over several workers.
+ * no upper bound: above what one worker can hold it is spread over several.
+ * `workerLimitBytes` is what one worker can hold here: 4 GB, or more when
+ * the 64-bit engine can run (`memory64.ts`).
  */
-export function defaultBudget(deviceGib: number | null | undefined, overrideBytes?: number | null, automaticBytes?: number | null): MemoryBudget {
+export function defaultBudget(
+  deviceGib: number | null | undefined,
+  overrideBytes?: number | null,
+  automaticBytes?: number | null,
+  workerLimitBytes: number = WASM_LIMIT_BYTES,
+): MemoryBudget {
   const device = deviceGib ?? null;
   const total = overrideBytes ?? automaticBytes ?? Math.max(GIB, (device ?? 4) * GIB * 0.5);
   return {
     deviceGib: device,
     totalBytes: total,
-    workerBytes: Math.min(total, WASM_LIMIT_BYTES),
+    workerBytes: Math.min(total, workerLimitBytes),
   };
 }
 
-export function pagesFor(bytes: number): number {
-  return Math.max(256, Math.min(65536, Math.floor(bytes / PAGE_BYTES)));
+/** The ceiling of a worker in pages, for a module with a 32-bit or a 64-bit memory. */
+export function pagesFor(bytes: number, memory64 = false): number {
+  const largest = (memory64 ? WASM64_LIMIT_BYTES : WASM_LIMIT_BYTES) / PAGE_BYTES;
+  return Math.max(256, Math.min(largest, Math.floor(bytes / PAGE_BYTES)));
 }
 
 export interface ImportEstimate {
@@ -53,10 +64,10 @@ export interface ImportEstimate {
 
 /**
  * Peak memory of an OpenStreetMap import, from the size of the extract.
- * Measured in Chrome on regional Geofabrik extracts; the peak grows close
- * to linearly with the file because the routable network is a steady share
- * of it. The figures carry a margin: an estimate that is too low is the
- * expensive mistake.
+ * Measured in Chromium on six regional Geofabrik extracts. The peak grows
+ * close to linearly with the file; the share of the file that is routable
+ * network differs by region. The figures carry a margin: an estimate that is
+ * too low is the expensive mistake.
  */
 export function estimateOsmImport(fileBytes: number): ImportEstimate {
   return {
@@ -67,23 +78,91 @@ export function estimateOsmImport(fileBytes: number): ImportEstimate {
 }
 
 /**
- * Calibrated against the Groningen extract (56.8 MB): the import peaked at
- * 433 MB and the loaded dataset with one car profile held 483 MB, so these
- * factors leave a margin of about a third. One region is a thin basis;
- * docs/guides/browser-app.md says how to measure another.
+ * Measured import peaks per extract byte: 2.9 (Zuid-Holland), 3.1
+ * (Groningen), 4.0 (Drenthe), 4.8 (Bremen), 5.5 (Berlin) and 5.9
+ * (Luxembourg). With the fixed part this leaves a margin of a quarter or
+ * more on each; docs/guides/browser-app.md says how to measure another.
  */
-export const IMPORT_PEAK_PER_BYTE = 10;
+export const IMPORT_PEAK_PER_BYTE = 6;
+/**
+ * Calibrated against the Groningen extract (56.8 MB) alone: the loaded
+ * dataset with one car profile held 483 MB.
+ */
 export const LOADED_PER_BYTE = 10;
 export const STORED_PER_BYTE = 2.2;
 
-/** A GTFS feed expands to roughly this many bytes of memory per zipped byte. */
-export function estimateGtfsImport(fileBytes: number): ImportEstimate {
+/**
+ * How a timetable is stored: each ride of the chosen service days
+ * (`connections`), or each trip one time for the whole calendar (`patterns`).
+ */
+export type FeedTimetable = "connections" | "patterns";
+
+export interface FeedScope {
+  /** Default: `connections`. */
+  timetable?: FeedTimetable;
+  /** Has no effect on `patterns`, which takes the whole calendar. */
+  serviceDays: number;
+  /** Whether only the area of a street network is kept. */
+  clipped: boolean;
+}
+
+/**
+ * Memory of a GTFS import, from the size of the zip and the service days.
+ * A part of it follows the timetable whatever the days (stops, trips, stop
+ * times, shapes), a part follows the departures, which add up day by day.
+ *
+ * Measured in Chromium (`web/bench/feeds.mjs`) with two feeds of the
+ * Netherlands, peak of the import and growth of the loaded dataset in MB:
+ *
+ *   feed, zip size          days   import   loaded
+ *   Groningen, 19.4 MB         1       38        0
+ *   Groningen, 19.4 MB         7       71       28
+ *   Groningen, 19.4 MB        28      159      115
+ *   national, 275.6 MB         7      755      691
+ *   national, 275.6 MB        28     2066     2295
+ *   Groningen, clipped         7      110       18
+ *   Groningen, clipped        28      145       63
+ *   national, clipped          7      110       18
+ *   national, clipped         28      176       63
+ *
+ * A fit of the whole national feed gives 1.1 bytes per zipped byte plus 0.23
+ * per service day for the import, and 0.6 plus 0.28 for the loaded feed. The
+ * factors below add about a third. How much of a feed lies in the area is not
+ * known before it is read: a quarter is assumed, and all of a feed small
+ * enough to be a regional one. Clipping holds some memory of its own.
+ *
+ * The `patterns` layout, whole calendar (369 days), measured the same way:
+ *
+ *   feed, zip size            import   loaded
+ *   Groningen, 19.4 MB            47        0
+ *   national, 275.6 MB           421      149
+ *   Groningen, clipped           110        0
+ *   national, clipped            143        0
+ *
+ * The national import takes 1.5 bytes per zipped byte here (a native one
+ * 280 MB, 1.0). The loaded feed takes what its file takes, 0.54, because the
+ * file is read into memory whole; a native engine maps it. The factors add
+ * about a third to both.
+ */
+export function estimateGtfsImport(fileBytes: number, scope: FeedScope): ImportEstimate {
+  const days = Math.max(1, Number.isFinite(scope.serviceDays) ? scope.serviceDays : 1);
+  const read = scope.clipped ? Math.min(fileBytes, Math.max(fileBytes * 0.25, 32 * MIB)) : fileBytes;
+  if (scope.timetable === "patterns") {
+    return {
+      peakBytes: Math.round((scope.clipped ? 96 : 32) * MIB + read * PATTERN_PEAK_PER_BYTE),
+      loadedBytes: Math.round(16 * MIB + read * PATTERN_FILE_PER_BYTE),
+      storedBytes: Math.round(read * PATTERN_FILE_PER_BYTE),
+    };
+  }
   return {
-    peakBytes: Math.round(64 * MIB + fileBytes * 30),
-    loadedBytes: Math.round(32 * MIB + fileBytes * 8),
-    storedBytes: Math.round(fileBytes * 4),
+    peakBytes: Math.round((scope.clipped ? 96 : 32) * MIB + read * (1.4 + 0.32 * days)),
+    loadedBytes: Math.round(16 * MIB + read * (1 + 0.35 * days)),
+    storedBytes: Math.round(read * (0.9 + 0.015 * days)),
   };
 }
+
+const PATTERN_PEAK_PER_BYTE = 2;
+const PATTERN_FILE_PER_BYTE = 0.75;
 
 export type Verdict =
   | { kind: "fits" }

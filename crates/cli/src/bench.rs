@@ -43,7 +43,9 @@ use netweevil_query::{
 };
 use serde::{Deserialize, Serialize};
 
+mod transit;
 mod trip;
+pub(crate) use transit::{BenchTransitArgs, bench_transit};
 pub(crate) use trip::{BenchTripArgs, bench_trip};
 
 /// Snap radius used by every generated request, matching the request schema
@@ -78,6 +80,8 @@ pub(crate) enum BenchCommand {
     Compare(BenchCompareArgs),
     /// Measure trip optimization quality and latency on real stop matrices.
     Trip(BenchTripArgs),
+    /// Measure transit routes and service areas over one or several feeds.
+    Transit(BenchTransitArgs),
     /// Measure bucket customization, live swaps and route latency with
     /// traffic.
     Traffic(traffic::BenchTrafficArgs),

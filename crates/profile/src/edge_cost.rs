@@ -208,7 +208,7 @@ fn ensure_supported_keys(
     Ok(())
 }
 
-fn is_builtin_match_key(key: &str) -> bool {
+pub(crate) fn is_builtin_match_key(key: &str) -> bool {
     matches!(
         normalize_key(key).as_str(),
         "highway" | "road_class" | "surface" | "smoothness" | "route" | "toll"

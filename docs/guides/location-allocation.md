@@ -44,7 +44,8 @@ site reaches is reported as unserved.
 
     `--request <file>` reads a full request. The other flags replace parts
     of it. Repeat `--profile` for each street mode and `--feed` for each
-    transit feed. `--mode NAME[:CUTOFF_S]` names a profile id or a feed id.
+    transit feed. `--mode NAME[:CUTOFF_S]` names a profile id or a
+    feed id. `--mode bus+rail` is one mode over two feeds.
 
 === "HTTP"
 
@@ -230,7 +231,10 @@ A transit mode uses a loaded GTFS feed.
 | Field | Default | Meaning |
 | --- | --- | --- |
 | `type` | required | `transit` |
-| `name`, `feed_id`, `datetime` | required | `datetime` is local time, `YYYY-MM-DDTHH:MM:SS` |
+| `name`, `datetime` | required | `datetime` is local time, `YYYY-MM-DDTHH:MM:SS` |
+| `feed_id`, `feed_ids` or `feed_set` | required | One feed, or [several feeds](transit.md#journeys-over-several-feeds) as one network |
+| `realtime` | `off` | Use of [live data](transit.md#live-data): `off`, `auto` or `required` |
+| `duplicates` | `merge` | `keep` searches all copies of a run that several feeds have |
 | `search_window_s` | transit default | How long before the deadline or after the departure rides are searched |
 | `window` | none | `{step_s, count, aggregate}`. Solve `count` times, `step_s` apart, and keep the `best` or the `mean` time of each pair |
 | `modes` | defaults | Access modes, speeds, distances and transfers, as in a transit route request |

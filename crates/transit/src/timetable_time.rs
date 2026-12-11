@@ -6,7 +6,7 @@ use crate::model::{TransitBundle, TransitTimeContext};
 
 /// GTFS times are elapsed seconds from local noon minus twelve hours, not
 /// wall-clock times on a daylight-saving transition day.
-pub(crate) fn service_time_basis(
+pub fn service_time_basis(
     agency_timezone: &str,
     service_dates: &[time::Date],
 ) -> Result<(i64, Vec<u32>)> {
@@ -50,32 +50,36 @@ pub(crate) fn service_time_basis(
     Ok((origin, offsets))
 }
 
-pub(crate) fn request_time_seconds(bundle: &TransitBundle, raw: &str) -> Result<u32> {
-    let unix_s = if let Ok(datetime) = DateTime::parse_from_rfc3339(raw) {
+/// The instant a request names: RFC 3339 with an offset, or a wall time in
+/// `agency_timezone`.
+pub fn request_unix_s(agency_timezone: &str, raw: &str) -> Result<i64> {
+    if let Ok(datetime) = DateTime::parse_from_rfc3339(raw) {
         if datetime.nanosecond() != 0 {
             bail!("transit datetime must use whole-second precision");
         }
-        datetime.timestamp()
-    } else {
-        let naive = parse_naive_datetime(raw)?;
-        let timezone: Tz = bundle
-            .agency_timezone
-            .parse()
-            .context("invalid agency_timezone")?;
-        match timezone.from_local_datetime(&naive) {
-            LocalResult::Single(datetime) => datetime.timestamp(),
-            LocalResult::Ambiguous(_, _) => bail!(
-                "transit datetime '{raw}' is ambiguous in {}; supply an explicit UTC offset",
-                bundle.agency_timezone,
-            ),
-            LocalResult::None => bail!(
-                "transit datetime '{raw}' does not exist in {} because of a clock change",
-                bundle.agency_timezone,
-            ),
-        }
-    };
-    let window_end = service_window_end_unix_s(bundle)?;
-    if unix_s < bundle.time_origin_unix_s || unix_s >= window_end {
+        return Ok(datetime.timestamp());
+    }
+    let naive = parse_naive_datetime(raw)?;
+    let timezone: Tz = agency_timezone.parse().context("invalid agency_timezone")?;
+    match timezone.from_local_datetime(&naive) {
+        LocalResult::Single(datetime) => Ok(datetime.timestamp()),
+        LocalResult::Ambiguous(_, _) => bail!(
+            "transit datetime '{raw}' is ambiguous in {agency_timezone}; supply an explicit UTC offset",
+        ),
+        LocalResult::None => bail!(
+            "transit datetime '{raw}' does not exist in {agency_timezone} because of a clock change",
+        ),
+    }
+}
+
+/// Whether the service window of a feed holds an instant.
+pub fn in_service_window(bundle: &TransitBundle, unix_s: i64) -> Result<bool> {
+    Ok(unix_s >= bundle.time_origin_unix_s && unix_s < service_window_end_unix_s(bundle)?)
+}
+
+pub fn request_time_seconds(bundle: &TransitBundle, raw: &str) -> Result<u32> {
+    let unix_s = request_unix_s(&bundle.agency_timezone, raw)?;
+    if !in_service_window(bundle, unix_s)? {
         let first = bundle.service_dates.first().map_or("?", String::as_str);
         let last = bundle.service_dates.last().map_or("?", String::as_str);
         bail!(

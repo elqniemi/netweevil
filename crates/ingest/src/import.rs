@@ -13,10 +13,11 @@ use netweevil_persist::{
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-use crate::acceleration::build_dataset_acceleration_bundle_with_progress;
+use crate::acceleration::{RoadStates, build_dataset_acceleration_bundle_with_progress};
 use crate::compact::CompactionOptions;
 use crate::dem::DemRaster;
-use crate::topology::{EnrichmentInputs, SnapshotTarget, build_topology_bundle};
+use crate::heap::release_freed;
+use crate::topology::{BuiltTopology, EnrichmentInputs, SnapshotTarget, build_topology_bundle};
 
 #[derive(Debug, Clone, Default)]
 pub struct DatasetImportOptions {
@@ -178,19 +179,33 @@ where
         let _ = std::fs::remove_file(snapshot_path);
     })?;
     emit_warnings(&built.warnings, &mut progress);
-    let acceleration_bundle = build_dataset_acceleration_bundle_with_progress(
-        &built.bundle,
-        bundles.topology.bundle_id.clone(),
-        &mut progress,
-    )?;
-    let elevation_bundle = write_dataset_bundles(
-        &bundles,
-        &built.bundle,
-        &built.names,
-        &acceleration_bundle,
-        built.dem.as_ref(),
-        &mut progress,
-    )?;
+    // Every large part is written and released before the next one is
+    // built: the hierarchy build needs only the edge states.
+    let BuiltTopology {
+        bundle: topology,
+        names,
+        meta,
+        source_snapshot_written,
+        dem,
+        compaction,
+        ..
+    } = built;
+    let written = (|| {
+        let elevation_bundle =
+            write_topology_bundles(&bundles, &topology, &names, dem.as_ref(), &mut progress)?;
+        drop((names, dem));
+        let states = RoadStates::new(&topology);
+        drop(topology);
+        release_freed();
+        let acceleration = build_dataset_acceleration_bundle_with_progress(
+            states,
+            bundles.topology.bundle_id.clone(),
+            &mut progress,
+        )?;
+        write_acceleration(&bundles, &acceleration, &mut progress)?;
+        anyhow::Ok((elevation_bundle, acceleration.stats))
+    })();
+    let (elevation_bundle, acceleration_stats) = written.inspect_err(|_| bundles.remove_files())?;
     let imported_at = now_rfc3339()?;
 
     let manifest = DatasetManifest {
@@ -208,18 +223,19 @@ where
         edge_name_bundle: Some(bundles.edge_names),
         acceleration_bundle: Some(bundles.acceleration),
         elevation_bundle,
-        source_snapshot_bundle: built.source_snapshot_written.then_some(bundles.source),
-        topology_meta: Some(built.meta),
+        source_snapshot_bundle: source_snapshot_written.then_some(bundles.source),
         acceleration_ordering: Some(AccelerationOrdering {
             ordered_at: imported_at.clone(),
-            edge_count: built.bundle.edge_count() as u64,
-            shortcut_arc_count: acceleration_bundle.stats.shortcut_arc_count,
+            edge_count: meta.edge_count,
+            shortcut_arc_count: acceleration_stats.shortcut_arc_count,
             patched_updates: 0,
         }),
-        acceleration_stats: Some(acceleration_bundle.stats.clone()),
+        topology_meta: Some(meta),
+        acceleration_stats: Some(acceleration_stats),
         imported_at,
         last_update: None,
-        compaction: built.compaction,
+        change_files: Vec::new(),
+        compaction,
     };
 
     emit_progress(
@@ -293,11 +309,24 @@ impl DatasetBundleRefs {
             source: bundle(&paths.source_bundles_dir, "source"),
         }
     }
+
+    /// Removes whatever a failed build wrote.
+    fn remove_files(&self) {
+        for bundle in [
+            &self.topology,
+            &self.edge_names,
+            &self.acceleration,
+            &self.elevation,
+            &self.source,
+        ] {
+            let _ = std::fs::remove_file(&bundle.path);
+        }
+    }
 }
 
 /// Writes the bundles of one dataset build besides the source snapshot,
-/// which the build writes before its topology: the elevation raster when a
-/// DEM was sampled (its reference is returned).
+/// which the build writes before its topology. Returns the reference of the
+/// elevation raster when a DEM was sampled.
 pub(crate) fn write_dataset_bundles(
     refs: &DatasetBundleRefs,
     topology: &TopologyBundle,
@@ -306,24 +335,50 @@ pub(crate) fn write_dataset_bundles(
     dem: Option<&DemRaster>,
     progress: &mut impl FnMut(DatasetImportProgress),
 ) -> Result<Option<BundleRef>> {
-    let mut announce = |what: &str, bundle: &BundleRef| {
-        emit_progress(
-            progress,
-            DatasetImportStage::WriteTopologyBundle,
-            None,
-            format!("Writing {what} bundle {}", bundle.path),
-        )
-    };
-    announce("topology", &refs.topology);
+    let elevation = write_topology_bundles(refs, topology, names, dem, progress)?;
+    write_acceleration(refs, acceleration, progress)?;
+    Ok(elevation)
+}
+
+fn announce_bundle(
+    what: &str,
+    bundle: &BundleRef,
+    progress: &mut impl FnMut(DatasetImportProgress),
+) {
+    emit_progress(
+        progress,
+        DatasetImportStage::WriteTopologyBundle,
+        None,
+        format!("Writing {what} bundle {}", bundle.path),
+    );
+}
+
+fn write_acceleration(
+    refs: &DatasetBundleRefs,
+    acceleration: &DatasetAccelerationBundle,
+    progress: &mut impl FnMut(DatasetImportProgress),
+) -> Result<()> {
+    announce_bundle("acceleration", &refs.acceleration, progress);
+    write_acceleration_bundle(&refs.acceleration.path, acceleration)
+}
+
+/// Writes the topology and edge-name bundles and, when a DEM was sampled,
+/// the elevation raster, whose reference is returned.
+fn write_topology_bundles(
+    refs: &DatasetBundleRefs,
+    topology: &TopologyBundle,
+    names: &EdgeNameBundle,
+    dem: Option<&DemRaster>,
+    progress: &mut impl FnMut(DatasetImportProgress),
+) -> Result<Option<BundleRef>> {
+    announce_bundle("topology", &refs.topology, progress);
     write_topology_bundle(&refs.topology.path, topology)?;
-    announce("edge-name", &refs.edge_names);
+    announce_bundle("edge-name", &refs.edge_names, progress);
     write_edge_name_bundle(&refs.edge_names.path, names)?;
-    announce("acceleration", &refs.acceleration);
-    write_acceleration_bundle(&refs.acceleration.path, acceleration)?;
     let (Some(dem), Some(summary)) = (dem, topology.elevation.dem.as_ref()) else {
         return Ok(None);
     };
-    announce("elevation raster", &refs.elevation);
+    announce_bundle("elevation raster", &refs.elevation, progress);
     let (header, tiles) = dem.to_tiles(summary.source.clone(), ELEVATION_TILE_SIZE);
     write_elevation_raster(&refs.elevation.path, &header, &tiles)?;
     Ok(Some(refs.elevation.clone()))

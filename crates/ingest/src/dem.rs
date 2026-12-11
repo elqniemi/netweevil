@@ -746,6 +746,12 @@ impl ElevationSampler {
         self.reader.header()
     }
 
+    /// Approximate ground size of a cell in metres near `lat`.
+    pub fn cell_size_m(&self, lat: f64) -> f64 {
+        let grid = &self.reader.header().grid;
+        grid.cell_width.max(grid.cell_height) * self.transform.metres_per_unit(lat)
+    }
+
     fn tile(&self, tile_index: usize) -> Result<Arc<Vec<f32>>> {
         {
             let mut cache = self.cache.lock().unwrap_or_else(|error| error.into_inner());

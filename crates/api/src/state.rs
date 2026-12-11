@@ -18,10 +18,8 @@ use netweevil_persist::{
 };
 use netweevil_profile::{ProfileDocument, compile_profile_metrics_with_progress, load_profile};
 use netweevil_query::PreparedRoutingEngine;
-use netweevil_transit::{
-    PreparedTransitRouter, TransitFeedManifest, read_packed_transit_transfer_table,
-    read_transit_bundle,
-};
+use netweevil_transit::{TransitFeedManifest, read_packed_transit_transfer_table};
+use netweevil_transit_patterns::TransitFeedRouter;
 use serde::Serialize;
 use tokio::sync::Semaphore;
 use tracing::info;
@@ -43,6 +41,9 @@ pub struct ApiServeOptions {
     pub transit_feeds: Vec<String>,
     /// Historical traffic set to load with the dataset.
     pub traffic: Option<String>,
+    /// Poll the GTFS Realtime sources of the loaded feeds, with this many
+    /// seconds between two requests to a source.
+    pub transit_realtime: Option<u64>,
     /// Directory of the built web console to serve at `/`.
     pub console_dir: Option<PathBuf>,
 }
@@ -71,16 +72,102 @@ impl ApiServeOptions {
 pub(crate) struct ApiState {
     pub(crate) workspace: Arc<Workspace>,
     pub(crate) simulations: Arc<SimulationRegistry>,
+    /// Set while a request runs on a scenario: the network it uses in place
+    /// of the loaded one (see `planner`).
+    scenario_runtime: Option<Arc<ServiceRuntime>>,
+    /// Cell layers and indoor sites of that scenario.
+    scenario_data: Option<Arc<crate::planner::ScenarioData>>,
 }
 
 impl ApiState {
+    pub(crate) fn new(workspace: Arc<Workspace>) -> Self {
+        Self {
+            workspace,
+            simulations: Arc::new(SimulationRegistry::default()),
+            scenario_runtime: None,
+            scenario_data: None,
+        }
+    }
+
+    /// This state with `runtime` as the network of its requests.
+    pub(crate) fn on_scenario(&self, runtime: Arc<ServiceRuntime>) -> Self {
+        Self {
+            scenario_runtime: Some(runtime),
+            ..self.clone()
+        }
+    }
+
+    pub(crate) fn with_data(&self, data: crate::planner::ScenarioData) -> Self {
+        Self {
+            scenario_data: Some(Arc::new(data)),
+            ..self.clone()
+        }
+    }
+
+    /// Where analyses read stored cell layers.
+    pub(crate) fn cell_layers(&self) -> CellLayers {
+        CellLayers {
+            directory: self.workspace.paths.cell_layers_dir.clone(),
+            scenario: self.scenario_data.clone(),
+        }
+    }
+
+    /// The indoor sites, with the closures of the scenario in force.
+    pub(crate) fn indoor_sites(&self) -> netweevil_site::SiteCatalog {
+        let changed = self
+            .scenario_data
+            .as_ref()
+            .and_then(|data| data.sites.as_ref());
+        changed.unwrap_or(&self.workspace.indoor).clone()
+    }
+
+    /// The indoor sites of a scenario that changes them; `None` for the
+    /// sites of the workspace.
+    pub(crate) fn scenario_sites(&self) -> Option<netweevil_site::SiteCatalog> {
+        let data = self.scenario_data.as_ref()?;
+        data.sites.clone()
+    }
+
     /// The loaded network, or a 503 telling the caller to finish setup.
     pub(crate) fn runtime(&self) -> Result<Arc<ServiceRuntime>, ApiError> {
+        if let Some(runtime) = &self.scenario_runtime {
+            return Ok(Arc::clone(runtime));
+        }
         self.workspace.runtime().ok_or_else(|| {
             ApiError::unavailable(
                 "no dataset is loaded; open Setup in the console or POST /v1/workspace/activate",
             )
         })
+    }
+}
+
+/// The stored cell layers, some of them as a scenario sees them.
+pub(crate) struct CellLayers {
+    pub(crate) directory: std::path::PathBuf,
+    scenario: Option<Arc<crate::planner::ScenarioData>>,
+}
+
+impl CellLayers {
+    /// `None` when there is no such layer.
+    pub(crate) fn find(&self, layer_id: &str) -> Result<Option<netweevil_h3::CellLayer>> {
+        use netweevil_h3::{CellLayer, validate_layer_id};
+        validate_layer_id(layer_id)?;
+        let changed = self
+            .scenario
+            .as_ref()
+            .and_then(|data| data.layers.get(layer_id));
+        if let Some(layer) = changed {
+            return Ok(Some(layer.clone()));
+        }
+        if !CellLayer::path(&self.directory, layer_id).exists() {
+            return Ok(None);
+        }
+        CellLayer::load(&self.directory, layer_id).map(Some)
+    }
+
+    pub(crate) fn get(&self, layer_id: &str) -> Result<netweevil_h3::CellLayer> {
+        self.find(layer_id)?
+            .with_context(|| format!("no cell layer '{layer_id}'"))
     }
 }
 
@@ -93,16 +180,26 @@ pub(crate) struct Workspace {
     /// Indoor sites, loaded on first use. They belong to the workspace, not to
     /// the loaded street dataset, so they work in setup mode too.
     pub(crate) indoor: netweevil_site::SiteCatalog,
+    /// Joined transit feeds and their live data. They follow the loaded feeds.
+    pub(crate) transit: crate::transit_feeds::TransitHost,
 }
 
 impl Workspace {
     pub(crate) fn new(paths: WorkspacePaths, runtime: Option<ServiceRuntime>) -> Self {
-        Self {
+        let workspace = Self {
+            transit: crate::transit_feeds::TransitHost::new(&paths),
             indoor: netweevil_site::SiteCatalog::new(paths.clone()),
             paths,
             runtime: RwLock::new(runtime.map(Arc::new)),
             jobs: JobRegistry::default(),
-        }
+        };
+        workspace.transit_feeds_changed();
+        workspace
+    }
+
+    /// Call after transit feeds were loaded, replaced or removed.
+    pub(crate) fn transit_feeds_changed(&self) {
+        self.transit.follow(self.runtime().as_deref());
     }
 
     pub(crate) fn runtime(&self) -> Option<Arc<ServiceRuntime>> {
@@ -114,6 +211,7 @@ impl Workspace {
 
     pub(crate) fn set_runtime(&self, runtime: Option<Arc<ServiceRuntime>>) {
         *self.runtime.write().unwrap_or_else(|e| e.into_inner()) = runtime;
+        self.transit_feeds_changed();
     }
 }
 
@@ -123,7 +221,7 @@ pub(crate) struct ServiceRuntime {
     pub(crate) active: WorkspaceConfig,
     pub(crate) dataset_manifest: DatasetManifest,
     pub(crate) topology: Arc<TopologyBundle>,
-    pub(crate) edge_names: OnceLock<Arc<EdgeNameBundle>>,
+    pub(crate) edge_names: Arc<OnceLock<Arc<EdgeNameBundle>>>,
     pub(crate) routing_workers: Arc<Semaphore>,
     pub(crate) default_profile_id: String,
     pub(crate) profiles: BTreeMap<String, LoadedProfile>,
@@ -133,12 +231,55 @@ pub(crate) struct ServiceRuntime {
     pub(crate) capabilities: ServiceCapabilities,
     pub(crate) engine: EngineDescription,
     /// The dataset's elevation raster, opened on the first height query.
-    pub(crate) elevation: OnceLock<Result<Option<Arc<ElevationSampler>>, String>>,
+    pub(crate) elevation: Arc<OnceLock<Result<Option<Arc<ElevationSampler>>, String>>>,
     /// Historical and live traffic for the motorized profiles.
-    pub(crate) traffic: Option<crate::traffic::TrafficRuntime>,
+    pub(crate) traffic: Option<Arc<crate::traffic::TrafficRuntime>>,
+    /// Prepared networks of recent scenarios on this one.
+    pub(crate) scenarios: crate::planner::ScenarioCache,
+    /// Networks of the edit states that were used last.
+    pub(crate) edit_states: crate::planner::EditStates,
+    /// What this network changes, when it belongs to a scenario.
+    pub(crate) scenario: Option<Arc<crate::planner::ScenarioNetwork>>,
 }
 
 impl ServiceRuntime {
+    /// This network with the profiles and the topology of a scenario.
+    pub(crate) fn derived(
+        &self,
+        topology: Arc<TopologyBundle>,
+        profiles: BTreeMap<String, LoadedProfile>,
+        scenario: Arc<crate::planner::ScenarioNetwork>,
+    ) -> Result<Self> {
+        Ok(Self {
+            workspace_root: self.workspace_root.clone(),
+            active: self.active.clone(),
+            dataset_manifest: self.dataset_manifest.clone(),
+            topology,
+            edge_names: match scenario.street.patch.extends_network() {
+                // New edges have names of their own, made on first use.
+                true => Arc::default(),
+                false => Arc::clone(&self.edge_names),
+            },
+            routing_workers: Arc::clone(&self.routing_workers),
+            default_profile_id: self.default_profile_id.clone(),
+            profiles,
+            dynamic_profiles: DynamicProfileCache::from_env()?,
+            transit_feeds: RwLock::new(
+                self.transit_feeds
+                    .read()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .clone(),
+            ),
+            capabilities: service_capabilities(),
+            engine: self.engine,
+            elevation: Arc::clone(&self.elevation),
+            traffic: self.traffic.clone(),
+            scenarios: crate::planner::ScenarioCache::default(),
+            edit_states: Default::default(),
+            scenario: Some(scenario),
+        })
+    }
+
     /// The stored DEM raster, or `None` when the dataset was imported
     /// without one.
     pub(crate) fn elevation_sampler(&self) -> Result<Option<Arc<ElevationSampler>>, String> {
@@ -152,11 +293,32 @@ impl ServiceRuntime {
             .clone()
     }
 
+    /// A loaded feed by its id, or by `catalog:<region>/<name>`.
     pub(crate) fn transit_feed(&self, feed_id: &str) -> Option<Arc<LoadedTransitFeed>> {
-        self.transit_feeds
-            .read()
-            .unwrap_or_else(|e| e.into_inner())
-            .get(feed_id)
+        let feed = self.loaded_transit_feed(feed_id)?;
+        match &self.scenario {
+            // Routed transfers near changed streets are routed again.
+            Some(network) => Some(network.transit_feed(self, feed)),
+            None => Some(feed),
+        }
+    }
+
+    fn loaded_transit_feed(&self, feed_id: &str) -> Option<Arc<LoadedTransitFeed>> {
+        let feeds = self.transit_feeds.read().unwrap_or_else(|e| e.into_inner());
+        if let Some(feed) = feeds.get(feed_id) {
+            return Some(Arc::clone(feed));
+        }
+        let catalog_id = feed_id.strip_prefix("catalog:")?;
+        let of_catalog = feeds.values().filter(|feed| {
+            let origin = feed.manifest.origin.as_ref();
+            origin.is_some_and(|origin| origin.catalog_id == catalog_id)
+        });
+        // A whole feed wins over a clipped one.
+        of_catalog
+            .min_by_key(|feed| {
+                let origin = feed.manifest.origin.as_ref();
+                origin.is_some_and(|origin| origin.clip.is_some())
+            })
             .cloned()
     }
 
@@ -198,13 +360,101 @@ pub(crate) struct LoadedProfile {
     pub(crate) source_path: PathBuf,
     pub(crate) document: ProfileDocument,
     pub(crate) manifest: CompiledProfileManifest,
-    pub(crate) engine: Arc<PreparedRoutingEngine>,
+    pub(crate) engine: ProfileEngine,
     pub(crate) dataset_acceleration: Option<Arc<DatasetAccelerationBundle>>,
+}
+
+/// The engine of a profile: ready, or made from the engine of the base
+/// network when a request of a scenario first uses it.
+pub(crate) enum ProfileEngine {
+    Ready(Arc<PreparedRoutingEngine>),
+    Scenario(crate::planner::ScenarioEngine),
+}
+
+impl From<Arc<PreparedRoutingEngine>> for ProfileEngine {
+    fn from(engine: Arc<PreparedRoutingEngine>) -> Self {
+        Self::Ready(engine)
+    }
+}
+
+impl std::ops::Deref for ProfileEngine {
+    type Target = Arc<PreparedRoutingEngine>;
+
+    fn deref(&self) -> &Self::Target {
+        match self {
+            Self::Ready(engine) => engine,
+            Self::Scenario(engine) => engine.ready(),
+        }
+    }
 }
 
 pub(crate) struct LoadedTransitFeed {
     pub(crate) manifest: TransitFeedManifest,
-    pub(crate) router: Arc<PreparedTransitRouter>,
+    pub(crate) router: TransitFeedRouter,
+    files: TransitFeedFiles,
+}
+
+impl LoadedTransitFeed {
+    /// The same feed with another router, such as one with the transfers of
+    /// a scenario.
+    pub(crate) fn with_router(&self, router: TransitFeedRouter) -> Self {
+        Self {
+            manifest: self.manifest.clone(),
+            router,
+            files: self.files.clone(),
+        }
+    }
+}
+
+/// What a loaded feed was read from, to tell whether a later load would read
+/// the same thing.
+#[derive(Debug, Clone, PartialEq)]
+struct TransitFeedFiles {
+    bundle: FileStamp,
+    imported_at: String,
+    stop_binding_source_path: Option<String>,
+    transfer_tables: Vec<(String, FileStamp)>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+struct FileStamp {
+    path: String,
+    length: u64,
+    modified: Option<std::time::SystemTime>,
+}
+
+impl FileStamp {
+    fn of(path: &str) -> Result<Self> {
+        let metadata = std::fs::metadata(path).with_context(|| format!("reading {path}"))?;
+        Ok(Self {
+            path: path.to_string(),
+            length: metadata.len(),
+            modified: metadata.modified().ok(),
+        })
+    }
+}
+
+impl TransitFeedFiles {
+    fn of(manifest: &TransitFeedManifest, dataset_id: &str) -> Result<Self> {
+        Ok(Self {
+            bundle: FileStamp::of(&manifest.bundle_path)?,
+            imported_at: manifest.imported_at.clone(),
+            stop_binding_source_path: manifest.stop_binding_source_path.clone(),
+            transfer_tables: manifest
+                .transfer_tables
+                .iter()
+                .filter(|entry| entry.dataset_id == dataset_id)
+                .map(|entry| Ok((entry.created_at.clone(), FileStamp::of(&entry.path)?)))
+                .collect::<Result<_>>()?,
+        })
+    }
+
+    /// The same timetable, whatever the transfer tables are.
+    fn same_bundle(&self, other: &Self) -> bool {
+        self.bundle == other.bundle
+            && self.imported_at == other.imported_at
+            && self.stop_binding_source_path == other.stop_binding_source_path
+    }
 }
 
 #[derive(Debug, Clone, Copy, Serialize)]
@@ -273,9 +523,12 @@ fn service_capabilities() -> ServiceCapabilities {
 
 /// Loads a dataset, its profiles and transit feeds into memory. `progress`
 /// receives one line per step so long loads can be followed from the console.
+/// Transit feeds of `previous` that did not change on disk are shared, not
+/// read again.
 pub(crate) fn load_service_runtime(
     paths: &WorkspacePaths,
     selection: &WorkspaceConfig,
+    previous: Option<&ServiceRuntime>,
     mut progress: impl FnMut(&str),
 ) -> Result<ServiceRuntime> {
     info!(dataset_id = %selection.dataset_id, "loading dataset manifest");
@@ -379,7 +632,14 @@ pub(crate) fn load_service_runtime(
     let mut loaded_transit_feeds = BTreeMap::new();
     for feed_id in &selection.transit_feeds {
         progress(&format!("Loading transit feed '{feed_id}'"));
-        let feed = load_transit_feed(paths, &selection.dataset_id, &loaded_profiles, feed_id)?;
+        let known = previous.and_then(|previous| previous.transit_feed(feed_id));
+        let feed = load_transit_feed(
+            paths,
+            &selection.dataset_id,
+            &loaded_profiles,
+            feed_id,
+            known.as_deref(),
+        )?;
         loaded_transit_feeds.insert(feed_id.clone(), Arc::new(feed));
     }
 
@@ -396,7 +656,7 @@ pub(crate) fn load_service_runtime(
         active: selection.clone(),
         dataset_manifest,
         topology,
-        edge_names: OnceLock::new(),
+        edge_names: Arc::default(),
         routing_workers,
         default_profile_id,
         profiles: loaded_profiles,
@@ -404,40 +664,58 @@ pub(crate) fn load_service_runtime(
         transit_feeds: RwLock::new(loaded_transit_feeds),
         capabilities: service_capabilities(),
         engine,
-        elevation: OnceLock::new(),
-        traffic,
+        elevation: Arc::default(),
+        traffic: traffic.map(Arc::new),
+        scenarios: crate::planner::ScenarioCache::from_env()?,
+        edit_states: Default::default(),
+        scenario: None,
     })
 }
 
 /// Reads one imported feed and prepares its router, attaching the transfer
-/// tables built for the loaded dataset and profiles.
+/// tables built for the loaded dataset and profiles. What `known` already
+/// holds of the same files is shared.
 pub(crate) fn load_transit_feed(
     paths: &WorkspacePaths,
     dataset_id: &str,
     loaded_profiles: &BTreeMap<String, LoadedProfile>,
     feed_id: &str,
+    known: Option<&LoadedTransitFeed>,
 ) -> Result<LoadedTransitFeed> {
     let manifest_path = paths.transit_feeds_dir.join(format!("{feed_id}.json"));
     let manifest: TransitFeedManifest = read_json(&manifest_path)
         .with_context(|| format!("reading transit feed manifest {}", manifest_path.display()))?;
-    let bundle = Arc::new(
-        read_transit_bundle(&manifest.bundle_path)
-            .with_context(|| format!("reading transit bundle {}", manifest.bundle_path))?,
-    );
-    let transfer_tables = manifest
+    // Stamped before reading: a file that changes meanwhile gets a new stamp
+    // at the next load.
+    let files = TransitFeedFiles::of(&manifest, dataset_id)?;
+    let known = known.filter(|known| known.files.same_bundle(&files));
+    let table_entries = manifest
         .transfer_tables
         .iter()
         .filter(|entry| entry.dataset_id == dataset_id)
+        .collect::<Vec<_>>();
+    for entry in &table_entries {
+        if let Some(profile) = loaded_profiles.get(&entry.profile_id)
+            && serde_json::to_value(&profile.document)? != entry.profile
+        {
+            bail!(
+                "transit transfer table '{}' was built with a different version of profile '{}'; rebuild it",
+                entry.path,
+                entry.profile_id
+            );
+        }
+    }
+    if let Some(known) = known.filter(|known| known.files == files) {
+        info!(feed_id = %manifest.feed_id, "transit feed is unchanged; sharing the loaded one");
+        return Ok(LoadedTransitFeed {
+            manifest,
+            router: known.router.clone(),
+            files,
+        });
+    }
+    let transfer_tables = table_entries
+        .into_iter()
         .map(|entry| {
-            if let Some(profile) = loaded_profiles.get(&entry.profile_id)
-                && serde_json::to_value(&profile.document)? != entry.profile
-            {
-                bail!(
-                    "transit transfer table '{}' was built with a different version of profile '{}'; rebuild it",
-                    entry.path,
-                    entry.profile_id
-                );
-            }
             let table = read_packed_transit_transfer_table(&entry.path)
                 .with_context(|| format!("reading transit transfer table {}", entry.path))?;
             if table.dataset_id != dataset_id || table.profile_id != entry.profile_id {
@@ -449,20 +727,24 @@ pub(crate) fn load_transit_feed(
             Ok(table)
         })
         .collect::<Result<Vec<_>>>()?;
-    let router = Arc::new(if transfer_tables.is_empty() {
-        PreparedTransitRouter::new(bundle)
-    } else {
-        PreparedTransitRouter::new_with_packed_transfer_tables(bundle, transfer_tables)?
-    });
+    let router = match known {
+        Some(known) => known.router.with_transfer_tables(transfer_tables)?,
+        None => TransitFeedRouter::open(&manifest, transfer_tables)?,
+    };
     info!(
         feed_id = %manifest.feed_id,
         stop_count = manifest.stop_count,
         connection_count = manifest.connection_count,
         bound_stop_count = manifest.bound_stop_count,
+        timetable = %manifest.timetable,
         transfer_profiles = ?router.transfer_profile_ids(),
         "transit feed ready"
     );
-    Ok(LoadedTransitFeed { manifest, router })
+    Ok(LoadedTransitFeed {
+        manifest,
+        router,
+        files,
+    })
 }
 
 fn load_or_compile_profile(
@@ -506,9 +788,7 @@ fn load_or_compile_profile(
     let (manifest, compiled_bundle) = if let Some(cached) = cached {
         cached
     } else {
-        // Stored bundles hold per-edge metrics; the engine below customizes
-        // the CCH exactly as it does for a cached bundle.
-        let compiled_bundle = compile_profile_metrics_with_progress(
+        let mut compiled_bundle = compile_profile_metrics_with_progress(
             &document,
             topology.as_ref(),
             topology_bundle_id,
@@ -525,6 +805,7 @@ fn load_or_compile_profile(
                 document.profile.id, dataset_manifest.dataset_id.0
             )
         })?;
+        netweevil_query::compile_routing_graph(topology.as_ref(), &mut compiled_bundle)?;
         let compile_id = format!("{}-{}", dataset_manifest.dataset_id.0, document.profile.id);
         let bundle_path = paths
             .metric_bundles_dir
@@ -546,6 +827,9 @@ fn load_or_compile_profile(
             },
         };
         write_compiled_profile_manifest(paths, &manifest)?;
+        // Serve from the mapped file instead of the arrays built above.
+        drop(compiled_bundle);
+        let compiled_bundle = read_compiled_profile_bundle(&manifest.bundle.path)?;
         (manifest, compiled_bundle)
     };
 
@@ -567,7 +851,7 @@ fn load_or_compile_profile(
         source_path: profile_path.to_path_buf(),
         document,
         manifest,
-        engine,
+        engine: engine.into(),
         dataset_acceleration,
     })
 }
@@ -685,6 +969,14 @@ pub(crate) fn load_edge_names(service: &ServiceRuntime) -> Result<Arc<EdgeNameBu
     if let Some(edge_names) = service.edge_names.get() {
         return Ok(edge_names.clone());
     }
+    if let Some(network) = service.scenario.as_ref()
+        && let Some(dataset) = network.dataset_names.get()
+    {
+        let names = network.street.edge_names(dataset);
+        let names = names.map_or_else(|| Arc::clone(dataset), Arc::new);
+        let _ = service.edge_names.set(Arc::clone(&names));
+        return Ok(names);
+    }
 
     let Some(bundle_ref) = service.dataset_manifest.edge_name_bundle.as_ref() else {
         return Err(ApiError::internal(format!(
@@ -700,6 +992,9 @@ pub(crate) fn load_edge_names(service: &ServiceRuntime) -> Result<Arc<EdgeNameBu
                 bundle_ref.path
             ))
         })?;
+        let scenario = service.scenario.as_ref();
+        let edited = scenario.and_then(|network| network.street.edge_names(&bundle));
+        let bundle = edited.unwrap_or(bundle);
         if !bundle.edge_guidance.is_empty()
             && bundle.edge_guidance.len() != service.topology.edge_count()
         {

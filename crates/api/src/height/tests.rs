@@ -87,14 +87,14 @@ async fn the_endpoint_samples_the_dataset_raster() {
     let topology = netweevil_core::TopologyBundle {
         schema_version: netweevil_core::TOPOLOGY_BUNDLE_SCHEMA_VERSION,
         source_path: "empty".into(),
-        nodes: vec![netweevil_core::TopologyNode::new(6.0, 53.0, 0.0)],
+        nodes: vec![netweevil_core::TopologyNode::new(6.0, 53.0, 0.0)].into(),
         edge_layers: Default::default(),
         turn_restrictions: Vec::new(),
         names: Vec::new(),
         edge_based_topology: netweevil_core::EdgeBasedTopology::build(1, 0, |_| (0, 0)),
         spatial_index: None,
-        node_component_ids: vec![0],
-        edge_component_ids: Vec::new(),
+        node_component_ids: vec![0].into(),
+        edge_component_ids: Vec::new().into(),
         feature_attributes: Default::default(),
         temporal_rule_sets: Vec::new(),
         regions: Default::default(),
@@ -146,7 +146,7 @@ async fn the_endpoint_samples_the_dataset_raster() {
         path: path.display().to_string(),
     });
     // The first request cached the absence of a raster.
-    runtime.elevation = std::sync::OnceLock::new();
+    runtime.elevation = std::sync::OnceLock::new().into();
     let state = ApiState::for_test(service);
     let Json(response) = height_handler(
         State(state),

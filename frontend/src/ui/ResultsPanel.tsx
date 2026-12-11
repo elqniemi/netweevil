@@ -7,6 +7,7 @@ import { TOOL_BY_ID } from "../tools/registry";
 import { DataTable } from "./DataTable";
 import { DirectionsList } from "./DirectionsList";
 import { TransitDirectionsList } from "./TransitDirectionsList";
+import { TransitAnswerNotes } from "../editors/transit/TransitAnswerNotes";
 import { HeightSummary, RouteExtras, TripSummary } from "./RouteExtras";
 import { SitingSummary, VrpSummary } from "./PlanSummaries";
 import { fieldLabel, fmtBytes, fmtMs, fmtValue } from "./format";
@@ -538,6 +539,7 @@ function SummaryTab({ result }: { result: ResultRecord }) {
       {run && !run.error && result.tool === "vrp" && <VrpSummary run={run} />}
       {run && !run.error && result.tool === "location_allocation" && <SitingSummary run={run} />}
       {run && !run.error && <RouteExtras run={run} />}
+      {run && !run.error && isPlainObject(run.response) && <TransitAnswerNotes service={run.response.service} result={run.response.result} />}
       {(service || hints.length > 0) && (
         <details className="service-context">
           <summary>Run details</summary>

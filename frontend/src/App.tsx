@@ -17,10 +17,17 @@ import { Icon } from "./ui/icons";
 import { PlacingBanner } from "./ui/StructuredField";
 import { transitTimeContext } from "./api/time";
 import { ApiError } from "./api/client";
+import { useProfilesOpen } from "./editors/profile/host";
+import { useTransitFeedsOpen } from "./editors/transit/host";
+import { useTimetableOpen } from "./editors/timetable/host";
+import { anySidePanelOpen, closeSidePanels } from "./editors/sidePanels";
 import { hongKongTransitDefaults, mergeTransitDefaults, TRANSIT_ANALYSIS_TOOLS } from "./state/transitDefaults";
 
 // Loaded when first shown, so they stay out of the first paint.
 const SetupPanel = lazy(() => import("./ui/SetupPanel").then((m) => ({ default: m.SetupPanel })));
+const TransitFeedsPanel = lazy(() => import("./ui/TransitFeedsPanel").then((m) => ({ default: m.TransitFeedsPanel })));
+const ProfileCreatorPanel = lazy(() => import("./ui/ProfileCreatorPanel").then((m) => ({ default: m.ProfileCreatorPanel })));
+const TimetablePanel = lazy(() => import("./ui/TimetablePanel").then((m) => ({ default: m.TimetablePanel })));
 const PerfHud = lazy(() => import("./ui/PerfHud").then((m) => ({ default: m.PerfHud })));
 
 let autoOpenedSetup = false;
@@ -30,6 +37,11 @@ export function App() {
   const sidebarOpen = useStore((s) => s.sidebarOpen);
   const sidebarWidth = useStore((s) => s.sidebarWidth);
   const setupOpen = useStore((s) => s.setupOpen);
+  const profilesOpen = useProfilesOpen();
+  // At most one is open: opening one side panel closes the others.
+  const feedsOpen = useTransitFeedsOpen() && !profilesOpen;
+  const timetableOpen = useTimetableOpen() && !profilesOpen && !feedsOpen;
+  const sidePanelOpen = profilesOpen || feedsOpen || timetableOpen;
   // Setup stays mounted after its first use, so its step and drafts survive closing it.
   const setupUsed = useRef(false);
   if (setupOpen) setupUsed.current = true;
@@ -121,7 +133,22 @@ export function App() {
             <SetupPanel />
           </Suspense>
         )}
-        {sidebarOpen && (
+        {profilesOpen && (
+          <Suspense fallback={null}>
+            <ProfileCreatorPanel />
+          </Suspense>
+        )}
+        {feedsOpen && (
+          <Suspense fallback={null}>
+            <TransitFeedsPanel />
+          </Suspense>
+        )}
+        {timetableOpen && (
+          <Suspense fallback={null}>
+            <TimetablePanel />
+          </Suspense>
+        )}
+        {sidebarOpen && !profilesOpen && !feedsOpen && !timetableOpen && (
           <div className="sidebar" style={{ "--sidebar-w": `${sidebarWidth}px` } as React.CSSProperties}>
             <ToolPanel service={info} />
             {!cellsTool && <ResultsPanel />}
@@ -132,12 +159,12 @@ export function App() {
           <MapView service={info} />
           <button
             type="button"
-            className={`sidebar-toggle${sidebarOpen ? " is-open" : ""}`}
-            onClick={() => setState({ sidebarOpen: !sidebarOpen })}
-            title={sidebarOpen ? "Hide panel" : "Show panel"}
-            aria-label={sidebarOpen ? "Hide panel" : "Show panel"}
+            className={`sidebar-toggle${sidebarOpen || sidePanelOpen ? " is-open" : ""}`}
+            onClick={() => (anySidePanelOpen() ? closeSidePanels() : setState({ sidebarOpen: !sidebarOpen }))}
+            title={sidebarOpen || sidePanelOpen ? "Hide panel" : "Show panel"}
+            aria-label={sidebarOpen || sidePanelOpen ? "Hide panel" : "Show panel"}
           >
-            <Icon name={sidebarOpen ? "chevron-left" : "chevron-right"} />
+            <Icon name={sidebarOpen || sidePanelOpen ? "chevron-left" : "chevron-right"} />
           </button>
           <HoverCard />
           <MapTools />

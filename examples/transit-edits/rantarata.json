@@ -1,0 +1,73 @@
+{
+  "schema_version": 1,
+  "edit_id": "rantarata",
+  "label": "Rantarata",
+  "description": "The trains between Helsinki and Turku on a new line from Espoo to Salo, with a stop in Lohja, as an example. The alignment and the speed are assumptions, not a plan of an authority.",
+  "base": {
+    "feed_ids": [
+      "vr"
+    ]
+  },
+  "stops": [
+    {
+      "stop_id": "LOHJA",
+      "name": "Lohja Station",
+      "lon": 24.0,
+      "lat": 60.27
+    }
+  ],
+  "variants": [
+    {
+      "variant_id": "direct_line",
+      "label": "Espoo - Salo direct line",
+      "changes": [
+        {
+          "id": "new_way",
+          "op": "reroute",
+          "select": {
+            "modes": [
+              "rail"
+            ],
+            "stop_ids": [
+              "TKU"
+            ]
+          },
+          "from_stop_id": "LPV",
+          "to_stop_id": "SLO",
+          "stops": [
+            {
+              "stop_id": "EPO"
+            },
+            {
+              "stop_id": "LOHJA",
+              "path": [
+                [24.656, 60.2051],
+                [24.53, 60.235],
+                [24.32, 60.275],
+                [24.15, 60.28],
+                [24.0, 60.27]
+              ]
+            }
+          ],
+          "last_path": [
+            [24.0, 60.27],
+            [23.8, 60.3],
+            [23.55, 60.33],
+            [23.3, 60.37],
+            [23.1214, 60.3848]
+          ],
+          "running": {
+            "speed_profile": {
+              "top_speed_kph": 200.0,
+              "acceleration_ms2": 0.5,
+              "braking_ms2": 0.5,
+              "margin": 0.07
+            },
+            "default_dwell_s": 60
+          }
+        }
+      ]
+    }
+  ],
+  "default_variant": "direct_line"
+}

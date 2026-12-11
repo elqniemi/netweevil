@@ -9,7 +9,7 @@ const SIDE: u32 = 5;
 
 /// A 5x5 two-way grid with varied costs, turn penalties and one forbidden
 /// turn, so base arcs carry turn costs and some transitions are missing.
-fn grid() -> (TopologyBundle, CompiledProfileBundle) {
+pub(crate) fn grid() -> (TopologyBundle, CompiledProfileBundle) {
     let nodes = (0..SIDE * SIDE)
         .map(|id| {
             (
@@ -105,7 +105,7 @@ fn recustomized_weights_equal_a_full_customization() {
 }
 
 /// Everything a routing graph exposes to searches, for comparing graphs.
-type GraphView = (
+pub(crate) type GraphView = (
     Vec<Vec<u32>>,
     Vec<Vec<u32>>,
     Vec<u64>,
@@ -114,7 +114,7 @@ type GraphView = (
     bool,
 );
 
-fn graph_view(graph: &RoutingGraph, topology: &TopologyBundle) -> GraphView {
+pub(crate) fn graph_view(graph: &RoutingGraph, topology: &TopologyBundle) -> GraphView {
     let edges = 0..topology.edge_count();
     let nodes = 0..topology.nodes.len();
     (
@@ -211,9 +211,7 @@ fn closing_edges_filters_the_base_graph_like_a_fresh_build() {
         graph_view(fresh, &topology)
     );
     let turns = |graph: &RoutingGraph| {
-        let table = graph
-            .transition_turn_seconds(&topology, &changed_metrics)
-            .expect("turn table");
+        let table = graph.transition_turn_seconds().expect("turn table");
         (0..graph.transition_edges.len())
             .map(|index| table.get(index).to_bits())
             .collect::<Vec<_>>()
@@ -229,11 +227,7 @@ fn closing_edges_filters_the_base_graph_like_a_fresh_build() {
     let mut closed = metrics.clone();
     set_edge_cost(&mut closed, 3, None);
     let closed_graph = crate::build_routing_graph(&topology, &closed).expect("graph builds");
-    assert!(
-        closed_graph
-            .transition_turn_seconds(&topology, &closed)
-            .is_some()
-    );
+    assert!(closed_graph.transition_turn_seconds().is_some());
     assert!(
         closed_graph
             .with_closed_edges(&topology, &closed, &Arc::new(metrics), &mut None)

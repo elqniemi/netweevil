@@ -8,10 +8,10 @@ use anyhow::{Context, Result};
 use axum::Router;
 use axum::body::Body;
 use axum::http::{Request, header};
+use netweevil_ingest::ElevationSampler;
 use netweevil_persist::WorkspacePaths;
 use tower::ServiceExt;
 
-use crate::simulation::SimulationRegistry;
 use crate::state::{ApiState, Workspace};
 
 /// One progress report of a workspace job (import, activation, build).
@@ -49,10 +49,19 @@ pub struct InProcessResponse {
     pub body: Vec<u8>,
 }
 
+/// The stored heights of the loaded dataset.
+pub struct LoadedHeights {
+    pub dataset_id: String,
+    /// Latitude of a place in the network, for the ground size of a cell.
+    pub lat: f64,
+    pub sampler: Option<Arc<ElevationSampler>>,
+}
+
 /// The API router over one workspace, driven by direct calls.
 pub struct InProcessApi {
     router: Router,
     runtime: tokio::runtime::Runtime,
+    workspace: Arc<Workspace>,
 }
 
 impl InProcessApi {
@@ -63,18 +72,88 @@ impl InProcessApi {
             .enable_time()
             .build()
             .context("creating the in-process API runtime")?;
-        let state = ApiState {
-            workspace: Arc::new(Workspace::new(paths, None)),
-            simulations: Arc::new(SimulationRegistry::default()),
-        };
+        let workspace = Arc::new(Workspace::new(paths, None));
+        let state = ApiState::new(Arc::clone(&workspace));
         Ok(Self {
-            router: crate::router(state, None),
+            router: crate::router(state.clone(), None)
+                .merge(crate::simulation_session::router(state)),
             runtime,
+            workspace,
         })
+    }
+
+    /// The stored heights of the loaded dataset, for hosts that draw them.
+    /// `None` when no dataset is loaded; the sampler is `None` when the
+    /// dataset was imported without a height file.
+    pub fn loaded_heights(&self) -> Result<Option<LoadedHeights>> {
+        let Some(runtime) = self.workspace.runtime() else {
+            return Ok(None);
+        };
+        let nodes = &runtime.topology.nodes;
+        Ok(Some(LoadedHeights {
+            dataset_id: runtime.dataset_manifest.dataset_id.0.clone(),
+            lat: nodes.get(nodes.len() / 2).map_or(0.0, |node| node.lat()),
+            sampler: runtime.elevation_sampler().map_err(anyhow::Error::msg)?,
+        }))
+    }
+
+    /// Turns on live data of the loaded feeds, for a host that makes the
+    /// requests itself (the browser app). `interval` is the time between two
+    /// requests to one source; at least 30 seconds. False when it was on.
+    pub fn start_live_data(&self, interval: std::time::Duration) -> bool {
+        crate::transit_feeds::enable_live_data(&self.workspace, interval).is_some()
+    }
+
+    /// Whether live data is on.
+    pub fn live_data_on(&self) -> bool {
+        self.workspace.transit.live_interval().is_some()
+    }
+
+    /// The sources to get now, as feed id and number. Each is given once,
+    /// until [`Self::poll_live_source`] or [`Self::release_live_source`].
+    /// Empty while live data is off.
+    pub fn due_live_sources(&self) -> Vec<(String, usize)> {
+        let transit = &self.workspace.transit;
+        if transit.live_interval().is_none() {
+            return Vec::new();
+        }
+        let now = time::OffsetDateTime::now_utc().unix_timestamp();
+        transit.live_data().due(now)
+    }
+
+    /// Asks a source for data with the transport of the source; a host
+    /// relays the answer first. Failures are in `GET /v1/transit-realtime`.
+    pub fn poll_live_source(&self, feed_id: &str, index: usize) {
+        if let Some(interval) = self.workspace.transit.live_interval() {
+            crate::transit_feeds::poll(&self.workspace, feed_id, index, interval);
+        }
+    }
+
+    pub fn release_live_source(&self, feed_id: &str, index: usize) {
+        self.workspace.transit.live_data().release(feed_id, index);
+    }
+
+    /// A source of a loaded feed and the validators of its last answer.
+    pub fn live_source(
+        &self,
+        feed_id: &str,
+        index: usize,
+    ) -> Option<(
+        std::sync::Arc<dyn netweevil_transit_network::realtime::RealtimeSource>,
+        netweevil_transit_network::realtime::Conditional,
+    )> {
+        self.workspace.transit.live_data().source(feed_id, index)
     }
 
     /// Runs one request to completion. `path_and_query` is what follows the
     /// host in a URL, such as `/v1/route?format=geojson`.
+    ///
+    /// Two requests exist only here, for a host that has to interrupt a
+    /// simulation and has no second thread to do it from:
+    /// `POST /in-process/simulation` takes the body of `POST /v1/simulation`
+    /// and starts the simulation without running it, and
+    /// `POST /in-process/simulation/{simulation_id}/advance` runs one slice
+    /// (`wall_ms`, `sim_s`) and returns the status with the new frames.
     pub fn call(
         &self,
         method: &str,

@@ -7,8 +7,9 @@
  */
 
 import type { ServiceInfo } from "../api/types";
-import { defaultBudget, estimateGtfsImport, estimateOsmImport, formatBytes, judge, type ImportEstimate, type MemoryBudget, type Verdict } from "../engine/budget";
+import { WASM_LIMIT_BYTES, defaultBudget, estimateGtfsImport, estimateOsmImport, formatBytes, judge, type FeedScope, type FeedTimetable, type ImportEstimate, type MemoryBudget, type Verdict } from "../engine/budget";
 import { automaticLimit, probeMemory, probeTarget, saveProbe, savedProbe, type ProbeResult } from "../engine/probe";
+import { workerLimit } from "../engine/memory64";
 import { EngineClient, EngineError, EngineFailure, type Activation, type Progress } from "../engine/client";
 import { finishJob, getState, setState, startJob, updateJob, type AppState, type JobProblem, type PendingFile, type WorkspaceInfo } from "./store";
 import { TRANSIT_ANALYSIS_TOOLS, datetimeInServiceWindow } from "./transitDefaults";
@@ -67,7 +68,14 @@ export function automaticMemoryLimit(): number {
 }
 
 export function currentBudget(): MemoryBudget {
-  return defaultBudget(deviceMemoryGib(), getState().memoryLimit, automaticMemoryLimit());
+  return defaultBudget(deviceMemoryGib(), getState().memoryLimit, automaticMemoryLimit(), workerLimitBytes);
+}
+
+/** The most one worker can hold: above 4 GB when this browser can run the 64-bit engine and the site has it. */
+let workerLimitBytes = WASM_LIMIT_BYTES;
+
+export function largestWorkerBytes(): number {
+  return workerLimitBytes;
 }
 
 /**
@@ -78,7 +86,9 @@ export async function measureMemory(force = false): Promise<ProbeResult | null> 
   if (!force && probe) return probe;
   try {
     const device = deviceMemoryGib();
-    probe = await probeMemory(probeTarget(device), device);
+    // The test the user asks for goes as far as the limit they set, where one worker can have that much.
+    const wanted = force ? Math.min(workerLimitBytes, getState().memoryLimit ?? 0) : 0;
+    probe = await probeMemory(Math.max(probeTarget(device), wanted), device);
     saveProbe(probe);
     client?.setBudget(currentBudget());
     setState((prev) => ({ probeRevision: prev.probeRevision + 1 }));
@@ -133,7 +143,9 @@ export async function startEngine(): Promise<void> {
     setState({ enginePhase: "unsupported", engineError: describeMissing(missing) });
     return;
   }
-  client = new EngineClient(new URL("engine/netweevil.wasm", document.baseURI).toString(), currentBudget());
+  const wasm64Url = new URL("engine/netweevil64.wasm", document.baseURI).toString();
+  workerLimitBytes = await workerLimit(wasm64Url);
+  client = new EngineClient(new URL("engine/netweevil.wasm", document.baseURI).toString(), currentBudget(), workerLimitBytes > WASM_LIMIT_BYTES ? wasm64Url : null);
   let scheduled = false;
   client.subscribe(() => {
     if (scheduled) return;
@@ -290,16 +302,25 @@ export interface ImportCheck {
 }
 
 /** The share of a drawn rectangle's area in a file is unknown; assume data is spread evenly over the smaller of the two. */
-export function checkImport(kind: "osm" | "gtfs" | "overture", fileBytes: number, shareOfFile = 1, compactToleranceM: number | null = null, compactMode: CompactionMode = "tolerance"): ImportCheck {
-  const budget = currentBudget();
+export function checkImport(fileBytes: number, shareOfFile = 1, compactToleranceM: number | null = null, compactMode: CompactionMode = "tolerance"): ImportCheck {
   const scaled = Math.max(1, fileBytes * Math.min(1, Math.max(0.01, shareOfFile)));
-  const estimate = kind === "gtfs" ? estimateGtfsImport(scaled) : estimateOsmImport(scaled);
+  const estimate = estimateOsmImport(scaled);
   const level = COMPACTION_LEVELS.find((entry) => entry.toleranceM === compactToleranceM && entry.mode === compactMode);
-  if (level && kind !== "gtfs") {
+  if (level) {
     // Compaction runs after the file is read, so the import peak stays as it is.
     estimate.loadedBytes = Math.round(estimate.loadedBytes * level.loadedShare);
     estimate.storedBytes = Math.round(estimate.storedBytes * level.loadedShare);
   }
+  return checkEstimate(estimate);
+}
+
+/** The form and the import both call this with the same days and clipping, so what the form allows is what runs. */
+export function checkFeedImport(fileBytes: number, scope: FeedScope): ImportCheck {
+  return checkEstimate(estimateGtfsImport(fileBytes, scope));
+}
+
+function checkEstimate(estimate: ImportEstimate): ImportCheck {
+  const budget = currentBudget();
   const ceilingBytes = Math.min(budget.workerBytes, budget.totalBytes);
   const used = client?.status().usedBytes ?? 0;
   return {
@@ -314,40 +335,53 @@ export function checkImport(kind: "osm" | "gtfs" | "overture", fileBytes: number
 
 type Subject = "import" | "load" | "analysis";
 
+const RAISE_LIMIT = "Raise the memory limit in Settings if this computer has memory to spare.";
+const CLOSE_OTHERS = "Close other tabs and programs to free memory.";
+
 const lowerLimit = (): boolean => {
   const budget = currentBudget();
   const device = budget.deviceGib ?? 4;
-  return budget.totalBytes < device * 0.75 * 1024 ** 3 && budget.workerBytes < 4 * 1024 ** 3;
+  // Browsers report at most 8 GB, so above that the device says nothing about what is left.
+  return (budget.totalBytes < device * 0.75 * 1024 ** 3 || device >= 8) && budget.workerBytes < workerLimitBytes;
 };
+
+/**
+ * Whether a job ran out of memory. Most often the worker stops; a read into a
+ * buffer that cannot be made reports an error instead and the worker goes on.
+ */
+export function ranOutOfMemory(error: unknown): boolean {
+  if (error instanceof EngineFailure) return error.kind === "out-of-memory";
+  return error instanceof EngineError && error.status !== 507 && /\bout of memory\b/i.test(error.message);
+}
 
 /** Turns whatever a job threw into what the user reads. */
 export function describeFailure(error: unknown, subject: Subject, context: { cells?: number } = {}): JobProblem {
-  if (error instanceof EngineFailure) {
-    if (error.kind === "cancelled") return { kind: "cancelled", title: "Cancelled.", remedies: [] };
-    if (error.kind === "out-of-memory") {
-      const limit = formatBytes(error.ceilingBytes || currentBudget().workerBytes);
-      const remedies: string[] = [];
-      if (subject === "import") {
-        remedies.push("Import a smaller area: choose \"Only a drawn area\" and draw a rectangle on the map.");
-        remedies.push("Use a smaller extract, such as a city or province instead of a country.");
-      } else if (subject === "load") {
-        remedies.push("Load fewer travel profiles with the dataset; each one adds to the memory it holds.");
-        remedies.push("Import the file again with compact detail: the network has fewer nodes and holds less memory.");
-        remedies.push("Import a smaller area of the same file.");
-      } else {
-        remedies.push("Use fewer origins or destinations, or a shorter time or distance limit.");
-        if (context.cells) remedies.push("Large matrices are written to a file in parts; run it again and it will be split into smaller parts.");
-      }
-      if (lowerLimit()) remedies.push("Raise the memory limit in Settings if this computer has memory to spare.");
-      remedies.push("Close other tabs and programs to free memory.");
-      const what = subject === "import" ? "The import" : subject === "load" ? "Loading the dataset" : "The analysis";
-      return {
-        kind: "out-of-memory",
-        title: `${what} needed more than the ${limit} of memory it may use, so it was stopped. Nothing else was affected.`,
-        remedies,
-        detail: error.message,
-      };
+  if (error instanceof EngineFailure && error.kind === "cancelled") return { kind: "cancelled", title: "Cancelled.", remedies: [] };
+  if (ranOutOfMemory(error)) {
+    const limit = formatBytes((error instanceof EngineFailure && error.ceilingBytes) || currentBudget().workerBytes);
+    const remedies: string[] = [];
+    if (subject === "import") {
+      remedies.push("Import a smaller area: choose \"Only a drawn area\" and draw a rectangle on the map.");
+      remedies.push("Use a smaller extract, such as a city or province instead of a country.");
+    } else if (subject === "load") {
+      remedies.push("Load fewer travel profiles with the dataset; each one adds to the memory it holds.");
+      remedies.push("Import the file again with compact detail: the network has fewer nodes and holds less memory.");
+      remedies.push("Import a smaller area of the same file.");
+    } else {
+      remedies.push("Use fewer origins or destinations, or a shorter time or distance limit.");
+      if (context.cells) remedies.push("Large matrices are written to a file in parts; run it again and it will be split into smaller parts.");
     }
+    if (lowerLimit()) remedies.push(RAISE_LIMIT);
+    remedies.push(CLOSE_OTHERS);
+    const what = subject === "import" ? "The import" : subject === "load" ? "Loading the dataset" : "The analysis";
+    return {
+      kind: "out-of-memory",
+      title: `${what} needed more than the ${limit} of memory it may use, so it was stopped. Nothing else was affected.`,
+      remedies,
+      detail: (error as Error).message,
+    };
+  }
+  if (error instanceof EngineFailure) {
     return {
       kind: error.kind,
       title: subject === "import" ? "The import stopped on an internal error." : subject === "load" ? "Loading the dataset stopped on an internal error." : "The analysis stopped on an internal error.",
@@ -383,8 +417,8 @@ function tooLarge(check: ImportCheck, subject: "import" | "load"): JobProblem {
     subject === "import"
       ? ["Import a smaller area: choose \"Only a drawn area\" and draw a rectangle on the map.", "Use a smaller extract, such as a city or province instead of a country."]
       : ["Import the file again with compact detail: the network has fewer nodes and holds less memory.", "Import a smaller area of the same file."];
-  if (lowerLimit()) remedies.push("Raise the memory limit in Settings if this computer has memory to spare.");
-  if (check.ceilingBytes >= 4 * 1024 ** 3 - 65536) remedies.push("4 GB is the most a single browser task can hold, whatever the computer has.");
+  if (lowerLimit()) remedies.push(RAISE_LIMIT);
+  if (check.ceilingBytes >= workerLimitBytes - 65536) remedies.push(`${formatBytes(workerLimitBytes)} is the most a single browser task can hold, whatever the computer has.`);
   return {
     kind: "too-large",
     title: `This ${subject === "import" ? "import" : "dataset"} is expected to need about ${need} of memory; the limit is ${limit}. It was not started.`,
@@ -430,7 +464,7 @@ const IMPORT_LOCK = "netweevil-import";
  * running import has written bundles that no manifest names yet, and the
  * cleanup below must not take them for leftovers.
  */
-async function whileImporting<T>(work: () => Promise<T>): Promise<T> {
+export async function whileImporting<T>(work: () => Promise<T>): Promise<T> {
   if (!navigator.locks) return work();
   return navigator.locks.request(IMPORT_LOCK, { mode: "shared" }, work);
 }
@@ -467,7 +501,9 @@ export async function loadDataset(activation: Activation, options: { fit?: boole
     }
     return true;
   } catch (error) {
-    failJob(jobId, describeFailure(error, "load"));
+    const problem = describeFailure(error, "load");
+    if (problem.kind === "out-of-memory" && activation.transit_feeds.length) problem.remedies.unshift("Load fewer timetables, or import the timetable again with fewer service days or only for the area.");
+    failJob(jobId, problem);
     await refreshWorkspace().catch(() => undefined);
     await refreshService();
     return false;
@@ -530,7 +566,7 @@ export async function importDataset(request: DatasetImport): Promise<boolean> {
     failJob(jobId, { kind: "error", title: "A GeoPackage import needs a mapping file.", remedies: ["Choose the .yml file that names the tables and columns of the network. docs/guides/datasets.md describes it."] });
     return false;
   }
-  const check = checkImport(kind === "overture" ? "overture" : "osm", file.size, request.clip ? 0.5 : 1, request.compactToleranceM ?? null, request.compactMode ?? "tolerance");
+  const check = checkImport(file.size, request.clip ? 0.5 : 1, request.compactToleranceM ?? null, request.compactMode ?? "tolerance");
   if (check.verdict.kind === "too-large" && !request.force && !request.clip) {
     failJob(jobId, tooLarge(check, "import"));
     return false;
@@ -558,7 +594,7 @@ export async function importDataset(request: DatasetImport): Promise<boolean> {
       if (request.clip && kind === "osm") {
         const cut = await session.op<{ bytes: number; nodes: number; ways: number }>("clip_pbf", { source: upload, output: clipped, bbox: request.clip }, { onProgress, signal: controller.signal });
         source = clipped;
-        const after = checkImport("osm", cut.data.bytes);
+        const after = checkImport(cut.data.bytes);
         if (after.verdict.kind === "too-large" && !request.force) throw new TooLarge(after);
         updateJob(jobId, { phase: 1 });
       }
@@ -610,7 +646,9 @@ class TooLarge extends Error {
 export interface FeedImport {
   fileName: string;
   name: string;
-  /** First service date, YYYY-MM-DD. */
+  /** How the timetable is stored; default: `connections`. */
+  timetable?: FeedTimetable;
+  /** First service date, YYYY-MM-DD. Not used with `patterns`, which takes the whole calendar; nor are the days. */
   serviceStart: string;
   serviceDays: number;
   /** Keep only the trips that call in the area of this dataset. */
@@ -622,12 +660,12 @@ export async function importFeed(request: FeedImport): Promise<boolean> {
   const file = chosen.get(request.fileName);
   if (!file) return false;
   const jobId = startJob({ label: `Import timetable ${request.name}`, kind: "import", cancellable: true });
-  const check = checkImport("gtfs", file.size);
+  const check = checkFeedImport(file.size, { timetable: request.timetable, serviceDays: request.serviceDays, clipped: !!request.clip });
   if (check.verdict.kind === "too-large" && !request.force) {
     failJob(jobId, {
       kind: "too-large",
-      title: `This timetable is expected to need about ${formatBytes(check.estimate.peakBytes)} of memory; the limit is ${formatBytes(check.ceilingBytes)}. It was not started.`,
-      remedies: ["Import fewer service days.", "Use a feed of one region or operator instead of a national feed."],
+      title: `This timetable is expected to need about ${formatBytes(Math.max(check.estimate.peakBytes, check.estimate.loadedBytes))} of memory; the limit is ${formatBytes(check.ceilingBytes)}. It was not started.`,
+      remedies: feedRemedies(request),
     });
     return false;
   }
@@ -638,14 +676,28 @@ export async function importFeed(request: FeedImport): Promise<boolean> {
   let importNote = "Imported";
   try {
     await engine().mount(upload, file);
-    const body: Record<string, unknown> = { source: upload, name: request.name, service_start: request.serviceStart, service_days: request.serviceDays };
-    if (request.clip) body.clip = { dataset: request.clip.dataset, buffer_m: request.clip.bufferM, trips: request.clip.trips };
+    const body = feedImportBody(upload, request);
     let kept: { read: number; kept: number } | null = null;
-    await whileImporting(() => engine().isolated(check.estimate.peakBytes, async (session) => {
-      const record = await session.job("/v1/workspace/transit/import", body, { onProgress: trackProgress(jobId, check.ceilingBytes), signal: controller.signal });
-      feedId = String(record.result?.feed_id ?? request.name);
-      kept = clipSummary(record.result?.clip);
-    }));
+    let ceiling = check.ceilingBytes;
+    const run = (neededBytes: number) =>
+      engine().isolated(neededBytes, async (session) => {
+        ceiling = session.ceilingBytes;
+        const record = await session.job("/v1/workspace/transit/import", body, { onProgress: trackProgress(jobId, session.ceilingBytes), signal: controller.signal });
+        feedId = String(record.result?.feed_id ?? request.name);
+        kept = clipSummary(record.result?.clip);
+      });
+    await whileImporting(async () => {
+      try {
+        await run(check.estimate.peakBytes);
+      } catch (error) {
+        // The loaded dataset left this import less than the limit, and the
+        // estimate said that was enough. Set the dataset aside and give the
+        // import the whole limit before telling the user it does not fit.
+        if (!ranOutOfMemory(error) || ceiling >= check.ceilingBytes) throw error;
+        updateJob(jobId, { stage: "", message: "Starting again with the loaded dataset set aside", percent: null });
+        await run(check.ceilingBytes);
+      }
+    });
     const summary = kept as { read: number; kept: number } | null;
     if (summary) importNote = `Imported: ${summary.kept.toLocaleString("en-US")} of ${summary.read.toLocaleString("en-US")} stop times kept for the area`;
     await engine().unmount(upload).catch(() => undefined);
@@ -654,12 +706,15 @@ export async function importFeed(request: FeedImport): Promise<boolean> {
     const workspace = await refreshWorkspace();
     const active = workspace.active ?? workspace.saved;
     if (active) {
-      return await loadDataset({ ...active, transit_feeds: [...new Set([...active.transit_feeds, feedId])] }, { fit: false });
+      if (await loadDataset({ ...active, transit_feeds: [...new Set([...active.transit_feeds, feedId])] }, { fit: false })) return true;
+      // The timetable is stored but could not be loaded: go back to what was loaded before it.
+      await loadDataset(active, { fit: false });
+      return false;
     }
     return true;
   } catch (error) {
     const problem = describeFailure(error, "import");
-    if (problem.kind === "out-of-memory") problem.remedies = ["Import fewer service days.", "Use a feed of one region or operator instead of a national feed.", ...problem.remedies.slice(-1)];
+    if (problem.kind === "out-of-memory") problem.remedies = [...feedRemedies(request), CLOSE_OTHERS];
     failJob(jobId, problem);
     await engine().unmount(upload).catch(() => undefined);
     await refreshWorkspace().catch(() => undefined);
@@ -667,6 +722,36 @@ export async function importFeed(request: FeedImport): Promise<boolean> {
   } finally {
     jobControllers.delete(jobId);
   }
+}
+
+/** The body of `POST /v1/workspace/transit/import`. */
+export function feedImportBody(source: string, request: FeedImport): Record<string, unknown> {
+  return {
+    source,
+    name: request.name,
+    ...(request.timetable === "patterns" ? { timetable: "patterns" } : { service_start: request.serviceStart, service_days: request.serviceDays }),
+    ...(request.clip ? { clip: { dataset: request.clip.dataset, buffer_m: request.clip.bufferM, trips: request.clip.trips } } : {}),
+  };
+}
+
+/** What makes a timetable import smaller, given what was asked for. */
+export function feedRemedies(request: Pick<FeedImport, "timetable" | "serviceDays" | "clip">): string[] {
+  const remedies: string[] = [];
+  if (request.timetable !== "patterns") {
+    if (request.serviceDays > 1) remedies.push(`Import fewer service days; ${request.serviceDays} were asked for.`);
+    remedies.push("Under Service days, choose the whole calendar. It is stored in a smaller form, with fewer features.");
+  }
+  if (request.clip) {
+    if (request.clip.trips === "whole") remedies.push("Under Advanced, choose to keep only the part of each trip in the area.");
+    remedies.push(`Load a street network of a smaller area: the timetable is cut to the area of ${request.clip.dataset}.`);
+  } else if (getState().workspace?.datasets.length) {
+    remedies.push("Turn on \"Keep only the area of\" the street network, so the rest of the feed is left out.");
+  } else {
+    remedies.push("Import a street network first. The timetable can then be cut to its area.");
+  }
+  remedies.push("Use a feed of one region or operator instead of a national feed.");
+  if (lowerLimit()) remedies.push(RAISE_LIMIT);
+  return remedies;
 }
 
 /** Rows read and kept of `stop_times.txt`, from the clip report of a feed import. */

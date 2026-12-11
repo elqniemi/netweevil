@@ -14,15 +14,19 @@
 //! contracted lowest height first, the states of one height in parallel.
 //! Rows are sets, so the result does not depend on the order in which arcs
 //! reach them.
+//!
+//! States are addressed by rank throughout. A contracted row sorted by rank
+//! is then already a row of the finished hierarchy, so contracted rows are
+//! copied once, into their final arrays, and released as they are copied.
 
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use anyhow::{Result, bail};
-use netweevil_core::TopologyBundle;
+use netweevil_core::CsrOffsets;
 use rayon::prelude::*;
 
+use super::states::{SharedCounts, StateGraph};
 use crate::import::{DatasetImportProgress, DatasetImportStage, PercentReporter};
-use crate::topology::checked_u32;
 
 /// Subtree tasks per thread, so that uneven subtrees still balance.
 const SUBTREES_PER_THREAD: usize = 8;
@@ -33,19 +37,28 @@ const MIN_SUBTREE_STATES: usize = 1024;
 const PARALLEL_PAIRS: usize = 1 << 14;
 /// Pending rows shorter than this grow without dropping repeated keys.
 const COMPACT_MIN_KEYS: usize = 32;
+/// Deferred shortcuts of a worker below which repeated ones stay.
+const COMPACT_MIN_DEFERRED: usize = 1 << 14;
+/// Arcs per chunk of contracted rows.
+const CHUNK_ARCS: usize = 1 << 18;
 /// Marks a state without elimination-tree parent or ancestor.
 const NO_STATE: u32 = u32::MAX;
 /// Edge states are addressed by 31-bit ids so that an arc key fits 32 bits.
 const MAX_EDGE_STATES: usize = 1 << 31;
+/// Marks the [`Schedule::slot`] of a top state.
+const TOP: u32 = 1 << 31;
 
-/// Upward and downward CCH rows in CSR form plus arc counts.
+/// The contracted rows of every state as the hierarchy stores them: ranks
+/// throughout, rows by the arc's lower-ranked endpoint and sorted.
 pub(super) struct Contraction {
     pub(super) base_arc_count: u64,
     pub(super) shortcut_arc_count: u64,
-    pub(super) upward_first_out: Vec<u32>,
+    /// Upward arcs by tail rank.
+    pub(super) upward_first_out: CsrOffsets,
     pub(super) upward_head: Vec<u32>,
-    pub(super) downward_first_out: Vec<u32>,
-    pub(super) downward_head: Vec<u32>,
+    /// Downward arcs by head rank.
+    pub(super) downward_first_in: CsrOffsets,
+    pub(super) downward_tail: Vec<u32>,
 }
 
 /// An arc seen from its owner: `(other_endpoint << 1) | outgoing`.
@@ -54,41 +67,39 @@ fn key(other: u32, outgoing: bool) -> u32 {
 }
 
 /// Shortcuts handed to a state that is not contracted yet, as unsorted and
-/// possibly repeated keys. Rows start without allocation, so the thread that
-/// contracts a subtree also allocates and frees the rows inside it.
-type PendingRow = Mutex<Vec<u32>>;
+/// possibly repeated keys.
+type PendingRow = Vec<u32>;
 
-fn lock(row: &PendingRow) -> MutexGuard<'_, Vec<u32>> {
+fn lock(row: &Mutex<PendingRow>) -> MutexGuard<'_, PendingRow> {
     row.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 /// Appends `keys` to a pending row, dropping repeated keys first when the
 /// row would otherwise grow its allocation.
-fn append(row: &PendingRow, keys: &[u32]) {
-    let mut row = lock(row);
+fn append(row: &mut PendingRow, keys: impl ExactSizeIterator<Item = u32>) {
     if row.len() >= COMPACT_MIN_KEYS && row.len() + keys.len() > row.capacity() {
         row.sort_unstable();
         row.dedup();
     }
-    row.extend_from_slice(keys);
+    row.extend(keys);
 }
 
-/// Contracts every edge state of `topology` in `edge_order`
+/// Contracts every edge state of `graph` in `edge_order`
 /// (`edge_rank[edge_order[rank]] == rank`).
 pub(super) fn contract(
-    topology: &TopologyBundle,
+    graph: &StateGraph,
     edge_order: &[u32],
     edge_rank: &[u32],
     progress: &mut impl FnMut(DatasetImportProgress),
 ) -> Result<Contraction> {
     let subtree_limit = (edge_rank.len() / (rayon::current_num_threads() * SUBTREES_PER_THREAD))
         .max(MIN_SUBTREE_STATES);
-    contract_with_subtree_limit(topology, edge_order, edge_rank, subtree_limit, progress)
+    contract_with_subtree_limit(graph, edge_order, edge_rank, subtree_limit, progress)
 }
 
 /// [`contract`] with subtrees of at most `subtree_limit` states as tasks.
 pub(super) fn contract_with_subtree_limit(
-    topology: &TopologyBundle,
+    graph: &StateGraph,
     edge_order: &[u32],
     edge_rank: &[u32],
     subtree_limit: usize,
@@ -98,31 +109,32 @@ pub(super) fn contract_with_subtree_limit(
     if edge_count > MAX_EDGE_STATES {
         bail!("{edge_count} edge states exceed the {MAX_EDGE_STATES} a hierarchy addresses");
     }
-    let base = BaseArcs::new(topology, edge_rank)?;
-    let schedule = Schedule::new(&base, edge_order, subtree_limit);
-    let pending = (0..edge_count)
-        .map(|_| Mutex::new(Vec::new()))
-        .collect::<Vec<PendingRow>>();
-    let contractor = Contractor {
-        base: &base,
-        pending: &pending,
+    let ranked = RankedStates {
+        graph,
+        edge_order,
         edge_rank,
-        is_top: &schedule.is_top,
+    };
+    let schedule = Schedule::new(&ranked, subtree_limit);
+    let contractor = Contractor {
+        ranked,
+        slot: &schedule.slot,
+        top: (0..schedule.top.states.len())
+            .map(|_| Mutex::new(Vec::new()))
+            .collect(),
+        outgoing_count: SharedCounts::zeroed(edge_count + 1),
+        incoming_count: SharedCounts::zeroed(edge_count + 1),
     };
 
-    // Contracted rows as `[state, out_count, in_count, out.., in..]`
-    // records, outgoing heads and incoming tails each sorted by id.
-    let mut records = Vec::new();
+    let mut chunks = Vec::new();
     let workers = (0..schedule.subtrees.len())
         .into_par_iter()
         .fold(Worker::default, |mut worker, subtree| {
-            for &state in schedule.subtrees.group(subtree) {
-                contractor.contract(state, &mut worker, Phase::Subtrees);
-            }
+            contractor.contract_subtree(schedule.subtrees.group(subtree), &mut worker);
             worker
         })
+        .map(Worker::finish)
         .collect::<Vec<_>>();
-    contractor.finish_phase(workers, &mut records);
+    contractor.finish_phase(workers, &mut chunks);
 
     let mut contracted = schedule.subtrees.states.len();
     let mut reporter = PercentReporter::starting_at_zero();
@@ -131,11 +143,12 @@ pub(super) fn contract_with_subtree_limit(
         let workers = states
             .par_iter()
             .fold(Worker::default, |mut worker, &state| {
-                contractor.contract(state, &mut worker, Phase::Top);
+                contractor.contract_top(state, &mut worker);
                 worker
             })
+            .map(Worker::finish)
             .collect::<Vec<_>>();
-        contractor.finish_phase(workers, &mut records);
+        contractor.finish_phase(workers, &mut chunks);
         contracted += states.len();
         reporter.emit_if_needed(
             contracted as u64,
@@ -145,136 +158,97 @@ pub(super) fn contract_with_subtree_limit(
             |percent| format!("Building CCH {percent:.0}% ({contracted}/{edge_count} edge states)"),
         );
     }
-    let base_arc_count = base.keys.len() as u64;
-    drop(pending);
+    let Contractor {
+        outgoing_count,
+        incoming_count,
+        ..
+    } = contractor;
     drop(schedule);
-    drop(base);
 
-    let rows = ContractedRows::new(&records, edge_count)?;
-    let (upward_first_out, upward_head) = rows.upward(&records)?;
-    let (downward_first_out, downward_head) = rows.downward(&records)?;
-    let total_arc_count = upward_head.len() as u64 + downward_head.len() as u64;
+    let base_arc_count = graph.arc_count();
+    let upward_first_out = CsrOffsets::from_shifted_counts(outgoing_count.into_vec());
+    let downward_first_in = CsrOffsets::from_shifted_counts(incoming_count.into_vec());
+    let upward_head = gather_rows(&upward_first_out, &mut chunks, |chunk| &mut chunk.outgoing);
+    let downward_tail = gather_rows(&downward_first_in, &mut chunks, |chunk| &mut chunk.incoming);
+    let total_arc_count = upward_head.len() as u64 + downward_tail.len() as u64;
     Ok(Contraction {
         base_arc_count,
         shortcut_arc_count: total_arc_count - base_arc_count,
         upward_first_out,
         upward_head,
-        downward_first_out,
-        downward_head,
+        downward_first_in,
+        downward_tail,
     })
 }
 
-/// The distinct base arcs (edge transitions) grouped by owner, each group
-/// sorted by key.
-struct BaseArcs {
-    first: Vec<u32>,
-    keys: Vec<u32>,
-}
-
-impl BaseArcs {
-    fn new(topology: &TopologyBundle, edge_rank: &[u32]) -> Result<Self> {
-        let edge_count = edge_rank.len();
-        let transitions = &topology.edge_based_topology;
-        // `(owner << 32) | key`, so that sorting groups arcs by owner.
-        let mut owned = Vec::new();
-        if transitions.edge_transition_first_out.len() == edge_count + 1 {
-            owned.reserve(transitions.edge_transition_edges.len());
-            for edge in 0..edge_count {
-                let start = transitions.edge_transition_first_out[edge] as usize;
-                let end = transitions.edge_transition_first_out[edge + 1] as usize;
-                for &next in &transitions.edge_transition_edges[start..end] {
-                    if next as usize == edge || next as usize >= edge_count {
-                        continue;
-                    }
-                    let edge = edge as u32;
-                    let (owner, owned_key) = if edge_rank[edge as usize] < edge_rank[next as usize]
-                    {
-                        (edge, key(next, true))
-                    } else {
-                        (next, key(edge, false))
-                    };
-                    owned.push((u64::from(owner) << 32) | u64::from(owned_key));
-                }
-            }
-        }
-        owned.par_sort_unstable();
-        owned.dedup();
-        checked_u32(owned.len(), "base CCH arcs")?;
-
-        let mut first = vec![0_u32; edge_count + 1];
-        for &arc in &owned {
-            first[(arc >> 32) as usize + 1] += 1;
-        }
-        for state in 0..edge_count {
-            first[state + 1] += first[state];
-        }
-        let keys = owned.into_iter().map(|arc| arc as u32).collect();
-        Ok(Self { first, keys })
-    }
-
-    fn row(&self, state: usize) -> &[u32] {
-        &self.keys[self.first[state] as usize..self.first[state + 1] as usize]
-    }
-}
-
-/// Shared inputs of the contraction.
-struct Contractor<'a> {
-    base: &'a BaseArcs,
-    pending: &'a [PendingRow],
+/// The transition graph with its states addressed by rank.
+#[derive(Clone, Copy)]
+struct RankedStates<'a> {
+    graph: &'a StateGraph,
+    edge_order: &'a [u32],
     edge_rank: &'a [u32],
-    is_top: &'a [bool],
 }
 
-/// The two contraction phases.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Phase {
-    /// One subtree per task: shortcuts owned by top states wait in the
-    /// worker until the phase ends, so that threads never queue on the few
-    /// rows they all reach.
-    Subtrees,
-    /// The top states: shortcuts go straight to their owners' rows, and the
-    /// shortcuts of a state with many neighbours are generated in parallel.
-    Top,
-}
-
-/// Neighbours of a contracted state that outrank it.
-struct Neighbours<'a> {
-    incoming: &'a [u32],
-    incoming_rank: &'a [u32],
-    outgoing: &'a [u32],
-    outgoing_rank: &'a [u32],
-}
-
-impl Neighbours<'_> {
-    /// Fills `keys` with the shortcuts leaving the `index`-th incoming tail
-    /// that it owns and returns the tail. Shortcut `tail -> head` belongs to
-    /// whichever endpoint ranks lower.
-    fn shortcuts_from_tail(&self, index: usize, keys: &mut Vec<u32>) -> u32 {
-        let (tail, tail_rank) = (self.incoming[index], self.incoming_rank[index]);
-        keys.clear();
-        keys.extend(
-            self.outgoing
-                .iter()
-                .zip(self.outgoing_rank)
-                .filter(|&(&head, &head_rank)| head != tail && head_rank > tail_rank)
-                .map(|(&head, _)| key(head, true)),
-        );
-        tail
+impl RankedStates<'_> {
+    fn len(&self) -> usize {
+        self.edge_order.len()
     }
 
-    /// Fills `keys` with the shortcuts entering the `index`-th outgoing head
-    /// that it owns and returns the head.
-    fn shortcuts_to_head(&self, index: usize, keys: &mut Vec<u32>) -> u32 {
-        let (head, head_rank) = (self.outgoing[index], self.outgoing_rank[index]);
-        keys.clear();
+    fn ranks<'a>(&'a self, edges: &'a [u32]) -> impl Iterator<Item = u32> + 'a {
+        edges.iter().map(|&edge| self.edge_rank[edge as usize])
+    }
+
+    /// Appends the keys of the base arcs between `state` and the states
+    /// above it.
+    fn extend_with_base_arcs(&self, state: u32, keys: &mut Vec<u32>) {
+        let edge = self.edge_order[state as usize] as usize;
         keys.extend(
-            self.incoming
-                .iter()
-                .zip(self.incoming_rank)
-                .filter(|&(&tail, &tail_rank)| tail != head && tail_rank > head_rank)
-                .map(|(&tail, _)| key(tail, false)),
+            self.ranks(self.graph.successors(edge))
+                .filter(|&head| head > state)
+                .map(|head| key(head, true)),
         );
-        head
+        keys.extend(
+            self.ranks(self.graph.predecessors(edge))
+                .filter(|&tail| tail > state)
+                .map(|tail| key(tail, false)),
+        );
+    }
+
+    /// Base neighbours of `state` below it; a neighbour connected both ways
+    /// appears twice.
+    fn lower_neighbours(&self, state: u32) -> impl Iterator<Item = u32> + '_ {
+        let edge = self.edge_order[state as usize] as usize;
+        self.ranks(self.graph.successors(edge))
+            .chain(self.ranks(self.graph.predecessors(edge)))
+            .filter(move |&neighbour| neighbour < state)
+    }
+}
+
+/// Shared state of the contraction.
+struct Contractor<'a> {
+    ranked: RankedStates<'a>,
+    /// [`Schedule::slot`].
+    slot: &'a [u32],
+    /// Pending rows of the top states.
+    top: Vec<Mutex<PendingRow>>,
+    /// Row lengths of contracted states, at the state's rank plus one.
+    outgoing_count: SharedCounts,
+    incoming_count: SharedCounts,
+}
+
+/// Contracted rows of `states`, back to back.
+#[derive(Default)]
+struct RowChunk {
+    states: Vec<u32>,
+    outgoing: Vec<u32>,
+    incoming: Vec<u32>,
+}
+
+impl RowChunk {
+    fn shrink_to_fit(&mut self) {
+        self.states.shrink_to_fit();
+        self.outgoing.shrink_to_fit();
+        self.incoming.shrink_to_fit();
     }
 }
 
@@ -282,132 +256,212 @@ impl Neighbours<'_> {
 #[derive(Default)]
 struct Worker {
     owned: Vec<u32>,
+    /// Higher-ranked neighbours of the state being contracted, sorted.
     incoming: Vec<u32>,
-    incoming_rank: Vec<u32>,
     outgoing: Vec<u32>,
-    outgoing_rank: Vec<u32>,
-    keys: Vec<u32>,
-    /// Records of the contracted states.
-    record: Vec<u32>,
-    /// `(owner << 32) | key` shortcuts owned by top states, handed over
-    /// at the end of [`Phase::Subtrees`].
+    /// Pending rows of the subtree being contracted.
+    rows: Vec<PendingRow>,
+    chunk: RowChunk,
+    full_chunks: Vec<RowChunk>,
+    /// `(top slot << 32) | key` shortcuts owned by top states, handed over
+    /// at the end of the subtree phase so that threads do not queue on the
+    /// few rows they all reach.
+    deferred: Vec<u64>,
+    /// Length at which repeated deferred shortcuts are dropped next.
+    deferred_limit: usize,
+}
+
+/// What a worker leaves behind: contracted rows and the deferred shortcuts,
+/// sorted and without repetition.
+struct Finished {
+    chunks: Vec<RowChunk>,
     deferred: Vec<u64>,
 }
 
+impl Worker {
+    /// Keeps the results and releases everything else, as soon as the
+    /// worker has no states left.
+    fn finish(mut self) -> Finished {
+        let mut chunks = self.full_chunks;
+        if !self.chunk.states.is_empty() {
+            self.chunk.shrink_to_fit();
+            chunks.push(self.chunk);
+        }
+        self.deferred.sort_unstable();
+        self.deferred.dedup();
+        self.deferred.shrink_to_fit();
+        Finished {
+            chunks,
+            deferred: self.deferred,
+        }
+    }
+
+    /// Drops repeated deferred shortcuts whenever they have doubled.
+    fn compact_deferred(&mut self) {
+        if self.deferred.len() >= self.deferred_limit.max(COMPACT_MIN_DEFERRED) {
+            self.deferred.sort_unstable();
+            self.deferred.dedup();
+            self.deferred_limit = 2 * self.deferred.len();
+        }
+    }
+}
+
 impl Contractor<'_> {
-    /// Contracts `state`: appends its final row to the worker's record and
-    /// hands every shortcut it implies to the row of the shortcut's lower
-    /// endpoint.
-    fn contract(&self, state: u32, worker: &mut Worker, phase: Phase) {
-        let Worker {
-            owned,
-            incoming,
-            incoming_rank,
-            outgoing,
-            outgoing_rank,
-            keys,
-            record,
-            deferred,
-        } = worker;
-        owned.clear();
-        owned.extend_from_slice(self.base.row(state as usize));
-        owned.append(&mut std::mem::take(&mut *lock(
-            &self.pending[state as usize],
-        )));
-        owned.sort_unstable();
-        owned.dedup();
-        incoming.clear();
-        outgoing.clear();
-        for &owned_key in owned.iter() {
+    /// Sorts the keys in `worker.owned` into the final row of `state` and
+    /// stores it.
+    fn finish_row(&self, state: u32, worker: &mut Worker) {
+        worker.owned.sort_unstable();
+        worker.owned.dedup();
+        worker.incoming.clear();
+        worker.outgoing.clear();
+        for &owned_key in &worker.owned {
             let other = owned_key >> 1;
             if owned_key & 1 == 1 {
-                outgoing.push(other);
+                worker.outgoing.push(other);
             } else {
-                incoming.push(other);
+                worker.incoming.push(other);
             }
         }
-        record.extend([state, outgoing.len() as u32, incoming.len() as u32]);
-        record.extend_from_slice(outgoing);
-        record.extend_from_slice(incoming);
+        self.outgoing_count
+            .set(state as usize + 1, worker.outgoing.len() as u32);
+        self.incoming_count
+            .set(state as usize + 1, worker.incoming.len() as u32);
+        let chunk = &mut worker.chunk;
+        chunk.states.push(state);
+        chunk.outgoing.extend_from_slice(&worker.outgoing);
+        chunk.incoming.extend_from_slice(&worker.incoming);
+        if chunk.outgoing.len() + chunk.incoming.len() >= CHUNK_ARCS {
+            let mut full = std::mem::take(chunk);
+            full.shrink_to_fit();
+            worker.full_chunks.push(full);
+        }
+    }
 
-        incoming_rank.clear();
-        incoming_rank.extend(incoming.iter().map(|&tail| self.edge_rank[tail as usize]));
-        outgoing_rank.clear();
-        outgoing_rank.extend(outgoing.iter().map(|&head| self.edge_rank[head as usize]));
-        let neighbours = Neighbours {
-            incoming,
-            incoming_rank,
-            outgoing,
-            outgoing_rank,
+    /// Contracts one subtree, whose `states` are listed in rank order. Its
+    /// shortcuts belong to states of the same subtree or to top states.
+    fn contract_subtree(&self, states: &[u32], worker: &mut Worker) {
+        if worker.rows.len() < states.len() {
+            worker.rows.resize_with(states.len(), Vec::new);
+        }
+        for (position, &state) in states.iter().enumerate() {
+            worker.owned.clear();
+            self.ranked.extend_with_base_arcs(state, &mut worker.owned);
+            worker
+                .owned
+                .append(&mut std::mem::take(&mut worker.rows[position]));
+            self.finish_row(state, worker);
+            let Worker {
+                incoming,
+                outgoing,
+                rows,
+                deferred,
+                ..
+            } = &mut *worker;
+            let mut hand_over = |owner: u32, others: &[u32], outgoing: bool| {
+                let slot = self.slot[owner as usize];
+                let keys = others.iter().map(|&other| key(other, outgoing));
+                if slot & TOP != 0 {
+                    let owner = u64::from(slot & !TOP) << 32;
+                    deferred.extend(keys.map(|owned_key| owner | u64::from(owned_key)));
+                } else {
+                    append(&mut rows[slot as usize], keys);
+                }
+            };
+            for index in 0..incoming.len() {
+                let (tail, heads) = shortcuts_owned_by(incoming, outgoing, index);
+                if !heads.is_empty() {
+                    hand_over(tail, heads, true);
+                }
+            }
+            for index in 0..outgoing.len() {
+                let (head, tails) = shortcuts_owned_by(outgoing, incoming, index);
+                if !tails.is_empty() {
+                    hand_over(head, tails, false);
+                }
+            }
+            worker.compact_deferred();
+        }
+    }
+
+    /// Contracts a top state. Its shortcuts go straight to their owners,
+    /// which are top states too; those of a state with many neighbours are
+    /// generated in parallel.
+    fn contract_top(&self, state: u32, worker: &mut Worker) {
+        worker.owned.clear();
+        self.ranked.extend_with_base_arcs(state, &mut worker.owned);
+        let row = &self.top[(self.slot[state as usize] & !TOP) as usize];
+        worker.owned.append(&mut std::mem::take(&mut *lock(row)));
+        self.finish_row(state, worker);
+        let (incoming, outgoing) = (&worker.incoming, &worker.outgoing);
+        let hand_over = |owners: &[u32], others: &[u32], index: usize, outgoing: bool| {
+            let (owner, others) = shortcuts_owned_by(owners, others, index);
+            if !others.is_empty() {
+                let row = &self.top[(self.slot[owner as usize] & !TOP) as usize];
+                append(
+                    &mut lock(row),
+                    others.iter().map(|&other| key(other, outgoing)),
+                );
+            }
         };
-        if phase == Phase::Subtrees {
-            for index in 0..neighbours.incoming.len() {
-                let owner = neighbours.shortcuts_from_tail(index, keys);
-                self.hand_over(owner, keys, Some(&mut *deferred));
-            }
-            for index in 0..neighbours.outgoing.len() {
-                let owner = neighbours.shortcuts_to_head(index, keys);
-                self.hand_over(owner, keys, Some(&mut *deferred));
-            }
-        } else if neighbours.incoming.len() * neighbours.outgoing.len() < PARALLEL_PAIRS {
-            for index in 0..neighbours.incoming.len() {
-                let owner = neighbours.shortcuts_from_tail(index, keys);
-                self.hand_over(owner, keys, None);
-            }
-            for index in 0..neighbours.outgoing.len() {
-                let owner = neighbours.shortcuts_to_head(index, keys);
-                self.hand_over(owner, keys, None);
-            }
+        if incoming.len() * outgoing.len() < PARALLEL_PAIRS {
+            (0..incoming.len()).for_each(|index| hand_over(incoming, outgoing, index, true));
+            (0..outgoing.len()).for_each(|index| hand_over(outgoing, incoming, index, false));
         } else {
-            (0..neighbours.incoming.len())
+            (0..incoming.len())
                 .into_par_iter()
-                .for_each_init(Vec::new, |keys, index| {
-                    let owner = neighbours.shortcuts_from_tail(index, keys);
-                    self.hand_over(owner, keys, None);
-                });
-            (0..neighbours.outgoing.len())
+                .for_each(|index| hand_over(incoming, outgoing, index, true));
+            (0..outgoing.len())
                 .into_par_iter()
-                .for_each_init(Vec::new, |keys, index| {
-                    let owner = neighbours.shortcuts_to_head(index, keys);
-                    self.hand_over(owner, keys, None);
-                });
+                .for_each(|index| hand_over(outgoing, incoming, index, false));
         }
     }
 
-    /// Gives `keys` to `owner`'s row, or to `deferred` when there is one and
-    /// the owner is a top state.
-    fn hand_over(&self, owner: u32, keys: &[u32], deferred: Option<&mut Vec<u64>>) {
-        if keys.is_empty() {
-            return;
-        }
-        if let Some(deferred) = deferred.filter(|_| self.is_top[owner as usize]) {
-            deferred.extend(
-                keys.iter()
-                    .map(|&owned_key| (u64::from(owner) << 32) | u64::from(owned_key)),
-            );
-        } else {
-            append(&self.pending[owner as usize], keys);
-        }
+    /// Moves the workers' rows to `chunks` and their deferred shortcuts to
+    /// the owners' rows.
+    fn finish_phase(&self, finished: Vec<Finished>, chunks: &mut Vec<RowChunk>) {
+        let finished = finished
+            .into_par_iter()
+            .map(|Finished { chunks, deferred }| {
+                for group in deferred.chunk_by(|left, right| left >> 32 == right >> 32) {
+                    append(
+                        &mut lock(&self.top[(group[0] >> 32) as usize]),
+                        group.iter().map(|&arc| arc as u32),
+                    );
+                }
+                chunks
+            })
+            .collect::<Vec<_>>();
+        chunks.extend(finished.into_iter().flatten());
     }
+}
 
-    /// Moves the workers' records to `records` and their deferred shortcuts
-    /// to the owners' rows.
-    fn finish_phase(&self, workers: Vec<Worker>, records: &mut Vec<Vec<u32>>) {
-        let mut deferred = Vec::new();
-        for mut worker in workers {
-            worker.record.shrink_to_fit();
-            records.push(worker.record);
-            deferred.append(&mut worker.deferred);
+/// The `index`-th of `owners` and the states of `others` it owns shortcuts
+/// with: those that rank higher. Both lists are sorted.
+fn shortcuts_owned_by<'a>(owners: &[u32], others: &'a [u32], index: usize) -> (u32, &'a [u32]) {
+    let owner = owners[index];
+    let higher = others.partition_point(|&other| other <= owner);
+    (owner, &others[higher..])
+}
+
+/// Copies one side of every chunk's rows to their place in a CSR array,
+/// releasing each chunk's copy as soon as it is placed.
+fn gather_rows(
+    first: &CsrOffsets,
+    chunks: &mut [RowChunk],
+    side: impl Fn(&mut RowChunk) -> &mut Vec<u32>,
+) -> Vec<u32> {
+    let mut entries = vec![0_u32; first.at(first.len() - 1)];
+    for chunk in chunks {
+        let rows = std::mem::take(side(chunk));
+        let mut start = 0;
+        for &state in &chunk.states {
+            let slots = &mut entries[first.range(state as usize)];
+            let end = start + slots.len();
+            slots.copy_from_slice(&rows[start..end]);
+            start = end;
         }
-        deferred.par_sort_unstable();
-        deferred.dedup();
-        deferred
-            .par_chunk_by(|left, right| left >> 32 == right >> 32)
-            .for_each(|group| {
-                let mut row = lock(&self.pending[(group[0] >> 32) as usize]);
-                row.extend(group.iter().map(|&arc| arc as u32));
-            });
     }
+    entries
 }
 
 /// States split into groups, each listed in rank order.
@@ -418,7 +472,7 @@ struct Groups {
 
 impl Groups {
     /// Groups the states by `group` id ([`NO_STATE`] for none).
-    fn new(edge_order: &[u32], group: &[u32], group_count: usize) -> Self {
+    fn new(group: &[u32], group_count: usize) -> Self {
         let mut first = vec![0_usize; group_count + 1];
         for &id in group {
             if id != NO_STATE {
@@ -430,10 +484,9 @@ impl Groups {
         }
         let mut cursor = first[..group_count].to_vec();
         let mut states = vec![0_u32; first[group_count]];
-        for &state in edge_order {
-            let id = group[state as usize];
+        for (state, &id) in group.iter().enumerate() {
             if id != NO_STATE {
-                states[cursor[id as usize]] = state;
+                states[cursor[id as usize]] = state as u32;
                 cursor[id as usize] += 1;
             }
         }
@@ -455,61 +508,73 @@ impl Groups {
 struct Schedule {
     subtrees: Groups,
     top: Groups,
-    is_top: Vec<bool>,
+    /// Where the pending row of each state is: its position in its subtree,
+    /// or its position among the top states marked with [`TOP`].
+    slot: Vec<u32>,
 }
 
 impl Schedule {
-    fn new(base: &BaseArcs, edge_order: &[u32], limit: usize) -> Self {
-        let edge_count = edge_order.len();
-        let parent = elimination_tree(base, edge_order);
+    fn new(ranked: &RankedStates<'_>, limit: usize) -> Self {
+        let edge_count = ranked.len();
+        let parent = elimination_tree(ranked);
 
         // Children rank below their parent, so rank order settles every
         // subtree size and height before it is propagated.
         let mut size = vec![1_u32; edge_count];
-        let mut height = vec![0_u32; edge_count];
-        for &state in edge_order {
-            let up = parent[state as usize];
+        for state in 0..edge_count {
+            let up = parent[state];
             if up != NO_STATE {
-                size[up as usize] += size[state as usize];
-                height[up as usize] = height[up as usize].max(height[state as usize] + 1);
+                size[up as usize] += size[state];
             }
         }
-
-        let mut subtree = vec![NO_STATE; edge_count];
+        // Subtree of each state, numbered from the highest root down.
         let mut subtree_count = 0_u32;
-        for &state in edge_order.iter().rev() {
-            let state = state as usize;
-            if size[state] as usize > limit {
-                continue;
-            }
+        let mut subtree = size;
+        for state in (0..edge_count).rev() {
             let up = parent[state];
-            subtree[state] = if up != NO_STATE && subtree[up as usize] != NO_STATE {
+            subtree[state] = if subtree[state] as usize > limit {
+                NO_STATE
+            } else if up != NO_STATE && subtree[up as usize] != NO_STATE {
                 subtree[up as usize]
             } else {
                 subtree_count += 1;
                 subtree_count - 1
             };
         }
-        drop((parent, size));
-        let subtrees = Groups::new(edge_order, &subtree, subtree_count as usize);
-
-        let is_top = subtree.iter().map(|&id| id == NO_STATE).collect::<Vec<_>>();
-        let mut top_height = height;
-        for (state_height, &top) in top_height.iter_mut().zip(&is_top) {
-            if !top {
+        let mut height = vec![0_u32; edge_count];
+        for state in 0..edge_count {
+            let up = parent[state];
+            if up != NO_STATE {
+                height[up as usize] = height[up as usize].max(height[state] + 1);
+            }
+        }
+        drop(parent);
+        for (state_height, &subtree) in height.iter_mut().zip(&subtree) {
+            if subtree != NO_STATE {
                 *state_height = NO_STATE;
             }
         }
-        let height_count = top_height
+        let subtrees = Groups::new(&subtree, subtree_count as usize);
+        drop(subtree);
+        let height_count = height
             .iter()
             .filter(|&&state_height| state_height != NO_STATE)
             .max()
             .map_or(0, |&highest| highest as usize + 1);
-        let top = Groups::new(edge_order, &top_height, height_count);
+        let top = Groups::new(&height, height_count);
+        let mut slot = height;
+        for subtree in 0..subtrees.len() {
+            for (position, &state) in subtrees.group(subtree).iter().enumerate() {
+                slot[state as usize] = position as u32;
+            }
+        }
+        for (position, &state) in top.states.iter().enumerate() {
+            slot[state as usize] = position as u32 | TOP;
+        }
         Self {
             subtrees,
             top,
-            is_top,
+            slot,
         }
     }
 }
@@ -517,33 +582,12 @@ impl Schedule {
 /// Elimination-tree parent of every state in the undirected base graph, by
 /// Liu's algorithm: path-compressed ancestors find the root of every lower
 /// neighbour's current subtree.
-fn elimination_tree(base: &BaseArcs, edge_order: &[u32]) -> Vec<u32> {
-    let edge_count = edge_order.len();
-    // Lower-ranked base neighbours of every state; a base row lists the
-    // higher-ranked ones.
-    let mut lower_first = vec![0_u32; edge_count + 1];
-    for &owned_key in &base.keys {
-        lower_first[(owned_key >> 1) as usize + 1] += 1;
-    }
-    for state in 0..edge_count {
-        lower_first[state + 1] += lower_first[state];
-    }
-    let mut cursor = lower_first[..edge_count].to_vec();
-    let mut lower = vec![0_u32; base.keys.len()];
-    for owner in 0..edge_count {
-        for &owned_key in base.row(owner) {
-            let other = (owned_key >> 1) as usize;
-            lower[cursor[other] as usize] = owner as u32;
-            cursor[other] += 1;
-        }
-    }
-    drop(cursor);
-
+fn elimination_tree(ranked: &RankedStates<'_>) -> Vec<u32> {
+    let edge_count = ranked.len();
     let mut parent = vec![NO_STATE; edge_count];
     let mut ancestor = vec![NO_STATE; edge_count];
-    for &state in edge_order {
-        let range = lower_first[state as usize] as usize..lower_first[state as usize + 1] as usize;
-        for &neighbour in &lower[range] {
+    for state in 0..edge_count as u32 {
+        for neighbour in ranked.lower_neighbours(state) {
             let mut walk = neighbour as usize;
             loop {
                 let next = ancestor[walk];
@@ -560,91 +604,4 @@ fn elimination_tree(base: &BaseArcs, edge_order: &[u32]) -> Vec<u32> {
         }
     }
     parent
-}
-
-/// Where the contracted row of every state lies in the records.
-struct ContractedRows {
-    /// `(record index, offset)` of each state's record entry.
-    location: Vec<(u32, u32)>,
-}
-
-impl ContractedRows {
-    fn new(records: &[Vec<u32>], edge_count: usize) -> Result<Self> {
-        checked_u32(records.len(), "contraction records")?;
-        let mut location = vec![(u32::MAX, 0_u32); edge_count];
-        for (index, record) in records.iter().enumerate() {
-            checked_u32(record.len(), "contraction record entries")?;
-            let mut offset = 0;
-            while offset < record.len() {
-                let state = record[offset] as usize;
-                location[state] = (index as u32, offset as u32);
-                offset += 3 + record[offset + 1] as usize + record[offset + 2] as usize;
-            }
-        }
-        debug_assert!(
-            location.iter().all(|&(index, _)| index != u32::MAX),
-            "every state is contracted once"
-        );
-        Ok(Self { location })
-    }
-
-    /// Outgoing heads and incoming tails of `state`, each sorted by id.
-    fn row<'a>(&self, records: &'a [Vec<u32>], state: usize) -> (&'a [u32], &'a [u32]) {
-        let (index, offset) = self.location[state];
-        let record = &records[index as usize];
-        let start = offset as usize + 3;
-        let outgoing = record[start - 2] as usize;
-        let incoming = record[start - 1] as usize;
-        (
-            &record[start..start + outgoing],
-            &record[start + outgoing..start + outgoing + incoming],
-        )
-    }
-
-    /// Upward rows: every state's arcs to higher-ranked heads.
-    fn upward(&self, records: &[Vec<u32>]) -> Result<(Vec<u32>, Vec<u32>)> {
-        let edge_count = self.location.len();
-        let mut first_out = Vec::with_capacity(edge_count + 1);
-        first_out.push(0_u32);
-        let mut total = 0_usize;
-        for state in 0..edge_count {
-            total += self.row(records, state).0.len();
-            first_out.push(checked_u32(total, "upward CCH arcs")?);
-        }
-        let mut heads = Vec::with_capacity(total);
-        for state in 0..edge_count {
-            heads.extend_from_slice(self.row(records, state).0);
-        }
-        Ok((first_out, heads))
-    }
-
-    /// Downward rows: every state's arcs to lower-ranked heads, which are
-    /// the lower states that list it as an incoming tail.
-    fn downward(&self, records: &[Vec<u32>]) -> Result<(Vec<u32>, Vec<u32>)> {
-        let edge_count = self.location.len();
-        let mut first_out = vec![0_u32; edge_count + 1];
-        let mut total = 0_usize;
-        for state in 0..edge_count {
-            let incoming = self.row(records, state).1;
-            total += incoming.len();
-            for &tail in incoming {
-                first_out[tail as usize + 1] += 1;
-            }
-        }
-        checked_u32(total, "downward CCH arcs")?;
-        for state in 0..edge_count {
-            first_out[state + 1] += first_out[state];
-        }
-        // Lower endpoints are visited in id order, so rows come out sorted.
-        let mut cursor = first_out[..edge_count].to_vec();
-        let mut heads = vec![0_u32; total];
-        for state in 0..edge_count {
-            for &tail in self.row(records, state).1 {
-                let slot = &mut cursor[tail as usize];
-                heads[*slot as usize] = state as u32;
-                *slot += 1;
-            }
-        }
-        Ok((first_out, heads))
-    }
 }

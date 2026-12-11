@@ -6,6 +6,7 @@
  * so and ends, and the page starts another.
  */
 
+import { ABI32, ABI64, createMemory, fromModule, hostFunctions, readReply, type Abi } from "./abi";
 import type {
   CallMessage,
   FatalKind,
@@ -13,32 +14,37 @@ import type {
   MatrixStreamMessage,
   JoinFilesMessage,
   OpMessage,
+  SimulationRunMessage,
   WorkerRequest,
   WorkerResponse,
 } from "./protocol";
 import { EXPORTS_PATH, UPLOADS_PATH } from "./protocol";
+import { runSlices } from "./simulation";
 import { STATE_DIR, STATE_PATH, Storage } from "./storage";
 import { BlobBacking, Vfs, type SyncHandle } from "./vfs";
 import { PREOPEN_PATH, WasiExit, createWasi } from "./wasi";
 
+/** A pointer or a size: a number from the 32-bit module, a `bigint` from the 64-bit one. */
+type Word = number | bigint;
+
 interface EngineExports {
   memory?: WebAssembly.Memory;
   _initialize(): void;
-  nw_alloc(length: number): number;
-  nw_free(pointer: number, length: number): void;
-  nw_open(pointer: number, length: number): number;
+  nw_alloc(length: Word): Word;
+  nw_free(pointer: Word, length: Word): void;
+  nw_open(pointer: Word, length: Word): Word;
   nw_call(
-    method: number,
-    methodLength: number,
-    path: number,
-    pathLength: number,
-    contentType: number,
-    contentTypeLength: number,
-    body: number,
-    bodyLength: number,
-  ): number;
-  nw_op(name: number, nameLength: number, body: number, bodyLength: number): number;
-  nw_reply_free(reply: number): void;
+    method: Word,
+    methodLength: Word,
+    path: Word,
+    pathLength: Word,
+    contentType: Word,
+    contentTypeLength: Word,
+    body: Word,
+    bodyLength: Word,
+  ): Word;
+  nw_op(name: Word, nameLength: Word, body: Word, bodyLength: Word): Word;
+  nw_reply_free(reply: Word): void;
 }
 
 interface Reply {
@@ -58,6 +64,7 @@ const decoder = new TextDecoder();
 
 let memory: WebAssembly.Memory;
 let engine: EngineExports;
+let abi: Abi = ABI32;
 let storage: Storage;
 let role: InitMessage["role"];
 const vfs = new Vfs();
@@ -75,31 +82,27 @@ function memoryBytes(): number {
 
 class OutOfMemory extends Error {}
 
-function put(data: Uint8Array | null): [number, number] {
-  if (data === null) return [0, 0];
-  const pointer = engine.nw_alloc(data.length);
+function put(data: Uint8Array | null): [Word, Word] {
+  if (data === null) return [abi.toModule(0), abi.toModule(0)];
+  const length = abi.toModule(data.length);
+  const pointer = fromModule(engine.nw_alloc(length));
   if (pointer === 0) throw new OutOfMemory(`the request (${data.length} bytes) does not fit in memory`);
   new Uint8Array(memory.buffer, pointer, data.length).set(data);
-  return [pointer, data.length];
+  return [abi.toModule(pointer), length];
 }
 
-function putText(text: string | null): [number, number] {
+function putText(text: string | null): [Word, Word] {
   return put(text === null ? null : encoder.encode(text));
 }
 
-function takeReply(pointer: number): Reply {
-  const view = new DataView(memory.buffer);
-  const status = view.getUint32(pointer, true);
-  const bodyPointer = view.getUint32(pointer + 4, true);
-  const bodyLength = view.getUint32(pointer + 8, true);
-  const metaPointer = view.getUint32(pointer + 16, true);
-  const metaLength = view.getUint32(pointer + 20, true);
+function takeReply(reply: Word): Reply {
+  const { status, bodyPointer, bodyLength, metaPointer, metaLength } = readReply(new DataView(memory.buffer), fromModule(reply), abi);
   const body = new Uint8Array(memory.buffer, bodyPointer, bodyLength).slice();
   const meta = JSON.parse(decoder.decode(new Uint8Array(memory.buffer, metaPointer, metaLength))) as {
     content_type?: string | null;
     hints?: Record<string, string>;
   };
-  engine.nw_reply_free(pointer);
+  engine.nw_reply_free(reply);
   return { status, body, contentType: meta.content_type ?? null, hints: meta.hints ?? {} };
 }
 
@@ -134,7 +137,9 @@ function fail(error: unknown, kind: FatalKind = fatalKind(error)): void {
 }
 
 async function instantiate(init: InitMessage): Promise<void> {
+  abi = init.memory64 ? ABI64 : ABI32;
   const host = {
+    abi,
     get memory() {
       return memory;
     },
@@ -145,7 +150,7 @@ async function instantiate(init: InitMessage): Promise<void> {
   };
   const imports: WebAssembly.Imports = {
     wasi_snapshot_preview1: createWasi(vfs, host),
-    nw: {
+    nw: hostFunctions({
       progress(pointer: number, length: number) {
         if (activeRequest === null) return;
         const report = JSON.parse(decoder.decode(new Uint8Array(memory.buffer, pointer, length))) as {
@@ -162,7 +167,7 @@ async function instantiate(init: InitMessage): Promise<void> {
           memoryBytes: memoryBytes(),
         });
       },
-    },
+    }, abi),
   };
   const importsMemory = WebAssembly.Module.imports(init.module).find((entry) => entry.kind === "memory");
   let instance: WebAssembly.Instance | null = null;
@@ -171,7 +176,7 @@ async function instantiate(init: InitMessage): Promise<void> {
     // number, so start small and double until the module accepts it.
     for (let initial = 256; instance === null; initial *= 2) {
       try {
-        memory = new WebAssembly.Memory({ initial: Math.min(initial, init.maxPages), maximum: init.maxPages });
+        memory = createMemory(Math.min(initial, init.maxPages), init.maxPages, abi);
         imports[importsMemory.module] = { ...(imports[importsMemory.module] ?? {}), [importsMemory.name]: memory };
         instance = await WebAssembly.instantiate(init.module, imports);
       } catch (error) {
@@ -247,7 +252,8 @@ async function handleCall(message: CallMessage | OpMessage): Promise<void> {
     const body = message.body === undefined ? null : typeof message.body === "string" ? encoder.encode(message.body) : new Uint8Array(message.body);
     result = callEngine(message.method, message.path, body, body === null ? null : (message.contentType ?? "application/json"));
   } else {
-    result = takeReply(engine.nw_op(...putText(message.name), ...putText(message.body)));
+    const body = typeof message.body === "string" ? encoder.encode(message.body) : new Uint8Array(message.body);
+    result = takeReply(engine.nw_op(...putText(message.name), ...put(body)));
   }
   const engineMs = performance.now() - started;
   await settle();
@@ -382,7 +388,37 @@ async function handleJoinFiles(message: JoinFilesMessage): Promise<void> {
   jsonReply(message.id, 200, { file_name: message.fileName, bytes: offset });
 }
 
-async function handle(message: WorkerRequest): Promise<void> {
+/** One slice of a simulation. It waits in the queue like a request, so requests run between slices. */
+interface SliceWork {
+  type: "slice";
+  id: number;
+  work(): Promise<void>;
+}
+
+const gap = new MessageChannel();
+
+function handleSimulationRun(message: SimulationRunMessage): void {
+  runSlices(message, {
+    call(method, path, body) {
+      const result = callEngine(method, path, encoder.encode(JSON.stringify(body)), "application/json");
+      return { status: result.status, body: JSON.parse(decoder.decode(result.body)) as unknown };
+    },
+    post: (slice) => post({ type: "progress", id: message.id, stage: "Simulation", message: slice.status.message, percent: null, memoryBytes: memoryBytes(), slice }),
+    reply: (status, body, engineMs) => jsonReply(message.id, status, body, engineMs),
+    enqueue(work) {
+      queue = queue.then(() => handle({ type: "slice", id: message.id, work }));
+    },
+    // A message event, not a timer: timers that follow one another are held back for 4 ms.
+    receive: () =>
+      new Promise((resolve) => {
+        gap.port1.onmessage = () => resolve();
+        gap.port2.postMessage(null);
+      }),
+    clock: () => performance.now(),
+  });
+}
+
+async function handle(message: WorkerRequest | SliceWork): Promise<void> {
   if (message.type === "init") {
     await start(message);
     return;
@@ -410,6 +446,12 @@ async function handle(message: WorkerRequest): Promise<void> {
         jsonReply(message.id, 200, {});
         break;
       }
+      case "simulation-run":
+        handleSimulationRun(message);
+        break;
+      case "slice":
+        await message.work();
+        break;
       case "rescan":
         stale = true;
         jsonReply(message.id, 200, {});

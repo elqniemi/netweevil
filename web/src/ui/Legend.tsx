@@ -75,7 +75,9 @@ export function legendFor(result: ResultRecord | null, simulationEdges: FeatureC
 export function Legend() {
   const result = useStore((s) => s.result);
   const edges = useStore((s) => s.simulation.edges);
-  const legend = legendFor(result, edges);
+  // In 3D the results can be coloured by elevation; the panel of the 3D view shows that ramp.
+  const byElevation = useStore((s) => s.mapStyle.view3d && s.mapStyle.elevationColor);
+  const legend = legendFor(byElevation ? null : result, edges);
   if (!legend || !legend.entries.length) return null;
   const labelled = legend.entries.filter((entry) => entry.label);
   return (

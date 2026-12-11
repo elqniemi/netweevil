@@ -6,7 +6,7 @@ fn finite_global_snap_radius_is_bounded_by_the_node_grid() {
     let topology = TopologyBundle {
         schema_version: 1,
         source_path: "test".into(),
-        nodes: vec![TopologyNode::new(6.0, 53.0, 0.0)],
+        nodes: vec![TopologyNode::new(6.0, 53.0, 0.0)].into(),
         edge_layers: Default::default(),
         feature_attributes: Default::default(),
         temporal_rule_sets: vec![],
@@ -16,8 +16,8 @@ fn finite_global_snap_radius_is_bounded_by_the_node_grid() {
         names: vec![],
         edge_based_topology: Default::default(),
         spatial_index: None,
-        node_component_ids: vec![0],
-        edge_component_ids: vec![],
+        node_component_ids: vec![0].into(),
+        edge_component_ids: vec![].into(),
     };
     let index = NodeSpatialIndex {
         bounds: TopologyBounds {
@@ -33,8 +33,9 @@ fn finite_global_snap_radius_is_bounded_by_the_node_grid() {
         cells: vec![SpatialIndexCell {
             node_start: 0,
             node_len: 1,
-        }],
-        node_ids: vec![0],
+        }]
+        .into(),
+        node_ids: vec![0].into(),
     };
     for (lon, lat) in [(6.0, 53.0), (-180.0, -90.0), (180.0, 90.0)] {
         let point = LabeledPoint {

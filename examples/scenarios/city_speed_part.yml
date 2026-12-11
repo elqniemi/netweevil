@@ -1,0 +1,16 @@
+# A lower speed limit on the streets inside the Groningen ring road.
+schema: netweevil.part/1
+id: city_speed
+label: City speed limit
+parameters:
+  limit: {default: 30, unit: km/h, min: 10, max: 50}
+changes:
+  - id: streets
+    kind: set_edges
+    where:
+      area:
+        type: Polygon
+        coordinates: [[[6.538, 53.203], [6.586, 53.203], [6.594, 53.226], [6.572, 53.238], [6.540, 53.228], [6.538, 53.203]]]
+      highway: [secondary, tertiary, unclassified, residential]
+      max_speed_kph: {above: 30}
+    set: {max_speed_kph: "${limit}"}

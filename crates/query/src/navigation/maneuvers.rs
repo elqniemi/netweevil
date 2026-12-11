@@ -443,9 +443,8 @@ impl ManeuverBuilder<'_> {
         let prev_edge = self.topology.routing_edge(prev);
         let static_range = self.graph.transition_range(prev);
         let mut branches = if static_range.is_empty() {
-            let topology = &self.topology.edge_based_topology;
-            topology.edge_transition_edges[topology.edge_transition_first_out[prev] as usize
-                ..topology.edge_transition_first_out[prev + 1] as usize]
+            self.topology
+                .edges_after(prev)
                 .iter()
                 .map(|&edge| edge as usize)
                 .filter(|&edge| {
@@ -565,7 +564,6 @@ impl ManeuverBuilder<'_> {
     /// the nodes between them left the graph, so the heading is the one the
     /// uncompacted network gives.
     fn heading_of_branch(&self, first: usize) -> f64 {
-        let topology = &self.topology.edge_based_topology;
         let junction = self.node(self.topology.routing_edge(first).from);
         let mut edge_index = first;
         let mut pieces = self.pieces(first);
@@ -584,10 +582,9 @@ impl ManeuverBuilder<'_> {
                 at += 1;
             } else {
                 let edge = self.topology.routing_edge(edge_index);
-                let mut onward = topology.edge_transition_edges[topology.edge_transition_first_out
-                    [edge_index]
-                    as usize
-                    ..topology.edge_transition_first_out[edge_index + 1] as usize]
+                let mut onward = self
+                    .topology
+                    .edges_after(edge_index)
                     .iter()
                     .map(|&next| next as usize)
                     .filter(|&next| {

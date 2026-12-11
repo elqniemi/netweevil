@@ -4,14 +4,19 @@ mod avoid_engine;
 mod cch_query;
 mod cost_engine;
 mod cost_requests;
+mod detached;
 mod exact;
 mod fallback;
 mod graph;
 mod many_to_many;
+mod network_patch;
+mod new_states;
+mod patched_graph;
 mod radix_heap;
 mod recustomize;
 mod restricted_astar;
 mod scratch_pool;
+mod search_arrays;
 mod shared_structure;
 mod sparse_matrix;
 mod state_heap;
@@ -24,16 +29,24 @@ pub(crate) use avoid_engine::*;
 pub use cch_query::hierarchy_route_search_count;
 pub(crate) use cch_query::*;
 pub(crate) use cost_engine::*;
+pub(crate) use detached::*;
 pub use exact::with_separate_orientation_searches;
 pub(crate) use exact::*;
 pub(crate) use fallback::*;
 pub(crate) use graph::*;
 pub use many_to_many::SparseMatrixStats;
 pub(crate) use many_to_many::*;
+pub use network_patch::{
+    EdgeAdjustment, EdgeEdit, NetworkPatch, NetworkPatchBuilder, PatchPreparation, PatchReport,
+};
+pub(crate) use network_patch::{GraphChanges, static_edge_cost};
+pub(crate) use new_states::customize_new_states;
 pub(crate) use radix_heap::*;
 pub(crate) use recustomize::*;
 pub(crate) use restricted_astar::*;
 pub(crate) use scratch_pool::*;
+pub use search_arrays::compile_routing_graph;
+pub(crate) use search_arrays::*;
 pub(crate) use shared_structure::*;
 pub use sparse_matrix::{SparseCostMatrix, SparseCostRequest};
 pub(crate) use state_heap::*;
@@ -45,8 +58,8 @@ use std::sync::Arc;
 
 use anyhow::Result;
 use netweevil_core::{
-    CompiledProfileBundle, DatasetAccelerationBundle, EDGE_FLAG_ROUNDABOUT,
-    EDGE_FLAG_TARGET_TRAFFIC_SIGNAL, TopologyBundle,
+    CompiledProfileBundle, DatasetAccelerationBundle, EDGE_FLAG_JUNCTION_CONTROL,
+    EDGE_FLAG_ROUNDABOUT, EDGE_FLAG_TARGET_TRAFFIC_SIGNAL, TopologyBundle,
 };
 use netweevil_profile::ReturnConfig;
 
@@ -71,6 +84,8 @@ pub struct PreparedRoutingEngine {
     /// Customization tables for metrics derived from this engine's.
     customizer: Arc<SharedCustomizer>,
     avoid_index: std::sync::OnceLock<Option<crate::edge_spatial_index::EdgeSpatialIndex>>,
+    /// How the engine of a network patch was made (see `network_patch`).
+    patch: Option<PatchReport>,
 }
 
 impl PreparedRoutingEngine {
@@ -134,9 +149,6 @@ impl PreparedRoutingEngine {
         {
             acceleration.deferred_metric_weights = Some(Arc::default());
         }
-        // Route finalization and analysis read turn penalties from this
-        // table once it exists; build it before the first request.
-        default_routing_graph.transition_turn_seconds(topology.as_ref(), metrics.as_ref());
         let ignore_multi_edge_restrictions_graph = (with_ignore_mode_graph
             && default_routing_graph.has_restriction_sequences())
         .then(|| default_routing_graph.without_restriction_sequences());
@@ -152,6 +164,7 @@ impl PreparedRoutingEngine {
             cost: None,
             customizer: Arc::default(),
             avoid_index: std::sync::OnceLock::new(),
+            patch: None,
         }
     }
 
@@ -205,7 +218,6 @@ impl PreparedRoutingEngine {
         {
             acceleration.deferred_metric_weights = Some(Arc::default());
         }
-        default_routing_graph.transition_turn_seconds(self.topology.as_ref(), metrics.as_ref());
         let ignore_multi_edge_restrictions_graph = (with_ignore_mode_graph
             && default_routing_graph.has_restriction_sequences())
         .then(|| default_routing_graph.without_restriction_sequences());
@@ -221,6 +233,7 @@ impl PreparedRoutingEngine {
             cost: None,
             customizer: self.customizer.clone(),
             avoid_index: std::sync::OnceLock::new(),
+            patch: None,
         })
     }
 
@@ -1065,11 +1078,67 @@ pub(crate) fn turn_penalty_seconds(
     if previous.to != next.from {
         return 0.0;
     }
-
-    let mut penalty_s = 0.0;
-    if previous.flags & EDGE_FLAG_TARGET_TRAFFIC_SIGNAL != 0 {
-        penalty_s += metrics.turn_costs.traffic_signal_penalty_s;
+    // Junction control (scenarios only) reads a table. It stays out of line
+    // so that the common path keeps its registers: inline, it cost the
+    // time-dependent search 1.5 % of its instructions.
+    if previous.flags & EDGE_FLAG_JUNCTION_CONTROL != 0 {
+        return controlled_turn_penalty_seconds(
+            topology,
+            metrics,
+            previous_edge_index,
+            next_edge_index,
+        );
     }
+    let penalty_s = if previous.flags & EDGE_FLAG_TARGET_TRAFFIC_SIGNAL != 0 {
+        metrics.turn_costs.traffic_signal_penalty_s
+    } else {
+        0.0
+    };
+    turn_penalty_after_junction(
+        topology,
+        metrics,
+        previous_edge_index,
+        next_edge_index,
+        penalty_s,
+    )
+}
+
+/// [`turn_penalty_seconds`] after an edge with junction control.
+#[cold]
+#[inline(never)]
+fn controlled_turn_penalty_seconds(
+    topology: &TopologyBundle,
+    metrics: &CompiledProfileBundle,
+    previous_edge_index: usize,
+    next_edge_index: usize,
+) -> f64 {
+    let penalty_s = netweevil_core::junction_penalty_s(
+        topology.edge_layers.junctions.as_deref(),
+        topology.routing_edge(previous_edge_index).flags,
+        previous_edge_index,
+        metrics.mode.access_bit(),
+        metrics.turn_costs.traffic_signal_penalty_s,
+    );
+    turn_penalty_after_junction(
+        topology,
+        metrics,
+        previous_edge_index,
+        next_edge_index,
+        penalty_s,
+    )
+}
+
+/// The rest of [`turn_penalty_seconds`], given the penalty of the junction.
+#[inline(always)]
+fn turn_penalty_after_junction(
+    topology: &TopologyBundle,
+    metrics: &CompiledProfileBundle,
+    previous_edge_index: usize,
+    next_edge_index: usize,
+    mut penalty_s: f64,
+) -> f64 {
+    let previous = topology.routing_edge(previous_edge_index);
+    let next = topology.routing_edge(next_edge_index);
     if previous.flags & EDGE_FLAG_ROUNDABOUT == 0 && next.flags & EDGE_FLAG_ROUNDABOUT != 0 {
         penalty_s += metrics.turn_costs.roundabout_entry_penalty_s;
     }

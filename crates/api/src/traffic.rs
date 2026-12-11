@@ -118,13 +118,17 @@ pub(crate) fn load_traffic_runtime(
             "traffic ready"
         );
     }
-    Ok(Some(TrafficRuntime {
-        service: Arc::new(service),
-        worker: OnceLock::new(),
-    }))
+    Ok(Some(TrafficRuntime::new(service)))
 }
 
 impl TrafficRuntime {
+    pub(crate) fn new(service: TrafficService) -> Self {
+        Self {
+            service: Arc::new(service),
+            worker: OnceLock::new(),
+        }
+    }
+
     /// The live-update queue; starts the worker on first use. Must run
     /// inside the Tokio runtime.
     fn worker(&self) -> &mpsc::UnboundedSender<LiveJob> {
@@ -217,6 +221,22 @@ async fn run_worker(service: Weak<TrafficService>, mut jobs: mpsc::UnboundedRece
     }
 }
 
+/// The traffic router of a profile, on the network of `runtime`: the routers
+/// of a scenario use its engines and share the speeds of the loaded network.
+pub(crate) fn profile_router(
+    runtime: &ServiceRuntime,
+    profile_id: &str,
+) -> Option<Arc<TrafficRouter>> {
+    let router = runtime.traffic.as_ref()?.service.router(profile_id)?;
+    Some(match &runtime.scenario {
+        Some(scenario) => {
+            let engine = &runtime.profiles.get(profile_id)?.engine;
+            scenario.traffic_router(profile_id, &router, engine)
+        }
+        None => router,
+    })
+}
+
 /// The traffic router for a request, when traffic applies to it.
 pub(crate) fn router_for(
     runtime: &ServiceRuntime,
@@ -227,7 +247,7 @@ pub(crate) fn router_for(
     let Some(traffic) = runtime.traffic.as_ref() else {
         return Ok(None);
     };
-    let Some(router) = traffic.service.router(profile_id) else {
+    let Some(router) = profile_router(runtime, profile_id) else {
         return Ok(None);
     };
     if !router.applies_to(temporal) {

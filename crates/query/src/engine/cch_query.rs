@@ -22,6 +22,7 @@ static PAIRWISE_CCH_SCRATCH: ScratchPool<PairwiseCchScratch> = ScratchPool::new(
 /// aligned with its arc positions. Metrics customized on the same hierarchy
 /// (traffic buckets) share it and carry only their weights. Weights loaded
 /// from a compiled profile bundle stay in its memory map.
+#[derive(Clone)]
 pub(crate) struct RankedCch {
     hierarchy: Arc<DatasetAccelerationBundle>,
     upward_weight: Column<u32>,
@@ -40,9 +41,14 @@ impl RankedCch {
         debug_assert_eq!(downward_weight.len(), hierarchy.downward_tail.len());
         Self {
             hierarchy,
-            upward_weight,
-            downward_weight,
+            upward_weight: upward_weight.into_shared(),
+            downward_weight: downward_weight.into_shared(),
         }
+    }
+
+    /// The upward and downward weights, for private copies.
+    pub(crate) fn weight_columns(&self) -> (&Column<u32>, &Column<u32>) {
+        (&self.upward_weight, &self.downward_weight)
     }
 
     /// Upward arcs `(head rank, weight)` leaving `rank`.

@@ -9,6 +9,7 @@
 //! along the chosen path with the speed in force at every instant, which is
 //! FIFO: entering an edge later never exits it earlier.
 
+mod overlay;
 mod router;
 
 use std::fmt;
@@ -26,9 +27,11 @@ use rustc_hash::FxHashMap;
 use serde::{Deserialize, Serialize};
 use time::OffsetDateTime;
 
+pub(crate) use overlay::BoundOverlay;
+pub use overlay::{TrafficEffect, TrafficOverlay, TrafficRule};
 pub use router::{
-    LiveSwapReport, TrafficBucketInfo, TrafficProfileStatus, TrafficRouter, TrafficSelection,
-    TrafficService, TrafficStatus,
+    LiveSwapReport, TrafficBucketInfo, TrafficChanges, TrafficProfileStatus, TrafficRouter,
+    TrafficSelection, TrafficService, TrafficStatus,
 };
 
 const NO_PATTERN: u32 = u32::MAX;
@@ -540,6 +543,8 @@ pub(crate) struct TemporalTraffic {
     pub(crate) historical: Option<Arc<HistoricalTraffic>>,
     pub(crate) live: Option<Arc<LiveTrafficSnapshot>>,
     pub(crate) policy: TrafficSpeedPolicy,
+    /// Speeds that a scenario changes.
+    pub(crate) overlay: Option<Arc<BoundOverlay>>,
 }
 
 impl fmt::Debug for TemporalTraffic {
@@ -601,6 +606,15 @@ impl TemporalTraffic {
         metrics: &[CompiledEdgeMetric],
         bounds: &[f32],
     ) -> bool {
+        let overlay = self.overlay.as_ref().is_some_and(|overlay| {
+            overlay.exceeds(bounds, |edge, speed_kph| {
+                let metric = metrics.get(edge)?;
+                Some(speed_ratio(topology, metric, edge, speed_kph, self.policy))
+            })
+        });
+        if overlay {
+            return true;
+        }
         let Some(live) = self.live.as_deref() else {
             return false;
         };
@@ -619,6 +633,7 @@ impl TemporalTraffic {
     }
 
     /// Whether any traffic data can affect `edge_index`.
+    #[inline]
     pub(crate) fn affects_edge(&self, edge_index: usize) -> bool {
         self.historical
             .as_ref()
@@ -627,6 +642,10 @@ impl TemporalTraffic {
                 .live
                 .as_ref()
                 .is_some_and(|live| live.edge_entries(edge_index).next().is_some())
+            || self
+                .overlay
+                .as_ref()
+                .is_some_and(|overlay| overlay.affects(edge_index))
     }
 
     /// A live closure on `edge_index` at `at`.
@@ -635,14 +654,22 @@ impl TemporalTraffic {
         self.live.as_ref().is_some_and(|live| {
             live.edge_entries(edge_index)
                 .any(|entry| entry.closed && entry.active_at(unix_s))
-        })
+        }) || self
+            .overlay
+            .as_ref()
+            .is_some_and(|overlay| overlay.closed_at(edge_index, at))
     }
 
     /// Whether a live closure ever applies to `edge_index`.
+    #[inline]
     pub(crate) fn has_closure(&self, edge_index: usize) -> bool {
         self.live
             .as_ref()
             .is_some_and(|live| live.edge_entries(edge_index).any(|entry| entry.closed))
+            || self
+                .overlay
+                .as_ref()
+                .is_some_and(|overlay| overlay.has_closure(edge_index))
     }
 
     fn rate_at(
@@ -677,6 +704,14 @@ impl TemporalTraffic {
         {
             speed = historical.speed_kph(edge_index, historical.bucket_at(at));
             next_change = min_instant(next_change, Some(historical.next_boundary(at)));
+        }
+        if let Some(overlay) = &self.overlay {
+            let ratio = |speed| speed_ratio(topology, metric, edge_index, speed, self.policy);
+            let (phi, change) = overlay.ratio_at(edge_index, at, speed.map(ratio), ratio);
+            return EdgeRate {
+                phi,
+                next_change: min_instant(next_change, change),
+            };
         }
         EdgeRate {
             phi: speed.map_or(1.0, |speed| {
@@ -716,7 +751,9 @@ impl TemporalTraffic {
     /// Seconds needed to cover `profile_seconds` of profile-speed travel on
     /// `edge_index` entered at `entry`, with `rule_factor` applied on top of
     /// the traffic speed. Integrating the piecewise-constant speed keeps the
-    /// traversal FIFO.
+    /// traversal FIFO. Out of line, so that the closure of `evaluate_edge_at`
+    /// that calls it stays small enough to inline.
+    #[inline(never)]
     pub(crate) fn traversal_seconds(
         &self,
         topology: &TopologyBundle,
@@ -785,6 +822,21 @@ fn speed_ratio(
     }
 }
 
+/// [`speed_ratio`] with the policy of `mode`, for an edge whose profile time
+/// is `profile_time_s`.
+pub(crate) fn profile_speed_ratio(
+    topology: &TopologyBundle,
+    mode: TravelMode,
+    edge_index: usize,
+    profile_time_s: f64,
+    speed_kph: f64,
+) -> f64 {
+    let metric = CompiledEdgeMetric::new(Some(profile_time_s), Some(0.0));
+    TrafficSpeedPolicy::for_mode(mode).map_or(1.0, |policy| {
+        speed_ratio(topology, &metric, edge_index, speed_kph, policy)
+    })
+}
+
 /// Generalized cost of an edge (or a fraction of it) whose profile time
 /// `profile_time_s` became `traffic_time_s`. Floored at zero: an observed
 /// speed far above the profile speed cannot make an edge pay back cost.
@@ -809,7 +861,7 @@ fn bucket_edge_metrics(
     policy: TrafficSpeedPolicy,
 ) -> Vec<CompiledEdgeMetric> {
     let weight = base.turn_costs.cost_time_weight;
-    let mut metrics = base.edge_metrics.clone();
+    let mut metrics = base.edge_metrics.to_vec();
     metrics
         .par_iter_mut()
         .enumerate()

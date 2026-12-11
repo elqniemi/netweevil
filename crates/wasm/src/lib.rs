@@ -7,6 +7,10 @@
 //! file calls (the browser app maps them to its private storage) and two
 //! functions of its own in the `nw` import module.
 //!
+//! `scripts/build_web.sh --wasm64` builds the same code a second time for a
+//! 64-bit memory. Pointers and sizes are then 64-bit in every function and
+//! record of the interface (`web/src/engine/abi.ts`).
+//!
 //! The interface is plain C: byte buffers move through [`nw_alloc`] and
 //! [`nw_free`], and a call returns a pointer to a [`Reply`] that the host
 //! reads and then releases with [`nw_reply_free`].
@@ -15,7 +19,9 @@
 //! of that instance: it discards the instance and starts another.
 
 pub mod clip;
+mod feeds;
 mod ops;
+mod terrain;
 
 use std::cell::RefCell;
 
@@ -232,8 +238,17 @@ pub unsafe extern "C" fn nw_call(
 ///   plan of a vehicle routing reply as VROOM JSON, CSV or GeoJSON.
 /// - `features_read`: the points and areas of a GeoPackage, GeoJSON, CSV or
 ///   GeoParquet file as GeoJSON in longitude and latitude.
+/// - `terrain_info`, `terrain_tile`: the heights of the loaded dataset as
+///   terrain. A tile is RGBA pixels in the Terrarium encoding; one without
+///   heights answers 404.
 /// - `storage`, `storage_clean`: what the workspace stores, and removal of
 ///   files that nothing refers to.
+/// - `catalog_store`, `catalog_stored`, `feed_wanted`, `http_answer`,
+///   `http_clear`, `feed_keys`, `feed_key_parts`, `feed_key_set`, `feed_key_remove`,
+///   `live_start`, `live_due`, `live_deliver`, `live_release`: catalogue
+///   feeds and live data with requests that the page makes (see
+///   `feeds.rs`). `catalog_store`, `http_answer` and `live_deliver` take raw
+///   bytes after a line of JSON.
 ///
 /// # Safety
 /// As for [`nw_call`].
@@ -246,10 +261,27 @@ pub unsafe extern "C" fn nw_op(
 ) -> *mut Reply {
     let name = unsafe { take_string(name_ptr, name_len) };
     let body = unsafe { take(body_ptr, body_len) };
+    if name == "terrain_tile" {
+        return match terrain_tile_op(&body) {
+            Ok(pixels) => Reply::new(
+                200,
+                pixels,
+                &json!({"content_type": "application/octet-stream"}),
+            ),
+            Err(error) => Reply::json(error.status, &error.body),
+        };
+    }
     let outcome = match name.as_str() {
         "clip_pbf" => clip_op(&body),
+        "terrain_info" => terrain_info_op(),
         "memory" => Ok(json!({"linear_memory_bytes": linear_memory_bytes()})),
         "demand_presets" => Ok(ops::demand_presets()),
+        "live_start" => with_api(|api| feeds::live_start(api, &body)),
+        "live_due" => with_api(|api| Ok(feeds::live_due(api))),
+        "live_release" => with_api(|api| feeds::live_release(api, &body)),
+        "live_deliver" => workspace_paths()
+            .and_then(|paths| with_api(|api| feeds::live_deliver(api, &paths, &body))),
+        "http_clear" => Ok(feeds::http_clear()),
         other => workspace_op(other, &body),
     };
     match outcome {
@@ -258,10 +290,35 @@ pub unsafe extern "C" fn nw_op(
     }
 }
 
-fn workspace_op(name: &str, body: &[u8]) -> Result<Value, OpError> {
-    let paths = PATHS
+fn workspace_paths() -> Result<netweevil_persist::WorkspacePaths, OpError> {
+    PATHS
         .with(|slot| slot.borrow().clone())
-        .ok_or_else(|| OpError::bad_request("the workspace is not open"))?;
+        .ok_or_else(|| OpError::bad_request("the workspace is not open"))
+}
+
+fn with_api(work: impl FnOnce(&InProcessApi) -> Result<Value, OpError>) -> Result<Value, OpError> {
+    API.with(|slot| {
+        let slot = slot.borrow();
+        let api = slot
+            .as_ref()
+            .ok_or_else(|| OpError::bad_request("the workspace is not open"))?;
+        work(api)
+    })
+}
+
+fn workspace_op(name: &str, body: &[u8]) -> Result<Value, OpError> {
+    let paths = workspace_paths()?;
+    match name {
+        "catalog_store" => return feeds::catalog_store(&paths, body).map_err(OpError::from),
+        "catalog_stored" => return Ok(feeds::catalog_stored(&paths)),
+        "feed_wanted" => return feeds::feed_wanted(&paths, body),
+        "http_answer" => return feeds::http_answer(&paths, body),
+        "feed_keys" => return feeds::feed_keys(&paths).map_err(OpError::from),
+        "feed_key_parts" => return feeds::feed_key_parts(&paths, body),
+        "feed_key_set" => return feeds::feed_key_set(&paths, body),
+        "feed_key_remove" => return feeds::feed_key_remove(&paths, body),
+        _ => {}
+    }
     let outcome = match name {
         "traffic_import" => ops::traffic_import(&paths, body),
         "traffic_synthesize" => ops::traffic_synthesize(&paths, body),
@@ -284,6 +341,35 @@ fn workspace_op(name: &str, body: &[u8]) -> Result<Value, OpError> {
         }
     };
     outcome.map_err(OpError::from)
+}
+
+fn loaded_heights() -> Result<netweevil_api::LoadedHeights, OpError> {
+    API.with(|slot| {
+        slot.borrow()
+            .as_ref()
+            .ok_or_else(|| OpError::bad_request("the workspace is not open"))?
+            .loaded_heights()?
+            .ok_or_else(|| OpError::bad_request("no dataset is loaded"))
+    })
+}
+
+fn terrain_info_op() -> Result<Value, OpError> {
+    let heights = loaded_heights()?;
+    Ok(match &heights.sampler {
+        Some(sampler) => terrain::describe(&heights.dataset_id, sampler, heights.lat),
+        None => json!({"available": false, "dataset_id": heights.dataset_id}),
+    })
+}
+
+fn terrain_tile_op(body: &[u8]) -> Result<Vec<u8>, OpError> {
+    let request: terrain::TileRequest = serde_json::from_slice(body)
+        .map_err(|error| OpError::bad_request(format!("invalid terrain tile request: {error}")))?;
+    let heights = loaded_heights()?;
+    let sampler = heights
+        .sampler
+        .ok_or_else(|| OpError::not_found("the dataset has no height file"))?;
+    terrain::tile(&sampler, &request)?
+        .ok_or_else(|| OpError::not_found("the height file does not cover this tile"))
 }
 
 #[derive(serde::Deserialize)]
@@ -352,7 +438,16 @@ fn linear_memory_bytes() -> u64 {
     {
         core::arch::wasm32::memory_size(0) as u64 * 65_536
     }
-    #[cfg(not(target_arch = "wasm32"))]
+    // The 64-bit memory instructions are not in stable Rust; the C library
+    // of that build returns the end of the memory for `sbrk(0)`.
+    #[cfg(target_arch = "wasm64")]
+    {
+        unsafe extern "C" {
+            fn sbrk(increment: isize) -> *mut u8;
+        }
+        unsafe { sbrk(0) as u64 }
+    }
+    #[cfg(not(target_family = "wasm"))]
     {
         0
     }
@@ -369,6 +464,13 @@ impl OpError {
         Self {
             status: 400,
             body: json!({"error": message.to_string()}),
+        }
+    }
+
+    pub(crate) fn not_found(message: impl std::fmt::Display) -> Self {
+        Self {
+            status: 404,
+            ..Self::bad_request(message)
         }
     }
 }

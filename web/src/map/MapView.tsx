@@ -2,6 +2,8 @@ import maplibregl, { type ExpressionSpecification, type GeoJSONSource, type Map 
 import "maplibre-gl/dist/maplibre-gl.css";
 import { useEffect, useMemo, useRef } from "react";
 import { PALETTE, SLOT_COLORS, featureBounds, routeColor, setMapDark, type Feature, type FeatureCollection } from "../geo/features";
+import { cellBrush } from "../state/cellBrush";
+import { lineView, useLineView } from "../state/lineView";
 import { clickTarget, editLayers, moveEditPoint, useMapEdit } from "../state/mapEdit";
 import { restyleResult } from "../state/run";
 import {
@@ -22,6 +24,12 @@ import {
 } from "../state/store";
 import { stopLetter } from "../tools/clock";
 import { TOOL_BY_ID } from "../tools/catalog";
+import { MapTools } from "../ui/MapTools";
+import { AREA_FILLS } from "./areas3d";
+import { useThreeD } from "./threeD";
+import { attachCellBrush } from "./cellBrush";
+import { setCells } from "./cellSource";
+import { addLineLayers, attachLineHandlers, lineClick, lineCursor, syncLineLayers } from "./lineLayers";
 
 const GLYPHS = "https://tiles.openfreemap.org/fonts/{fontstack}/{range}.pbf";
 
@@ -117,8 +125,8 @@ function addLayers(map: MapLibreMap, dark: boolean) {
   add({ id: "sim-agents", type: "circle", source: "sim-agents", paint: { "circle-radius": ["interpolate", ["linear"], ["zoom"], 10, 2, 15, 4.5], "circle-color": ["get", "_color"], "circle-stroke-color": casing, "circle-stroke-width": 0.75 } });
   add({ id: "area-fill", type: "fill", source: "area", paint: { "fill-color": "#0e7c86", "fill-opacity": 0.1 } });
   add({ id: "area-line", type: "line", source: "area", paint: { "line-color": dark ? "#3fb5bf" : "#0e7c86", "line-width": 1.5, "line-dasharray": [3, 2] } });
-  add({ id: "edit-areas-fill", type: "fill", source: "edit-areas", paint: { "fill-color": ["get", "color"], "fill-opacity": 0.16 } });
-  add({ id: "edit-areas-line", type: "line", source: "edit-areas", paint: { "line-color": ["get", "color"], "line-width": 1.5 } });
+  add({ id: "edit-areas-fill", type: "fill", source: "edit-areas", filter: isPolygon, paint: { "fill-color": ["get", "color"], "fill-opacity": 0.16 } });
+  add({ id: "edit-areas-line", type: "line", source: "edit-areas", layout: { "line-join": "round", "line-cap": "round" }, paint: { "line-color": ["get", "color"], "line-width": ["coalesce", ["get", "width"], 1.5] } });
   add({ id: "inputs-halo", type: "circle", source: "inputs", paint: { "circle-radius": ["case", ["==", ["get", "small"], 1], 7, 11], "circle-color": casing, "circle-opacity": 0.95 } });
   add({ id: "inputs-point", type: "circle", source: "inputs", paint: { "circle-radius": ["case", ["==", ["get", "small"], 1], 5, 9], "circle-color": ["get", "color"] } });
   add({
@@ -129,6 +137,7 @@ function addLayers(map: MapLibreMap, dark: boolean) {
     layout: { "text-field": ["get", "label"], "text-size": 10, "text-font": FONT, "text-allow-overlap": true, "text-ignore-placement": true },
     paint: { "text-color": "#ffffff" },
   });
+  addLineLayers(map, dark);
 }
 
 function setSource(map: MapLibreMap, id: string, data: FeatureCollection | null) {
@@ -145,7 +154,9 @@ function inputFeatures(): FeatureCollection {
     features.push({ type: "Feature", id: features.length, geometry: { type: "Point", coordinates: [lon, lat] }, properties: props });
   };
   // Rows of form editors that have a place: depots, jobs, demand points, corners of a zone.
+  const drawn = lineView()?.replaces;
   for (const [layerId, layer] of editLayers()) {
+    if (drawn !== undefined && layerId.startsWith(drawn)) continue;
     const color = editColor(layer.color);
     const small = layer.points.length > 40 ? 1 : 0;
     layer.points.forEach((point, index) => push(point.lon, point.lat, { ref: ["edit", layerId, index].join(EDIT_SEPARATOR), color, label: point.label ?? String(index + 1), small }));
@@ -177,6 +188,7 @@ function editAreas(): FeatureCollection {
   const features: Feature[] = [];
   for (const [, layer] of editLayers()) {
     for (const polygon of layer.polygons ?? []) features.push({ type: "Feature", id: features.length, geometry: { type: "Polygon", coordinates: polygon }, properties: { color: editColor(layer.color) } });
+    for (const line of layer.lines ?? []) features.push({ type: "Feature", id: features.length, geometry: { type: "LineString", coordinates: line.coordinates }, properties: { color: line.color, width: line.width } });
   }
   return { type: "FeatureCollection", features };
 }
@@ -203,7 +215,7 @@ function areaFeature(bbox: [number, number, number, number] | null): FeatureColl
 function placing(): boolean {
   const state = getState();
   if (!state.service || state.area?.active) return false;
-  if (clickTarget()) return true;
+  if (clickTarget() || cellBrush()) return true;
   const tool = TOOL_BY_ID[state.tool];
   if (!tool || tool.input === "viewport") return false;
   if (tool.input === "routes") {
@@ -213,7 +225,7 @@ function placing(): boolean {
   return tool.slots.length > 0;
 }
 
-const HOVER_LAYERS = ["results-line", "results-line-dashed", "results-point", "results-badge", "results-fill", "sim-edges", "sim-agents"];
+const HOVER_LAYERS = ["results-line", "results-line-dashed", "results-point", "results-badge", "results-fill", "sim-edges", "sim-agents", ...AREA_FILLS];
 
 export function MapView() {
   const containerRef = useRef<HTMLDivElement | null>(null);
@@ -235,7 +247,8 @@ export function MapView() {
   const hasService = useStore((s) => !!s.service);
   const reference = useStore((s) => s.reference);
   const editVersion = useMapEdit();
-  const inputs = useMemo(() => inputFeatures(), [tool, points, routes, hasService, editVersion]);
+  const lineVersion = useLineView();
+  const inputs = useMemo(() => inputFeatures(), [tool, points, routes, hasService, editVersion, lineVersion]);
   const dark = basemap === "dark";
 
   const sync = () => {
@@ -243,13 +256,14 @@ export function MapView() {
     if (!map || !ready.current) return;
     const state = getState();
     const isSimulation = state.result?.tool === "simulation";
-    setSource(map, "reference", state.reference);
+    setCells(map.getSource("reference"), state.reference);
     setSource(map, "results", isSimulation ? null : (state.result?.features ?? null));
     setSource(map, "sim-edges", isSimulation ? state.simulation.edges : null);
     setSource(map, "sim-agents", isSimulation ? state.simulation.agents : null);
     setSource(map, "area", areaFeature(state.area?.bbox ?? null));
     setSource(map, "inputs", state.service ? inputFeatures() : null);
     setSource(map, "edit-areas", editAreas());
+    syncLineLayers(map);
     applySelection(map, state.selectedRun);
   };
 
@@ -282,12 +296,13 @@ export function MapView() {
       sync();
       syncViewport();
     });
+    const detachCellBrush = attachCellBrush(map, () => resolvedBasemap(getState()) === "dark");
 
     // --- Dragging placed points -------------------------------------------------
     let dragging: string | null = null;
     let dragged = false;
     const startDrag = (event: MapLayerMouseEvent | (MapTouchEvent & { features?: maplibregl.MapGeoJSONFeature[] })) => {
-      if (getState().area?.active) return;
+      if (getState().area?.active || cellBrush()) return;
       const ref = event.features?.[0]?.properties?.ref as string | undefined;
       if (!ref) return;
       event.preventDefault();
@@ -318,6 +333,8 @@ export function MapView() {
     map.on("touchend", endDrag);
     map.on("mouseenter", "inputs-point", () => (map.getCanvas().style.cursor = "grab"));
     map.on("mouseleave", "inputs-point", () => (map.getCanvas().style.cursor = placing() ? "crosshair" : ""));
+
+    attachLineHandlers(map);
 
     // --- Drawing an area ----------------------------------------------------------
     let corner: maplibregl.LngLat | null = null;
@@ -355,7 +372,7 @@ export function MapView() {
     map.on("click", (event) => {
       if (performance.now() - suppressClick < 250) return;
       const state = getState();
-      if (state.area?.active) return;
+      if (state.area?.active || cellBrush() || lineClick(map, event)) return;
       const layers = HOVER_LAYERS.filter((id) => map.getLayer(id));
       const hit = layers.length ? map.queryRenderedFeatures(event.point, { layers })[0] : undefined;
       if (!placing()) {
@@ -383,16 +400,16 @@ export function MapView() {
       }
     });
     map.on("mousemove", (event) => {
-      if (dragging || corner) return;
+      if (dragging || corner || cellBrush()) return;
       const layers = HOVER_LAYERS.filter((id) => map.getLayer(id));
       const hit = layers.length ? map.queryRenderedFeatures(event.point, { layers })[0] : undefined;
       if (hit) {
         setState({ hoverInfo: { x: event.point.x, y: event.point.y, props: hit.properties ?? {} } });
-      } else if (getState().hoverInfo) {
+      } else if (getState().hoverInfo && !getState().hoverInfo?.props._overlay) {
         setState({ hoverInfo: null });
       }
       if (!map.queryRenderedFeatures(event.point, { layers: map.getLayer("inputs-point") ? ["inputs-point"] : [] }).length) {
-        map.getCanvas().style.cursor = getState().area?.active || placing() ? "crosshair" : hit ? "pointer" : "";
+        map.getCanvas().style.cursor = lineCursor(map, event.point) ?? (getState().area?.active || placing() ? "crosshair" : hit ? "pointer" : "");
       }
     });
     map.on("mouseout", () => getState().hoverInfo && setState({ hoverInfo: null }));
@@ -401,11 +418,14 @@ export function MapView() {
     observer.observe(containerRef.current);
     return () => {
       observer.disconnect();
+      detachCellBrush();
       map.remove();
       mapRef.current = null;
       ready.current = false;
     };
   }, []);
+
+  const threeD = useThreeD(mapRef, placing);
 
   // Basemap follows the theme unless the user picked one.
   const shownBasemap = useRef(basemap);
@@ -446,7 +466,12 @@ export function MapView() {
     map.flyTo({ center: [flyRequest.lon, flyRequest.lat], zoom: flyRequest.zoom, duration: 300 });
   }, [flyRequest]);
 
-  return <div ref={containerRef} className="map" role="application" aria-label="Map" />;
+  return (
+    <>
+      <div ref={containerRef} className="map" role="application" aria-label="Map" />
+      <MapTools {...threeD} />
+    </>
+  );
 }
 
 /** Keeps a fitted result clear of the panels that float over the map. */

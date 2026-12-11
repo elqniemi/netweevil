@@ -187,6 +187,80 @@ impl PackedTransitTransferTable {
             .ok_or_else(|| anyhow!("transfer {transfer} is missing from its origin block"))
     }
 
+    /// The table with the transfers of some origin stops in place of those
+    /// it has: `replaced` holds each origin with its new transfers, in their
+    /// final order. Every other origin keeps its block byte for byte, and
+    /// the pools of the table stay in front, so the work follows the size of
+    /// the replaced rows and a copy of the columns.
+    pub fn with_origins_replaced(
+        &self,
+        replaced: &[(String, Vec<(String, f64, TransitStreetPath)>)],
+    ) -> Result<Self> {
+        let mut packer = TransferPacker::new(TransferTableHeader {
+            schema_version: self.schema_version,
+            feed_id: self.feed_id.clone(),
+            dataset_id: self.dataset_id.clone(),
+            profile_id: self.profile_id.clone(),
+            max_transfer_distance_m: self.max_transfer_distance_m,
+        });
+        packer.seed(self);
+        let wanted = replaced
+            .iter()
+            .enumerate()
+            .map(|(index, (from, _))| (from.as_str(), index))
+            .collect::<HashMap<_, _>>();
+        let mut done = vec![false; replaced.len()];
+        for group in 0..self.group_count() {
+            let from_stop_id = self.stop_ids[self.group_from[group] as usize].as_str();
+            match wanted.get(from_stop_id) {
+                Some(&index) => {
+                    done[index] = true;
+                    let transfers = &replaced[index].1;
+                    packer.push_group(
+                        from_stop_id,
+                        transfers
+                            .iter()
+                            .map(|(to, distance_m, path)| (to.as_str(), *distance_m, path)),
+                    )?;
+                }
+                None => packer.copy_group(self, group)?,
+            }
+        }
+        for ((from_stop_id, transfers), done) in replaced.iter().zip(done) {
+            if !done {
+                packer.push_group(
+                    from_stop_id,
+                    transfers
+                        .iter()
+                        .map(|(to, distance_m, path)| (to.as_str(), *distance_m, path)),
+                )?;
+            }
+        }
+        Ok(packer.finish())
+    }
+
+    /// The longest walk from each origin stop, in seconds.
+    pub fn longest_walk_s(&self) -> HashMap<&str, u32> {
+        let mut longest = HashMap::new();
+        for group in 0..self.group_count() {
+            let from_stop_id = self.stop_ids[self.group_from[group] as usize].as_str();
+            let range = self.group_offsets[group] as usize..self.group_offsets[group + 1] as usize;
+            let most = self.travel_time_s[range].iter().copied().max().unwrap_or(0);
+            let entry = longest.entry(from_stop_id).or_insert(0);
+            *entry = (*entry).max(most);
+        }
+        longest
+    }
+
+    /// Most transfers of one origin stop.
+    pub fn most_transfers_per_origin(&self) -> usize {
+        self.group_offsets
+            .windows(2)
+            .map(|pair| (pair[1] - pair[0]) as usize)
+            .max()
+            .unwrap_or(0)
+    }
+
     pub(crate) fn entries(&self) -> impl Iterator<Item = PackedTransferEntry<'_>> {
         (0..self.group_count()).flat_map(move |group| {
             let from_stop_id = self.stop_ids[self.group_from[group] as usize].as_str();
@@ -604,6 +678,56 @@ impl TransferPacker {
             .context("transfer table has more than u32::MAX transfers")?;
         self.table.group_offsets.push(transfer_end);
         self.table.block_offsets.push(block.len() as u64);
+        Ok(())
+    }
+
+    /// Starts from the pools of `table`: its stops, component keys and
+    /// points keep their numbers, so its blocks stay valid. New points are
+    /// added after them.
+    fn seed(&mut self, table: &PackedTransitTransferTable) {
+        self.table.stop_ids.clone_from(&table.stop_ids);
+        self.table.component_keys.clone_from(&table.component_keys);
+        self.table.key_sets.clone_from(&table.key_sets);
+        self.table.points.clone_from(&table.points);
+        self.stop_lookup = table
+            .stop_ids
+            .iter()
+            .enumerate()
+            .map(|(index, stop_id)| (stop_id.clone(), index as u32))
+            .collect();
+        self.key_lookup = table
+            .component_keys
+            .iter()
+            .enumerate()
+            .map(|(index, key)| (key.clone(), index as u16))
+            .collect();
+        self.key_set_lookup = table
+            .key_sets
+            .iter()
+            .enumerate()
+            .map(|(index, keys)| (keys.clone(), index as u32))
+            .collect();
+    }
+
+    /// Appends a block of a seeded table as it is.
+    fn copy_group(&mut self, table: &PackedTransitTransferTable, group: usize) -> Result<()> {
+        let transfers =
+            table.group_offsets[group] as usize..table.group_offsets[group + 1] as usize;
+        let bytes = usize::try_from(table.block_offsets[group])?
+            ..usize::try_from(table.block_offsets[group + 1])?;
+        let own = &mut self.table;
+        own.to_stop
+            .extend_from_slice(&table.to_stop[transfers.clone()]);
+        own.straight_line_m
+            .extend_from_slice(&table.straight_line_m[transfers.clone()]);
+        own.travel_time_s
+            .extend_from_slice(&table.travel_time_s[transfers.clone()]);
+        own.blocks.extend_from_slice(&table.blocks[bytes]);
+        own.group_from.push(table.group_from[group]);
+        let end =
+            own.group_offsets.last().copied().unwrap_or_default() + u32::try_from(transfers.len())?;
+        own.group_offsets.push(end);
+        own.block_offsets.push(own.blocks.len() as u64);
         Ok(())
     }
 

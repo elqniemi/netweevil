@@ -181,6 +181,73 @@ pub struct TransitFareOptions {
     pub street: BTreeMap<crate::AccessMode, TransitStreetCost>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub optimize: Option<TransitFareOptimization>,
+    /// Other rules for some feeds of a request with several feeds, by feed
+    /// id. The fields given replace the ones above for that feed.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub feeds: BTreeMap<String, TransitFeedFareOptions>,
+    /// Currency of the result, the cap and the street costs. Amounts in other
+    /// currencies are converted with `exchange_rates`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub currency: Option<String>,
+    /// For each other currency, how much of `currency` one unit of it is.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub exchange_rates: BTreeMap<String, f64>,
+}
+
+/// Fare rules of one feed among several.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TransitFeedFareOptions {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<TransitFareSource>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<TransitFareModel>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fare_media_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rider_category_id: Option<String>,
+}
+
+impl TransitFareOptions {
+    /// The options as they hold for one feed.
+    pub fn for_feed(&self, feed_id: &str) -> Self {
+        let mut options = Self {
+            feeds: BTreeMap::new(),
+            ..self.clone()
+        };
+        if let Some(own) = self.feeds.get(feed_id).cloned() {
+            if own.source.is_some() || own.model.is_some() {
+                options.source = own.source.unwrap_or_default();
+                options.model = own.model.or(options.model);
+            }
+            options.fare_media_id = own.fare_media_id.or(options.fare_media_id);
+            options.rider_category_id = own.rider_category_id.or(options.rider_category_id);
+        }
+        options
+    }
+
+    /// What one unit of `currency` is worth in the currency of the request.
+    /// `None` when the amounts stay as they are.
+    pub(crate) fn rate_of(&self, currency: &str) -> anyhow::Result<Option<f64>> {
+        let Some(wanted) = self.currency.as_deref() else {
+            anyhow::ensure!(
+                self.exchange_rates.is_empty(),
+                "fares.exchange_rates needs fares.currency"
+            );
+            return Ok(None);
+        };
+        if wanted == currency {
+            return Ok(None);
+        }
+        let Some(&rate) = self.exchange_rates.get(currency) else {
+            return Ok(None);
+        };
+        anyhow::ensure!(
+            rate.is_finite() && rate > 0.0,
+            "fares.exchange_rates.{currency} must be a positive number"
+        );
+        Ok(Some(rate))
+    }
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -262,6 +329,10 @@ pub struct TransitFareTransferPolicy {
     /// fare paid on the ticket so far.
     #[serde(default)]
     pub pay_difference: bool,
+    /// The ticket is also valid in the other feeds of the request that this
+    /// model prices. Without it a ticket ends where the feed ends.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub across_feeds: bool,
 }
 
 /// What a cost-aware search optimizes. Depart-after requests only.
@@ -342,12 +413,15 @@ pub enum TransitFareObjective {
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct TransitJourneyFare {
     pub currency: String,
-    /// Transit fare after the cap.
+    /// Transit fare after the cap. NaN, `null` in JSON, when the journey has
+    /// fares in several currencies; see `by_currency`.
+    #[serde(with = "amount_or_null")]
     pub fare: f64,
     /// Access and egress street costs.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub street_cost: f64,
     /// `fare + street_cost`.
+    #[serde(with = "amount_or_null")]
     pub total: f64,
     /// False when a ride matched no fare and counts as free.
     pub complete: bool,
@@ -361,6 +435,32 @@ pub struct TransitJourneyFare {
     /// `fewest_transfers`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub roles: Vec<String>,
+    /// The fare in each currency, when there are several.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub by_currency: Vec<TransitCurrencyFare>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct TransitCurrencyFare {
+    pub currency: String,
+    pub fare: f64,
+}
+
+/// An amount of money, with `null` for "no single amount".
+mod amount_or_null {
+    use serde::{Deserialize, Deserializer, Serializer};
+
+    pub(super) fn serialize<S: Serializer>(amount: &f64, serializer: S) -> Result<S::Ok, S::Error> {
+        if amount.is_nan() {
+            serializer.serialize_none()
+        } else {
+            serializer.serialize_f64(*amount)
+        }
+    }
+
+    pub(super) fn deserialize<'de, D: Deserializer<'de>>(deserializer: D) -> Result<f64, D::Error> {
+        Ok(Option::deserialize(deserializer)?.unwrap_or(f64::NAN))
+    }
 }
 
 fn is_zero(value: &f64) -> bool {
@@ -385,6 +485,12 @@ pub struct TransitFareComponent {
     /// For transfers: the leg whose ticket this ride continues.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub transfer_from_leg_index: Option<usize>,
+    /// Feed whose rules gave this line, in a request with several feeds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub feed_id: Option<String>,
+    /// Currency of `amount`, when the journey has fares in several.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub currency: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -404,10 +510,10 @@ pub enum TransitFareComponentKind {
 }
 
 /// Thousandths of a currency unit from a decimal amount.
-pub(crate) fn to_milli(amount: f64) -> i64 {
+pub fn to_milli(amount: f64) -> i64 {
     (amount * 1000.0).round() as i64
 }
 
-pub(crate) fn from_milli(amount: i64) -> f64 {
+pub fn from_milli(amount: i64) -> f64 {
     amount as f64 / 1000.0
 }

@@ -179,7 +179,7 @@ pub fn build_link_graph(network: &SimNetwork) -> LinkGraph {
     let mut chain_next = vec![NONE; edge_count];
     let mut has_prev = vec![false; edge_count];
     for edge in 0..edge_count {
-        if network.edge_signal[edge] {
+        if network.is_controlled(edge) {
             continue;
         }
         let tail = network.edge_from[edge];

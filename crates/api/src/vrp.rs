@@ -5,7 +5,6 @@
 //! on a routing worker or as a tracked job, and writes the plan in the
 //! format the request asks for.
 
-use std::path::PathBuf;
 use std::sync::Arc;
 
 use anyhow::{Context, anyhow};
@@ -26,7 +25,7 @@ use tracing::info;
 
 use crate::error::ApiError;
 use crate::jobs::spawn_job;
-use crate::state::{ApiState, ServiceRuntime, execute_on_routing_worker};
+use crate::state::{ApiState, CellLayers, ServiceRuntime, execute_on_routing_worker};
 
 /// The members of the request body next to the problem.
 #[derive(Debug, Deserialize)]
@@ -79,7 +78,7 @@ enum Problem {
 /// The loaded workspace as the planner's source of engines and layers.
 struct RuntimeHost {
     runtime: Arc<ServiceRuntime>,
-    layers_dir: PathBuf,
+    layers: CellLayers,
 }
 
 impl PlanHost for RuntimeHost {
@@ -94,11 +93,7 @@ impl PlanHost for RuntimeHost {
             .profiles
             .get(profile_id)
             .ok_or_else(|| anyhow!("unknown profile_id '{profile_id}'"))?;
-        let router = self
-            .runtime
-            .traffic
-            .as_ref()
-            .and_then(|traffic| traffic.service.router(profile_id));
+        let router = crate::traffic::profile_router(&self.runtime, profile_id);
         if let (Some(at), Some(router)) = (at, router) {
             let (engine, selection) = router
                 .engine_at(at, true)
@@ -119,11 +114,7 @@ impl PlanHost for RuntimeHost {
     }
 
     fn cell_layer(&self, layer_id: &str) -> anyhow::Result<CellLayer> {
-        validate_layer_id(layer_id)?;
-        if !CellLayer::path(&self.layers_dir, layer_id).exists() {
-            anyhow::bail!("no cell layer '{layer_id}'");
-        }
-        CellLayer::load(&self.layers_dir, layer_id)
+        self.layers.get(layer_id)
     }
 }
 
@@ -156,7 +147,7 @@ impl Execution {
         let stored = match &self.store_layer {
             Some(layer_id) => {
                 let layer = outcome.cell_layer(layer_id)?;
-                let dir = &self.host.layers_dir;
+                let dir = &self.host.layers.directory;
                 if CellLayer::path(dir, layer_id).exists() && !self.replace_layer {
                     anyhow::bail!("cell layer '{layer_id}' exists; set replace_layer");
                 }
@@ -366,7 +357,7 @@ pub(crate) async fn vrp_handler(
     let execution = Execution {
         host: RuntimeHost {
             runtime: Arc::clone(&runtime),
-            layers_dir: state.workspace.paths.cell_layers_dir.clone(),
+            layers: state.cell_layers(),
         },
         problem,
         store_layer: envelope.store_layer,

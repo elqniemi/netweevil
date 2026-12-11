@@ -20,6 +20,8 @@ export interface EditLayer {
   points: EditPoint[];
   /** Polygons as GeoJSON rings (outer first). */
   polygons?: [number, number][][][];
+  /** Lines to look at, such as the routes of a comparison; the last is on top. */
+  lines?: { coordinates: [number, number][]; color: string; width: number }[];
   /** Called while a point is dragged. */
   move?: (index: number, lon: number, lat: number) => void;
 }

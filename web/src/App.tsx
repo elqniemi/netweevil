@@ -1,6 +1,7 @@
-import { Component, useEffect, useState, type ReactNode } from "react";
+import { Component, Suspense, lazy, useEffect, useState, type ReactNode } from "react";
 import { MapView } from "./map/MapView";
 import { Legend } from "./ui/Legend";
+import { cellBrush, setCellBrush } from "./state/cellBrush";
 import { chooseFiles, classifyFile } from "./state/engine";
 import { readPointsFile } from "./state/points";
 import { setPoints, setState, useStore } from "./state/store";
@@ -10,6 +11,14 @@ import { ResultsPanel } from "./ui/ResultsPanel";
 import { AreaBanner, CommandPalette, HoverCard, JobsPanel, Settings, TopBar, useThemeAttribute } from "./ui/Shell";
 import { ToolPanel, runCurrentTool } from "./ui/ToolPanel";
 import { getState } from "./state/store";
+import { useProfilesOpen } from "./editors/profile/host";
+import { useTransitFeedsOpen } from "./editors/transit/host";
+import { useTimetableOpen } from "./editors/timetable/host";
+
+// Loaded when first opened, so it stays out of the first paint.
+const TransitFeedsPanel = lazy(() => import("./panels/TransitFeedsPanel").then((m) => ({ default: m.TransitFeedsPanel })));
+const ProfileCreatorPanel = lazy(() => import("./panels/ProfileCreatorPanel").then((m) => ({ default: m.ProfileCreatorPanel })));
+const TimetablePanel = lazy(() => import("./panels/TimetablePanel").then((m) => ({ default: m.TimetablePanel })));
 
 function Sidebar() {
   const panel = useStore((s) => s.panel);
@@ -138,6 +147,7 @@ function useShortcuts() {
       } else if (event.key === "Escape") {
         const state = getState();
         if (state.area?.active) setState({ area: { ...state.area, active: false } });
+        else if (cellBrush()) setCellBrush(null);
         else if (state.jobsOpen && !state.paletteOpen && !state.settingsOpen) setState({ jobsOpen: false });
       }
     };
@@ -151,6 +161,9 @@ export function App() {
   useShortcuts();
   const dropping = useFileDrop();
   const updateReady = useStore((s) => s.updateReady);
+  const profilesOpen = useProfilesOpen();
+  const feedsOpen = useTransitFeedsOpen();
+  const timetableOpen = useTimetableOpen();
   return (
     <div className="app">
       <a className="skip-link" href="#panel">
@@ -159,7 +172,21 @@ export function App() {
       <TopBar />
       <div className="workspace">
         <div id="panel" className="sidebar-slot">
-          <Sidebar />
+          {profilesOpen ? (
+            <Suspense fallback={null}>
+              <ProfileCreatorPanel />
+            </Suspense>
+          ) : feedsOpen ? (
+            <Suspense fallback={null}>
+              <TransitFeedsPanel />
+            </Suspense>
+          ) : timetableOpen ? (
+            <Suspense fallback={null}>
+              <TimetablePanel />
+            </Suspense>
+          ) : (
+            <Sidebar />
+          )}
         </div>
         <main className="stage">
           <MapBoundary>

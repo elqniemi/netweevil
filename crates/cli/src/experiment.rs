@@ -220,7 +220,7 @@ fn run_experiment_scenario(
     }
 }
 
-fn scenario_id(index: usize, scenario: &netweevil_query::ScenarioSpec) -> String {
+pub(crate) fn scenario_id(index: usize, scenario: &netweevil_query::ScenarioSpec) -> String {
     scenario
         .id
         .clone()

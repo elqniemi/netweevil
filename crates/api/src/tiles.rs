@@ -326,19 +326,13 @@ fn add_edge_tags(
 /// The edge running `to -> from` of `edge_index`, if the topology has one.
 pub(crate) fn reverse_edge(topology: &TopologyBundle, edge_index: usize) -> Option<usize> {
     let routing = topology.routing_edge(edge_index);
-    let ebt = &topology.edge_based_topology;
-    let to = routing.to.0 as usize;
-    if ebt.node_first_out.len() != topology.nodes.len() + 1 {
-        return None;
-    }
-    let (first, last) = (
-        ebt.node_first_out[to] as usize,
-        ebt.node_first_out[to + 1] as usize,
-    );
-    ebt.node_edge_order[first..last]
+    topology
+        .edges_from(routing.to.0)
         .iter()
         .map(|&other| other as usize)
-        .find(|&other| topology.routing_edge(other).to == routing.from)
+        .find(|&other| {
+            topology.routing_edge(other).to == routing.from && !topology.edge_is_deleted(other)
+        })
 }
 
 #[cfg(test)]

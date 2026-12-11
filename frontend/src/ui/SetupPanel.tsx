@@ -1,8 +1,11 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { openTransitFeeds } from "../editors/transit/host";
+import type { FeedOrigin } from "../editors/transit/model";
+import { useEffect, useRef, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { ApiError, apiRequest, joinUrl } from "../api/client";
-import type { JobRecord, ProfileFileInfo, ProfileTemplate, UploadInfo, WorkspaceConfig, WorkspaceInfo } from "../api/types";
+import type { JobRecord, ProfileFileInfo, UploadInfo, WorkspaceConfig, WorkspaceInfo } from "../api/types";
 import { getState, pushTiming, setState, useStore } from "../state/store";
+import { openProfiles, type ProfileRequest } from "../editors/profile/host";
 import { fmtNumber } from "./format";
 import { Icon } from "./icons";
 
@@ -90,7 +93,7 @@ export function JobProgress({ job }: { job: JobRecord | undefined }) {
     <div className={`job job-${job.state}`}>
       <div className="job-head">
         <span className="job-label">{job.label}</span>
-        {job.state === "failed" ? <span className="pill pill-error">Failed</span> : <span className="muted">{job.state === "done" ? "Done" : "Running"}</span>}
+        {job.state === "failed" ? <span className="pill pill-error">Failed</span> : <span className="muted">{job.state === "done" ? "Done" : job.state === "cancelled" ? "Cancelled" : "Running"}</span>}
         <span className="muted">{job.stage}</span>
       </div>
       {job.state === "running" && (
@@ -466,57 +469,9 @@ function NetworkStep({ info }: { info: WorkspaceInfo | null }) {
 // --- Step 3: profiles ---
 
 function ProfilesStep({ info }: { info: WorkspaceInfo | null }) {
-  const queryClient = useQueryClient();
-  const apiBase = useStore((s) => s.apiBase);
-  const templates = useQuery({ queryKey: ["profile-templates", apiBase], queryFn: () => call<ProfileTemplate[]>("/v1/workspace/profile-templates"), staleTime: Infinity });
-  const [templateId, setTemplateId] = useState<string>("car");
-  const [yaml, setYaml] = useState<string>("");
-  const [fileName, setFileName] = useState<string>("");
-  const [editing, setEditing] = useState(false);
-  const [message, setMessage] = useState<string | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  const template = templates.data?.find((t) => t.template_id === templateId) ?? templates.data?.[0];
-  useEffect(() => {
-    if (template && !editing) {
-      setYaml(template.yaml);
-      setFileName("");
-    }
-  }, [template, editing]);
-  const idFromYaml = useMemo(() => /^\s*id:\s*([A-Za-z0-9_.-]+)/m.exec(yaml)?.[1] ?? "", [yaml]);
-  const save = async (overwrite = false) => {
-    setError(null);
-    setMessage(null);
-    try {
-      const saved = await call<ProfileFileInfo>("/v1/workspace/profiles", { body: { yaml, file_name: fileName || null, overwrite } });
-      setMessage(`Saved ${saved.path}`);
-      setEditing(false);
-      void queryClient.invalidateQueries({ queryKey: ["workspace"] });
-    } catch (e) {
-      const err = e as ApiError;
-      if (err.status === 409 && window.confirm(`${err.message}\n\nReplace it?`)) return save(true);
-      setError(err.message);
-    }
-  };
-  const remove = async (p: ProfileFileInfo) => {
-    if (!window.confirm(`Delete ${p.file_name}?`)) return;
-    try {
-      await call(`/v1/workspace/profiles/${encodeURIComponent(p.file_name)}`, { method: "DELETE" });
-      void queryClient.invalidateQueries({ queryKey: ["workspace"] });
-    } catch (e) {
-      setError((e as Error).message);
-    }
-  };
-  const load = async (p: ProfileFileInfo) => {
-    try {
-      const name = p.source === "examples" ? `examples/${p.file_name}` : p.file_name;
-      const content = await call<{ yaml: string }>(`/v1/workspace/profiles/${encodeURIComponent(name)}`);
-      setYaml(content.yaml);
-      setFileName(p.source === "examples" ? p.file_name : p.file_name);
-      setEditing(true);
-      setMessage(p.source === "examples" ? "Loaded an example; saving writes a copy to .netweevil/profiles/." : `Editing ${p.path}`);
-    } catch (e) {
-      setError((e as Error).message);
-    }
+  const open = (request: ProfileRequest) => {
+    setState({ setupOpen: false });
+    openProfiles(request);
   };
   const workspaceProfiles = (info?.profiles ?? []).filter((p) => p.source === "workspace");
   const exampleProfiles = (info?.profiles ?? []).filter((p) => p.source === "examples");
@@ -524,77 +479,31 @@ function ProfilesStep({ info }: { info: WorkspaceInfo | null }) {
     <div className="setup-step-body">
       <h2>Routing profiles</h2>
       <p>
-        A profile is a small YAML file that says how a mode moves through the network: speeds per road class, what is excluded, turn penalties and
-        preferences. Start from a default, adjust it and save. Profiles are prepared for a dataset when you load them in step 5 (about a minute
-        for a region) and again whenever the file changes. Saved profiles are in <code>.netweevil/profiles/</code>.
+        A profile says how a mode moves through the network: speeds per road class, what is excluded, turn penalties and preferences. The profile
+        creator edits it as a form and as YAML, and compares a route before you save. Profiles are prepared for a dataset when you load them in
+        step 5 (about a minute for a region) and again whenever the file changes. Saved profiles are in <code>.netweevil/profiles/</code>.
       </p>
-      <div className="profile-editor">
-        <div className="form-grid">
-          <label className="field">
-            <span>Start from</span>
-            <select
-              value={templateId}
-              onChange={(e) => {
-                setTemplateId(e.target.value);
-                setEditing(false);
-              }}
-            >
-              {(templates.data ?? []).map((t) => (
-                <option key={t.template_id} value={t.template_id}>
-                  {t.label}
-                </option>
-              ))}
-            </select>
-            {template && <small className="muted">{template.description}</small>}
-          </label>
-          <label className="field">
-            <span>File name</span>
-            <input type="text" value={fileName} onChange={(e) => setFileName(e.target.value)} placeholder={idFromYaml ? `${idFromYaml}.yml` : "profile.yml"} />
-            <small className="muted">
-              Saved as <code>.netweevil/profiles/{fileName || (idFromYaml ? `${idFromYaml}.yml` : "…")}</code>
-            </small>
-          </label>
-        </div>
-        <textarea
-          className="profile-yaml"
-          value={yaml}
-          spellCheck={false}
-          rows={16}
-          onChange={(e) => {
-            setYaml(e.target.value);
-            setEditing(true);
-          }}
-          aria-label="Profile YAML"
-        />
-        <div className="run-row">
-          <button type="button" className="btn btn-primary" onClick={() => void save()} disabled={!yaml.trim()}>
-            Save profile
-          </button>
-          {editing && (
-            <button type="button" className="btn btn-ghost btn-small" onClick={() => setEditing(false)}>
-              Reset to template
-            </button>
-          )}
-          {message && <span className="muted">{message}</span>}
-          {error && <span className="error-text">{error}</span>}
-        </div>
+      <div className="run-row">
+        <button type="button" className="btn btn-primary" onClick={() => open({ kind: "list" })}>
+          Open the profile creator
+        </button>
       </div>
       <h3>Your profiles</h3>
-      <ProfileTable profiles={workspaceProfiles} onLoad={load} onRemove={remove} empty="None yet. The car, bicycle and pedestrian defaults cover most uses." />
+      <ProfileTable profiles={workspaceProfiles} action="Edit" onOpen={(p) => open({ kind: "file", path: p.path })} empty="None yet. Start from the car, bicycle or pedestrian template in the profile creator." />
       {exampleProfiles.length > 0 && (
         <>
           <h3>Repository examples</h3>
           <p className="muted">
-            Read-only files from <code>{info?.example_profiles_dir}</code>. They can be loaded directly in step 5, or opened here and saved as your own copy.
+            Read-only files from <code>{info?.example_profiles_dir}</code>. They can be loaded directly in step 5, or copied and changed.
           </p>
-          <ProfileTable profiles={exampleProfiles} onLoad={load} empty="" />
+          <ProfileTable profiles={exampleProfiles} action="Copy and change" onOpen={(p) => open({ kind: "copy", path: p.path })} empty="" />
         </>
       )}
     </div>
   );
 }
 
-function ProfileTable({ profiles, onLoad, onRemove, empty }: { profiles: ProfileFileInfo[]; onLoad: (p: ProfileFileInfo) => void; onRemove?: (p: ProfileFileInfo) => void; empty: string }) {
+function ProfileTable({ profiles, action, onOpen, empty }: { profiles: ProfileFileInfo[]; action: string; onOpen: (p: ProfileFileInfo) => void; empty: string }) {
   if (!profiles.length) return empty ? <p className="muted">{empty}</p> : null;
   return (
     <table className="setup-table">
@@ -620,14 +529,9 @@ function ProfileTable({ profiles, onLoad, onRemove, empty }: { profiles: Profile
               <code className="path">{p.path}</code>
             </td>
             <td>
-              <button type="button" className="btn btn-ghost btn-small" onClick={() => onLoad(p)}>
-                Open
+              <button type="button" className="btn btn-ghost btn-small" onClick={() => onOpen(p)}>
+                {action}
               </button>
-              {onRemove && (
-                <button type="button" className="btn btn-ghost btn-small" onClick={() => onRemove(p)} disabled={p.active}>
-                  Delete
-                </button>
-              )}
             </td>
           </tr>
         ))}
@@ -644,6 +548,7 @@ function TransitStep({ info }: { info: WorkspaceInfo | null }) {
   const [name, setName] = useState("");
   const [start, setStart] = useState(() => new Date().toISOString().slice(0, 10));
   const [days, setDays] = useState(7);
+  const [timetable, setTimetable] = useState<"connections" | "patterns">("connections");
   // The loaded dataset, or the only imported one: its area is the region of the import.
   const clipDataset = info?.active?.dataset_id ?? (info?.datasets.length === 1 ? info.datasets[0].dataset_id : null);
   const [clipToDataset, setClipToDataset] = useState(true);
@@ -660,7 +565,7 @@ function TransitStep({ info }: { info: WorkspaceInfo | null }) {
     setError(null);
     try {
       const clip = clipDataset && clipToDataset ? { dataset: clipDataset, buffer_m: marginM, trips: tripPolicy } : undefined;
-      const started = await call<{ job_id: string }>("/v1/workspace/transit/import", { body: { source, name, service_start: start, service_days: days, clip } });
+      const started = await call<{ job_id: string }>("/v1/workspace/transit/import", { body: { source, name, ...(timetable === "patterns" ? { timetable } : { service_start: start, service_days: days }), clip } });
       setJobId(started.job_id);
     } catch (e) {
       setError((e as Error).message);
@@ -683,6 +588,12 @@ function TransitStep({ info }: { info: WorkspaceInfo | null }) {
         Import a GTFS zip to route with public transport and to edit lines in the GTFS editor. The import expands the timetable for a window of days
         starting on the date you give (pick a date the feed covers). The zip itself is not changed.
       </p>
+      <p>
+        Or take a feed from the catalogue of public transit feeds: the server downloads it from the publisher and imports it.{" "}
+        <button type="button" className="btn btn-small" onClick={() => openTransitFeeds("catalog")}>
+          Feed catalogue
+        </button>
+      </p>
       <SourceChooser info={info} accept=".zip" kinds={["gtfs"]} value={source} onChange={setSource} />
       <div className="form-grid">
         <label className="field">
@@ -690,14 +601,26 @@ function TransitStep({ info }: { info: WorkspaceInfo | null }) {
           <input type="text" value={name} onChange={(e) => setName(e.target.value.replace(/[^A-Za-z0-9_-]/g, "_"))} placeholder="gtfs_nl_2026" />
         </label>
         <label className="field">
-          <span>First service date</span>
-          <input type="date" value={start} onChange={(e) => setStart(e.target.value)} />
+          <span>Service days</span>
+          <select value={timetable} onChange={(e) => setTimetable(e.target.value as typeof timetable)}>
+            <option value="connections">A window of days, all features</option>
+            <option value="patterns">The whole calendar, for very large feeds</option>
+          </select>
+          {timetable === "patterns" && <small className="muted">Without fares, alternative journeys, location-allocation and the GTFS editor.</small>}
         </label>
-        <label className="field">
-          <span>Days of service to expand</span>
-          <input type="number" min={1} max={31} value={days} onChange={(e) => setDays(Number(e.target.value))} />
-          <small className="muted">Seven days covers a weekly pattern; more days cost memory.</small>
-        </label>
+        {timetable === "connections" && (
+          <>
+            <label className="field">
+              <span>First service date</span>
+              <input type="date" value={start} onChange={(e) => setStart(e.target.value)} />
+            </label>
+            <label className="field">
+              <span>Days of service to expand</span>
+              <input type="number" min={1} max={31} value={days} onChange={(e) => setDays(Number(e.target.value))} />
+              <small className="muted">Seven days covers a weekly pattern; more days cost memory.</small>
+            </label>
+          </>
+        )}
       </div>
       {clipDataset && (
         <>
@@ -729,7 +652,7 @@ function TransitStep({ info }: { info: WorkspaceInfo | null }) {
         </>
       )}
       <div className="run-row">
-        <button type="button" className="btn btn-primary" onClick={() => void begin()} disabled={!source || !name || !start || running}>
+        <button type="button" className="btn btn-primary" onClick={() => void begin()} disabled={!source || !name || (timetable === "connections" && !start) || running}>
           {running ? "Importing…" : "Import GTFS feed"}
         </button>
         {error && <span className="error-text">{error}</span>}
@@ -754,7 +677,14 @@ function TransitStep({ info }: { info: WorkspaceInfo | null }) {
                 <td>
                   <strong>{f.feed_id}</strong>
                   {f.loaded && <span className="muted"> · loaded</span>}
+                  {f.timetable === "patterns" && <div className="muted">Stored as trip patterns</div>}
                   {f.scenario_id && <div className="muted">GTFS editor scenario {f.scenario_id}</div>}
+                  {(f as { origin?: FeedOrigin }).origin && (
+                    <div className="muted">
+                      catalog:{(f as { origin?: FeedOrigin }).origin!.catalog_id} · licence {(f as { origin?: FeedOrigin }).origin!.license}
+                      {(f as { origin?: FeedOrigin }).origin!.attribution ? ` · ${(f as { origin?: FeedOrigin }).origin!.attribution}` : ""}
+                    </div>
+                  )}
                 </td>
                 <td>
                   {f.service_start_date} + {f.service_days} d<div className="muted">{f.agency_timezone}</div>

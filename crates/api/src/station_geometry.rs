@@ -121,7 +121,7 @@ pub(crate) async fn station_geometry_handler(
     let runtime = state.runtime()?;
     let feed = runtime
         .transit_feed(&feed_id)
-        .ok_or_else(|| ApiError::not_found(format!("unknown transit feed '{feed_id}'")))?;
+        .ok_or_else(|| crate::transit_catalog::unknown_feed(&feed_id))?;
     // The filename is derived from the registered source, never a client path.
     // example.gtfs.zip -> example.gtfs.stations.geojson
     let sidecar = runtime
@@ -139,7 +139,7 @@ pub(crate) async fn station_geometry_handler(
         feature["properties"]["kind"] = json!("platform_surface");
         feature["properties"]["reference_only"] = json!(true);
     }
-    for stop in &feed.router.bundle().stops {
+    for stop in &feed.router.stops().stops {
         let Some(binding) = &stop.binding else {
             continue;
         };

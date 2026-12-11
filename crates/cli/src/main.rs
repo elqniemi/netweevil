@@ -16,15 +16,19 @@ mod bench;
 mod cache;
 mod dataset;
 mod demand;
+mod edits;
 mod experiment;
 mod h3;
 mod indoor;
 mod out;
+mod planner;
 mod profile;
 mod report;
 mod simulate;
 mod traffic;
 mod transit;
+mod transit_edits;
+mod transit_network;
 
 use std::env;
 
@@ -42,7 +46,7 @@ use crate::analyze::{
 use crate::api::{ApiCommand, BootstrapArgs, McpCommand, api_serve, bootstrap, mcp_serve};
 use crate::bench::{
     BenchCommand, bench_bulk, bench_compare, bench_corpus, bench_cost_model, bench_http, bench_run,
-    bench_traffic, bench_trip, bench_verify,
+    bench_traffic, bench_transit, bench_trip, bench_verify,
 };
 use crate::cache::{CacheCommand, cache_list, cache_prune};
 use crate::dataset::{
@@ -50,9 +54,11 @@ use crate::dataset::{
     dataset_update,
 };
 use crate::demand::{DemandCommand, demand_command};
+use crate::edits::{EditsCommand, edits_command};
 use crate::experiment::{ExperimentCommand, experiment_run};
 use crate::h3::{H3Command, h3_command};
 use crate::indoor::{IndoorCommand, indoor_command};
+use crate::planner::{PlanCommand, ScenarioCommand, plan_command, scenario_command};
 use crate::profile::{ProfileCommand, profile_compile, profile_validate};
 use crate::report::{ReportCommand, report_render};
 use crate::simulate::{SimulateCommand, simulate_command};
@@ -100,8 +106,16 @@ fn run(cli: Cli) -> Result<()> {
             DatasetCommand::Update(args) => dataset_update(&paths, args),
             DatasetCommand::Compact(args) => dataset_compact(&paths, args),
             DatasetCommand::List => dataset_list(&paths),
+            DatasetCommand::States { dataset } => dataset::dataset_states(&paths, &dataset),
+            DatasetCommand::Restore { dataset, state } => {
+                dataset::dataset_restore(&paths, &dataset, state)
+            }
         },
         Command::Transit { command: transit } => match transit {
+            TransitCommand::Catalog { command } => {
+                transit::catalog::transit_catalog(&paths, command)
+            }
+            TransitCommand::Fetch(args) => transit::transit_fetch(&paths, *args),
             TransitCommand::Import(args) => transit_import(&paths, args),
             TransitCommand::Clip(args) => transit_clip(&paths, args),
             TransitCommand::Bindings { command } => match command {
@@ -111,6 +125,10 @@ fn run(cli: Cli) -> Result<()> {
                 TransitTransfersCommand::Build(args) => transit_build_transfers(&paths, args),
             },
             TransitCommand::List => transit_list(&paths),
+            TransitCommand::Edit { command } => transit_edits::edit(&paths, command),
+            TransitCommand::FeedSet { command } => transit_network::feed_set(&paths, command),
+            TransitCommand::Links { command } => transit_network::links(&paths, command),
+            TransitCommand::Realtime { command } => transit_network::realtime(&paths, command),
         },
         Command::Traffic { command } => traffic_command(&paths, command),
         Command::Indoor { command } => indoor_command(&paths, command),
@@ -145,6 +163,9 @@ fn run(cli: Cli) -> Result<()> {
             AnalyzeCommand::IndoorRoute(args) => indoor::analyze_indoor_route(&paths, args),
             AnalyzeCommand::DoorToDoor(args) => indoor::analyze_door_to_door(&paths, args),
         },
+        Command::Scenario { command } => scenario_command(&paths, command),
+        Command::Plan { command } => plan_command(&paths, command),
+        Command::Edits { command } => edits_command(&paths, command),
         Command::Experiment {
             command: experiment,
         } => match experiment {
@@ -164,6 +185,7 @@ fn run(cli: Cli) -> Result<()> {
             BenchCommand::Http(args) => bench_http(args),
             BenchCommand::Compare(args) => bench_compare(args),
             BenchCommand::Trip(args) => bench_trip(&paths, args),
+            BenchCommand::Transit(args) => bench_transit(&paths, args),
             BenchCommand::Traffic(args) => bench_traffic(&paths, args),
             BenchCommand::CostModel(args) => bench_cost_model(&paths, args),
             BenchCommand::Bulk(args) => bench_bulk(args),
@@ -245,6 +267,21 @@ enum Command {
     Analyze {
         #[command(subcommand)]
         command: AnalyzeCommand,
+    },
+    /// Store, check, share and convert scenarios, parts and plans.
+    Scenario {
+        #[command(subcommand)]
+        command: ScenarioCommand,
+    },
+    /// Compare the scenarios of a plan over its analyses.
+    Plan {
+        #[command(subcommand)]
+        command: PlanCommand,
+    },
+    /// Change the street network, with undo, history and change files.
+    Edits {
+        #[command(subcommand)]
+        command: EditsCommand,
     },
     /// Run reproducible study files.
     Experiment {

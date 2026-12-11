@@ -19,7 +19,7 @@ use netweevil_ingest::{
     CompactionOptions, DEFAULT_MAX_FILL_GROWTH, DatasetImportOptions, DatasetUpdateInput,
     DatasetUpdateOptions, DemImportOptions, ReorderPolicy, import_dataset, update_dataset,
 };
-use netweevil_persist::manifest::now_rfc3339;
+use netweevil_persist::manifest::{DatasetManifest, now_rfc3339};
 use netweevil_persist::{
     WorkspaceConfig, WorkspaceLocation, WorkspacePaths, list_json_files,
     read_compiled_profile_manifests, read_dataset_manifests, read_json, read_workspace_config,
@@ -27,9 +27,12 @@ use netweevil_persist::{
 };
 use netweevil_profile::{ProfileDocument, load_profile};
 use netweevil_transit::{
-    TransitBundle, TransitFeedManifest, TransitImportOptions, import_gtfs, import_gtfs_clipped,
-    transit_import_summary, write_transit_bundle,
+    GtfsClipReport, TransitBundle, TransitFeedManifest, TransitImportOptions,
+    TransitTimetableLayout, import_gtfs, import_gtfs_clipped, transit_import_summary,
+    write_transit_bundle,
 };
+use netweevil_transit_network::NetworkStore;
+use netweevil_transit_patterns::{PatternImportOptions, import_gtfs_patterns};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 #[cfg(not(target_family = "wasm"))]
@@ -37,7 +40,7 @@ use tokio::io::AsyncWriteExt;
 use tracing::info;
 
 use crate::error::ApiError;
-use crate::jobs::{JobRecord, spawn_job};
+use crate::jobs::{JobHandle, JobRecord, spawn_job};
 use crate::state::{ApiState, Workspace, load_service_runtime};
 
 // --- Overview -------------------------------------------------------------
@@ -106,10 +109,15 @@ pub(crate) struct TransitFeedSummary {
     pub(crate) stop_count: u64,
     pub(crate) route_count: u64,
     pub(crate) trip_count: u64,
+    #[serde(skip_serializing_if = "TransitTimetableLayout::is_default")]
+    pub(crate) timetable: TransitTimetableLayout,
     pub(crate) bundle_path: String,
     pub(crate) loaded: bool,
     /// Set when the feed was built by the GTFS editor from a scenario.
     pub(crate) scenario_id: Option<String>,
+    /// Download, licence and import options of a feed of the feed catalogue.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) origin: Option<netweevil_transit::TransitFeedOrigin>,
 }
 
 #[derive(Debug, Serialize)]
@@ -211,7 +219,9 @@ fn build_workspace_info(workspace: &Workspace) -> Result<WorkspaceInfo> {
             stop_count: manifest.stop_count,
             route_count: manifest.route_count,
             trip_count: manifest.trip_count,
+            timetable: manifest.timetable,
             bundle_path: manifest.bundle_path,
+            origin: manifest.origin,
         })
         .collect();
 
@@ -365,6 +375,20 @@ pub(crate) async fn get_job(
         .ok_or_else(|| ApiError::not_found(format!("unknown job '{job_id}'")))
 }
 
+/// `DELETE /v1/workspace/jobs/{job_id}`: asks a job to stop.
+pub(crate) async fn cancel_job(
+    State(state): State<ApiState>,
+    AxumPath(job_id): AxumPath<String>,
+) -> Result<Json<JobRecord>, ApiError> {
+    match state.workspace.jobs.cancel(&job_id) {
+        Some(true) => get_job(State(state), AxumPath(job_id)).await,
+        Some(false) => Err(ApiError::conflict(format!(
+            "job '{job_id}' has ended or cannot be cancelled"
+        ))),
+        None => Err(ApiError::not_found(format!("unknown job '{job_id}'"))),
+    }
+}
+
 #[derive(Debug, Serialize)]
 pub(crate) struct JobStarted {
     pub(crate) job_id: String,
@@ -492,7 +516,7 @@ fn sanitize_file_name(raw: &str) -> Result<String, ApiError> {
 /// Resolves an import source given as the name of a file in
 /// `.netweevil/uploads/`. Paths are rejected: the API never reads files
 /// outside the state directory on a caller's behalf.
-fn resolve_upload(paths: &WorkspacePaths, raw: &str) -> Result<PathBuf> {
+pub(crate) fn resolve_upload(paths: &WorkspacePaths, raw: &str) -> Result<PathBuf> {
     let raw = raw.trim();
     if raw.is_empty() {
         bail!("source is empty; upload a file and pass its name");
@@ -729,7 +753,7 @@ fn remove_dataset(paths: &WorkspacePaths, dataset_id: &str) -> Result<()> {
         bail!("'{dataset_id}' is not a valid dataset id");
     }
     let manifest_path = paths.datasets_dir.join(format!("{dataset_id}.json"));
-    let manifest: netweevil_persist::manifest::DatasetManifest = read_json(&manifest_path)
+    let manifest: DatasetManifest = read_json(&manifest_path)
         .with_context(|| format!("dataset '{dataset_id}' was not found"))?;
     for bundle in [
         manifest.topology_bundle.as_ref(),
@@ -751,6 +775,7 @@ fn remove_dataset(paths: &WorkspacePaths, dataset_id: &str) -> Result<()> {
             );
         }
     }
+    netweevil_persist::delete_dataset_states(paths, dataset_id)?;
     fs::remove_file(&manifest_path)
         .with_context(|| format!("removing {}", manifest_path.display()))?;
     if let Some(mut saved) = read_workspace_config(paths)?
@@ -982,18 +1007,25 @@ pub(crate) struct TransitImportRequest {
     /// Upload name or path of a GTFS zip (or an unzipped GTFS directory).
     pub(crate) source: String,
     pub(crate) name: String,
-    /// First service date, `YYYY-MM-DD`.
-    pub(crate) service_start: String,
-    #[serde(default = "default_service_days")]
-    pub(crate) service_days: u32,
+    /// First service date, `YYYY-MM-DD`. Required for the default
+    /// timetable layout.
+    #[serde(default)]
+    pub(crate) service_start: Option<String>,
+    /// Default: 7, or the rest of the calendar with `timetable: patterns`.
+    #[serde(default)]
+    pub(crate) service_days: Option<u32>,
+    #[serde(default)]
+    pub(crate) timetable: TransitTimetableLayout,
+    /// Keep the trip and stop details that live data and links between feeds
+    /// need.
+    #[serde(default)]
+    pub(crate) realtime_details: bool,
     /// Region and filters: keep a part of the feed.
     #[serde(default)]
     pub(crate) clip: Option<crate::transit_clip::TransitClipRequest>,
 }
 
-fn default_service_days() -> u32 {
-    7
-}
+const DEFAULT_SERVICE_DAYS: u32 = 7;
 
 pub(crate) async fn import_transit_handler(
     State(state): State<ApiState>,
@@ -1010,6 +1042,16 @@ pub(crate) async fn import_transit_handler(
             "transit feed '{}' already exists; choose another name or delete it first",
             payload.name
         )));
+    }
+    if payload.timetable == TransitTimetableLayout::Connections && payload.service_start.is_none() {
+        return Err(ApiError::bad_request(
+            "service_start is required; only `timetable: patterns` imports the whole calendar without it",
+        ));
+    }
+    if payload.timetable == TransitTimetableLayout::Patterns && payload.realtime_details {
+        return Err(ApiError::bad_request(
+            "`realtime_details` is for the default timetable layout; `timetable: patterns` has no live data",
+        ));
     }
     let source = resolve_upload(&paths, &payload.source)
         .map_err(|error| ApiError::bad_request(error.to_string()))?;
@@ -1053,17 +1095,34 @@ pub(crate) async fn import_transit_handler(
         &label,
         move |job| {
             job.progress("Import", &format!("Reading {}", source.display()), None);
+            let clip = clip
+                .map(|clip| clip.resolve(&paths, loaded_topology.as_deref()))
+                .transpose()?;
+            drop(loaded_topology);
+            if payload.timetable == TransitTimetableLayout::Patterns {
+                let options = PatternImportOptions {
+                    name: payload.name.clone(),
+                    source_label: source.display().to_string(),
+                    service_start_date: payload.service_start.clone(),
+                    service_days: payload.service_days,
+                    clip,
+                };
+                let (manifest, report) =
+                    import_pattern_feed(&paths, &source, &options, &source.display().to_string())?;
+                // The browser app reads the memory of the import from the reports.
+                job.progress("Write", "Timetable written", None);
+                return import_result(&manifest, report);
+            }
             let options = TransitImportOptions {
                 name: payload.name.clone(),
                 source_label: source.display().to_string(),
-                service_start_date: payload.service_start.clone(),
-                service_days: payload.service_days,
+                service_start_date: payload.service_start.clone().unwrap_or_default(),
+                service_days: payload.service_days.unwrap_or(DEFAULT_SERVICE_DAYS),
+                realtime_details: payload.realtime_details,
             };
             let (bundle, report) = match &clip {
                 Some(clip) => {
-                    let clip = clip.resolve(&paths, loaded_topology.as_deref())?;
-                    drop(loaded_topology);
-                    let (bundle, report) = import_gtfs_clipped(&source, options, &clip)
+                    let (bundle, report) = import_gtfs_clipped(&source, options, clip)
                         .with_context(|| format!("importing GTFS feed {}", source.display()))?;
                     (bundle, Some(report))
                 }
@@ -1080,21 +1139,57 @@ pub(crate) async fn import_transit_handler(
                 &format!("GTFS transit feed {}", payload.name),
                 &source.display().to_string(),
             )?;
-            let mut result = json!({
-                "feed_id": manifest.feed_id,
-                "stop_count": manifest.stop_count,
-                "route_count": manifest.route_count,
-                "trip_count": manifest.trip_count,
-                "connection_count": manifest.connection_count,
-                "bundle_path": manifest.bundle_path,
-            });
-            if let Some(report) = report {
-                result["clip"] = serde_json::to_value(report)?;
-            }
-            Ok(result)
+            import_result(&manifest, report)
         },
     );
     Ok(Json(JobStarted { job_id }))
+}
+
+fn import_result(manifest: &TransitFeedManifest, clip: Option<GtfsClipReport>) -> Result<Value> {
+    let mut result = json!({
+        "feed_id": manifest.feed_id,
+        "stop_count": manifest.stop_count,
+        "route_count": manifest.route_count,
+        "trip_count": manifest.trip_count,
+        "connection_count": manifest.connection_count,
+        "bundle_path": manifest.bundle_path,
+    });
+    if !manifest.timetable.is_default() {
+        result["timetable"] = json!(manifest.timetable);
+        result["service_start_date"] = json!(manifest.service_start_date);
+        result["service_days"] = json!(manifest.service_days);
+    }
+    if let Some(report) = clip {
+        result["clip"] = serde_json::to_value(report)?;
+    }
+    Ok(result)
+}
+
+/// Imports a feed in the pattern layout and writes its timetable and
+/// manifest under `.netweevil/`.
+fn import_pattern_feed(
+    paths: &WorkspacePaths,
+    source: &Path,
+    options: &PatternImportOptions,
+    source_path: &str,
+) -> Result<(TransitFeedManifest, Option<GtfsClipReport>)> {
+    let bundle_path = paths
+        .transit_bundles_dir
+        .join(TransitTimetableLayout::Patterns.bundle_file_name(&options.name));
+    let (timetable, report) = import_gtfs_patterns(source, &bundle_path, options)
+        .with_context(|| format!("importing GTFS feed {}", source.display()))?;
+    let manifest =
+        timetable
+            .summary()
+            .manifest(&options.name, source_path, now_rfc3339()?, &bundle_path);
+    timetable.write(&bundle_path)?;
+    write_json(
+        paths
+            .transit_feeds_dir
+            .join(format!("{}.json", manifest.feed_id)),
+        &manifest,
+    )?;
+    Ok((manifest, report))
 }
 
 /// Writes a transit bundle and its manifest under `.netweevil/` the way the
@@ -1123,6 +1218,7 @@ pub(crate) fn write_transit_feed(
         route_count: summary.route_count as u64,
         trip_count: summary.trip_count as u64,
         connection_count: summary.connection_count as u64,
+        timetable: TransitTimetableLayout::Connections,
         bundle_path: bundle_path.display().to_string(),
         stop_binding_source_path: None,
         bound_stop_count: bundle
@@ -1131,6 +1227,7 @@ pub(crate) fn write_transit_feed(
             .filter(|stop| stop.binding.is_some())
             .count() as u64,
         transfer_tables: Vec::new(),
+        origin: None,
     };
     write_json(
         paths
@@ -1165,7 +1262,9 @@ pub(crate) fn remove_transit_feed(workspace: &Workspace, feed_id: &str) -> Resul
         .with_context(|| format!("transit feed '{feed_id}' was not found"))?;
     if let Some(runtime) = workspace.runtime() {
         runtime.remove_transit_feed(feed_id);
+        workspace.transit_feeds_changed();
     }
+    NetworkStore::new(paths.transit_networks_dir()).remove_feed(feed_id)?;
     if let Some(mut saved) = read_workspace_config(paths)? {
         let before = saved.transit_feeds.len();
         saved.transit_feeds.retain(|id| id != feed_id);
@@ -1195,8 +1294,10 @@ pub(crate) fn register_transit_feed(workspace: &Workspace, feed_id: &str) -> Res
             &runtime.active.dataset_id,
             &runtime.profiles,
             feed_id,
+            runtime.transit_feed(feed_id).as_deref(),
         )?;
         runtime.insert_transit_feed(feed);
+        workspace.transit_feeds_changed();
         loaded = true;
     }
     if let Some(mut saved) = read_workspace_config(paths)?
@@ -1304,7 +1405,7 @@ pub(crate) async fn activate(
 /// Job kinds that replace the loaded runtime; only one runs at a time.
 const RUNTIME_JOB_KINDS: [&str; 2] = ["activate", "dataset-update"];
 
-fn ensure_no_runtime_job(workspace: &Workspace) -> Result<(), ApiError> {
+pub(crate) fn ensure_no_runtime_job(workspace: &Workspace) -> Result<(), ApiError> {
     if RUNTIME_JOB_KINDS
         .iter()
         .any(|kind| workspace.jobs.is_running(kind))
@@ -1325,11 +1426,12 @@ pub(crate) fn reload_runtime(
     selection: &WorkspaceConfig,
     progress: impl FnMut(&str),
 ) -> Result<Value> {
-    let runtime = load_service_runtime(&workspace.paths, selection, progress)?;
+    let previous = workspace.runtime();
+    let runtime = load_service_runtime(&workspace.paths, selection, previous.as_deref(), progress)?;
     // Live traffic is keyed by source feature ids, so it survives a reload.
     if let (Some(previous), Some(next)) = (
-        workspace
-            .runtime()
+        previous
+            .as_ref()
             .and_then(|previous| previous.traffic.as_ref().map(|t| Arc::clone(&t.service))),
         runtime.traffic.as_ref(),
     ) {
@@ -1346,6 +1448,93 @@ pub(crate) fn reload_runtime(
     workspace.set_runtime(Some(Arc::new(runtime)));
     info!(dataset_id = %selection.dataset_id, "runtime swapped in");
     Ok(summary)
+}
+
+/// Loads a dataset again when it is the loaded one; `null` otherwise.
+pub(crate) fn reload_if_loaded(
+    workspace: &Workspace,
+    dataset_id: &str,
+    job: &JobHandle,
+) -> Result<Value> {
+    let selection = workspace
+        .runtime()
+        .map(|runtime| runtime.active.clone())
+        .filter(|active| active.dataset_id == dataset_id);
+    match selection {
+        Some(selection) => reload_runtime(workspace, &selection, |message| {
+            job.progress("Reload", message, None)
+        }),
+        None => Ok(Value::Null),
+    }
+}
+
+/// `GET /v1/workspace/datasets/{dataset_id}/states`: the states that the
+/// dataset had before edits were applied to it.
+pub(crate) async fn list_dataset_states(
+    State(state): State<ApiState>,
+    AxumPath(dataset_id): AxumPath<String>,
+) -> Result<Json<Value>, ApiError> {
+    validate_identifier(&dataset_id)?;
+    let paths = &state.workspace.paths;
+    let failed = |error: anyhow::Error| ApiError::internal(format!("{error:#}"));
+    let present = netweevil_persist::read_dataset_manifest(paths, &dataset_id)
+        .map_err(|_| ApiError::not_found(format!("dataset '{dataset_id}' does not exist")))?;
+    let topology = |manifest: &DatasetManifest| {
+        let bundle = manifest.topology_bundle.as_ref();
+        bundle.map(|bundle| bundle.bundle_id.0.clone())
+    };
+    let states = netweevil_persist::dataset_states(paths, &dataset_id).map_err(failed)?;
+    let states = states
+        .iter()
+        .map(|known| {
+            json!({
+                "state": known.state,
+                "saved_at": known.saved_at,
+                "reason": known.reason,
+                "topology": topology(&known.manifest),
+                "present": topology(&known.manifest) == topology(&present),
+            })
+        })
+        .collect::<Vec<_>>();
+    Ok(Json(json!({
+        "dataset_id": dataset_id, "topology": topology(&present), "states": states,
+    })))
+}
+
+/// `POST /v1/workspace/datasets/{dataset_id}/states/{state}/restore`: makes
+/// a saved state the present one and loads it.
+pub(crate) async fn restore_dataset_state_handler(
+    State(state): State<ApiState>,
+    AxumPath((dataset_id, number)): AxumPath<(String, u32)>,
+) -> Result<Json<JobStarted>, ApiError> {
+    validate_identifier(&dataset_id)?;
+    let known = netweevil_persist::dataset_states(&state.workspace.paths, &dataset_id)
+        .map_err(|error| ApiError::internal(format!("{error:#}")))?;
+    if !known.iter().any(|known| known.state == number) {
+        return Err(ApiError::not_found(format!(
+            "dataset '{dataset_id}' has no state {number}"
+        )));
+    }
+    ensure_no_runtime_job(&state.workspace)?;
+    let workspace = Arc::clone(&state.workspace);
+    let label = format!("Restore state {number} of dataset '{dataset_id}'");
+    let job_id = spawn_job(
+        Arc::clone(&state.workspace),
+        "dataset-update",
+        &label,
+        move |job| {
+            netweevil_persist::restore_dataset_state(&workspace.paths, &dataset_id, number)?;
+            let reloaded = reload_if_loaded(&workspace, &dataset_id, &job)?;
+            // Stored documents can name edges of another build of the dataset.
+            let planner =
+                crate::planner::planner_check_result(&workspace.paths, &dataset_id, false);
+            Ok(json!({
+                "dataset_id": dataset_id, "state": number, "reloaded": reloaded,
+                "planner": planner,
+            }))
+        },
+    );
+    Ok(Json(JobStarted { job_id }))
 }
 
 /// Reloads the loaded selection (or the saved one) from disk, picking up a
@@ -1402,6 +1591,10 @@ pub(crate) struct DatasetUpdateRequest {
     /// snapshot with this compaction.
     #[serde(default)]
     pub(crate) compaction: Option<CompactionRequest>,
+    /// Store new versions of the scenarios, parts and plans that name edges
+    /// by id. Without it the job only reports changes that differ.
+    #[serde(default)]
+    pub(crate) migrate_scenarios: bool,
 }
 
 /// Applies change files (or a newer extract) to an OSM dataset in the
@@ -1473,18 +1666,15 @@ pub(crate) async fn update_dataset_handler(
                 },
                 |event| job.progress(event.stage.label(), &event.message, event.stage_percent),
             )?;
-            let loaded_selection = workspace
-                .runtime()
-                .map(|runtime| runtime.active.clone())
-                .filter(|active| active.dataset_id == dataset_id);
-            let reloaded = match loaded_selection {
-                Some(selection) => Some(reload_runtime(&workspace, &selection, |message| {
-                    job.progress("Reload", message, None)
-                })?),
-                None => None,
-            };
+            let reloaded = reload_if_loaded(&workspace, &dataset_id, &job)?;
+            let planner = crate::planner::planner_check_result(
+                &workspace.paths,
+                &dataset_id,
+                payload.migrate_scenarios,
+            );
             Ok(json!({
                 "dataset_id": dataset_id,
+                "planner": planner,
                 "last_update": report.manifest.last_update,
                 "stage_seconds": report.stage_seconds,
                 "reloaded": reloaded,

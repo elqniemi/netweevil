@@ -20,6 +20,7 @@ use netweevil_core::TopologyBundle;
 use netweevil_query::PreparedRoutingEngine;
 use rayon::prelude::*;
 
+use crate::context::{AgentRecord, RunContext, SimulationReference};
 use crate::control::{
     EdgeBin, EdgeBinStat, FleetStatus, Frame, SharedSimState, SimRunState, SimulationCommand,
     SimulationHandle, SimulationStatus,
@@ -28,13 +29,18 @@ use crate::demand::{
     AgentDraft, DispatchReport, DispatchedAgent, NO_VEHICLE_TYPE, NO_VIA, RidePlan, dispatch_fleet,
     plan_fleet, route_drafts,
 };
+use crate::links::build_link_graph;
+use crate::math::Math;
 use crate::network::{SimNetwork, build_sim_network, haversine_m, network_bounds_bbox};
 use crate::output::{
     AgentTrajectory, EdgeUsage, FleetSummary, RideHailingSummary, SimulationResult,
     SimulationSummary, VehicleTypeSummary,
 };
-use crate::rng::{SimRng, SplitMix64};
+use crate::rng::SimRng;
 use crate::scenario::{CongestionModel, FleetConfig, SimulationScenario};
+use crate::signals::{JunctionRules, signal_offsets};
+use crate::stepping::{Advance, Batches, SimulationRun, Slice, turn};
+use crate::wall::sleep_ms;
 use crate::zones::{PreparedZone, effects_at, prepare_zones};
 
 mod assignment;
@@ -72,6 +78,7 @@ enum AgentStatus {
 const VACANT_PCU: f32 = 0.01;
 
 struct Agent {
+    plan_id: u32,
     fleet: u16,
     obey_signals: bool,
     no_collision: bool,
@@ -90,6 +97,9 @@ struct Agent {
     pos_m: f32,
     speed_mps: f32,
     wait_s: f32,
+    /// Time at the end of the current edge before a junction without a
+    /// signal.
+    held_s: f32,
     last_reroute_s: f64,
     force_reroute: bool,
     arrive_s: f64,
@@ -108,6 +118,7 @@ struct Agent {
 impl Agent {
     fn from_dispatch(dispatch: DispatchedAgent) -> Self {
         Self {
+            plan_id: dispatch.agent_id,
             fleet: dispatch.fleet,
             obey_signals: dispatch.obey_signals,
             no_collision: dispatch.no_collision,
@@ -126,6 +137,7 @@ impl Agent {
             pos_m: 0.0,
             speed_mps: 0.0,
             wait_s: 0.0,
+            held_s: 0.0,
             last_reroute_s: f64::NEG_INFINITY,
             force_reroute: false,
             arrive_s: f64::NAN,
@@ -145,6 +157,7 @@ impl Agent {
     /// inside the simulated window, so it was never routed.
     fn never_departed(fleet: u16, draft: &AgentDraft) -> Self {
         Self {
+            plan_id: draft.agent_id,
             fleet,
             obey_signals: false,
             no_collision: false,
@@ -163,6 +176,7 @@ impl Agent {
             pos_m: 0.0,
             speed_mps: 0.0,
             wait_s: 0.0,
+            held_s: 0.0,
             last_reroute_s: f64::NEG_INFINITY,
             force_reroute: false,
             arrive_s: f64::NAN,
@@ -245,6 +259,9 @@ struct EdgeDynamics {
     vehicle_seconds: Vec<f32>,
     congested_seconds: Vec<f32>,
     signal_offset_s: Vec<f32>,
+    /// Only for a network with a junction table.
+    junctions: Option<JunctionRules>,
+    math: Math,
     bin_acc: Vec<BinAcc>,
     /// Edges with activity in the current stat bin (each pushed once).
     bin_touched: Vec<u32>,
@@ -259,16 +276,13 @@ struct BinAcc {
 }
 
 impl EdgeDynamics {
-    fn new(network: &SimNetwork, signal_cycle_s: f64, seed: u64) -> Self {
+    fn new(
+        network: &SimNetwork,
+        signal_offset_s: Vec<f32>,
+        junctions: Option<JunctionRules>,
+        math: Math,
+    ) -> Self {
         let edges = network.edge_count();
-        let mut signal_offset_s = vec![0.0f32; edges];
-        let mut mix = SplitMix64::new(seed ^ 0x51_67_4a_11);
-        for (edge, offset) in signal_offset_s.iter_mut().enumerate() {
-            if network.edge_signal[edge] {
-                let hash = mix.next_u64();
-                *offset = (hash % (signal_cycle_s.max(1.0) as u64 * 1000)) as f32 / 1000.0;
-            }
-        }
         Self {
             occupancy_pcu: vec![0.0; edges],
             zone_speed: vec![1.0; edges],
@@ -284,6 +298,8 @@ impl EdgeDynamics {
             vehicle_seconds: vec![0.0; edges],
             congested_seconds: vec![0.0; edges],
             signal_offset_s,
+            junctions,
+            math,
             bin_acc: vec![BinAcc::default(); edges],
             bin_touched: Vec::new(),
         }
@@ -332,6 +348,7 @@ pub struct SimulationRunner {
     queue_options: QueueRunOptions,
     /// Plans of the last queue run, when collected.
     last_plans: Vec<AgentPlan>,
+    context: RunContext,
 }
 
 impl SimulationRunner {
@@ -362,7 +379,29 @@ impl SimulationRunner {
             .collect();
         let network = build_sim_network(topology.as_ref(), &metrics)
             .context("building simulation network")?;
+        Self::on_network(scenario, network, profiles, profile_order)
+    }
 
+    /// A runner of the same scenario with another seed, on the same network
+    /// in memory.
+    pub fn with_seed(&self, seed: u64) -> Result<Self> {
+        let mut scenario = self.scenario.clone();
+        scenario.scenario.seed = seed;
+        let runner = Self::on_network(
+            scenario,
+            self.network.clone(),
+            self.profiles.clone(),
+            self.profile_order.clone(),
+        )?;
+        Ok(runner.with_context(self.context.clone()))
+    }
+
+    fn on_network(
+        scenario: SimulationScenario,
+        network: Arc<SimNetwork>,
+        profiles: BTreeMap<String, Arc<PreparedRoutingEngine>>,
+        profile_order: Vec<String>,
+    ) -> Result<Self> {
         let mut fleets = Vec::with_capacity(scenario.fleets.len());
         for fleet_config in &scenario.fleets {
             fleets.push(make_fleet_runtime(
@@ -392,7 +431,57 @@ impl SimulationRunner {
             shared,
             queue_options: QueueRunOptions::default(),
             last_plans: Vec::new(),
+            context: RunContext::default(),
         })
+    }
+
+    /// Identities of this run, for runs to compare with it.
+    pub fn reference(&self) -> SimulationReference {
+        let seed = self.scenario.scenario.seed;
+        let mut next = self.context.first_free_id();
+        let mut fleets = BTreeMap::new();
+        for (index, fleet) in self.scenario.fleets.iter().enumerate() {
+            let slot = self.context.fleet_slot(&fleet.fleet_id, index);
+            let span = crate::demand::planned_agent_span(fleet, seed, slot);
+            let ids = self.context.agent_ids(&fleet.fleet_id, span, &mut next);
+            fleets.insert(fleet.fleet_id.clone(), (ids.first, span, slot));
+        }
+        SimulationReference {
+            edge_link: match self.scenario.time.engine {
+                crate::scenario::EngineKind::Tick => Vec::new(),
+                crate::scenario::EngineKind::Queue => build_link_graph(&self.network).edge_link,
+            },
+            edge_signal: self.network.edge_signal.clone(),
+            fleets,
+            agents: next,
+        }
+    }
+
+    /// Gives links and agents that `reference` has too the same random
+    /// numbers as there. The reference of an equal run changes nothing.
+    pub fn with_reference(mut self, reference: Arc<SimulationReference>) -> Self {
+        self.context.reference = Some(reference);
+        self
+    }
+
+    /// Keeps an [`AgentRecord`] of each agent for
+    /// [`SimulationHandle::take_agents`].
+    pub fn keep_agents(mut self) -> Self {
+        self.context.keep_agents = true;
+        self
+    }
+
+    /// Uses software versions of the functions that differ between
+    /// platforms. Departure times can differ from a run without them in the
+    /// last digit.
+    pub fn portable(mut self) -> Self {
+        self.context.math = Math::Portable;
+        self
+    }
+
+    pub(crate) fn with_context(mut self, context: RunContext) -> Self {
+        self.context = context;
+        self
     }
 
     /// A runner that reports into the shared state of `handle`, for
@@ -403,6 +492,7 @@ impl SimulationRunner {
             let mut live = handle.shared.live.write().expect("live store lock");
             live.frames.clear();
             live.edge_bins.clear();
+            live.now = None;
         }
         let _ = handle.shared.network.set(self.network.clone());
         self.shared = handle.shared.clone();
@@ -420,13 +510,13 @@ impl SimulationRunner {
 
     /// Runs the scenario once with the engine it names, without the
     /// assignment loop.
-    pub(crate) fn run_once(&mut self) -> Result<SimulationResult> {
+    pub(crate) async fn run_once(&mut self) -> Result<SimulationResult> {
         let wall_start = Instant::now();
         let result = match self.scenario.time.engine {
-            crate::scenario::EngineKind::Tick => self.run_inner(wall_start),
+            crate::scenario::EngineKind::Tick => self.run_inner(wall_start).await,
             crate::scenario::EngineKind::Queue => {
                 let options = self.queue_options.clone();
-                self.run_queue(&options)
+                self.run_queue(&options).await
             }
         };
         if let Err(error) = &result {
@@ -450,14 +540,90 @@ impl SimulationRunner {
 
     /// Run the simulation to completion (blocking). Status, frames, and edge
     /// statistics stream into the shared handle while running.
-    pub fn run(mut self) -> Result<SimulationResult> {
-        if self.scenario.assignment.is_some() {
-            return assignment::run_assignment(self);
+    pub fn run(self) -> Result<SimulationResult> {
+        let mut run = self.start();
+        loop {
+            match run.advance(Slice::default()) {
+                Advance::Finished(result) => return *result,
+                Advance::Paused => sleep_ms(25),
+                Advance::Running => {}
+            }
         }
-        self.run_once()
     }
 
-    fn run_inner(&mut self, wall_start: Instant) -> Result<SimulationResult> {
+    /// Starts the simulation without running it: the caller advances it
+    /// slice by slice. The result is the one of [`Self::run`].
+    pub fn start(self) -> SimulationRun {
+        SimulationRun::new(self.handle(), self.run_to_end())
+    }
+
+    async fn run_to_end(mut self) -> Result<SimulationResult> {
+        if self.scenario.assignment.is_some() {
+            return assignment::run_assignment(self).await;
+        }
+        self.run_once().await
+    }
+
+    /// Whether the run waits before the step at `t`: it is paused, a step
+    /// command has run its course, or the slice of the caller is used up.
+    fn holds_at(&self, t: f64) -> bool {
+        let mut pace = self.shared.pace.lock().expect("pace lock");
+        if pace.step_until_s.is_some_and(|until| t + 1e-9 >= until) {
+            pace.step_until_s = None;
+            self.update_status(|status| {
+                status.state = SimRunState::Paused;
+                status.message = "paused".to_string();
+            });
+        }
+        let paused = self.shared.status.read().expect("status lock").state == SimRunState::Paused;
+        paused || pace.slice_is_over(t)
+    }
+
+    /// Pause, resume and step, which are the same for both engines.
+    fn steer(&self, command: &SimulationCommand, t: f64, shortest_step_s: f64) {
+        let mut pace = self.shared.pace.lock().expect("pace lock");
+        self.update_status(|status| {
+            let (from, to, message) = match command {
+                SimulationCommand::Pause => (SimRunState::Running, SimRunState::Paused, "paused"),
+                SimulationCommand::Resume => (SimRunState::Paused, SimRunState::Running, "running"),
+                SimulationCommand::Step { .. } => {
+                    (SimRunState::Paused, SimRunState::Running, "stepping")
+                }
+                _ => return,
+            };
+            // A resume during a step runs on past its end.
+            let ends_step =
+                matches!(command, SimulationCommand::Resume) && pace.step_until_s.is_some();
+            if status.state != from && !ends_step {
+                return;
+            }
+            status.state = to;
+            status.message = message.to_string();
+            pace.step_until_s = match command {
+                SimulationCommand::Step { seconds } => Some(t + seconds.max(shortest_step_s)),
+                _ => None,
+            };
+        });
+    }
+
+    /// Gives the caller a turn when the time of its slice is used up, for
+    /// work that belongs to one step.
+    async fn breathe(&self) {
+        let due = self.shared.pace.lock().expect("pace lock").wants_turn();
+        if due {
+            turn().await;
+        }
+    }
+
+    fn batches(&self) -> Batches {
+        Batches::new(self.shared.pace.lock().expect("pace lock").is_sliced())
+    }
+
+    fn publish_now(&self, frame: Frame) {
+        self.shared.live.write().expect("live store lock").now = Some(Arc::new(frame));
+    }
+
+    async fn run_inner(&mut self, wall_start: Instant) -> Result<SimulationResult> {
         let seed = self.scenario.scenario.seed;
         let tick_s = self.scenario.time.tick_s;
         let duration_s = self.scenario.time.duration_s;
@@ -472,26 +638,27 @@ impl SimulationRunner {
         // expensive routing happens lazily in departure-time windows so the
         // simulation starts immediately.
         let mut draft_queues: Vec<Vec<AgentDraft>> = Vec::with_capacity(self.fleets.len());
-        let mut next_agent_id: u32 = 0;
+        let mut next_agent_id = self.context.first_free_id();
         for fleet_index in 0..self.fleets.len() {
             let fleet = &self.fleets[fleet_index];
+            // Requests that the plan drops keep their ids unused.
+            let slot = self.context.fleet_slot(&fleet.config.fleet_id, fleet_index);
+            let span = crate::demand::planned_agent_span(&fleet.config, seed, slot);
+            let ids = self
+                .context
+                .agent_ids(&fleet.config.fleet_id, span, &mut next_agent_id);
             let (mut drafts, ride_plan) = plan_fleet(
                 &fleet.config,
-                fleet_index as u16,
+                slot,
                 &fleet.engine,
                 bbox,
                 &self.zones,
                 seed,
-                next_agent_id,
+                ids,
+                self.context.math,
                 0.0,
             )
             .with_context(|| format!("planning fleet '{}'", fleet.config.fleet_id))?;
-            // Requests that the plan dropped keep their ids unused.
-            next_agent_id = next_agent_id.saturating_add(crate::demand::planned_agent_span(
-                &fleet.config,
-                seed,
-                fleet_index as u16,
-            ));
             self.fleets[fleet_index].ride_plan = ride_plan;
             // Latest departures first so routed windows split off the back.
             drafts.sort_by(|a, b| {
@@ -503,8 +670,14 @@ impl SimulationRunner {
         }
         let planned_total: usize = draft_queues.iter().map(Vec::len).sum();
 
-        let mut dynamics =
-            EdgeDynamics::new(&self.network, self.scenario.traffic.signal_cycle_s, seed);
+        let reference = self.context.reference.as_deref();
+        let traffic = &self.scenario.traffic;
+        let mut dynamics = EdgeDynamics::new(
+            &self.network,
+            signal_offsets(&self.network, reference, traffic.signal_cycle_s, seed),
+            JunctionRules::new(&self.network, reference, traffic, seed),
+            self.context.math,
+        );
         dynamics.apply_zones(
             &self.network,
             &self.zones,
@@ -528,7 +701,8 @@ impl SimulationRunner {
             &mut agents,
             &mut pending,
             bbox,
-        )?;
+        )
+        .await?;
         let mut next_dispatch_t = DISPATCH_INTERVAL_S;
 
         let mut global_speed_factor = 1.0f64;
@@ -560,12 +734,15 @@ impl SimulationRunner {
         while tick <= total_ticks {
             let t = tick as f64 * tick_s;
 
-            // Drain control commands; block here while paused.
+            // Drain control commands; wait here while paused, and hand back
+            // to the caller when its slice is used up.
+            let mut published = false;
             loop {
                 let commands: Vec<SimulationCommand> = {
                     let mut inbox = self.shared.commands.lock().expect("command lock");
                     std::mem::take(&mut *inbox)
                 };
+                published &= commands.is_empty();
                 for command in commands {
                     self.apply_command(
                         command,
@@ -578,20 +755,25 @@ impl SimulationRunner {
                         seed,
                     );
                 }
-                if self.shared.cancelled.load(Ordering::Relaxed) {
+                if self.shared.cancelled.load(Ordering::Relaxed) || !self.holds_at(t) {
                     break;
                 }
-                let paused = {
-                    let status = self.shared.status.read().expect("status lock");
-                    status.state == SimRunState::Paused
-                };
-                if !paused {
-                    break;
+                if !published {
+                    published = true;
+                    let unrouted: usize = draft_queues.iter().map(Vec::len).sum();
+                    let pending_count = pending.len() + spawn_retry.len() + unrouted;
+                    self.publish_tick_status(
+                        t,
+                        &agents,
+                        &active,
+                        pending_count,
+                        global_speed_factor,
+                    );
+                    self.publish_now(self.capture_frame(t, &agents, &active));
                 }
-                std::thread::sleep(std::time::Duration::from_millis(25));
-                self.update_status(|status| {
-                    status.wall_time_ms = wall_start.elapsed().as_millis() as u64;
-                });
+                let wall_ms = wall_start.elapsed().as_millis() as u64;
+                self.update_status(|status| status.wall_time_ms = wall_ms);
+                turn().await;
             }
             if self.shared.cancelled.load(Ordering::Relaxed) {
                 break;
@@ -605,7 +787,8 @@ impl SimulationRunner {
                     &mut agents,
                     &mut pending,
                     bbox,
-                )?;
+                )
+                .await?;
                 next_dispatch_t = t + DISPATCH_INTERVAL_S;
             }
 
@@ -703,20 +886,11 @@ impl SimulationRunner {
 
             // Status heartbeat.
             if last_status_update.elapsed().as_millis() >= 200 {
-                let active_count = active.len() as u32;
                 let unrouted: usize = draft_queues.iter().map(Vec::len).sum();
-                let pending_count = (pending.len() + spawn_retry.len() + unrouted) as u32;
-                let arrived: u32 = self.fleets.iter().map(|fleet| fleet.arrived).sum();
+                let pending_count = pending.len() + spawn_retry.len() + unrouted;
                 let wall = wall_start.elapsed().as_millis() as u64;
-                self.update_status(|status| {
-                    status.sim_time_s = t;
-                    status.agents_active = active_count;
-                    status.agents_pending = pending_count;
-                    status.agents_arrived = arrived;
-                    status.global_speed_factor = global_speed_factor;
-                    status.wall_time_ms = wall;
-                });
-                self.publish_fleet_status(&agents, &active);
+                self.update_status(|status| status.wall_time_ms = wall);
+                self.publish_tick_status(t, &agents, &active, pending_count, global_speed_factor);
                 last_status_update = Instant::now();
             }
 
@@ -756,6 +930,25 @@ impl SimulationRunner {
             }
         }
 
+        // The last report during the run may be older than its end.
+        self.publish_fleet_status(&agents, &active);
+        if self.context.keep_agents {
+            let under_way = agents
+                .iter()
+                .filter(|agent| matches!(agent.status, AgentStatus::Active | AgentStatus::Arrived));
+            self.store_agents(
+                under_way
+                    .map(|agent| AgentRecord {
+                        plan_id: agent.plan_id,
+                        fleet: agent.fleet,
+                        depart_s: agent.depart_s,
+                        arrive_s: agent.arrive_s.is_finite().then_some(agent.arrive_s),
+                        distance_m: agent.distance_m,
+                        freeflow_time_s: agent.freeflow_time_s,
+                    })
+                    .collect(),
+            );
+        }
         let result = self.build_result(
             agents,
             &active,
@@ -808,21 +1001,10 @@ impl SimulationRunner {
         seed: u64,
     ) {
         match command {
-            SimulationCommand::Pause => {
-                self.update_status(|status| {
-                    if status.state == SimRunState::Running {
-                        status.state = SimRunState::Paused;
-                        status.message = "paused".to_string();
-                    }
-                });
-            }
-            SimulationCommand::Resume => {
-                self.update_status(|status| {
-                    if status.state == SimRunState::Paused {
-                        status.state = SimRunState::Running;
-                        status.message = "running".to_string();
-                    }
-                });
+            SimulationCommand::Pause
+            | SimulationCommand::Resume
+            | SimulationCommand::Step { .. } => {
+                self.steer(&command, t, self.scenario.time.tick_s);
             }
             SimulationCommand::Cancel => {
                 self.shared.cancelled.store(true, Ordering::Relaxed);
@@ -864,6 +1046,7 @@ impl SimulationRunner {
                             &self.zones,
                             seed ^ (agents.len() as u64) << 17,
                             agents.len() as u32,
+                            self.context.math,
                             t,
                         ) {
                             Ok((dispatched, report)) => {
@@ -906,7 +1089,7 @@ impl SimulationRunner {
     /// Route every planned draft departing before `horizon_end_s` and queue
     /// the resulting agents for spawning. Draft queues are sorted with the
     /// latest departure first, so each window splits off the queue tail.
-    fn dispatch_window(
+    async fn dispatch_window(
         &mut self,
         horizon_end_s: f64,
         draft_queues: &mut [Vec<AgentDraft>],
@@ -924,21 +1107,33 @@ impl SimulationRunner {
                 continue;
             }
             let mut window = queue.split_off(split);
-            let fleet = &self.fleets[fleet_index];
-            let (dispatched, report) = route_drafts(
-                &fleet.config,
-                fleet_index as u16,
-                &fleet.engine,
-                bbox,
-                &self.zones,
-                &mut window,
-            )
-            .with_context(|| format!("dispatching fleet '{}'", fleet.config.fleet_id))?;
-            merge_dispatch_report(&mut self.fleets[fleet_index].report, report);
-            for dispatch in dispatched {
-                pending.push(agents.len() as u32);
-                agents.push(Agent::from_dispatch(dispatch));
-                appended = true;
+            let mut batches = self.batches();
+            let mut start = 0;
+            while start < window.len() {
+                let end = batches.end(start, window.len());
+                let fleet = &self.fleets[fleet_index];
+                let (dispatched, report) = route_drafts(
+                    &fleet.config,
+                    fleet_index as u16,
+                    &fleet.engine,
+                    bbox,
+                    &self.zones,
+                    &mut window[start..end],
+                )
+                .with_context(|| format!("dispatching fleet '{}'", fleet.config.fleet_id))?;
+                merge_dispatch_report(&mut self.fleets[fleet_index].report, report);
+                for dispatch in dispatched {
+                    pending.push(agents.len() as u32);
+                    agents.push(Agent::from_dispatch(dispatch));
+                    appended = true;
+                }
+                batches.done();
+                start = end;
+                self.breathe().await;
+                if self.shared.cancelled.load(Ordering::Relaxed) {
+                    // The rest of the window was never routed.
+                    queue.extend(window.drain(start..));
+                }
             }
         }
         if appended {
@@ -1081,7 +1276,20 @@ impl SimulationRunner {
                 break;
             }
             // Traffic signal gate at the end of the current edge.
-            if agent.obey_signals && signal_red(&self.network, dynamics, edge, t, &self.scenario) {
+            if agent.obey_signals
+                && signal_red(&self.network, dynamics, edge, t, mode_bit, &self.scenario)
+            {
+                agent.pos_m = length;
+                agent.wait_s += dt as f32;
+                blocked = true;
+                break;
+            }
+            // Stop, give way and roundabout: each vehicle stands for a time.
+            if let Some(junctions) = &dynamics.junctions
+                && agent.obey_signals
+                && agent.held_s + 0.5 * (dt as f32) < junctions.hold_s(edge)
+            {
+                agent.held_s += dt as f32;
                 agent.pos_m = length;
                 agent.wait_s += dt as f32;
                 blocked = true;
@@ -1132,6 +1340,7 @@ impl SimulationRunner {
             let cross_t = t + time_to_end as f64;
             agent.route_pos += 1;
             agent.pos_m = 0.0;
+            agent.held_s = 0.0;
             agent.traj_edges.push(next as u32);
             agent.traj_enter_s.push(cross_t as f32);
             edge = next;
@@ -1280,10 +1489,17 @@ impl SimulationRunner {
                     dynamics,
                     traffic,
                     job.speed_table,
+                    job.mode_bit,
                     &agent.route[agent.route_pos as usize..agent.section_end()],
                 );
-                let new_cost =
-                    remaining_route_cost(network, dynamics, traffic, job.speed_table, &new_path);
+                let new_cost = remaining_route_cost(
+                    network,
+                    dynamics,
+                    traffic,
+                    job.speed_table,
+                    job.mode_bit,
+                    &new_path,
+                );
                 if new_cost >= old_cost * 0.95 {
                     continue;
                 }
@@ -1338,6 +1554,25 @@ impl SimulationRunner {
         frame
     }
 
+    fn publish_tick_status(
+        &self,
+        t: f64,
+        agents: &[Agent],
+        active: &[u32],
+        pending: usize,
+        global_speed_factor: f64,
+    ) {
+        let arrived: u32 = self.fleets.iter().map(|fleet| fleet.arrived).sum();
+        self.update_status(|status| {
+            status.sim_time_s = t;
+            status.agents_active = active.len() as u32;
+            status.agents_pending = pending as u32;
+            status.agents_arrived = arrived;
+            status.global_speed_factor = global_speed_factor;
+        });
+        self.publish_fleet_status(agents, active);
+    }
+
     fn publish_fleet_status(&self, agents: &[Agent], active: &[u32]) {
         let mut per_fleet_active = vec![0u32; self.fleets.len()];
         for &agent_index in active {
@@ -1360,6 +1595,11 @@ impl SimulationRunner {
             })
             .collect();
         self.update_status(|status| status.fleets = fleets.clone());
+    }
+
+    fn store_agents(&self, mut agents: Vec<AgentRecord>) {
+        agents.sort_by_key(|agent| agent.plan_id);
+        *self.shared.agents.lock().expect("agent lock") = agents;
     }
 
     fn update_status(&self, update: impl FnOnce(&mut SimulationStatus)) {
@@ -1599,7 +1839,7 @@ fn edge_factor(
     let storage = (network.edge_storage_pcu[edge] * dynamics.zone_capacity[edge]).max(0.1);
     let load = dynamics.occupancy_pcu[edge] + dynamics.background_pcu[edge];
     let ratio = (load / storage).max(0.0);
-    let factor = congestion_factor(ratio, traffic);
+    let factor = congestion_factor(ratio, traffic, dynamics.math);
     dynamics.cache_tick[edge] = tick;
     dynamics.cache_factor[edge] = factor;
     dynamics.cache_ratio[edge] = ratio;
@@ -1616,14 +1856,18 @@ fn edge_factor(
     (factor, ratio)
 }
 
-pub(crate) fn congestion_factor(ratio: f32, traffic: &crate::scenario::TrafficModelConfig) -> f32 {
+pub(crate) fn congestion_factor(
+    ratio: f32,
+    traffic: &crate::scenario::TrafficModelConfig,
+    math: Math,
+) -> f32 {
     let min_factor = traffic.min_speed_factor as f32;
     match traffic.model {
         CongestionModel::Greenshields => (1.0 - ratio).clamp(min_factor, 1.0),
         CongestionModel::Bpr => {
             let alpha = traffic.bpr_alpha as f32;
             let beta = traffic.bpr_beta as f32;
-            (1.0 / (1.0 + alpha * ratio.powf(beta))).clamp(min_factor, 1.0)
+            (1.0 / (1.0 + alpha * math.powf32(ratio, beta))).clamp(min_factor, 1.0)
         }
     }
 }
@@ -1633,10 +1877,16 @@ fn signal_red(
     dynamics: &EdgeDynamics,
     edge: usize,
     t: f64,
+    mode_bit: u16,
     scenario: &SimulationScenario,
 ) -> bool {
     if !network.edge_signal[edge] {
         return false;
+    }
+    if let Some(junctions) = &dynamics.junctions
+        && let Some(red) = junctions.red_for(edge, t, mode_bit)
+    {
+        return red.is_some();
     }
     let cycle = scenario.traffic.signal_cycle_s.max(1.0);
     let phase = (t + dynamics.signal_offset_s[edge] as f64) % cycle;
@@ -1649,6 +1899,7 @@ fn live_edge_cost(
     dynamics: &EdgeDynamics,
     traffic: &crate::scenario::TrafficModelConfig,
     speed_table: usize,
+    mode_bit: u16,
     edge: usize,
 ) -> Option<f32> {
     let freeflow = network.fleet_freeflow_mps[speed_table][edge];
@@ -1657,10 +1908,14 @@ fn live_edge_cost(
     }
     let storage = (network.edge_storage_pcu[edge] * dynamics.zone_capacity[edge]).max(0.1);
     let load = dynamics.occupancy_pcu[edge] + dynamics.background_pcu[edge];
-    let factor = congestion_factor(load / storage, traffic);
+    let factor = congestion_factor(load / storage, traffic, dynamics.math);
     let speed = (freeflow * dynamics.zone_speed[edge] * factor).max(SPEED_FLOOR_MPS);
     let mut cost = network.edge_length_m[edge] / speed;
-    if network.edge_signal[edge] {
+    if let Some(junctions) = &dynamics.junctions
+        && let Some(wait_s) = junctions.expected_wait_s(edge, mode_bit)
+    {
+        cost += wait_s;
+    } else if network.edge_signal[edge] {
         // Expected wait at a red signal.
         let red_share = 1.0 - traffic.signal_green_share as f32;
         cost += red_share * red_share * traffic.signal_cycle_s as f32 / 2.0;
@@ -1673,13 +1928,21 @@ fn remaining_route_cost(
     dynamics: &EdgeDynamics,
     traffic: &crate::scenario::TrafficModelConfig,
     speed_table: usize,
+    mode_bit: u16,
     edges: &[u32],
 ) -> f32 {
     edges
         .iter()
         .map(|edge| {
-            live_edge_cost(network, dynamics, traffic, speed_table, *edge as usize)
-                .unwrap_or(3600.0)
+            live_edge_cost(
+                network,
+                dynamics,
+                traffic,
+                speed_table,
+                mode_bit,
+                *edge as usize,
+            )
+            .unwrap_or(3600.0)
         })
         .sum()
 }
@@ -1750,6 +2013,7 @@ fn astar_route(
         ) / max_speed) as f32
     };
 
+    let bans_turns = !network.banned_turns.is_empty();
     let AstarScratch { best, parent, heap } = scratch;
     best.clear();
     parent.clear();
@@ -1787,9 +2051,17 @@ fn astar_route(
             if dynamics.closed_mask[next_usize] & mode_bit != 0 {
                 continue;
             }
-            let Some(edge_cost) =
-                live_edge_cost(network, dynamics, traffic, speed_table, next_usize)
-            else {
+            if bans_turns && network.is_banned(entry.edge, next, mode_bit) {
+                continue;
+            }
+            let Some(edge_cost) = live_edge_cost(
+                network,
+                dynamics,
+                traffic,
+                speed_table,
+                mode_bit,
+                next_usize,
+            ) else {
                 continue;
             };
             let cost = entry.cost + edge_cost;

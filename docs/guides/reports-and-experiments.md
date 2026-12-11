@@ -120,8 +120,26 @@ scenario count, the succeeded and failed counts, and one entry per scenario.
 
 Rendered reports go to `.netweevil/reports/` by convention.
 
+## Report of a scenario plan
+
+`report render` works on one run. To compare scenarios, use a plan. `netweevil
+plan report` makes one HTML page from the results of a plan, and `netweevil plan
+export` writes the differences or the indicators as GeoJSON, GeoPackage, CSV,
+Parquet or Arrow:
+
+```bash
+netweevil plan report results/*.json --out plan.html
+netweevil plan export results/travel_times.json --out differences.gpkg
+```
+
+Each result of a plan stores what a second run needs: the request, the plan with
+every change written out, the options, and the dataset build, profiles and
+traffic set of the run. See
+[Scenario planner](scenario-planner.md#make-a-report).
+
 ## Related pages
 
+- [Scenario planner](scenario-planner.md).
 - [Batch analysis](batch-analysis.md).
 - [Simulation](simulation.md).
 - [Benchmarking](benchmarking.md).

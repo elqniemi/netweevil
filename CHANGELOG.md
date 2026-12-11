@@ -6,6 +6,215 @@ All notable changes to NetWeevil are in this file.
 
 ### Added
 
+- Scenario planner for transit. A `transit` change applies timetable edits
+  (stored, with a version and a variant, or written in place), a GTFS editor
+  scenario or other fare members; a `feeds` change adds and removes feeds or
+  names a feed set. `/v1/transit-route`, the new `/v1/transit-batch`,
+  `/v1/transit-directions`, `/v1/transit-service-area` and location-allocation
+  with a transit mode take `scenario` and `plan`; so do `analyze
+  transit-route` and `analyze transit-batch`. Street changes of a scenario
+  reach access and egress walks and the routed transfers of a feed. Plans
+  compare journeys by route and stops by origin, with fares by currency and
+  the vehicles, kilometres and hours of the edits. Documents record the
+  feeds and edit versions they use, and `POST /v1/planner/check` reports
+  re-imported feeds and newer edits. Exports of planner documents carry the
+  timetable edits they name. `netweevil plan run --transit-feed` loads
+  feeds for a plan.
+- Scenario planner for the street analyses. Parts, scenarios and plans are
+  versioned documents under `.netweevil/planner/`. A change closes streets,
+  sets attributes (speed limit, class, surface, access by mode, direction),
+  adds factors or costs, bans or allows turns, or changes a profile. Streets
+  are chosen by edge, source feature, area, name, class or attribute, with
+  time limits and modes. Each street analysis takes `scenario` or `plan` in
+  the request (`--scenario`, `--plan` on the command line), also the Arrow
+  endpoints. A plan returns the baseline, each scenario, the differences by
+  identity and indicators. See the guide "Scenario planner".
+- Scenario planner: network edits. A `network_edit` change adds, splits,
+  moves, reshapes, reconnects and deletes streets and junctions, adds the
+  other direction of a one-way street, sets attributes, costs and turn
+  restrictions, and links entrances of indoor sites. Every street analysis,
+  the map tiles and the edge list use the changed network at once, without an
+  import. See "Network edits" on the page "Scenarios and plans".
+- Edit logs keep each edit with the state before it: undo, redo, named
+  states and the comparison of two states. They read and write osmChange and
+  GeoJSON. `netweevil edits` and `/v1/planner/edits/{id}/…` have one
+  operation for each action of a map editor.
+- `netweevil edits apply` puts the edits into the dataset through its update.
+  The state before is kept: `netweevil dataset states`, `netweevil dataset
+  restore`, and the same under `/v1/workspace/datasets/{dataset_id}/states`.
+- Scenario planner: `direction: both` works on streets that have one
+  direction in the dataset.
+- `netweevil scenario` (list, show, save, delete, export, import, check,
+  resolve, convert) and `netweevil plan run`. The API has the same under
+  `/v1/planner`, and `POST /v1/plans/run` runs a plan as a job.
+- Scenario planner: signals and junction control. The change `signals` sets
+  plans (cycle, green share, phases, offset), priority for transit, stop,
+  give-way and roundabout control, and adds or removes signals. Routing and
+  both simulation engines use the same table.
+- Scenario planner: simulations. `POST /v1/simulation/run`, `POST
+  /v1/simulation`, simulation sessions and `simulate run` take `scenario`,
+  `plan` and several seeds. All scenarios run with the same agents. A plan
+  gives the differences of agents and links, and with several seeds the
+  spread and a paired test. The change `simulation` sets fleets, zones,
+  demand and settings. Runs without a scenario have the same results as
+  before.
+- Scenario planner: network edits and signals work together. A `signals`
+  change can name a junction that an edit made (`"nodes": ["cut"]`), and the
+  control of a junction follows later edits of its streets. Simulations with
+  both engines use new streets and leave removed ones. `scenario check
+  --migrate` also moves the node ids of `signals` changes.
+- `POST /v1/plans/run` takes `resume` and returns the `run_id`. `GET
+  /v1/plans/runs/{run_id}` lists the finished simulations of a run, and
+  `netweevil plan run --resume` continues one.
+- Scenario planner: changes of `traffic` (speeds, factors and incidents by time
+  of the week, live states, another traffic set), `demand` (people, trips, jobs,
+  H3 layers), `places` (destinations, candidates, depots, vehicles) and `indoor`
+  (closed lifts, doors and spaces). Location-allocation, vehicle routing,
+  dispatch, H3 surge, indoor and door-to-door routes take scenarios. Nothing is
+  built again for these changes.
+- Scenario planner: indicators of people, trips, opportunities, vehicle
+  kilometres, delay and equity by population group, from weights in the request.
+  A plan result also has chart data, geometries of the differences, and what a
+  second run needs.
+- `netweevil plan report` and `netweevil plan export`, and `plan run --report
+  --out --export`: a report as one HTML page with charts and difference maps, and
+  tables as GeoJSON, GeoPackage, CSV, Parquet and Arrow. The API gives the same
+  with `format` at `GET /v1/plans/runs/{run_id}/{analysis_id}`, and lists a run
+  at `GET /v1/plans/runs/{run_id}`.
+- An update of a dataset checks the stored scenarios, parts and plans and names
+  the changes that do not match any more. `--migrate-scenarios` (API:
+  `migrate_scenarios`) stores new versions with the new edge ids. References to a
+  migrated version follow it.
+- Scenario planner: a simulation in a plan gives the same report and exports
+  as the other analyses: indicators of travel time, delay, vehicle kilometres,
+  link speed and emissions, the spread over the seeds, and maps of agents and
+  links, also on new streets. An analysis of a plan can have a `label`, which
+  the report shows. Example: `examples/scenarios/groningen_simulation_plan.yml`.
+- Scenario planner: all kinds of change of the street side and of the data side
+  work together. A `traffic` change applies on a network with new and removed
+  streets and signals; location-allocation takes a new street with changes of
+  demand and candidates.
+- Restoring a dataset state, `edits apply` and `dataset compact` check the
+  stored planner documents like an update does. A document that names edges or
+  nodes of another build of the dataset is refused with `409`; one that names
+  no ids runs with a warning.
+- `DELETE /v1/workspace/jobs/{job_id}` cancels the job of a plan. Jobs have
+  the new state `cancelled`.
+- Overlay files, `scenario-batch` requests and `experiment` studies convert
+  to planner documents. The older endpoints and commands give the same
+  results as before.
+- Transit feed catalogue: the program knows about 2,980 public feeds from the
+  Transitous feed list, the Transitland Atlas and the Mobility Database.
+  `transit catalog list`, `show` and `update` search it; `transit fetch`
+  downloads feeds with resume, conditional requests and a check of the
+  archive, imports them with `--import`, and refreshes them with `--update`.
+  The commands that take `--feed`, and `api serve --transit-feed`, accept
+  `catalog:<region>/<name>` and fetch the feed on first use; `--offline`
+  forbids that. Keys come from the environment or a credentials file.
+- API: `GET /v1/transit-catalog`, `GET
+  /v1/transit-catalog/feeds/{region}/{name}` and `POST
+  /v1/transit-catalog/import`. Transit results of a catalogue feed have a
+  `credit` with the licence and the attribution.
+- Transit: journeys over several feeds. `feed_ids` or `feed_set` in
+  `POST /v1/transit-route`, `/v1/transit-directions`,
+  `/v1/transit-service-area` and the transit modes of location-allocation,
+  and a repeated `--feed` in `analyze transit-route`, `transit-batch` and
+  `location-allocation`, search the feeds as one network. Legs and stops name
+  their feed. Transfers between feeds have a reason, can be routed on a
+  street dataset (`transit links build`) and corrected (`transit links
+  correct`, `PUT /v1/transit-links/corrections`). Runs that several feeds
+  have count one time. Each ride has the fares of its feed, and several
+  currencies are reported separately. A request with one `feed_id` gives the
+  same bytes as before.
+- Transit: live data from GTFS Realtime trip updates and alerts, with the
+  request field `realtime` (`off`, `auto`, `required`) and the CLI flag
+  `--realtime`. Results have expected and scheduled times, cancellations,
+  alerts and the age of the data. `transit realtime add` sets the sources,
+  `api serve --transit-realtime` reads them in the background, and
+  `GET /v1/transit-realtime` shows their state. Import a feed with
+  `--realtime` (`realtime_details` in the API) to use it; older imports keep
+  working with the schedule.
+- Transit: the feed catalogue, several feeds and live data work together.
+  `catalog:<region>/<name>` and `catalog:<region>` are accepted in
+  `feed_ids`, feed sets and a repeated `--feed`. A catalogue feed gets its
+  GTFS Realtime sources from the catalogue, with your own keys, for
+  `--realtime` and `api serve --transit-realtime`. `transit fetch --import`
+  and the import job keep the details for live data when the catalogue has
+  live data for the feed; `--no-realtime` (`realtime_details: false`) leaves
+  them out. Results over several feeds have `credits`, with the licence and
+  the attribution of each feed.
+- Transit: timetable edits. An edit is a small document that changes the
+  timetable on top of one or several feeds, without an import: headways by
+  time of day, service days and hours, running and dwell times, stops that
+  are added, removed, moved or closed, lines that are extended, cut, split,
+  joined or rerouted, single trips, names and modes, and new lines along
+  streets or rail. Changes select trips by route, agency, mode, area and
+  time. Edits have versions and variants, and several edits stack with a
+  report of their conflicts. Transit routes, directions, service areas and
+  location-allocation take `edits`, and the analyses take `--edit`.
+  `transit edit` and `/v1/transit-edits` store, check and report edits
+  (vehicles and vehicle kilometres), show them as GeoJSON, export the result
+  or only the changes as GTFS, make an edit from two feeds or from a GTFS
+  scenario, and build a feed of its own. A request without an edit gives the
+  same bytes as before. See the guide "Edit a timetable".
+- `netweevil bench transit`: latency and a result digest of transit routes
+  and service areas.
+- Web console and browser app: a transit feeds panel. It searches the feed
+  catalogue, shows the licence before a download, imports feeds as a job
+  with progress, lists loaded feeds with their origin and credit, keeps
+  named feed sets, shows the links between feeds on the map with their
+  corrections, shows the status of live sources, and credits the three
+  catalogues. The transit tools choose several feeds or a feed set, keep or
+  merge runs that several feeds have, and set live data to `off`, `auto` or
+  `required`; their results show the feeds used, planned and expected times,
+  cancelled runs, alerts and credits. Requests have the new fields only when
+  these choices are changed.
+- Browser app: the catalogue loads as a static file on first use. The page
+  downloads feeds from the publisher's server into the browser's storage and
+  imports them, and reads live data from the page. Keys stay in the
+  browser's storage and go only to the publisher's host. When a server
+  refuses requests from other sites, the panel offers a file that you
+  downloaded or `scripts/feed_proxy.py`, a proxy that you run on your own
+  computer.
+- Timetable editor in the web console and the browser app, for the edit
+  documents of `/v1/transit-edits`. New lines are drawn on the map, copied
+  from a route (also as an express copy) or read from GeoJSON; the 22
+  operations change existing service, with trips chosen by mode, line,
+  agency, map area, days and times. Variants show together on the map, and
+  stored edits stack in a given order. The engine checks the edit while it
+  is typed, and the issues show at the change that causes them. The editor
+  counts vehicles and vehicle kilometres, routes a journey with and without
+  the edit, stores versions (a conflict offers to reload, overwrite or save
+  a copy), exports the edit and GTFS, imports edits, GTFS editor scenarios
+  and the difference of two feeds, and builds a separate feed. Transit
+  route, directions, reach and the transit modes of location-allocation
+  have a field for the edits; it offers the edits made for the chosen feed,
+  feeds or feed set. One request can carry a feed set, edits and live data
+  together. Requests without an edit do not change.
+- API: `POST /v1/workspace/rail-tracks` takes an optional `source`, an
+  upload with the OSM file of the dataset, for the browser app, which does
+  not keep the file after the import.
+- Web console and browser app: a profile creator. It has a form for every
+  part of a profile, next to the YAML, and either side can be edited. It
+  starts from a template, an existing profile, an empty one or a YAML file,
+  shows each problem the engine finds at its field, and compares a route
+  with the profile it started from before anything is saved. Profiles are
+  saved, duplicated, downloaded, deleted and loaded from the same panel. It
+  takes the place of the YAML text box in Setup.
+- `POST /v1/workspace/profile-check` checks the YAML of a profile without
+  saving it. The response lists every problem with the path of its field,
+  the normalised document and the attributes of the loaded dataset.
+- Transit: a second timetable layout for very large feeds and long
+  calendars. `transit import --timetable patterns`, or `timetable:
+  patterns` in `POST /v1/workspace/transit/import` and the console, stores
+  each trip one time for the whole calendar and reads the timetable in
+  place from the file. Routes, service areas, stop bindings and transfer
+  tables work with it; fares, alternative journeys, location-allocation and
+  the GTFS editor need the default layout, which does not change. The
+  transit guide has the feature table and measured numbers.
+- Browser app: the import form of a timetable has the same choice under
+  "Service days". The whole national feed of the Netherlands, 369 days,
+  imports with a peak of 421 MB and takes 149 MB when loaded.
 - Web console: a Vehicle routing tool and a Location-allocation tool in a
   new Planning group. Both run as jobs with progress, draw the result on the
   map and have a summary with one row for each route or site. Vehicle
@@ -132,9 +341,7 @@ All notable changes to NetWeevil are in this file.
   473,011 directed edges (504,584 and 1,040,431 without compaction) and
   all bundles with one car profile take 68 MB (106 MB without). `bench
   verify junction` compares a junction dataset with the uncompacted import.
-  The topology bundle of a junction dataset has the tag `topology_v3`;
-  other datasets and existing bundles do not change. See "Junction mode"
-  in the datasets guide.
+  See "Junction mode" in the datasets guide.
 - `netweevil_ingest::build_network_from_pbf_bytes` builds the topology, the
   edge names and the CCH from an OSM PBF extract held in memory, without a
   workspace or files.
@@ -413,6 +620,20 @@ All notable changes to NetWeevil are in this file.
 
 ### Fixed
 
+- Browser app: a large GTFS feed cut to the area of the street network is
+  imported. The form allowed it, but the import was then judged as if the
+  whole feed was kept and was refused. The memory estimate now follows the
+  service days and the clipping. An import that runs out of memory next to a
+  loaded dataset starts again with the dataset set aside, and the messages
+  name what makes a timetable import smaller.
+- Parallel requests no longer stop for good when they need an engine part
+  that is built on first use. A service-area request with several origins
+  could hang: one worker built the weights of the profile, and while it
+  waited for a part of that work it started another origin that waited for
+  the same weights. The same held for batches that need an engine for
+  avoided edges, a vehicle, a cost model, live traffic, time-dependent
+  bounds or a fallback. These builds now run on threads of their own.
+
 - Web console: Setup, Load did not tick the profiles that `api serve` was
   started with under **Also load these profiles** when their paths were
   written in another way than the console lists them (a relative path on
@@ -476,6 +697,48 @@ All notable changes to NetWeevil are in this file.
 
 ### Changed
 
+- `dataset import` from OSM needs about a third of the memory and less time.
+  The Netherlands extract peaks at 3.6 GB instead of 11.1 GB and takes 237 s
+  instead of 334 s. The bundles are the same. Topology, names and elevation
+  are written before the CCH build starts and are removed again when it
+  fails. Imports in the browser app peak at about 40 percent of the memory
+  they needed, and the import form's estimate follows.
+- `profile compile` needs 10 to 15 percent less memory. The metric bundle is
+  the same.
+- Transit: a GTFS import streams the tables and takes less memory and time.
+  A feed of the Netherlands (7 service days) went from 2,865 to 745 MB at
+  its peak and from 23 to 11 s. A loaded timetable takes less memory, and
+  loading it no longer reads the bundle into memory first. In the browser
+  app the same feed imports whole, with a peak of 755 MB; it ran out of
+  memory before. Bundles and results are unchanged; feeds do not have to be
+  imported again.
+- Transit: a journey over several feeds, or with live data or an edited
+  timetable, costs about as much as one over a single feed. Median of a
+  journey over Groningen in three feeds: 0.46 ms (one feed: 0.32 ms); over
+  the Netherlands and two more feeds: 1.74 ms (one feed: 1.42 ms); over the
+  Netherlands with 24,122 late runs: 1.66 ms (rebuilt timetable: 1.44 ms).
+  The first journey over several feeds builds a list of walks, which took
+  97 ms and 31 MB in the second case. Searches on one feed take 3 to 25
+  percent less time. Results do not change. See "Scale" in the transit feeds
+  concept page.
+- Transit: the live data poller waits as long as a server asks for with
+  `Retry-After`, up to one day.
+- API: activating a dataset again keeps the transit feeds whose files did
+  not change, instead of reading them again.
+- A dataset and its compiled profiles load without decoding. Topology
+  bundles store the street network, and compiled profiles store the edge
+  metrics and the search arrays (adjacency, turns, costs, snapping tree),
+  in the layout of the engine. The engine reads them in place from the
+  mapped files. With a car profile the engine load takes 7 ms instead of
+  1.34 s on the Groningen extract, and 0.03 s instead of 53 s on the
+  Netherlands extract (27.6 million directed edges). A process holds only
+  the pages its requests read. Results do not change. `profile compile`
+  builds the search arrays on all cores. Topology bundles take 79 MB
+  instead of 6 MB on Groningen and metric bundles 106 MB instead of
+  31 MB. The bundle format is `NWSECB09`. **Bundles of earlier builds do
+  not load: import datasets and compile profiles again.** See "Bundle
+  format" in the state layout concept page.
+
 - Topology and acceleration bundles are smaller. The acceleration bundle
   stores the row offsets of the CCH as 32-bit values while the arc count
   allows (new type `CsrOffsets` in `netweevil-core`), and the topology
@@ -485,9 +748,8 @@ All notable changes to NetWeevil are in this file.
   components. On the Groningen extract all bundles of an uncompacted
   dataset with one profile take 106 MB, was 139 MB; compacted at 1 m they
   take 87 MB, was 111 MB. The resident memory of `api serve` after load is
-  260 MB, was 272 MB. Bundles of earlier builds still load. New bundles
-  have the tags `topology_v2` and `acceleration_v2`, which earlier builds
-  do not read. `netweevil_persist::bundle_section_sizes` and the example
+  260 MB, was 272 MB. The entry above replaces the topology part of this
+  layout. `netweevil_persist::bundle_section_sizes` and the example
   `bundle_sizes` report the size of each section. See "Bundle format" in
   the state layout concept page.
 

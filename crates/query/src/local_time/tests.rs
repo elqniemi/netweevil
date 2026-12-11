@@ -22,13 +22,13 @@ fn zoned_topology() -> TopologyBundle {
         schema_version: TOPOLOGY_BUNDLE_SCHEMA_VERSION,
         source_path: "zones".to_string(),
         spatial_index: NodeSpatialIndex::build(&nodes),
-        nodes,
+        nodes: nodes.into(),
         edge_layers: TopologyEdgeLayers::from_routing(routing),
         turn_restrictions: Vec::new(),
         names: Vec::new(),
         edge_based_topology: Default::default(),
-        node_component_ids: Vec::new(),
-        edge_component_ids: Vec::new(),
+        node_component_ids: Vec::new().into(),
+        edge_component_ids: Vec::new().into(),
         feature_attributes: Default::default(),
         temporal_rule_sets: Vec::new(),
         regions: Default::default(),
@@ -39,7 +39,7 @@ fn zoned_topology() -> TopologyBundle {
         "Europe/Berlin".to_string(),
         "Mars/Olympus_Mons".to_string(),
     ];
-    topology.regions.node_timezone = vec![0, 0, 1, 2];
+    topology.regions.node_timezone = vec![0, 0, 1, 2].into();
     topology
 }
 
@@ -84,7 +84,7 @@ fn edges_read_the_zone_of_their_tail_node() {
     );
 
     let mut single = zoned_topology();
-    single.regions.node_timezone = vec![1; 4];
+    single.regions.node_timezone = vec![1; 4].into();
     let zones = NetworkTimezones::new(&single);
     assert_eq!(
         zones.zone_at(&single, 0.0, 0.0),

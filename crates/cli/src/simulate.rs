@@ -22,9 +22,11 @@ use netweevil_simulate::{
     edge_usage_to_geojson, frames_to_temporal_geojson, load_scenario,
 };
 
+use crate::planner::PlannerArgs;
 use crate::{algorithm_info, software_info};
 
 mod exchange;
+mod planned;
 
 use exchange::{
     ExportContext, ExportFormat, read_counts, read_od_matrix, read_trips, write_export,
@@ -144,10 +146,21 @@ pub(crate) struct SimulateCalibrateArgs {
 
 #[derive(Args, Debug)]
 pub(crate) struct SimulateRunArgs {
-    /// Scenario file (YAML/TOML/JSON).
-    scenario: PathBuf,
+    /// Simulation scenario file (YAML/TOML/JSON).
+    #[arg(value_name = "SCENARIO")]
+    document: PathBuf,
     #[command(flatten)]
     data: SimulateDataArgs,
+    #[command(flatten)]
+    planner: PlannerArgs,
+    /// Run several seeds and report the spread: a number of seeds, or a
+    /// list such as `1,2,3`.
+    #[arg(long, value_name = "COUNT_OR_LIST")]
+    seeds: Option<String>,
+    /// With `--scenario`, `--plan` or `--seeds`: also write the full result
+    /// of every run.
+    #[arg(long)]
+    keep_results: bool,
     /// Engine of the run; the scenario decides when the flag is absent.
     #[arg(long, value_enum)]
     engine: Option<EngineArg>,
@@ -371,9 +384,14 @@ fn run_with_progress(
 
     // Progress reporter while the engine runs on this thread.
     let progress_handle = handle.clone();
+    // The reporter stops when the run ends, not at its next report.
+    let (done, ended) = std::sync::mpsc::channel::<()>();
     let reporter = std::thread::spawn(move || {
         loop {
-            std::thread::sleep(std::time::Duration::from_secs(2));
+            let wait = ended.recv_timeout(std::time::Duration::from_secs(2));
+            if wait != Err(std::sync::mpsc::RecvTimeoutError::Timeout) {
+                break;
+            }
             let status = progress_handle.status();
             match status.state {
                 SimRunState::Completed | SimRunState::Cancelled | SimRunState::Failed => break,
@@ -401,8 +419,10 @@ fn run_with_progress(
         "running scenario '{}' (seed {})",
         scenario.scenario.id, scenario.scenario.seed
     );
-    let result = runner.run().context("running simulation")?;
+    let result = runner.run().context("running simulation");
+    drop(done);
     let _ = reporter.join();
+    let result = result?;
     Ok((result, network))
 }
 
@@ -430,8 +450,16 @@ fn print_count_comparison(
 }
 
 pub(crate) fn simulate_run(paths: &WorkspacePaths, args: SimulateRunArgs) -> Result<()> {
-    let mut scenario = load_run_scenario(paths, &args.scenario)?;
+    let mut scenario = load_run_scenario(paths, &args.document)?;
     apply_engine(&mut scenario, args.engine);
+    let planned =
+        args.planner.scenario.is_some() || args.planner.plan.is_some() || args.seeds.is_some();
+    if planned && args.trips.is_none() && args.od_matrix.is_none() {
+        return planned::run(paths, &args, &scenario);
+    }
+    if args.keep_results && !planned {
+        anyhow::bail!("--keep-results needs --scenario, --plan or --seeds");
+    }
     let data = load_simulation_data(paths, &args.data, &scenario)?;
 
     if args.trips.is_some() || args.od_matrix.is_some() {
@@ -464,6 +492,10 @@ pub(crate) fn simulate_run(paths: &WorkspacePaths, args: SimulateRunArgs) -> Res
             fleet.demand.od_matrix = Some(matrix);
         }
         scenario.validate()?;
+        if planned {
+            drop(data);
+            return planned::run(paths, &args, &scenario);
+        }
     }
     let link_exports = args
         .export
@@ -563,7 +595,7 @@ pub(crate) fn simulate_run(paths: &WorkspacePaths, args: SimulateRunArgs) -> Res
         RunKind::Simulation,
         args.data.dataset.clone(),
         &first_profile_document,
-        args.scenario.display().to_string(),
+        args.document.display().to_string(),
         RunStatus::Succeeded,
         format!(
             "Simulation '{}' moved {} agent(s) across {} fleet(s): {} arrived, {} reroute(s), {:.0}s simulated in {} ms wall time.",
@@ -749,4 +781,11 @@ pub(crate) fn simulate_calibrate(
         args.out.display()
     );
     Ok(())
+}
+
+fn print_out_dir(directory: &Path) {
+    println!(
+        "runs of every scenario and seed are in {}",
+        directory.display()
+    );
 }

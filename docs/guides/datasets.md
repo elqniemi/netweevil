@@ -134,12 +134,12 @@ OSM imports also keep vehicle restrictions (see
 
 ### Bundle format
 
-Imports write `.bin` bundles in the sectioned format (`NWSECB08`: lossless
-column encodings plus deflate, and raw arrays that the engine maps without
-copying). The reader rejects a bundle in another format with a message to
-re-import. Topology and acceleration bundles of earlier builds with this
-format still load; a new import writes the smaller layout that
-[Bundle format](../concepts/state-layout.md#bundle-format) describes.
+Imports write `.bin` bundles in the sectioned format (`NWSECB09`): raw
+arrays that the engine maps and reads in place, and encoded sections for
+small and rarely read data. See
+[Bundle format](../concepts/state-layout.md#bundle-format). The reader
+rejects a bundle in another format with a message to re-import. Bundles of
+builds before this format need a new import and a new compile.
 
 Each profile change compiles a new metric bundle. To remove old files:
 
@@ -499,9 +499,7 @@ What differs from the uncompacted network:
   shorter than 30 m between a junction and a shape node. Guidance treats
   such an edge as part of the junction.
 
-`dataset update` keeps the mode and the tolerance of the dataset. The
-topology bundle of a junction dataset has the tag `topology_v3`. A build
-from before this mode cannot read it. Other datasets keep their format.
+`dataset update` keeps the mode and the tolerance of the dataset.
 
 #### Check a junction dataset
 
@@ -514,7 +512,9 @@ import of the same source. See
 One run for each value, with `examples/profiles/car_research_v3.yml`, on a
 machine that ran other work (load average 3 to 7). Differences of 10 to 20
 percent in the times are noise. The first two columns were measured with
-an earlier build of the same change.
+an earlier build of the same change. The bundle sizes and the resident
+memory are from the mapped bundle format. The import rows are from
+2026-12-11, medians of 3 imports, taken before that format.
 
 | | No compaction | Tolerance 1 m | Junction 1 m | Junction 5 m |
 | --- | --- | --- | --- | --- |
@@ -522,16 +522,16 @@ an earlier build of the same change.
 | Directed edges | 1,040,431 | 755,695 | 473,011 | 473,011 |
 | CCH shortcuts | 5,225,305 | 4,459,709 | 3,635,752 | 3,635,752 |
 | Polyline points | 0 | 0 | 250,378 | 219,000 |
-| Topology bundle (MB) | 6.30 | 4.80 | 5.14 | 4.91 |
+| Topology bundle (MB) | 78.85 | 57.22 | 41.93 | 41.43 |
 | Acceleration bundle (MB) | 66.75 | 53.08 | 39.13 | 39.13 |
-| Metric bundle of the profile (MB) | 31.12 | 25.74 | 20.09 | 20.09 |
+| Metric bundle of the profile (MB) | 105.57 | 80.85 | 58.29 | 58.29 |
 | Source bundle (MB) | 2.24 | 3.07 | 3.72 | 3.72 |
 | Names bundle (MB) | 0.08 | 0.08 | 0.08 | 0.08 |
-| All bundles (MB) | 106.49 | 86.77 | 68.16 | 67.93 |
-| Resident memory of `api serve` after load (MB) | 258.4 | 198.2 | 147.6 | 147.1 |
-| Resident memory after 2,000 locates (MB) | 265.4 | 204.8 | 152.6 | 152.0 |
-| Import time (s) | 10.07 | 9.47 | 5.82 | 6.26 |
-| Peak memory of the import (MB) | 699 | 571 | 457 | 458 |
+| All bundles (MB) | 253.48 | 194.28 | 143.13 | 142.63 |
+| Resident memory of `api serve` after load (MB) | 29.6 | 29.9 | 29.7 | 29.7 |
+| Resident memory after 2,000 locates (MB) | 134.2 | 105.3 | 84.7 | 84.3 |
+| Import time (s) | 7.07 | 7.03 | 5.18 | 5.27 |
+| Peak memory of the import (MB) | 288 | 291 | 290 | 289 |
 | `/v1/locate`, mean of 2,000 points (ms) | 0.575 | 0.721 | 0.585 | 0.409 |
 | Route, mean of 2,000 (ms) | 0.46 | 0.41 | 0.34 | 0.31 |
 | Route with geometry, mean (ms) | 0.46 | 0.43 | 0.34 | 0.32 |
@@ -583,40 +583,43 @@ The values are for the Geofabrik Groningen extract (504,584 nodes and
 1,040,431 directed edges without compaction).
 
 Sizes and memory, with `examples/profiles/car_research_v3.yml`. The column
-"Before" is the uncompacted dataset in the bundle layout of earlier builds:
-64-bit CCH offsets and stored adjacency tables (see
-[Bundle format](../concepts/state-layout.md#bundle-format)). The other
-columns use the current layout, which also makes a dataset without
-compaction smaller.
+"Before" is the uncompacted dataset in the previous bundle format
+(`NWSECB08`), which compressed its arrays and decoded them at load. The
+other columns use the current format, which the engine reads in place (see
+[Bundle format](../concepts/state-layout.md#bundle-format)). Its files are
+larger and its process memory is smaller.
 
 | | Before | No compaction | 0 m | 1 m | 5 m |
 | --- | --- | --- | --- | --- | --- |
 | Nodes | 504,584 | 504,584 | 504,553 | 355,264 | 273,319 |
 | Directed edges | 1,040,431 | 1,040,431 | 1,040,372 | 755,695 | 598,470 |
 | CCH shortcuts | 5,225,305 | 5,225,305 | 5,224,529 | 4,459,709 | 4,023,886 |
-| Topology bundle (MB) | 26.30 | 6.30 | 6.30 | 4.80 | 3.95 |
-| Acceleration bundle (MB) | 79.23 | 66.75 | 66.74 | 53.08 | 45.44 |
-| Metric bundle of the profile (MB) | 31.12 | 31.12 | 31.12 | 25.74 | 22.69 |
+| Topology bundle (MB) | 6.30 | 78.85 | 78.84 | 57.22 | 45.29 |
+| Acceleration bundle (MB) | 66.75 | 66.75 | 66.74 | 53.08 | 45.44 |
+| Metric bundle of the profile (MB) | 31.12 | 105.57 | 105.56 | 80.85 | 68.31 |
 | Source bundle (MB) | 2.24 | 2.24 | 2.24 | 3.07 | 3.45 |
-| All bundles (MB) | 138.97 | 106.49 | 106.48 | 86.76 | 75.60 |
-| Resident memory of `api serve` after load (MB) | 271.5 | 260.4 | 261.2 | 202.1 | 169.7 |
-| Resident memory after 2,000 locates and 400 routes (MB) | 395.2 | 371.4 | 372.1 | 293.3 | 250.2 |
+| All bundles (MB) | 106.49 | 253.48 | 253.46 | 194.28 | 162.56 |
+| Resident memory of `api serve` after load (MB) | 260.4 | 29.6 | 29.5 | 29.9 | 29.4 |
+| Resident memory after 2,000 locates and 400 routes (MB) | 371.4 | 292.0 | 292.2 | 234.0 | 202.9 |
 
-Each memory value is one run on a machine that ran other work. In the
-current layout the adjacency tables are rebuilt at load and held as process
-memory, not as pages of the bundle file. Of the resident memory of the
-uncompacted dataset after load, 209 MB is process memory; it was 195 MB.
+Each memory value is the median of 3 runs; the column "Before" is one run.
+The points of the runs in the two formats differ. Resident memory has two
+parts: process memory, and pages of the mapped bundles. Of the resident
+memory of the uncompacted dataset after load, 6 MB is process memory; it
+was 209 MB. After the requests, 58 MB is process memory. The rest is file
+pages. They count only where requests touched them, the kernel can drop
+them, and processes that serve the same dataset share them.
 
 Speed, with `examples/profiles/car_north_nl_2026_05.yml`. These values are
-from before the bundle layout changed and were not measured again. Times
+from before the mapped bundle format and were not measured again. Times
 are medians of 3 imports and 5 benchmark runs, taken in turn on a machine
 that ran other work at the same time, so differences of 10 to 20 percent
-are noise.
+are noise. The import rows are from 2026-12-11.
 
 | | No compaction | 0 m | 1 m | 5 m |
 | --- | --- | --- | --- | --- |
-| Import time (s) | 31.9 | 26.6 | 22.3 | 23.0 |
-| Peak memory of the import (MB) | 706 | 659 | 595 | 516 |
+| Import time (s) | 7.07 | 7.32 | 7.03 | 6.71 |
+| Peak memory of the import (MB) | 288 | 291 | 291 | 290 |
 | Route, mean (ms) | 0.451 | 0.406 | 0.431 | 0.340 |
 | Route with geometry, mean (ms) | 0.398 | 0.422 | 0.349 | 0.326 |
 | 200 x 200 matrix (ms) | 591 | 621 | 578 | 487 |
@@ -724,7 +727,22 @@ the relations, then the ways, then only the nodes that the kept ways and
 relations refer to. Its memory therefore follows the routable network, not
 the size of the extract. Right after the scan, before the topology and CCH
 builds, it writes a source snapshot to `.netweevil/bundles/source` next to
-the other bundles. The snapshot holds:
+the other bundles. The topology and name bundles are written before the CCH
+build starts, so the build does not hold them.
+
+Peak resident memory and time of `dataset import` without compaction, on 16
+cores with other work on the machine. "Before" is the previous build, run
+in turn with the new one. The bundles of both are the same. Groningen and
+Zuid-Holland are medians of 3 imports. For the Netherlands it is one
+import before and the mean of two after.
+
+| | Directed edges | Peak before (MB) | Peak (MB) | Time before (s) | Time (s) |
+| --- | --- | --- | --- | --- | --- |
+| Groningen | 1,040,431 | 705 | 290 | 10.4 | 8.3 |
+| Zuid-Holland | 3,803,876 | 2,076 | 677 | 45.5 | 32.4 |
+| Netherlands | 27,599,162 | 11,071 | 3,635 | 334 | 237 |
+
+The snapshot holds:
 
 - the position of each node that a routable way, a turn restriction or an
   admin boundary way refers to. Topology nodes store only their OSM id,

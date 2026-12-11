@@ -353,7 +353,7 @@ pub(crate) fn point_segment_distance_m(
 
 /// Whether segment `a`-`b` shares any point with the closed polygon (outer
 /// ring minus holes), in planar lon/lat coordinates.
-fn segment_touches_polygon(a: [f64; 2], b: [f64; 2], rings: &[Vec<[f64; 2]>]) -> bool {
+pub(crate) fn segment_touches_polygon(a: [f64; 2], b: [f64; 2], rings: &[Vec<[f64; 2]>]) -> bool {
     let crosses_boundary = rings.iter().any(|ring| {
         (0..ring.len()).any(|index| {
             let c = ring[index];

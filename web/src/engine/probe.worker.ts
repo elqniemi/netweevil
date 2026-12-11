@@ -5,6 +5,10 @@
  * back.
  */
 
+import { ABI32, ABI64, createMemory, growMemory } from "./abi";
+import { WASM_LIMIT_BYTES } from "./budget";
+import { largestMemory64 } from "./memory64";
+
 const PAGE = 65536;
 const STEP_PAGES = 2048; // 128 MiB
 
@@ -18,12 +22,14 @@ const scope = self as unknown as { onmessage: ((event: MessageEvent<ProbeRequest
 
 scope.onmessage = (event) => {
   const { targetBytes, slowStepMs } = event.data;
-  // The largest maximum the browser accepts for a 32-bit memory.
-  let maximumPages = 65536;
+  // Above 4 GB only a 64-bit memory will do. Below, the largest maximum the browser accepts for a 32-bit one.
+  const largest64 = targetBytes > WASM_LIMIT_BYTES ? largestMemory64() : 0;
+  const abi = largest64 > 0 ? ABI64 : ABI32;
+  let maximumPages = largest64 > 0 ? largest64 / PAGE : WASM_LIMIT_BYTES / PAGE;
   let memory: WebAssembly.Memory | null = null;
   while (maximumPages >= 256) {
     try {
-      memory = new WebAssembly.Memory({ initial: 1, maximum: maximumPages });
+      memory = createMemory(1, maximumPages, abi);
       break;
     } catch {
       maximumPages = Math.floor(maximumPages / 2);
@@ -40,7 +46,7 @@ scope.onmessage = (event) => {
     const step = Math.min(STEP_PAGES, wanted - pages);
     const started = performance.now();
     try {
-      memory.grow(step);
+      growMemory(memory, step, abi);
     } catch {
       stoppedBy = "failed";
       break;

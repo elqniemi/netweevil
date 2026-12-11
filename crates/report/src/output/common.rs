@@ -193,11 +193,11 @@ pub(super) fn ensure_parent_dir(path: &Path) -> Result<()> {
 }
 
 #[derive(Debug, Clone, Copy, Default)]
-pub(super) struct Extent {
-    pub(super) min_x: f64,
-    pub(super) min_y: f64,
-    pub(super) max_x: f64,
-    pub(super) max_y: f64,
+pub(crate) struct Extent {
+    pub(crate) min_x: f64,
+    pub(crate) min_y: f64,
+    pub(crate) max_x: f64,
+    pub(crate) max_y: f64,
 }
 
 pub(super) fn extent_for_features<'a>(

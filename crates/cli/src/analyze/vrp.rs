@@ -26,7 +26,9 @@ use serde_json::{Map, Value, json};
 use time::OffsetDateTime;
 
 use super::point_file::{point_rows, text};
-use super::{StoredRun, inline_cost_model_layers, load_route_execution_inputs};
+use crate::planner::{Call, PlannerArgs};
+
+use super::{StoredRun, inline_cost_model_layers, prepared_engine};
 use crate::{algorithm_info, software_info};
 
 #[derive(Args, Debug)]
@@ -40,6 +42,8 @@ pub(crate) struct VrpArgs {
     /// first is the default.
     #[arg(long)]
     profile: Vec<PathBuf>,
+    #[command(flatten)]
+    planner: PlannerArgs,
     /// The problem: a vehicle routing request (.json, .yml or .yaml), as
     /// the `request` of `POST /v1/vrp` or the whole payload; a VROOM
     /// problem (.json); a VRPLIB instance (.vrp); or a Solomon instance
@@ -468,21 +472,15 @@ pub(super) fn run_vrp_analysis(
                 !host.profile_ids.contains(&profile_id),
                 "profile '{profile_id}' is given twice"
             );
-            let (topology, acceleration, compiled_manifest, compiled_bundle) =
-                load_route_execution_inputs(paths, dataset, &document)?;
-            let engine = PreparedRoutingEngine::new(
-                Arc::new(topology),
-                Arc::new(compiled_bundle),
-                acceleration.map(Arc::new),
-            )
-            .with_context(|| format!("preparing routing engine of '{profile_id}'"))?;
+            let (engine, compiled_manifest) = prepared_engine(paths, dataset, &document)
+                .with_context(|| format!("preparing routing engine of '{profile_id}'"))?;
             host.profile_ids.push(profile_id.clone());
             host.profiles.insert(
                 profile_id,
                 LoadedProfile {
                     document,
                     bundle_id: compiled_manifest.bundle.bundle_id.0.clone(),
-                    engine: Arc::new(engine),
+                    engine,
                 },
             );
         }
@@ -632,6 +630,25 @@ pub(super) fn run_vrp_analysis(
 }
 
 pub(crate) fn analyze_vrp(paths: &WorkspacePaths, args: VrpArgs) -> Result<()> {
+    let call = Call {
+        dataset: args.dataset.as_deref().unwrap_or_default(),
+        profiles: &args.profile,
+        analysis: "vrp",
+        traffic: None,
+        out: args.out.as_deref(),
+    };
+    let body = || match read_input(&args)?.0 {
+        Input::Native(mut request) => {
+            for model in request.cost_models_mut() {
+                inline_cost_model_layers(paths, Some(model))?;
+            }
+            Ok(json!({ "request": request }))
+        }
+        _ => bail!("--plan takes a vehicle routing request, not a VROOM problem or an instance"),
+    };
+    if args.planner.start(paths, &call, body)? {
+        return Ok(());
+    }
     let (outcome, stored) = run_vrp_analysis(paths, &args)?;
     let result = &outcome.result;
     for matrix in &result.matrices {

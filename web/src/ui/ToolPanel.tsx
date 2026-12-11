@@ -29,14 +29,23 @@ import { formatClock, parseClock, stopLetter } from "../tools/clock";
 import { fieldDefaults, type Field, type SlotDef, type ToolDef } from "../tools/registry";
 import { selectedModes } from "../state/transitModes";
 import { EDITORS } from "../editors/defs";
+import { EditsPicker, useChoiceFits } from "../editors/timetable/EditsPicker";
+import { listEdits, setEditsLister } from "../editors/timetable/host";
+import type { EditSummary } from "../editors/timetable/model";
 import { fmtNumber } from "./format";
 import { StructuredField } from "./StructuredField";
 import { VrpImport, type InstanceSource } from "./VrpImport";
+import { AltitudeFields } from "./MapTools";
 import { Icon } from "./icons";
 import { TrafficStatus } from "../panels/TrafficStatus";
 import { IndoorPicker } from "../panels/IndoorPicker";
 import { CellsPanel } from "../panels/CellsPanel";
 import { GtfsEditorPanel } from "../panels/GtfsEditorPanel";
+import { FeedChoiceControl } from "../editors/transit/FeedChoiceControl";
+import { useFeedChoice } from "../editors/transit/host";
+
+// The edit pickers of the transit tools and forms read the stored edits from the engine.
+setEditsLister(async () => (await engine().call<EditSummary[]>("GET", "/v1/transit-edits")).data);
 
 function coordinate(point: InputPoint, digits = 5): string {
   return `${point.lat.toFixed(digits)}, ${point.lon.toFixed(digits)}`;
@@ -47,6 +56,13 @@ function isWide(field: Field, service: ServiceInfo | null): boolean {
   if (field.label.length > 24 || (field.hint?.length ?? 0) > 48) return true;
   const options = typeof field.options === "function" ? field.options(service) : (field.options ?? []);
   return options.some((option) => option.label.length > 18);
+}
+
+/** The edits of a transit tool: only those whose base fits the tool's feed or feed choice are offered. */
+function ToolEditsPicker({ value, onChange, service }: { value: unknown; onChange: (next: string) => void; service: ServiceInfo | null }) {
+  const feedId = useStore((s) => s.feedId) ?? service?.loaded_transit_feeds[0]?.feed_id ?? null;
+  const fits = useChoiceFits(feedId);
+  return <EditsPicker value={value} onChange={onChange} list={listEdits} fits={fits} />;
 }
 
 function FieldControl({ tool, field, value, service }: { tool: ToolDef; field: Field; value: unknown; service: ServiceInfo | null }) {
@@ -100,6 +116,15 @@ function FieldControl({ tool, field, value, service }: { tool: ToolDef; field: F
         </select>
         {hint}
       </label>
+    );
+  }
+  if (field.type === "edits") {
+    return (
+      <div className="field field-wide">
+        <span>{field.label}</span>
+        <ToolEditsPicker value={value} onChange={set} service={service} />
+        {hint}
+      </div>
     );
   }
   if (field.type === "clock") {
@@ -230,6 +255,7 @@ function RoutesEditor({ tool }: { tool: ToolDef }) {
               </div>
             ))}
           {row(route, index, "destination", "B", route.origin ? "Click the map to set the end" : "Then the end")}
+          {index === Math.min(activeRoute, routes.length - 1) && <AltitudeFields route={route} index={index} />}
           {route.origin && route.destination && (
             <div className="route-actions">
               <button type="button" className="btn btn-quiet btn-small" onClick={() => swapRoute(index)}>
@@ -478,6 +504,12 @@ export function ToolPanel() {
             </label>
           </div>
         )}
+        {service && FEED_CHOICE_TOOLS.has(tool.id) && service.loaded_transit_feeds.length > 0 && (
+          <div className="fields">
+            <FeedChoiceControl call={feedCall} loaded={service.loaded_transit_feeds.map((feed) => feed.feed_id)} feedId={feedId} />
+            <PageLiveData />
+          </div>
+        )}
         {service && tool.group === "indoor" && <IndoorPicker tool={tool.id} />}
         {tool.input === "routes" && <RoutesEditor tool={tool} />}
         {tool.input === "slots" && tool.slots.length > 0 && (
@@ -553,4 +585,19 @@ export function ToolPanel() {
 export function runCurrentTool(): void {
   const state = getState();
   if (state.service && !state.running) void runTool(state.tool, { fit: true });
+}
+
+/** The transit tools that take several feeds and live data. */
+const FEED_CHOICE_TOOLS = new Set<string>(["transit_route", "transit_directions", "transit_service_area"]);
+
+const feedCall = async <T,>(method: "GET" | "POST" | "PUT" | "DELETE", path: string, body?: unknown): Promise<T> => (await engine().call<T>(method, path, body)).data;
+
+/** Starts the page's reading of live data when a tool asks for live data. */
+function PageLiveData() {
+  const realtime = useFeedChoice().realtime;
+  useEffect(() => {
+    if (realtime === "off") return;
+    void import("../state/feedJobs").then(({ livePoller }) => (livePoller.running() ? undefined : livePoller.start(livePoller.intervalS()))).catch(() => undefined);
+  }, [realtime]);
+  return null;
 }

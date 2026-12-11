@@ -1,14 +1,17 @@
 import { useEffect, useMemo, useState } from "react";
 import { transitTimeContext } from "../api/time";
+import { TransitAnswerNotes } from "../editors/transit/TransitAnswerNotes";
 import { formatBytes } from "../engine/budget";
 import { copyText, downloadJson, downloadText, timestampSlug, toCsv, type TableData } from "../geo/export";
 import { routeColor } from "../geo/features";
 import { readExport } from "../state/engine";
-import { arrowTable, canExportArrow, planExport, type PlanFormat, canExportTable, canReport, engineGeojson, exportRequest, exportResponse, exportTable, runReport, mapGeojson, playSimulation, showSimulationFrame } from "../state/run";
+import { arrowTable, canExportArrow, planExport, type PlanFormat, canExportTable, canReport, engineGeojson, exportRequest, exportResponse, exportTable, runReport, mapGeojson } from "../state/run";
+import { playSimulation, showSimulationFrame } from "../state/simulation";
 import { clearMap, requestFit, setState, startJob, updateJob, useStore, type ResultRecord, type RunRecord } from "../state/store";
 import { TOOL_BY_ID } from "../tools/catalog";
 import { fieldLabel, fmtDistance, fmtDuration, fmtMs, fmtNumber, fmtTransitTime, fmtValue } from "./format";
 import { Icon } from "./icons";
+import { SimulationRun } from "./SimulationRun";
 
 function isObject(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -245,6 +248,7 @@ function SummaryTab({ result, run }: { result: ResultRecord; run: RunRecord }) {
           ))}
         </dl>
       )}
+      {isObject(run.response) && <TransitAnswerNotes service={run.response.service} result={run.response.result} />}
       {!entries.length && !inline && !run.error && !result.file && <p className="placeholder">The reply has no summary figures. See the table or the JSON.</p>}
     </div>
   );
@@ -529,6 +533,7 @@ export function ResultsPanel() {
   const selectedRun = useStore((s) => s.selectedRun);
   const [table, setTable] = useState<TableData | null>(null);
   if (!result) return null;
+  if (result.underWay) return <SimulationRun />;
   const tool = TOOL_BY_ID[result.tool];
   const run = result.runs[selectedRun ?? 0] ?? result.runs[0];
   const failed = !run || (!!result.error && !result.runs.some((entry) => !entry.error));

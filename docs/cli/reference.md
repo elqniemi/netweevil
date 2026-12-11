@@ -27,6 +27,9 @@ Commands:
   demand      Build demand, candidate-site and environment layers from OSM, Overture and custom data
   profile     Validate routing profiles and compile them for a dataset
   analyze     Run routing analyses and save each result as a run
+  scenario    Store, check, share and convert scenarios, parts and plans
+  plan        Compare the scenarios of a plan over its analyses
+  edits       Change the street network, with undo, history and change files
   experiment  Run reproducible study files
   simulate    Validate and run agent-based traffic simulations
   report      Render reports from run manifests
@@ -59,6 +62,8 @@ Commands:
   compact  Rebuild an imported OSM dataset with shape nodes removed within a tolerance, or with every source node restored
   audit    Compare a GeoPackage dataset with its source files
   list     List the imported datasets
+  states   List the states that a dataset had before edits were applied to it
+  restore  Make an earlier state of a dataset the present one
   help     Print this message or the help of the given subcommand(s)
 
 Options:
@@ -180,6 +185,9 @@ Options:
           
           [default: 1.1]
 
+      --migrate-scenarios
+          Store new versions of the scenarios, parts and plans that name edges by id. Without it the command only reports changes that differ
+
   -h, --help
           Print help (see a summary with '-h')
 ```
@@ -252,6 +260,48 @@ Options:
   -h, --help             Print help
 ```
 
+#### `netweevil dataset states` { #netweevil-dataset-states }
+
+```text
+List the states that a dataset had before edits were applied to it
+
+Usage: netweevil dataset states [OPTIONS] <DATASET>
+
+Arguments:
+  <DATASET>  Id of the dataset
+
+Options:
+      --output <OUTPUT>  Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
+  -h, --help             Print help
+```
+
+#### `netweevil dataset restore` { #netweevil-dataset-restore }
+
+```text
+Make an earlier state of a dataset the present one.
+
+The present state is kept as a state too. A running API shows the change after a reload.
+
+Usage: netweevil dataset restore [OPTIONS] --state <STATE> <DATASET>
+
+Arguments:
+  <DATASET>
+          Id of the dataset
+
+Options:
+      --output <OUTPUT>
+          Output on stdout: `text`, or `json` for one JSON document when the command ends
+          
+          [default: text]
+          [possible values: text, json]
+
+      --state <STATE>
+          Number of the state, as `dataset states` lists it
+
+  -h, --help
+          Print help (see a summary with '-h')
+```
+
 ### `netweevil transit` { #netweevil-transit }
 
 ```text
@@ -260,16 +310,213 @@ Import GTFS feeds and prepare them for transit routing
 Usage: netweevil transit [OPTIONS] <COMMAND>
 
 Commands:
+  catalog    Find public transit feeds in the feed catalogue
+  fetch      Download feeds of the catalogue, and import them
   import     Import a GTFS feed for a window of service days
   clip       Write a part of a GTFS feed to a new GTFS zip file
   bindings   Bind transit stops to exact network nodes or edges
   transfers  Build stop-to-stop transfer tables over the street network
   list       List the imported transit feeds
+  feed-set   Name sets of feeds, to use in place of a list of feed ids
+  edit       Change timetables with small documents, without a new import
+  links      Inspect, route and correct the transfers between stops of different feeds
+  realtime   Set the GTFS Realtime addresses of the feeds
   help       Print this message or the help of the given subcommand(s)
 
 Options:
       --output <OUTPUT>  Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
   -h, --help             Print help
+```
+
+#### `netweevil transit catalog` { #netweevil-transit-catalog }
+
+```text
+Find public transit feeds in the feed catalogue
+
+Usage: netweevil transit catalog [OPTIONS] <COMMAND>
+
+Commands:
+  list    List the feeds of the catalogue. Works without a network
+  show    Show the address, licence, options and live data of one feed
+  update  Download the current sources of the catalogue and rebuild it
+  help    Print this message or the help of the given subcommand(s)
+
+Options:
+      --output <OUTPUT>  Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
+  -h, --help             Print help
+```
+
+##### `netweevil transit catalog list` { #netweevil-transit-catalog-list }
+
+```text
+List the feeds of the catalogue. Works without a network
+
+Usage: netweevil transit catalog list [OPTIONS] [FILTER]
+
+Arguments:
+  [FILTER]  Part of the feed id, the publisher, an operator or the region name
+
+Options:
+      --country <CODE>   Only feeds of this country (ISO 3166-1 code, such as `FI`)
+      --output <OUTPUT>  Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
+      --bbox <W,S,E,N>   Only feeds whose known extent meets this box: `west,south,east,north`
+      --realtime         Only feeds with live data sources
+      --kind <KIND>      Only feeds of this kind: `gtfs`, `gtfs-flex`, `gbfs`, `siri`, `netex`
+      --usable           Only timetables that can be downloaded and imported
+      --json             Print JSON
+  -h, --help             Print help
+```
+
+##### `netweevil transit catalog show` { #netweevil-transit-catalog-show }
+
+```text
+Show the address, licence, options and live data of one feed
+
+Usage: netweevil transit catalog show [OPTIONS] <FEED>
+
+Arguments:
+  <FEED>  Feed id, such as `fi/hsl`
+
+Options:
+      --json             Print JSON
+      --output <OUTPUT>  Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
+  -h, --help             Print help
+```
+
+##### `netweevil transit catalog update` { #netweevil-transit-catalog-update }
+
+```text
+Download the current sources of the catalogue and rebuild it.
+
+The old catalogue stays in use until the new one is complete.
+
+Usage: netweevil transit catalog update [OPTIONS]
+
+Options:
+      --output <OUTPUT>
+          Output on stdout: `text`, or `json` for one JSON document when the command ends
+          
+          [default: text]
+          [possible values: text, json]
+
+  -h, --help
+          Print help (see a summary with '-h')
+```
+
+#### `netweevil transit fetch` { #netweevil-transit-fetch }
+
+```text
+Download feeds of the catalogue, and import them.
+
+The zip files stay in `datasets/`. The command shows the licence of each feed first. Keys come from environment variables or from a credentials file; `transit catalog show` names the variable.
+
+Usage: netweevil transit fetch [OPTIONS] [FEEDS]...
+
+Arguments:
+  [FEEDS]...
+          Catalogue ids such as `fi/hsl`, or a region such as `fi`
+
+Options:
+      --country <CODE>
+          Every usable timetable of this country (ISO 3166-1 code)
+
+      --output <OUTPUT>
+          Output on stdout: `text`, or `json` for one JSON document when the command ends
+          
+          [default: text]
+          [possible values: text, json]
+
+      --dry-run
+          Show the feeds, their licences and sizes, and download nothing
+
+      --out <OUT>
+          Directory for the zip files
+          
+          [default: datasets]
+
+      --update
+          Ask for newer files of the fetched feeds, and import the changed ones again with their saved options. Without ids: all fetched feeds
+
+      --mirror
+          Use the copy of the Transitous project when the publisher does not give the file. Read its terms first; commercial use is not allowed
+
+      --force
+          Download again even when the local file is current
+
+      --yes
+          Download several feeds without a question
+
+      --sizes
+          Ask every server for the size of its file, also for more than 50 feeds
+
+      --import
+          Import the downloaded feeds
+
+      --name <NAME>
+          Id of the imported feed [default: made from the catalogue id]
+
+      --service-start <SERVICE_START>
+          First service date to import (YYYY-MM-DD) [default: today, or the start of the calendar with `--timetable patterns`]. With `--update` it moves the window of the imported feeds
+
+      --service-days <SERVICE_DAYS>
+          Number of service days to import [default: 7]
+
+      --timetable <LAYOUT>
+          How to store the timetable. `patterns` is for very large feeds
+
+          Possible values:
+          - connections: One record per ride and service date, held in memory. Supports every feature
+          - patterns:    Trip patterns with each time stored once for the whole calendar, read from the file. Without fares, alternatives and the GTFS editor
+          
+          [default: connections]
+
+      --extend-calendar
+          Continue the weekly calendar after its last date. The added service days are not from the publisher
+
+      --realtime
+          Keep the trip and stop details that live data needs [default: when the catalogue has live data for the feed]
+
+      --no-realtime
+          Leave out the details that live data needs, for a smaller feed
+
+  -h, --help
+          Print help (see a summary with '-h')
+
+Region and filters:
+      --clip-dataset <DATASET>
+          Keep the trips that call in the area of this imported street dataset
+
+      --clip-admin-area <AREA>
+          With `--clip-dataset`: use only the part of the dataset in this country or state. An ISO code (`NL`, `NL-GR`) or a name
+
+      --bbox <W,S,E,N>
+          Keep the trips that call in this box: `west,south,east,north`
+
+      --polygon <FILE>
+          Keep the trips that call in the polygons of this GeoJSON file
+
+      --buffer-m <METRES>
+          Margin around the region in metres [default: 2000]
+
+      --trips <POLICY>
+          Which stop times of a trip in the region stay [default: touching]
+
+          Possible values:
+          - touching: From the first call in the region to the last, with the calls outside the region between them and `--outside-stops` calls on each side
+          - inside:   Only the calls in the region
+          - whole:    All calls of a trip that calls in the region
+
+      --outside-stops <COUNT>
+          With `--trips touching`: calls kept outside the region on each side of a trip [default: 1]
+
+      --agency <AGENCY_ID>
+          Keep only this `agency_id`. Repeat the flag for more agencies
+
+      --route-type <TYPE>
+          Keep only this GTFS `route_type` (0 tram, 1 metro, 2 rail, 3 bus, 4 ferry). Repeat the flag for more types
+
+      --route <ROUTE_ID>
+          Keep only this `route_id`. Repeat the flag for more routes
 ```
 
 #### `netweevil transit import` { #netweevil-transit-import }
@@ -279,7 +526,7 @@ Import a GTFS feed for a window of service days.
 
 The region and filter options keep a part of the feed: a national feed for a street dataset of one province, for example.
 
-Usage: netweevil transit import [OPTIONS] --name <NAME> --service-start <SERVICE_START> <SOURCE>
+Usage: netweevil transit import [OPTIONS] --name <NAME> <SOURCE>
 
 Arguments:
   <SOURCE>
@@ -295,16 +542,26 @@ Options:
           [default: text]
           [possible values: text, json]
 
+      --timetable <LAYOUT>
+          How to store the timetable. `patterns` is for very large feeds
+
+          Possible values:
+          - connections: One record per ride and service date, held in memory. Supports every feature
+          - patterns:    Trip patterns with each time stored once for the whole calendar, read from the file. Without fares, alternatives and the GTFS editor
+          
+          [default: connections]
+
       --service-start <SERVICE_START>
-          First service date to import (YYYY-MM-DD)
+          First service date to import (YYYY-MM-DD). Optional with `--timetable patterns` [default: the first date of the calendar]
 
       --service-days <SERVICE_DAYS>
-          Number of service days to import from the first date
-          
-          [default: 7]
+          Number of service days to import from the first date [default: 7, or the rest of the calendar with `--timetable patterns`]
 
       --stop-bindings <STOP_BINDINGS>
           Optional JSON/CSV stop binding table applied before the bundle is written. The same operation is available later through `transit bindings apply`
+
+      --realtime
+          Keep the trip and stop details that live data needs, and that improve the links to the stops of other feeds
 
   -h, --help
           Print help (see a summary with '-h')
@@ -449,13 +706,16 @@ Arguments:
 
 Options:
       --feed <FEED>
-          Imported transit feed identifier
+          Imported transit feed identifier, or `catalog:<region>/<name>`
 
       --output <OUTPUT>
           Output on stdout: `text`, or `json` for one JSON document when the command ends
           
           [default: text]
           [possible values: text, json]
+
+      --offline
+          Never use the network: a `catalog:` feed must be in the workspace, or its file must be downloaded already
 
   -h, --help
           Print help (see a summary with '-h')
@@ -488,13 +748,16 @@ Usage: netweevil transit transfers build [OPTIONS] --feed <FEED> --dataset <DATA
 
 Options:
       --feed <FEED>
-          Imported transit feed identifier
+          Imported transit feed identifier, or `catalog:<region>/<name>`
 
       --output <OUTPUT>
           Output on stdout: `text`, or `json` for one JSON document when the command ends
           
           [default: text]
           [possible values: text, json]
+
+      --offline
+          Never use the network: a `catalog:` feed must be in the workspace, or its file must be downloaded already
 
       --dataset <DATASET>
           Street/indoor dataset containing the bound stops
@@ -525,6 +788,572 @@ Options:
 List the imported transit feeds
 
 Usage: netweevil transit list [OPTIONS]
+
+Options:
+      --output <OUTPUT>  Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
+  -h, --help             Print help
+```
+
+#### `netweevil transit feed-set` { #netweevil-transit-feed-set }
+
+```text
+Name sets of feeds, to use in place of a list of feed ids
+
+Usage: netweevil transit feed-set [OPTIONS] <COMMAND>
+
+Commands:
+  save    Save a feed set. It replaces one with the same name
+  remove  Remove a feed set. The feeds stay
+  list    List the feed sets
+  help    Print this message or the help of the given subcommand(s)
+
+Options:
+      --output <OUTPUT>  Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
+  -h, --help             Print help
+```
+
+##### `netweevil transit feed-set save` { #netweevil-transit-feed-set-save }
+
+```text
+Save a feed set. It replaces one with the same name
+
+Usage: netweevil transit feed-set save [OPTIONS] --feed <FEED> <SET>
+
+Arguments:
+  <SET>  Name of the set
+
+Options:
+      --feed <FEED>      Id of an imported transit feed, or `catalog:<region>/<name>` or `catalog:<region>`, which are fetched when the set is used; repeatable
+      --output <OUTPUT>  Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
+      --label <LABEL>    Text that describes the set [default: ""]
+  -h, --help             Print help
+```
+
+##### `netweevil transit feed-set remove` { #netweevil-transit-feed-set-remove }
+
+```text
+Remove a feed set. The feeds stay
+
+Usage: netweevil transit feed-set remove [OPTIONS] <SET>
+
+Arguments:
+  <SET>  Name of the set
+
+Options:
+      --output <OUTPUT>  Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
+  -h, --help             Print help
+```
+
+##### `netweevil transit feed-set list` { #netweevil-transit-feed-set-list }
+
+```text
+List the feed sets
+
+Usage: netweevil transit feed-set list [OPTIONS]
+
+Options:
+      --output <OUTPUT>  Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
+  -h, --help             Print help
+```
+
+#### `netweevil transit edit` { #netweevil-transit-edit }
+
+```text
+Change timetables with small documents, without a new import
+
+Usage: netweevil transit edit [OPTIONS] <COMMAND>
+
+Commands:
+  save           Store an edit document as the next version of the edit
+  list           List the stored edits
+  show           Print the document of a stored edit
+  remove         Remove a stored edit with all its versions
+  check          Apply edits and show what each change does, conflicts between the edits, and what the feeds no longer have
+  fleet          Compare vehicles, vehicle kilometres and vehicle hours before and after the edits
+  export         Write a feed with its edits as a GTFS zip file, or the changes only
+  build          Store a feed with its edits as a feed of its own
+  fill           Find the ways of new lines that follow streets or rail, and write them into the document
+  compare        Make an edit from two imported feeds: the base and a changed one
+  from-scenario  Turn a GTFS scenario of the console into an edit
+  tracks         Read the rail tracks of a dataset, for lines that follow rail
+  help           Print this message or the help of the given subcommand(s)
+
+Options:
+      --output <OUTPUT>  Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
+  -h, --help             Print help
+```
+
+##### `netweevil transit edit save` { #netweevil-transit-edit-save }
+
+```text
+Store an edit document as the next version of the edit
+
+Usage: netweevil transit edit save [OPTIONS] <FILE>
+
+Arguments:
+  <FILE>  Edit document (JSON)
+
+Options:
+      --id <ID>                     Id of the edit, in place of the one in the document
+      --output <OUTPUT>             Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
+      --expected-version <VERSION>  Version that must be the stored one; 0 for a new edit
+  -h, --help                        Print help
+```
+
+##### `netweevil transit edit list` { #netweevil-transit-edit-list }
+
+```text
+List the stored edits
+
+Usage: netweevil transit edit list [OPTIONS]
+
+Options:
+      --output <OUTPUT>  Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
+  -h, --help             Print help
+```
+
+##### `netweevil transit edit show` { #netweevil-transit-edit-show }
+
+```text
+Print the document of a stored edit
+
+Usage: netweevil transit edit show [OPTIONS] <EDIT>
+
+Arguments:
+  <EDIT>  Edit, as `<edit>[@<version>]`
+
+Options:
+      --output <OUTPUT>  Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
+  -h, --help             Print help
+```
+
+##### `netweevil transit edit remove` { #netweevil-transit-edit-remove }
+
+```text
+Remove a stored edit with all its versions
+
+Usage: netweevil transit edit remove [OPTIONS] <EDIT>
+
+Arguments:
+  <EDIT>  Id of the edit
+
+Options:
+      --output <OUTPUT>  Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
+  -h, --help             Print help
+```
+
+##### `netweevil transit edit check` { #netweevil-transit-edit-check }
+
+```text
+Apply edits and show what each change does, conflicts between the edits, and what the feeds no longer have
+
+Usage: netweevil transit edit check [OPTIONS] <EDIT>...
+
+Arguments:
+  <EDIT>...  Edits from the lowest to the highest, as `<edit>[@<version>][:<variant>]` or `<file>.json[:<variant>]`
+
+Options:
+      --feed <FEED>             Feed to edit, as in the analyses; repeatable [default: the feeds that the edit was made for]
+      --output <OUTPUT>         Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
+      --feed-set <SET>          Name of a feed set in place of `--feed`
+      --edit-dataset <DATASET>  Dataset whose streets and rail tracks the new lines of an edit follow
+      --edit-profile <FILE>     Compiled profile for lines that follow streets, or the foot profile of the transfers at new stops; repeatable
+      --offline                 Never use the network: a `catalog:` feed must be in the workspace, or its file must be downloaded already
+      --json <FILE>             Write the report here (JSON)
+      --map <FILE>              Write the changed lines and stops here (GeoJSON)
+  -h, --help                    Print help
+```
+
+##### `netweevil transit edit fleet` { #netweevil-transit-edit-fleet }
+
+```text
+Compare vehicles, vehicle kilometres and vehicle hours before and after the edits
+
+Usage: netweevil transit edit fleet [OPTIONS] <EDIT>...
+
+Arguments:
+  <EDIT>...  Edits from the lowest to the highest, as `<edit>[@<version>][:<variant>]` or `<file>.json[:<variant>]`
+
+Options:
+      --feed <FEED>             Feed to edit, as in the analyses; repeatable [default: the feeds that the edit was made for]
+      --output <OUTPUT>         Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
+      --feed-set <SET>          Name of a feed set in place of `--feed`
+      --edit-dataset <DATASET>  Dataset whose streets and rail tracks the new lines of an edit follow
+      --edit-profile <FILE>     Compiled profile for lines that follow streets, or the foot profile of the transfers at new stops; repeatable
+      --offline                 Never use the network: a `catalog:` feed must be in the workspace, or its file must be downloaded already
+      --date <YYYY-MM-DD>       Day to show [default: the one that needs the most vehicles]
+      --layover-s <SECONDS>     Seconds between the arrival of a vehicle and its next trip [default: 300]
+      --all-routes              Count the routes that the edits do not change too
+      --json <FILE>             Write the report here (JSON), with the figures of every day
+  -h, --help                    Print help
+```
+
+##### `netweevil transit edit export` { #netweevil-transit-edit-export }
+
+```text
+Write a feed with its edits as a GTFS zip file, or the changes only
+
+Usage: netweevil transit edit export [OPTIONS] --out <OUT> <EDIT>...
+
+Arguments:
+  <EDIT>...
+          Edits from the lowest to the highest, as `<edit>[@<version>][:<variant>]` or `<file>.json[:<variant>]`
+
+Options:
+      --feed <FEED>
+          Feed to edit, as in the analyses; repeatable [default: the feeds that the edit was made for]
+
+      --output <OUTPUT>
+          Output on stdout: `text`, or `json` for one JSON document when the command ends
+          
+          [default: text]
+          [possible values: text, json]
+
+      --feed-set <SET>
+          Name of a feed set in place of `--feed`
+
+      --edit-dataset <DATASET>
+          Dataset whose streets and rail tracks the new lines of an edit follow
+
+      --edit-profile <FILE>
+          Compiled profile for lines that follow streets, or the foot profile of the transfers at new stops; repeatable
+
+      --offline
+          Never use the network: a `catalog:` feed must be in the workspace, or its file must be downloaded already
+
+      --out <OUT>
+          GTFS zip file to write
+
+      --content <CONTENT>
+          What to write
+
+          Possible values:
+          - full:    The whole feed with the edits
+          - changes: New and changed trips, the list of removed trips and the documents
+          
+          [default: full]
+
+      --output-of <FEED>
+          Feed to write, when the edits are on several
+
+  -h, --help
+          Print help (see a summary with '-h')
+```
+
+##### `netweevil transit edit build` { #netweevil-transit-edit-build }
+
+```text
+Store a feed with its edits as a feed of its own.
+
+Analyses do not need this step: `--edit` uses an edit as it is.
+
+Usage: netweevil transit edit build [OPTIONS] --output-feed <FEED> <EDIT>...
+
+Arguments:
+  <EDIT>...
+          Edits from the lowest to the highest, as `<edit>[@<version>][:<variant>]` or `<file>.json[:<variant>]`
+
+Options:
+      --feed <FEED>
+          Feed to edit, as in the analyses; repeatable [default: the feeds that the edit was made for]
+
+      --output <OUTPUT>
+          Output on stdout: `text`, or `json` for one JSON document when the command ends
+          
+          [default: text]
+          [possible values: text, json]
+
+      --feed-set <SET>
+          Name of a feed set in place of `--feed`
+
+      --edit-dataset <DATASET>
+          Dataset whose streets and rail tracks the new lines of an edit follow
+
+      --edit-profile <FILE>
+          Compiled profile for lines that follow streets, or the foot profile of the transfers at new stops; repeatable
+
+      --offline
+          Never use the network: a `catalog:` feed must be in the workspace, or its file must be downloaded already
+
+      --output-feed <FEED>
+          Id of the new feed
+
+      --output-of <FEED>
+          Feed to build from, when the edits are on several
+
+      --label <LABEL>
+          Text that describes the new feed
+
+  -h, --help
+          Print help (see a summary with '-h')
+```
+
+##### `netweevil transit edit fill` { #netweevil-transit-edit-fill }
+
+```text
+Find the ways of new lines that follow streets or rail, and write them into the document
+
+Usage: netweevil transit edit fill [OPTIONS] <FILE>
+
+Arguments:
+  <FILE>  Edit document (JSON)
+
+Options:
+      --below <EDIT>            Edit below this one, as in the analyses; repeatable
+      --output <OUTPUT>         Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
+      --feed <FEED>             Feed to edit [default: the feeds that the edit was made for]
+      --edit-dataset <DATASET>  Dataset whose streets and rail tracks the new lines of an edit follow
+      --edit-profile <FILE>     Compiled profile for lines that follow streets, or the foot profile of the transfers at new stops; repeatable
+      --offline                 Never use the network: a `catalog:` feed must be in the workspace, or its file must be downloaded already
+      --out <OUT>               File to write [default: the same file]
+  -h, --help                    Print help
+```
+
+##### `netweevil transit edit compare` { #netweevil-transit-edit-compare }
+
+```text
+Make an edit from two imported feeds: the base and a changed one
+
+Usage: netweevil transit edit compare [OPTIONS] --out <OUT> <BASE> <CHANGED>
+
+Arguments:
+  <BASE>     Id of the base feed
+  <CHANGED>  Id of the changed feed
+
+Options:
+      --out <OUT>            Edit file to write
+      --output <OUTPUT>      Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
+      --id <ID>              Id of the edit [default: ""]
+      --route <ROUTE>        Compare only this route; repeatable
+      --keep-missing-routes  Keep the routes that the changed feed does not have, for a feed with the changed lines only
+      --without-paths        Leave out the geometry of changed trips
+  -h, --help                 Print help
+```
+
+##### `netweevil transit edit from-scenario` { #netweevil-transit-edit-from-scenario }
+
+```text
+Turn a GTFS scenario of the console into an edit
+
+Usage: netweevil transit edit from-scenario [OPTIONS] --out <OUT> <SCENARIO>
+
+Arguments:
+  <SCENARIO>  Scenario document (JSON)
+
+Options:
+      --out <OUT>        Edit file to write
+      --output <OUTPUT>  Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
+  -h, --help             Print help
+```
+
+##### `netweevil transit edit tracks` { #netweevil-transit-edit-tracks }
+
+```text
+Read the rail tracks of a dataset, for lines that follow rail
+
+Usage: netweevil transit edit tracks [OPTIONS] <DATASET>
+
+Arguments:
+  <DATASET>  Id of an imported dataset
+
+Options:
+      --output <OUTPUT>  Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
+  -h, --help             Print help
+```
+
+#### `netweevil transit links` { #netweevil-transit-links }
+
+```text
+Inspect, route and correct the transfers between stops of different feeds
+
+Usage: netweevil transit links [OPTIONS] <COMMAND>
+
+Commands:
+  list     List the transfers between stops of different feeds and why each is there
+  build    Route the transfers between the feeds with a foot profile
+  correct  Replace the corrections: transfers to add, to time or to forbid
+  help     Print this message or the help of the given subcommand(s)
+
+Options:
+      --output <OUTPUT>  Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
+  -h, --help             Print help
+```
+
+##### `netweevil transit links list` { #netweevil-transit-links-list }
+
+```text
+List the transfers between stops of different feeds and why each is there
+
+Usage: netweevil transit links list [OPTIONS]
+
+Options:
+      --feed <FEED>
+          Id of an imported transit feed, or `catalog:<region>/<name>` or `catalog:<region>`; repeatable
+      --output <OUTPUT>
+          Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
+      --feed-set <SET>
+          Name of a feed set in place of `--feed`
+      --offline
+          Never use the network: a `catalog:` feed must be in the workspace, or its file must be downloaded already
+      --max-transfer-distance-m <METRES>
+          Longest transfer in metres [default: the one of transit requests]
+      --transfer-profile <PROFILE>
+          Show the routed links of this transfer profile
+      --out <FILE>
+          Write all links to this CSV file instead of printing them
+  -h, --help
+          Print help
+```
+
+##### `netweevil transit links build` { #netweevil-transit-links-build }
+
+```text
+Route the transfers between the feeds with a foot profile.
+
+Each pair of feeds has a table of its own. A table that is still current is not built again, so a new version of one feed costs only the pairs of that feed.
+
+Usage: netweevil transit links build [OPTIONS] --dataset <DATASET> --profile <PROFILE>
+
+Options:
+      --feed <FEED>
+          Id of an imported transit feed, or `catalog:<region>/<name>` or `catalog:<region>`; repeatable
+
+      --output <OUTPUT>
+          Output on stdout: `text`, or `json` for one JSON document when the command ends
+          
+          [default: text]
+          [possible values: text, json]
+
+      --feed-set <SET>
+          Name of a feed set in place of `--feed`
+
+      --offline
+          Never use the network: a `catalog:` feed must be in the workspace, or its file must be downloaded already
+
+      --dataset <DATASET>
+          Street or indoor dataset with the stops
+
+      --profile <PROFILE>
+          Compiled foot profile that routes the transfers
+
+      --max-transfer-distance-m <MAX_TRANSFER_DISTANCE_M>
+          Longest straight line between two stops that get a transfer
+          
+          [default: 500]
+
+      --max-candidates-per-stop <MAX_CANDIDATES_PER_STOP>
+          Most stops of the other feed that are tried from each stop
+          
+          [default: 32]
+
+      --rebuild
+          Build the tables that are still current too
+
+  -h, --help
+          Print help (see a summary with '-h')
+```
+
+##### `netweevil transit links correct` { #netweevil-transit-links-correct }
+
+```text
+Replace the corrections: transfers to add, to time or to forbid
+
+Usage: netweevil transit links correct [OPTIONS] <CORRECTIONS>
+
+Arguments:
+  <CORRECTIONS>  Correction file (JSON)
+
+Options:
+      --output <OUTPUT>  Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
+  -h, --help             Print help
+```
+
+#### `netweevil transit realtime` { #netweevil-transit-realtime }
+
+```text
+Set the GTFS Realtime addresses of the feeds
+
+Usage: netweevil transit realtime [OPTIONS] <COMMAND>
+
+Commands:
+  add     Add a GTFS Realtime address to a feed, for trip updates or alerts
+  remove  Remove the addresses of a feed
+  list    List the addresses, without keys
+  check   Get the sources of a feed once and print how they fit the timetable
+  help    Print this message or the help of the given subcommand(s)
+
+Options:
+      --output <OUTPUT>  Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
+  -h, --help             Print help
+```
+
+##### `netweevil transit realtime add` { #netweevil-transit-realtime-add }
+
+```text
+Add a GTFS Realtime address to a feed, for trip updates or alerts.
+
+The addresses are kept in `.netweevil/transit-networks/`, in a file that other users of the machine cannot read.
+
+Usage: netweevil transit realtime add [OPTIONS] <FEED> <URL>
+
+Arguments:
+  <FEED>
+          Id of an imported transit feed
+
+  <URL>
+          HTTP or HTTPS address of a GTFS Realtime message
+
+Options:
+      --header <HEADER>
+          Header to send, as `Name: value`; repeatable. For an API key
+
+      --output <OUTPUT>
+          Output on stdout: `text`, or `json` for one JSON document when the command ends
+          
+          [default: text]
+          [possible values: text, json]
+
+  -h, --help
+          Print help (see a summary with '-h')
+```
+
+##### `netweevil transit realtime remove` { #netweevil-transit-realtime-remove }
+
+```text
+Remove the addresses of a feed
+
+Usage: netweevil transit realtime remove [OPTIONS] <FEED> [URL]
+
+Arguments:
+  <FEED>  Id of the transit feed
+  [URL]   Remove only this address
+
+Options:
+      --output <OUTPUT>  Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
+  -h, --help             Print help
+```
+
+##### `netweevil transit realtime list` { #netweevil-transit-realtime-list }
+
+```text
+List the addresses, without keys
+
+Usage: netweevil transit realtime list [OPTIONS]
+
+Options:
+      --output <OUTPUT>  Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
+  -h, --help             Print help
+```
+
+##### `netweevil transit realtime check` { #netweevil-transit-realtime-check }
+
+```text
+Get the sources of a feed once and print how they fit the timetable
+
+Usage: netweevil transit realtime check [OPTIONS] <FEED>
+
+Arguments:
+  <FEED>  Id of an imported transit feed
 
 Options:
       --output <OUTPUT>  Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
@@ -634,6 +1463,10 @@ Options:
           Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
       --profile <PROFILE>
           Routing profile file (YAML or TOML) of a motorized mode
+      --scenario <ID_OR_FILE>
+          Run on the network of a scenario: the id (`id` or `id@version`) of a stored one, or a scenario file (JSON/YAML)
+      --plan <ID_OR_FILE>
+          Run the baseline and each scenario of a plan and compare them: the id of a stored plan, or a plan file (JSON/YAML). Writes JSON
       --traffic <TRAFFIC>
           Imported historical traffic set; omit for live updates only
       --request <REQUEST>
@@ -1175,6 +2008,12 @@ Options:
       --profile <PROFILE>
           Routing profile file (YAML or TOML)
 
+      --scenario <ID_OR_FILE>
+          Run on the network of a scenario: the id (`id` or `id@version`) of a stored one, or a scenario file (JSON/YAML)
+
+      --plan <ID_OR_FILE>
+          Run the baseline and each scenario of a plan and compare them: the id of a stored plan, or a plan file (JSON/YAML). Writes JSON
+
       --request <REQUEST>
           Dispatch request (JSON) with `vehicles` and `requests`
 
@@ -1478,8 +2317,10 @@ Options:
           Request file (JSON or YAML)
       --departure-time <DEPARTURE_TIME>
           Override the request departure time (RFC 3339)
-      --scenario <SCENARIO>
-          Override the request scenario with a local scenario file (JSON/YAML)
+      --scenario <ID_OR_FILE>
+          Run on the network of a scenario: the id (`id` or `id@version`) of a stored one, or a scenario file (JSON/YAML)
+      --plan <ID_OR_FILE>
+          Run the baseline and each scenario of a plan and compare them: the id of a stored plan, or a plan file (JSON/YAML). Writes JSON
       --holiday-calendar <HOLIDAY_CALENDAR>
           Replace the request holidays with a local holiday calendar (JSON/YAML)
       --overlay <OVERLAYS>
@@ -1522,8 +2363,10 @@ Options:
           Feature attribute that classifies stairs, escalators, lifts and moving walkways; defaults to the profile's `facilities.attribute`
       --departure-time <DEPARTURE_TIME>
           Override the request departure time (RFC 3339)
-      --scenario <SCENARIO>
-          Override the request scenario with a local scenario file (JSON/YAML)
+      --scenario <ID_OR_FILE>
+          Run on the network of a scenario: the id (`id` or `id@version`) of a stored one, or a scenario file (JSON/YAML)
+      --plan <ID_OR_FILE>
+          Run the baseline and each scenario of a plan and compare them: the id of a stored plan, or a plan file (JSON/YAML). Writes JSON
       --holiday-calendar <HOLIDAY_CALENDAR>
           Replace the request holidays with a local holiday calendar (JSON/YAML)
       --overlay <OVERLAYS>
@@ -1556,8 +2399,10 @@ Options:
           Route batch file (JSON or YAML)
       --departure-time <DEPARTURE_TIME>
           Override the request departure time (RFC 3339)
-      --scenario <SCENARIO>
-          Override the request scenario with a local scenario file (JSON/YAML)
+      --scenario <ID_OR_FILE>
+          Run on the network of a scenario: the id (`id` or `id@version`) of a stored one, or a scenario file (JSON/YAML)
+      --plan <ID_OR_FILE>
+          Run the baseline and each scenario of a plan and compare them: the id of a stored plan, or a plan file (JSON/YAML). Writes JSON
       --holiday-calendar <HOLIDAY_CALENDAR>
           Replace the request holidays with a local holiday calendar (JSON/YAML)
       --overlay <OVERLAYS>
@@ -1590,8 +2435,10 @@ Options:
           Origin-destination pairs (JSON, YAML or CSV)
       --departure-time <DEPARTURE_TIME>
           Override the request departure time (RFC 3339)
-      --scenario <SCENARIO>
-          Override the request scenario with a local scenario file (JSON/YAML)
+      --scenario <ID_OR_FILE>
+          Run on the network of a scenario: the id (`id` or `id@version`) of a stored one, or a scenario file (JSON/YAML)
+      --plan <ID_OR_FILE>
+          Run the baseline and each scenario of a plan and compare them: the id of a stored plan, or a plan file (JSON/YAML). Writes JSON
       --holiday-calendar <HOLIDAY_CALENDAR>
           Replace the request holidays with a local holiday calendar (JSON/YAML)
       --overlay <OVERLAYS>
@@ -1626,8 +2473,10 @@ Options:
           Destination point set (JSON, YAML or CSV)
       --departure-time <DEPARTURE_TIME>
           Override the request departure time (RFC 3339)
-      --scenario <SCENARIO>
-          Override the request scenario with a local scenario file (JSON/YAML)
+      --scenario <ID_OR_FILE>
+          Run on the network of a scenario: the id (`id` or `id@version`) of a stored one, or a scenario file (JSON/YAML)
+      --plan <ID_OR_FILE>
+          Run the baseline and each scenario of a plan and compare them: the id of a stored plan, or a plan file (JSON/YAML). Writes JSON
       --holiday-calendar <HOLIDAY_CALENDAR>
           Replace the request holidays with a local holiday calendar (JSON/YAML)
       --overlay <OVERLAYS>
@@ -1668,8 +2517,10 @@ Options:
           What the thresholds bound. With `money` or `generalized-cost` the thresholds and the longest travel time are in that unit [default: travel-time] [possible values: travel-time, money, generalized-cost]
       --departure-time <DEPARTURE_TIME>
           Override the request departure time (RFC 3339)
-      --scenario <SCENARIO>
-          Override the request scenario with a local scenario file (JSON/YAML)
+      --scenario <ID_OR_FILE>
+          Run on the network of a scenario: the id (`id` or `id@version`) of a stored one, or a scenario file (JSON/YAML)
+      --plan <ID_OR_FILE>
+          Run the baseline and each scenario of a plan and compare them: the id of a stored plan, or a plan file (JSON/YAML). Writes JSON
       --holiday-calendar <HOLIDAY_CALENDAR>
           Replace the request holidays with a local holiday calendar (JSON/YAML)
       --overlay <OVERLAYS>
@@ -1702,8 +2553,10 @@ Options:
           Request file (JSON or YAML)
       --departure-time <DEPARTURE_TIME>
           Override the request departure time (RFC 3339)
-      --scenario <SCENARIO>
-          Override the request scenario with a local scenario file (JSON/YAML)
+      --scenario <ID_OR_FILE>
+          Run on the network of a scenario: the id (`id` or `id@version`) of a stored one, or a scenario file (JSON/YAML)
+      --plan <ID_OR_FILE>
+          Run the baseline and each scenario of a plan and compare them: the id of a stored plan, or a plan file (JSON/YAML). Writes JSON
       --holiday-calendar <HOLIDAY_CALENDAR>
           Replace the request holidays with a local holiday calendar (JSON/YAML)
       --overlay <OVERLAYS>
@@ -1736,8 +2589,10 @@ Options:
           Request file (JSON or YAML)
       --departure-time <DEPARTURE_TIME>
           Override the request departure time (RFC 3339)
-      --scenario <SCENARIO>
-          Override the request scenario with a local scenario file (JSON/YAML)
+      --scenario <ID_OR_FILE>
+          Run on the network of a scenario: the id (`id` or `id@version`) of a stored one, or a scenario file (JSON/YAML)
+      --plan <ID_OR_FILE>
+          Run the baseline and each scenario of a plan and compare them: the id of a stored plan, or a plan file (JSON/YAML). Writes JSON
       --holiday-calendar <HOLIDAY_CALENDAR>
           Replace the request holidays with a local holiday calendar (JSON/YAML)
       --overlay <OVERLAYS>
@@ -1768,8 +2623,10 @@ Options:
           Request file (JSON or YAML)
       --departure-time <DEPARTURE_TIME>
           Override the request departure time (RFC 3339)
-      --scenario <SCENARIO>
-          Override the request scenario with a local scenario file (JSON/YAML)
+      --scenario <ID_OR_FILE>
+          Run on the network of a scenario: the id (`id` or `id@version`) of a stored one, or a scenario file (JSON/YAML)
+      --plan <ID_OR_FILE>
+          Run the baseline and each scenario of a plan and compare them: the id of a stored plan, or a plan file (JSON/YAML). Writes JSON
       --holiday-calendar <HOLIDAY_CALENDAR>
           Replace the request holidays with a local holiday calendar (JSON/YAML)
       --overlay <OVERLAYS>
@@ -1805,17 +2662,49 @@ Options:
 ```text
 Find a public transit journey in an imported GTFS feed
 
-Usage: netweevil analyze transit-route [OPTIONS] --feed <FEED> --request <REQUEST>
+Usage: netweevil analyze transit-route [OPTIONS] --request <REQUEST>
 
 Options:
       --feed <FEED>
-          Id of an imported transit feed
+          Id of an imported transit feed, or `catalog:<region>/<name>` for a feed of the catalogue, which is fetched on first use. Repeat it to search several feeds as one network. `catalog:<region>` gives all usable feeds of a region
 
       --output <OUTPUT>
           Output on stdout: `text`, or `json` for one JSON document when the command ends
           
           [default: text]
           [possible values: text, json]
+
+      --feed-set <SET>
+          Name of a feed set (`transit feed-set save`) in place of `--feed`
+
+      --realtime <MODE>
+          Use live data: the sources of the feed catalogue and of `transit realtime add` are read once [default: off]
+
+          Possible values:
+          - off:      The schedule only
+          - auto:     Live data where it is in time, else the schedule
+          - required: Fail when a feed of the journey has no live data in time
+
+      --keep-duplicates
+          Keep every copy of a run that several feeds have. Without it, one copy counts
+
+      --edit <EDIT>
+          Timetable edit on top of the feeds, as `<edit>[@<version>][:<variant>]` for a stored one or as `<file>.json[:<variant>]`. Repeat it to stack edits; the first is the lowest. Without a feed the analysis uses the feeds that the edit was made for
+
+      --edit-dataset <DATASET>
+          Dataset whose streets and rail tracks the new lines of an edit follow
+
+      --edit-profile <FILE>
+          Compiled profile for lines that follow streets, or the foot profile of the transfers at new stops; repeatable
+
+      --offline
+          Never use the network: a `catalog:` feed must be in the workspace, or its file must be downloaded already
+
+      --scenario <ID_OR_FILE>
+          Run on the network of a scenario: the id (`id` or `id@version`) of a stored one, or a scenario file (JSON/YAML)
+
+      --plan <ID_OR_FILE>
+          Run the baseline and each scenario of a plan and compare them: the id of a stored plan, or a plan file (JSON/YAML). Writes JSON
 
       --request <REQUEST>
           Transit route request (JSON)
@@ -1870,17 +2759,49 @@ Options:
 ```text
 Find a public transit journey for each request in a batch file
 
-Usage: netweevil analyze transit-batch [OPTIONS] --feed <FEED> --requests <REQUESTS>
+Usage: netweevil analyze transit-batch [OPTIONS] --requests <REQUESTS>
 
 Options:
       --feed <FEED>
-          Id of an imported transit feed
+          Id of an imported transit feed, or `catalog:<region>/<name>` for a feed of the catalogue, which is fetched on first use. Repeat it to search several feeds as one network. `catalog:<region>` gives all usable feeds of a region
 
       --output <OUTPUT>
           Output on stdout: `text`, or `json` for one JSON document when the command ends
           
           [default: text]
           [possible values: text, json]
+
+      --feed-set <SET>
+          Name of a feed set (`transit feed-set save`) in place of `--feed`
+
+      --realtime <MODE>
+          Use live data: the sources of the feed catalogue and of `transit realtime add` are read once [default: off]
+
+          Possible values:
+          - off:      The schedule only
+          - auto:     Live data where it is in time, else the schedule
+          - required: Fail when a feed of the journey has no live data in time
+
+      --keep-duplicates
+          Keep every copy of a run that several feeds have. Without it, one copy counts
+
+      --edit <EDIT>
+          Timetable edit on top of the feeds, as `<edit>[@<version>][:<variant>]` for a stored one or as `<file>.json[:<variant>]`. Repeat it to stack edits; the first is the lowest. Without a feed the analysis uses the feeds that the edit was made for
+
+      --edit-dataset <DATASET>
+          Dataset whose streets and rail tracks the new lines of an edit follow
+
+      --edit-profile <FILE>
+          Compiled profile for lines that follow streets, or the foot profile of the transfers at new stops; repeatable
+
+      --offline
+          Never use the network: a `catalog:` feed must be in the workspace, or its file must be downloaded already
+
+      --scenario <ID_OR_FILE>
+          Run on the network of a scenario: the id (`id` or `id@version`) of a stored one, or a scenario file (JSON/YAML)
+
+      --plan <ID_OR_FILE>
+          Run the baseline and each scenario of a plan and compare them: the id of a stored plan, or a plan file (JSON/YAML). Writes JSON
 
       --requests <REQUESTS>
           Transit batch file (JSON) with a `requests` list
@@ -1937,6 +2858,8 @@ Options:
       --output <OUTPUT>          Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
       --profile <PROFILE>        Routing profile file (YAML or TOML)
       --request <REQUEST>        Trip request (.json, .yml or .yaml)
+      --scenario <ID_OR_FILE>    Run on the network of a scenario: the id (`id` or `id@version`) of a stored one, or a scenario file (JSON/YAML)
+      --plan <ID_OR_FILE>        Run the baseline and each scenario of a plan and compare them: the id of a stored plan, or a plan file (JSON/YAML). Writes JSON
       --cost-model <COST_MODEL>  Route under a cost model file (JSON/YAML): rates, tolls, cost zones and the objective. Replaces the `cost_model` of the request
       --out <OUT>                `.json` writes the full result; `.geojson` writes legs and stops
   -h, --help                     Print help
@@ -1963,7 +2886,10 @@ Options:
           Routing profile file (YAML or TOML). Repeat it for every street mode; a mode names a profile by its id and the first is the default
 
       --feed <FEED>
-          Id of an imported transit feed. Repeat it for every feed a transit mode uses
+          Id of an imported transit feed. Repeat it for every feed a transit mode uses. `catalog:<region>/<name>` fetches a feed of the catalogue on first use, and `catalog:<region>` all feeds of a region; a mode then names the feed as `fi_hsl` for `fi/hsl`
+
+      --offline
+          Never use the network: a `catalog:` feed must be in the workspace, or its file must be downloaded already
 
       --request <REQUEST>
           Location-allocation request (.json, .yml or .yaml), as the `request` of `POST /v1/location-allocation` or the whole payload. The flags below replace parts of it
@@ -1993,7 +2919,18 @@ Options:
           Candidate sites at the centres of H3 cells of this resolution over the demand
 
       --mode <NAME[:CUTOFF_S]>
-          Travel mode as `NAME[:CUTOFF_S]`, where NAME is the id of a `--profile` (a street mode) or of a `--feed` (a transit mode, which needs `--datetime`). Repeat it; replaces the modes of the request
+          Travel mode as `NAME[:CUTOFF_S]`, where NAME is the id of a `--profile` (a street mode) or of a `--feed` (a transit mode, which needs `--datetime`). `FEED+FEED` is one transit mode over several feeds. Repeat it; replaces the modes of the request
+
+      --realtime <MODE>
+          Live data in the transit modes given by `--mode` [default: off]
+
+          Possible values:
+          - off:      The schedule only
+          - auto:     Live data where it is in time, else the schedule
+          - required: Fail when a feed of the journey has no live data in time
+
+      --edit <EDIT>
+          Timetable edit of the transit modes given by `--mode`, as `<edit>[@<version>][:<variant>]` or `<file>.json[:<variant>]`; repeatable, the lowest first
 
       --datetime <DATETIME>
           Deadline (demand travels to the facility) or departure of transit modes given by `--mode`, as local `YYYY-MM-DDTHH:MM:SS`
@@ -2022,6 +2959,12 @@ Options:
 
       --scenario <SCENARIO>
           Scenario written to a `.geojson` or `.csv` result and to `--store-layer`; the base problem when absent
+
+      --network-scenario <ID_OR_FILE>
+          Run on the street network of a planner scenario: the id of a stored one, or a scenario file (JSON/YAML). (`--scenario` names a scenario of the demand.)
+
+      --plan <ID_OR_FILE>
+          Run the baseline and each scenario of a plan and compare them: the id of a stored plan, or a plan file (JSON/YAML). Writes JSON
 
       --store-layer <STORE_LAYER>
           Store the allocation as this cell layer. Needs demand from cells
@@ -2064,6 +3007,12 @@ Options:
 
       --profile <PROFILE>
           Routing profile file (YAML or TOML). Repeat it for every profile a vehicle type uses; a type names a profile by its id and the first is the default
+
+      --scenario <ID_OR_FILE>
+          Run on the network of a scenario: the id (`id` or `id@version`) of a stored one, or a scenario file (JSON/YAML)
+
+      --plan <ID_OR_FILE>
+          Run the baseline and each scenario of a plan and compare them: the id of a stored plan, or a plan file (JSON/YAML). Writes JSON
 
       --request <REQUEST>
           The problem: a vehicle routing request (.json, .yml or .yaml), as the `request` of `POST /v1/vrp` or the whole payload; a VROOM problem (.json); a VRPLIB instance (.vrp); or a Solomon instance (.txt). The flags below replace parts of a request
@@ -2181,6 +3130,615 @@ Options:
   -h, --help               Print help
 ```
 
+### `netweevil scenario` { #netweevil-scenario }
+
+```text
+Store, check, share and convert scenarios, parts and plans
+
+Usage: netweevil scenario [OPTIONS] <COMMAND>
+
+Commands:
+  list     List the stored parts, scenarios, plans and edit logs
+  show     Print a stored document
+  save     Store a part, scenario or plan file as a new version
+  delete   Delete all versions of a document
+  export   Write a document and everything it uses to one file
+  import   Store the documents of an exported file
+  check    Compare a document with a dataset, for example after an update
+  resolve  Show which edges a scenario, or each scenario of a plan, changes
+  convert  Make a planner document from an overlay, a scenario batch, a study, a simulation scenario or a GTFS editor scenario
+  help     Print this message or the help of the given subcommand(s)
+
+Options:
+      --output <OUTPUT>  Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
+  -h, --help             Print help
+```
+
+#### `netweevil scenario list` { #netweevil-scenario-list }
+
+```text
+List the stored parts, scenarios, plans and edit logs
+
+Usage: netweevil scenario list [OPTIONS]
+
+Options:
+      --kind <KIND>      Only documents of this kind [possible values: part, scenario, plan, edits]
+      --output <OUTPUT>  Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
+  -h, --help             Print help
+```
+
+#### `netweevil scenario show` { #netweevil-scenario-show }
+
+```text
+Print a stored document
+
+Usage: netweevil scenario show [OPTIONS] <ID>
+
+Arguments:
+  <ID>  Id of the document (`id` or `id@version`)
+
+Options:
+      --kind <KIND>      [default: scenario] [possible values: part, scenario, plan, edits]
+      --output <OUTPUT>  Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
+  -h, --help             Print help
+```
+
+#### `netweevil scenario save` { #netweevil-scenario-save }
+
+```text
+Store a part, scenario or plan file as a new version
+
+Usage: netweevil scenario save [OPTIONS] <FILE>
+
+Arguments:
+  <FILE>  Document (JSON/YAML) with its `schema`
+
+Options:
+      --expected-version <EXPECTED_VERSION>
+          Fail when another version than this one is the newest; 0 for a new document
+      --output <OUTPUT>
+          Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
+      --author <AUTHOR>
+          Name of the person who saves this version
+      --comment <COMMENT>
+          Reason for this version
+      --dataset <DATASET>
+          Dataset that the document belongs to, with `--profile`. Edge ids in the document can then follow an update of the dataset
+      --profile <PROFILE>
+          Routing profile file that loads with `--dataset`
+  -h, --help
+          Print help
+```
+
+#### `netweevil scenario delete` { #netweevil-scenario-delete }
+
+```text
+Delete all versions of a document
+
+Usage: netweevil scenario delete [OPTIONS] <ID>
+
+Arguments:
+  <ID>  Id of the document
+
+Options:
+      --kind <KIND>      [default: scenario] [possible values: part, scenario, plan, edits]
+      --output <OUTPUT>  Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
+      --force            Delete it although other documents use it
+  -h, --help             Print help
+```
+
+#### `netweevil scenario export` { #netweevil-scenario-export }
+
+```text
+Write a document and everything it uses to one file
+
+Usage: netweevil scenario export [OPTIONS] --out <OUT> <ID>
+
+Arguments:
+  <ID>  Id of the document (`id` or `id@version`)
+
+Options:
+      --kind <KIND>      [default: scenario] [possible values: part, scenario, plan, edits]
+      --output <OUTPUT>  Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
+      --out <OUT>        Bundle file (JSON)
+  -h, --help             Print help
+```
+
+#### `netweevil scenario import` { #netweevil-scenario-import }
+
+```text
+Store the documents of an exported file
+
+Usage: netweevil scenario import [OPTIONS] <FILE>
+
+Arguments:
+  <FILE>  Bundle file that `scenario export` wrote
+
+Options:
+      --output <OUTPUT>  Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
+  -h, --help             Print help
+```
+
+#### `netweevil scenario check` { #netweevil-scenario-check }
+
+```text
+Compare a document with a dataset, for example after an update
+
+Usage: netweevil scenario check [OPTIONS] --dataset <DATASET> --profile <PROFILE> <DOCUMENT>
+
+Arguments:
+  <DOCUMENT>  Id of a stored document, or a file
+
+Options:
+      --kind <KIND>        [default: scenario] [possible values: part, scenario, plan, edits]
+      --output <OUTPUT>    Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
+      --dataset <DATASET>  Id of an imported dataset
+      --profile <PROFILE>  Routing profile file (YAML or TOML). Repeat it for more profiles; the first is the default
+      --migrate            Store new versions with the edge ids of the dataset
+      --out <OUT>          Report (JSON). Omit it to print the report
+  -h, --help               Print help
+```
+
+#### `netweevil scenario resolve` { #netweevil-scenario-resolve }
+
+```text
+Show which edges a scenario, or each scenario of a plan, changes
+
+Usage: netweevil scenario resolve [OPTIONS] --dataset <DATASET> --profile <PROFILE> <DOCUMENT>
+
+Arguments:
+  <DOCUMENT>  Id of a stored document, or a file
+
+Options:
+      --kind <KIND>        `scenario` or `plan` [default: scenario] [possible values: part, scenario, plan, edits]
+      --output <OUTPUT>    Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
+      --dataset <DATASET>  Id of an imported dataset
+      --profile <PROFILE>  Routing profile file (YAML or TOML). Repeat it for more profiles; the first is the default
+      --edges              List the ids of the changed edges
+  -h, --help               Print help
+```
+
+#### `netweevil scenario convert` { #netweevil-scenario-convert }
+
+```text
+Make a planner document from an overlay, a scenario batch, a study, a simulation scenario or a GTFS editor scenario
+
+Usage: netweevil scenario convert [OPTIONS] --out <OUT> <FILE>
+
+Arguments:
+  <FILE>  Overlay file, `scenario-batch` request, `experiment` study, simulation scenario or GTFS editor scenario
+
+Options:
+      --output <OUTPUT>          Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
+      --variant <VARIANTS>       A simulation scenario that becomes a scenario of the plan, with what it changes of the first file. Repeat it for more
+      --profile-id <PROFILE_ID>  Profile id for the analyses of a scenario batch
+      --out <OUT>                Planner document (JSON)
+  -h, --help                     Print help
+```
+
+### `netweevil plan` { #netweevil-plan }
+
+```text
+Compare the scenarios of a plan over its analyses
+
+Usage: netweevil plan [OPTIONS] <COMMAND>
+
+Commands:
+  run     Run the analyses of a plan for the baseline and each scenario
+  report  Make one HTML report from the results of a plan
+  export  Write the differences or indicators of a plan result as a table
+  help    Print this message or the help of the given subcommand(s)
+
+Options:
+      --output <OUTPUT>  Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
+  -h, --help             Print help
+```
+
+#### `netweevil plan run` { #netweevil-plan-run }
+
+```text
+Run the analyses of a plan for the baseline and each scenario
+
+Usage: netweevil plan run [OPTIONS] --dataset <DATASET> --profile <PROFILE> [PLAN]
+
+Arguments:
+  [PLAN]  Id of a stored plan, or a plan file (JSON/YAML)
+
+Options:
+      --output <OUTPUT>
+          Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
+      --resume <RUN_ID>
+          Go on with a run that stopped: the name of its directory in `.netweevil/runs`. Analyses and simulations that are done stay
+      --dataset <DATASET>
+          Id of an imported dataset
+      --profile <PROFILE>
+          Routing profile file (YAML or TOML). Repeat it for more profiles; the first is the default
+      --traffic <TRAFFIC>
+          Id of an imported traffic set
+      --transit-feed <FEED>
+          Imported transit feed that the transit analyses of the plan use. Repeat it for more
+      --analysis <ANALYSIS>
+          Run this analysis in place of those of the plan: the path of an endpoint without `/v1/`, such as `matrix`
+      --request <REQUEST>
+          Request body (JSON/YAML) of `--analysis`
+      --report <REPORT>
+          Report (HTML) of all analyses of the run
+      --out <OUT>
+          Directory for a copy of each result and its exports
+      --export <EXPORT>
+          Format to write to `--out` besides JSON: geojson, gpkg, csv, parquet or arrow. Repeat it for more
+      --max-differences <MAX_DIFFERENCES>
+          Items that differ to list for each scenario [default: 1000]
+  -h, --help
+          Print help
+```
+
+#### `netweevil plan report` { #netweevil-plan-report }
+
+```text
+Make one HTML report from the results of a plan
+
+Usage: netweevil plan report [OPTIONS] --out <OUT> <RESULTS>...
+
+Arguments:
+  <RESULTS>...  Result files (JSON) of `plan run` or of an analysis with `--plan`
+
+Options:
+      --out <OUT>        Report file (HTML)
+      --output <OUTPUT>  Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
+  -h, --help             Print help
+```
+
+#### `netweevil plan export` { #netweevil-plan-export }
+
+```text
+Write the differences or indicators of a plan result as a table
+
+Usage: netweevil plan export [OPTIONS] --out <OUT> <RESULT>
+
+Arguments:
+  <RESULT>
+          Result file (JSON) of `plan run` or of an analysis with `--plan`
+
+Options:
+      --out <OUT>
+          Output file: `.geojson`, `.gpkg`, `.csv`, `.parquet`, `.arrow` or `.html`. GeoJSON and GeoPackage hold both tables
+
+      --output <OUTPUT>
+          Output on stdout: `text`, or `json` for one JSON document when the command ends
+          
+          [default: text]
+          [possible values: text, json]
+
+      --table <TABLE>
+          Table for a format that holds one
+
+          Possible values:
+          - differences: One row for each item that differs
+          - indicators:  One row for each indicator and scenario
+          
+          [default: differences]
+
+  -h, --help
+          Print help (see a summary with '-h')
+```
+
+### `netweevil edits` { #netweevil-edits }
+
+```text
+Change the street network, with undo, history and change files
+
+Usage: netweevil edits [OPTIONS] <COMMAND>
+
+Commands:
+  change   Add operations to a log, which starts with the first ones
+  undo     Take back the last change
+  redo     Put back the change that the last undo took away
+  goto     Return to an earlier state of a log
+  name     Give a state of a log a name
+  history  List the changes of a log, the newest first
+  show     Print the operations that hold in a state of a log
+  compare  Compare two states of a log: edges, nodes and turns that were added, removed or changed
+  export   Write a state of a log as an OSM change file or as GeoJSON
+  import   Read an OSM change file or GeoJSON into a log
+  apply    Put the edits of a log into the dataset itself
+  help     Print this message or the help of the given subcommand(s)
+
+Options:
+      --output <OUTPUT>  Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
+  -h, --help             Print help
+```
+
+#### `netweevil edits change` { #netweevil-edits-change }
+
+```text
+Add operations to a log, which starts with the first ones
+
+Usage: netweevil edits change [OPTIONS] --dataset <DATASET> --profile <PROFILE> --operations <OPERATIONS> <ID>
+
+Arguments:
+  <ID>  Id of the edit log. A new id starts a log
+
+Options:
+      --dataset <DATASET>
+          Id of an imported dataset
+      --output <OUTPUT>
+          Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
+      --profile <PROFILE>
+          Routing profile file (YAML or TOML). Repeat it for more profiles; the first is the default
+      --expected-version <EXPECTED_VERSION>
+          Fail when another version than this one is the newest; 0 for a new log
+      --author <AUTHOR>
+          Name of the person who makes the change
+      --comment <COMMENT>
+          Reason for the change
+      --dry-run
+          Check the change and print what it does, but store nothing
+      --operations <OPERATIONS>
+          Operations (JSON/YAML): a list, or a document with `operations`
+  -h, --help
+          Print help
+```
+
+#### `netweevil edits undo` { #netweevil-edits-undo }
+
+```text
+Take back the last change
+
+Usage: netweevil edits undo [OPTIONS] --dataset <DATASET> --profile <PROFILE> <ID>
+
+Arguments:
+  <ID>  Id of the edit log. A new id starts a log
+
+Options:
+      --dataset <DATASET>
+          Id of an imported dataset
+      --output <OUTPUT>
+          Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
+      --profile <PROFILE>
+          Routing profile file (YAML or TOML). Repeat it for more profiles; the first is the default
+      --expected-version <EXPECTED_VERSION>
+          Fail when another version than this one is the newest; 0 for a new log
+      --author <AUTHOR>
+          Name of the person who makes the change
+      --comment <COMMENT>
+          Reason for the change
+      --dry-run
+          Check the change and print what it does, but store nothing
+  -h, --help
+          Print help
+```
+
+#### `netweevil edits redo` { #netweevil-edits-redo }
+
+```text
+Put back the change that the last undo took away
+
+Usage: netweevil edits redo [OPTIONS] --dataset <DATASET> --profile <PROFILE> <ID>
+
+Arguments:
+  <ID>  Id of the edit log. A new id starts a log
+
+Options:
+      --dataset <DATASET>
+          Id of an imported dataset
+      --output <OUTPUT>
+          Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
+      --profile <PROFILE>
+          Routing profile file (YAML or TOML). Repeat it for more profiles; the first is the default
+      --expected-version <EXPECTED_VERSION>
+          Fail when another version than this one is the newest; 0 for a new log
+      --author <AUTHOR>
+          Name of the person who makes the change
+      --comment <COMMENT>
+          Reason for the change
+      --dry-run
+          Check the change and print what it does, but store nothing
+  -h, --help
+          Print help
+```
+
+#### `netweevil edits goto` { #netweevil-edits-goto }
+
+```text
+Return to an earlier state of a log
+
+Usage: netweevil edits goto [OPTIONS] --dataset <DATASET> --profile <PROFILE> --state <STATE> <ID>
+
+Arguments:
+  <ID>  Id of the edit log. A new id starts a log
+
+Options:
+      --dataset <DATASET>
+          Id of an imported dataset
+      --output <OUTPUT>
+          Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
+      --profile <PROFILE>
+          Routing profile file (YAML or TOML). Repeat it for more profiles; the first is the default
+      --expected-version <EXPECTED_VERSION>
+          Fail when another version than this one is the newest; 0 for a new log
+      --author <AUTHOR>
+          Name of the person who makes the change
+      --comment <COMMENT>
+          Reason for the change
+      --dry-run
+          Check the change and print what it does, but store nothing
+      --state <STATE>
+          Version of the log or the name of a state
+  -h, --help
+          Print help
+```
+
+#### `netweevil edits name` { #netweevil-edits-name }
+
+```text
+Give a state of a log a name
+
+Usage: netweevil edits name [OPTIONS] --dataset <DATASET> --profile <PROFILE> --name <NAME> <ID>
+
+Arguments:
+  <ID>  Id of the edit log. A new id starts a log
+
+Options:
+      --dataset <DATASET>
+          Id of an imported dataset
+      --output <OUTPUT>
+          Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
+      --profile <PROFILE>
+          Routing profile file (YAML or TOML). Repeat it for more profiles; the first is the default
+      --expected-version <EXPECTED_VERSION>
+          Fail when another version than this one is the newest; 0 for a new log
+      --author <AUTHOR>
+          Name of the person who makes the change
+      --comment <COMMENT>
+          Reason for the change
+      --dry-run
+          Check the change and print what it does, but store nothing
+      --name <NAME>
+          The name: letters, digits, `-`, `_` and `.`, not a number
+      --state <STATE>
+          Version of the log or the name of a state. Omit it for the current state
+  -h, --help
+          Print help
+```
+
+#### `netweevil edits history` { #netweevil-edits-history }
+
+```text
+List the changes of a log, the newest first
+
+Usage: netweevil edits history [OPTIONS] <ID>
+
+Arguments:
+  <ID>  Id of the edit log
+
+Options:
+      --output <OUTPUT>  Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
+  -h, --help             Print help
+```
+
+#### `netweevil edits show` { #netweevil-edits-show }
+
+```text
+Print the operations that hold in a state of a log
+
+Usage: netweevil edits show [OPTIONS] <ID>
+
+Arguments:
+  <ID>  Id of the edit log
+
+Options:
+      --output <OUTPUT>  Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
+      --state <STATE>    Version of the log or the name of a state. Omit it for the current state
+  -h, --help             Print help
+```
+
+#### `netweevil edits compare` { #netweevil-edits-compare }
+
+```text
+Compare two states of a log: edges, nodes and turns that were added, removed or changed
+
+Usage: netweevil edits compare [OPTIONS] --dataset <DATASET> --profile <PROFILE> <ID>
+
+Arguments:
+  <ID>  Id of the edit log
+
+Options:
+      --dataset <DATASET>  Id of an imported dataset
+      --output <OUTPUT>    Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
+      --profile <PROFILE>  Routing profile file (YAML or TOML). Repeat it for more profiles; the first is the default
+      --from <FROM>        Version, name, or `base` for the dataset without edits [default: base]
+      --to <TO>            Version or name. Omit it for the current state
+      --out <OUT>          Report: `.json`, or `.geojson` for a map. Omit it to print the counts
+  -h, --help               Print help
+```
+
+#### `netweevil edits export` { #netweevil-edits-export }
+
+```text
+Write a state of a log as an OSM change file or as GeoJSON
+
+Usage: netweevil edits export [OPTIONS] --dataset <DATASET> --profile <PROFILE> --out <OUT> <ID>
+
+Arguments:
+  <ID>  Id of the edit log
+
+Options:
+      --dataset <DATASET>  Id of an imported dataset
+      --output <OUTPUT>    Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
+      --profile <PROFILE>  Routing profile file (YAML or TOML). Repeat it for more profiles; the first is the default
+      --state <STATE>      Version or name. Omit it for the current state
+      --out <OUT>          `.osc` for an OSM change file, `.geojson` or `.json` for GeoJSON
+  -h, --help               Print help
+```
+
+#### `netweevil edits import` { #netweevil-edits-import }
+
+```text
+Read an OSM change file or GeoJSON into a log
+
+Usage: netweevil edits import [OPTIONS] --dataset <DATASET> --profile <PROFILE> --file <FILE> <ID>
+
+Arguments:
+  <ID>  Id of the edit log. A new id starts a log
+
+Options:
+      --dataset <DATASET>
+          Id of an imported dataset
+      --output <OUTPUT>
+          Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
+      --profile <PROFILE>
+          Routing profile file (YAML or TOML). Repeat it for more profiles; the first is the default
+      --expected-version <EXPECTED_VERSION>
+          Fail when another version than this one is the newest; 0 for a new log
+      --author <AUTHOR>
+          Name of the person who makes the change
+      --comment <COMMENT>
+          Reason for the change
+      --dry-run
+          Check the change and print what it does, but store nothing
+      --file <FILE>
+          `.osc` change file, or `.geojson` or `.json` with features
+  -h, --help
+          Print help
+```
+
+#### `netweevil edits apply` { #netweevil-edits-apply }
+
+```text
+Put the edits of a log into the dataset itself.
+
+The dataset is updated with an OSM change file. Its state before is kept: `dataset states` lists the states and `dataset restore` brings one back.
+
+Usage: netweevil edits apply [OPTIONS] --dataset <DATASET> --profile <PROFILE> <ID>
+
+Arguments:
+  <ID>
+          Id of the edit log
+
+Options:
+      --dataset <DATASET>
+          Id of an imported dataset
+
+      --output <OUTPUT>
+          Output on stdout: `text`, or `json` for one JSON document when the command ends
+          
+          [default: text]
+          [possible values: text, json]
+
+      --profile <PROFILE>
+          Routing profile file (YAML or TOML). Repeat it for more profiles; the first is the default
+
+      --author <AUTHOR>
+          Name of the person who applies the edits
+
+      --partial
+          Leave out the edits that OSM data cannot hold, such as costs
+
+  -h, --help
+          Print help (see a summary with '-h')
+```
+
 ### `netweevil experiment` { #netweevil-experiment }
 
 ```text
@@ -2256,7 +3814,7 @@ Usage: netweevil simulate run [OPTIONS] --dataset <DATASET> <SCENARIO>
 
 Arguments:
   <SCENARIO>
-          Scenario file (YAML/TOML/JSON)
+          Simulation scenario file (YAML/TOML/JSON)
 
 Options:
       --dataset <DATASET>
@@ -2270,6 +3828,18 @@ Options:
 
       --profile <PROFILES>
           Profile files; every fleet's profile_id must resolve to one of these (compile them first with `netweevil profile compile`)
+
+      --scenario <ID_OR_FILE>
+          Run on the network of a scenario: the id (`id` or `id@version`) of a stored one, or a scenario file (JSON/YAML)
+
+      --plan <ID_OR_FILE>
+          Run the baseline and each scenario of a plan and compare them: the id of a stored plan, or a plan file (JSON/YAML). Writes JSON
+
+      --seeds <COUNT_OR_LIST>
+          Run several seeds and report the spread: a number of seeds, or a list such as `1,2,3`
+
+      --keep-results
+          With `--scenario`, `--plan` or `--seeds`: also write the full result of every run
 
       --engine <ENGINE>
           Engine of the run; the scenario decides when the flag is absent
@@ -2581,6 +4151,7 @@ Commands:
   http        Measure a corpus against a running HTTP routing server
   compare     Compare two benchmark JSON reports of the same corpus
   trip        Measure trip optimization quality and latency on real stop matrices
+  transit     Measure transit routes and service areas over one or several feeds
   traffic     Measure bucket customization, live swaps and route latency with traffic
   cost-model  Measure cost model preparation and route and matrix latency under a cost model
   bulk        Measure a bulk workload against a running API through the JSON endpoint and the Arrow endpoint, and compare the values they return
@@ -2850,6 +4421,89 @@ Options:
           Write the machine-readable report here
   -h, --help
           Print help
+```
+
+#### `netweevil bench transit` { #netweevil-bench-transit }
+
+```text
+Measure transit routes and service areas over one or several feeds
+
+Usage: netweevil bench transit [OPTIONS] --datetime <DATETIME>
+
+Options:
+      --feed <FEED>
+          Id of an imported transit feed, or `catalog:<region>/<name>` for a feed of the catalogue, which is fetched on first use. Repeat it to search several feeds as one network. `catalog:<region>` gives all usable feeds of a region
+
+      --output <OUTPUT>
+          Output on stdout: `text`, or `json` for one JSON document when the command ends
+          
+          [default: text]
+          [possible values: text, json]
+
+      --feed-set <SET>
+          Name of a feed set (`transit feed-set save`) in place of `--feed`
+
+      --realtime <MODE>
+          Use live data: the sources of the feed catalogue and of `transit realtime add` are read once [default: off]
+
+          Possible values:
+          - off:      The schedule only
+          - auto:     Live data where it is in time, else the schedule
+          - required: Fail when a feed of the journey has no live data in time
+
+      --keep-duplicates
+          Keep every copy of a run that several feeds have. Without it, one copy counts
+
+      --edit <EDIT>
+          Timetable edit on top of the feeds, as `<edit>[@<version>][:<variant>]` for a stored one or as `<file>.json[:<variant>]`. Repeat it to stack edits; the first is the lowest. Without a feed the analysis uses the feeds that the edit was made for
+
+      --edit-dataset <DATASET>
+          Dataset whose streets and rail tracks the new lines of an edit follow
+
+      --edit-profile <FILE>
+          Compiled profile for lines that follow streets, or the foot profile of the transfers at new stops; repeatable
+
+      --offline
+          Never use the network: a `catalog:` feed must be in the workspace, or its file must be downloaded already
+
+      --datetime <DATETIME>
+          Local date and time of the requests, such as 2026-12-14T08:00:00
+
+      --count <COUNT>
+          Number of routes of each kind
+          
+          [default: 100]
+
+      --service-areas <SERVICE_AREAS>
+          Number of service areas
+          
+          [default: 20]
+
+      --max-travel-time-s <MAX_TRAVEL_TIME_S>
+          Longest journey of a service area in seconds
+          
+          [default: 3600]
+
+      --search-window-s <SEARCH_WINDOW_S>
+          Search window of the routes in seconds
+          
+          [default: 14400]
+
+      --repeat <REPEAT>
+          Runs of each request; the fastest counts
+          
+          [default: 3]
+
+      --seed <SEED>
+          Seed of the requests
+          
+          [default: 1]
+
+      --json <JSON>
+          Write the machine-readable report here
+
+  -h, --help
+          Print help (see a summary with '-h')
 ```
 
 #### `netweevil bench traffic` { #netweevil-bench-traffic }
@@ -3251,10 +4905,16 @@ Options:
           Additional routing profile file to load; repeatable
 
       --transit-feed <TRANSIT_FEEDS>
-          Id of an imported transit feed to load; repeatable
+          Id of an imported transit feed to load, `catalog:<region>/<name>` for a feed of the catalogue, or `catalog:<region>` for all feeds of a region; repeatable
 
       --traffic <TRAFFIC>
           Historical traffic set (`netweevil traffic import`) for departure times; live updates work without one
+
+      --offline
+          Never use the network: a `catalog:` feed must be in the workspace, or its file must be downloaded already
+
+      --transit-realtime [<SECONDS>]
+          Poll the GTFS Realtime sources of the loaded feeds (`netweevil transit realtime add`), for requests with `realtime`. The value is the number of seconds between two requests to a source, at least 30
 
       --console-dir <CONSOLE_DIR>
           Built web console (`frontend/dist`) to serve at `/`; auto-detected

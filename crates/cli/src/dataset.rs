@@ -2,14 +2,14 @@ mod fetch;
 
 use std::path::PathBuf;
 
-use anyhow::Result;
+use anyhow::{Context, Result};
 use clap::{Args, Subcommand, ValueEnum};
 use netweevil_core::SourceFormat;
 use netweevil_ingest::{
     CompactionOptions, DEFAULT_COMPACTION_TOLERANCE_M, DEFAULT_MAX_FILL_GROWTH,
     DatasetImportOptions, DatasetImportProgress, DatasetImportStage, DatasetUpdateInput,
     DatasetUpdateOptions, DemImportOptions, ReorderPolicy, audit_geopackage_dataset,
-    import_dataset, load_gpkg_mapping, update_dataset,
+    import_dataset, load_gpkg_mapping, return_freed_memory_early, update_dataset,
 };
 use netweevil_persist::{WorkspacePaths, read_dataset_manifests, read_topology_bundle};
 
@@ -36,6 +36,52 @@ pub(crate) enum DatasetCommand {
     Audit(DatasetAuditArgs),
     /// List the imported datasets.
     List,
+    /// List the states that a dataset had before edits were applied to it.
+    States {
+        /// Id of the dataset.
+        dataset: String,
+    },
+    /// Make an earlier state of a dataset the present one.
+    ///
+    /// The present state is kept as a state too. A running API shows the
+    /// change after a reload.
+    Restore {
+        /// Id of the dataset.
+        dataset: String,
+        /// Number of the state, as `dataset states` lists it.
+        #[arg(long)]
+        state: u32,
+    },
+}
+
+pub(crate) fn dataset_states(paths: &WorkspacePaths, dataset: &str) -> Result<()> {
+    let present = netweevil_persist::read_dataset_manifest(paths, dataset)?;
+    let topology = |manifest: &netweevil_persist::manifest::DatasetManifest| {
+        let bundle = manifest.topology_bundle.as_ref();
+        bundle.map_or(String::new(), |bundle| bundle.bundle_id.0.clone())
+    };
+    let present = topology(&present);
+    for state in netweevil_persist::dataset_states(paths, dataset)? {
+        let topology = topology(&state.manifest);
+        println!(
+            "{}{} {} {topology}: {}",
+            if topology == present { "*" } else { " " },
+            state.state,
+            state.saved_at,
+            state.reason
+        );
+    }
+    println!("present topology: {present}");
+    Ok(())
+}
+
+pub(crate) fn dataset_restore(paths: &WorkspacePaths, dataset: &str, state: u32) -> Result<()> {
+    netweevil_persist::restore_dataset_state(paths, dataset, state)?;
+    println!("dataset '{dataset}' has state {state} again");
+    println!(
+        "compile the profiles again: run `netweevil profile compile`, or POST /v1/workspace/reload to a running API"
+    );
+    print_planner_check(paths, dataset, false)
 }
 
 #[derive(Args, Debug)]
@@ -157,6 +203,10 @@ pub(crate) struct DatasetUpdateArgs {
     /// which `--reorder auto` reorders.
     #[arg(long, default_value_t = DEFAULT_MAX_FILL_GROWTH)]
     max_fill_growth: f64,
+    /// Store new versions of the scenarios, parts and plans that name edges
+    /// by id. Without it the command only reports changes that differ.
+    #[arg(long)]
+    migrate_scenarios: bool,
 }
 
 #[derive(Debug, Clone, Copy, ValueEnum)]
@@ -200,6 +250,7 @@ impl From<SourceFormatArg> for SourceFormat {
 }
 
 pub(crate) fn dataset_import(paths: &WorkspacePaths, args: DatasetImportArgs) -> Result<()> {
+    return_freed_memory_early();
     let mut progress_line_len = 0_usize;
     let source_label = args
         .sources
@@ -314,7 +365,8 @@ pub(crate) fn dataset_compact(paths: &WorkspacePaths, args: DatasetCompactArgs) 
     println!(
         "compiled profiles for the previous build are stale: rerun `netweevil profile compile`, or POST /v1/workspace/reload to a running API"
     );
-    Ok(())
+    // Compaction numbers every edge anew.
+    print_planner_check(paths, &manifest.dataset_id.0, false)
 }
 
 pub(crate) fn dataset_update(paths: &WorkspacePaths, args: DatasetUpdateArgs) -> Result<()> {
@@ -397,9 +449,48 @@ pub(crate) fn dataset_update(paths: &WorkspacePaths, args: DatasetUpdateArgs) ->
         .collect::<Vec<_>>()
         .join(", ");
     println!("stages: {stages}");
+    print_planner_check(paths, &manifest.dataset_id.0, args.migrate_scenarios)?;
     println!(
         "compiled profiles for the previous build are stale: rerun `netweevil profile compile`, or POST /v1/workspace/reload to a running API"
     );
+    Ok(())
+}
+
+/// What the new build does to the stored scenarios.
+fn print_planner_check(paths: &WorkspacePaths, dataset_id: &str, migrate: bool) -> Result<()> {
+    let Some(found) = netweevil_api::check_planner_documents(paths, dataset_id, migrate)
+        .context("checking the stored scenarios")?
+    else {
+        return Ok(());
+    };
+    println!(
+        "scenario documents: {} checked, {} with changes that differ",
+        found.checked,
+        found.documents.len()
+    );
+    for document in &found.documents {
+        let name = |value: &serde_json::Value| value.as_str().unwrap_or_default().to_string();
+        for change in document["changes"].as_array().into_iter().flatten() {
+            if change["status"] != "ok" {
+                println!(
+                    "{} '{}' version {}: change '{}' is {}",
+                    name(&document["kind"]),
+                    name(&document["id"]),
+                    document["version"],
+                    name(&change["change"]),
+                    name(&change["status"])
+                );
+            }
+        }
+    }
+    for saved in &found.saved {
+        println!(
+            "stored {} '{}' version {}",
+            saved.kind.singular(),
+            saved.id,
+            saved.version
+        );
+    }
     Ok(())
 }
 

@@ -1,0 +1,82 @@
+# A lower speed limit and other signals on the streets inside the Groningen
+# ring road, with travel times and a simulation of the morning peak over
+# three seeds. Every scenario has the same fleet, demand and seeds, except
+# for `growth`, which changes the demand.
+#
+# Run with:
+#   netweevil plan run examples/scenarios/signal_speed_plan.yml \
+#     --dataset groningen_2026_05 --profile examples/profiles/car_research_v1.yml
+schema: netweevil.plan/1
+id: signal_speed
+label: Speed and signals inside the ring road
+scenarios:
+  - id: speed_30
+    label: 30 km/h
+    changes:
+      - id: streets
+        kind: set_edges
+        where:
+          area: &city
+            type: Polygon
+            coordinates: [[[6.538, 53.203], [6.586, 53.203], [6.594, 53.226], [6.572, 53.238], [6.540, 53.228], [6.538, 53.203]]]
+          highway: [secondary, tertiary, unclassified, residential]
+          max_speed_kph: {above: 30}
+        set: {max_speed_kph: 30}
+  - id: signals
+    label: Longer cycles, and priority for buses
+    changes:
+      - id: cycles
+        kind: signals
+        where: {area: *city}
+        plan: {cycle_s: 90, green_share: 0.45}
+        priority: {modes: [bus], early_green_s: 10, extension_s: 10}
+  - id: both
+    label: 30 km/h and longer cycles
+    changes:
+      - id: streets
+        kind: set_edges
+        where:
+          area: *city
+          highway: [secondary, tertiary, unclassified, residential]
+          max_speed_kph: {above: 30}
+        set: {max_speed_kph: 30}
+      - id: cycles
+        kind: signals
+        where: {area: *city}
+        plan: {cycle_s: 90, green_share: 0.45}
+  - id: growth
+    label: 20 percent more trips
+    changes:
+      - id: demand
+        kind: simulation
+        demand_factor: 1.2
+analyses:
+  - id: travel_times
+    label: Travel times between three places
+    analysis: matrix
+    request:
+      request:
+        origins: &places
+          points:
+            - {id: station, lon: 6.5646, lat: 53.2107}
+            - {id: umcg, lon: 6.5741, lat: 53.2213}
+            - {id: zernike, lon: 6.5363, lat: 53.2403}
+          snap: {max_distance_m: 500}
+        destinations: *places
+  - id: morning_peak
+    label: Morning peak
+    analysis: simulation/run
+    request:
+      seeds: 3
+      simulation:
+        scenario: {id: morning_peak, label: Trips into the city, seed: 42}
+        time: {engine: queue, duration_s: 7200, stop_when_all_arrived: true}
+        fleets:
+          - fleet_id: commuters
+            profile_id: car_research_v1
+            agent_count: 1500
+            demand:
+              origins: {kind: random_bbox, bbox: [6.50, 53.17, 6.64, 53.26]}
+              destinations: {kind: random_bbox, bbox: [6.545, 53.205, 6.590, 53.232]}
+            departures: {kind: peak, mean_s: 1800, std_s: 900}
+        output: {emissions: true, store_trajectories: false}

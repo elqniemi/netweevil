@@ -1,11 +1,13 @@
 use super::{
-    RestrictionKind, TurnRestrictionCandidate, ViaSpec, build_turn_restrictions,
-    parse_turn_restriction_relation,
+    RestrictionEdges, RestrictionKind, RestrictionWays, TurnRestrictionCandidate, ViaSpec,
+    build_turn_restrictions, parse_turn_restriction_relation,
 };
 use crate::pbf::IdIndex;
-use crate::scan::RuleSetInterner;
-use crate::test_util::{edge, pending_way};
-use netweevil_core::{AccessMask, EdgeId, TemporalEffect, TurnRestrictionKind};
+use crate::scan::{PendingWay, RuleSetInterner};
+use crate::test_util::{edge, pending_way, topology};
+use netweevil_core::{
+    AccessMask, DirectedEdge, EdgeId, TemporalEffect, TurnRestriction, TurnRestrictionKind,
+};
 use osmpbfreader::{NodeId as OsmNodeId, OsmId, Ref, Relation, RelationId, Tags, WayId};
 
 fn relation(id: i64, tags: &[(&str, &str)], via: OsmId) -> Relation {
@@ -216,13 +218,33 @@ fn parses_time_conditional_and_lifted_restrictions() {
     }
 }
 
+fn restrictions_of(
+    candidates: &[TurnRestrictionCandidate],
+    ways: &[PendingWay],
+    node_ids: &IdIndex,
+    edges: &[DirectedEdge],
+) -> Vec<TurnRestriction> {
+    let topology = topology(&[(0.0, 0.0, 0.0); 8], edges);
+    build_turn_restrictions(
+        candidates,
+        &RestrictionWays::new(candidates, ways, |_| true),
+        node_ids,
+        &RestrictionEdges {
+            routing: &topology.edge_layers.routing,
+            source_way_ids: &topology.edge_layers.source_way_ids,
+            node_first_out: &topology.edge_based_topology.node_first_out,
+            node_edge_order: &topology.edge_based_topology.node_edge_order,
+        },
+    )
+}
+
 #[test]
 fn expands_only_turn_relations_into_prohibited_transitions() {
     let candidates = [only_turn(7, 10, ViaSpec::Node(100), 11)];
     let node_lookup = node_lookup(&[99, 100]);
     let edges = [edge(0, 0, 1, 10), edge(1, 1, 2, 11), edge(2, 1, 3, 12)];
 
-    let restrictions = build_turn_restrictions(&candidates, &[], &node_lookup, &edges);
+    let restrictions = restrictions_of(&candidates, &[], &node_lookup, &edges);
     assert_eq!(restrictions.len(), 1);
     assert_eq!(restrictions[0].kind, TurnRestrictionKind::OnlyTurn);
     assert_eq!(restrictions[0].edge_path, vec![EdgeId(0), EdgeId(2)]);
@@ -248,7 +270,7 @@ fn expands_via_way_only_turns_into_multi_edge_prohibitions() {
         edge(6, 3, 5, 97),
     ];
 
-    let restrictions = build_turn_restrictions(
+    let restrictions = restrictions_of(
         &candidates,
         &ways,
         &node_lookup(&[1, 2, 3, 4, 5, 6]),

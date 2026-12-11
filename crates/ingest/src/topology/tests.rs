@@ -4,8 +4,8 @@ use super::{
 };
 use crate::access::ConditionalCounts;
 use crate::scan::{NodeCoords, ObjectCounts, RuleSetInterner, ScanOutput, pending_osm_way};
-use crate::test_util::{edge, pending_way, tags};
-use netweevil_core::{AccessMask, TemporalEffect, VehicleRestrictionKind};
+use crate::test_util::{pending_way, tags};
+use netweevil_core::{AccessMask, NodeId, RoutingEdge, TemporalEffect, VehicleRestrictionKind};
 use rustc_hash::FxHashSet;
 use std::path::Path;
 
@@ -63,12 +63,12 @@ fn apportions_way_duration_by_segment_length() {
 fn labels_weak_components_for_disconnected_subnetworks() {
     let labels = label_weak_components(
         4,
-        &[edge(0, 0, 1, 10), edge(1, 1, 0, 10), edge(2, 2, 3, 20)],
+        &[(0, 1), (1, 0), (2, 3)]
+            .map(|(from, to)| RoutingEdge::new(NodeId(from), NodeId(to), 1, None, 0)),
     );
 
     assert_eq!(labels.component_count, 2);
     assert_eq!(labels.node_component_ids, vec![0, 0, 1, 1]);
-    assert_eq!(labels.edge_component_ids, vec![0, 0, 1]);
     assert_eq!(labels.largest_component_node_count, 2);
     assert_eq!(labels.largest_component_edge_count, 2);
 }

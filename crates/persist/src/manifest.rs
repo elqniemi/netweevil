@@ -49,6 +49,10 @@ pub struct DatasetManifest {
     /// The most recent `dataset update`, absent until the first one.
     #[serde(default)]
     pub last_update: Option<DatasetUpdateRecord>,
+    /// Every change file since the import or the last complete extract, in
+    /// the order in which they were applied.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub change_files: Vec<String>,
     /// Shape-node removal applied by the import (`--compact`); absent for a
     /// dataset that keeps every source node. Updates apply it again.
     #[serde(default, skip_serializing_if = "Option::is_none")]

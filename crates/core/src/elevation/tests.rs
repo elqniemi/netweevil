@@ -82,8 +82,8 @@ fn grades_and_decimetres_quantize_as_stored() {
     assert!(round_height_decimetres(f64::NAN).is_nan());
     let elevation = TopologyElevation {
         dem: None,
-        edge_max_uphill_permille: vec![120],
-        edge_max_downhill_permille: vec![5],
+        edge_max_uphill_permille: vec![120].into(),
+        edge_max_downhill_permille: vec![5].into(),
     };
     assert_eq!(elevation.edge_max_grades(0), Some((0.12, 0.005)));
     assert_eq!(elevation.edge_max_grades(1), None);

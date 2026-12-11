@@ -22,7 +22,7 @@ cargo build --release -p netweevil-cli
 rm -rf "$OUT"
 mkdir -p "$OUT"
 cp target/release/netweevil "$OUT/"
-cp LICENSE LICENSE-MIT LICENSE-APACHE "$OUT/" 2>/dev/null || true
+cp LICENSE LICENSE-MIT LICENSE-APACHE NOTICE-feed-catalogues.md "$OUT/" 2>/dev/null || true
 cat > "$OUT/start-netweevil.sh" <<'START'
 #!/usr/bin/env bash
 # Starts NetWeevil and opens the console. Data goes to ~/NetWeevil

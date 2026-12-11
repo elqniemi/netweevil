@@ -37,3 +37,10 @@ pub fn accelerated_engine(
 ) -> crate::PreparedRoutingEngine {
     fixtures::cch_engine(topology, metrics)
 }
+
+/// The contraction hierarchy of the test preprocessor for `topology`.
+pub fn acceleration(
+    topology: &TopologyBundle,
+) -> std::sync::Arc<netweevil_core::DatasetAccelerationBundle> {
+    fixtures::build_test_cch(topology, &metrics(&vec![1.0; topology.edge_count()])).0
+}
