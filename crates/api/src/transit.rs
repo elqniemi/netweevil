@@ -227,7 +227,7 @@ pub(crate) async fn transit_route_handler(
             }
             RequestFeeds::Network(mut feeds) => {
                 let credits = feeds.take_credits();
-                let view = feeds.view()?;
+                let (view, edits) = feeds.view(&request.modes)?;
                 let network = view.network();
                 let mut result = view.execute_route(&request, street)?;
                 replace(&mut result, &|feed_id, stop_id| {
@@ -240,7 +240,7 @@ pub(crate) async fn transit_route_handler(
                 });
                 anchor_transit_platform_geometry(&mut result, stops, &topology);
                 let engine = "joined_connection_scan_street_transit";
-                (network_context(&view, engine, credits), result)
+                (network_context(&view, engine, credits, edits), result)
             }
         })
     })
@@ -279,6 +279,7 @@ fn feed_context(manifest: &TransitFeedManifest, route_engine: &str) -> TransitEx
         credit: manifest.origin.as_ref().map(|origin| origin.credit()),
         credits: Vec::new(),
         feeds_not_loaded: Vec::new(),
+        edits: None,
     }
 }
 
@@ -346,10 +347,10 @@ pub(crate) async fn transit_service_area_handler(
             }
             RequestFeeds::Network(mut feeds) => {
                 let credits = feeds.take_credits();
-                let view = feeds.view()?;
+                let (view, edits) = feeds.view(&request.modes)?;
                 let result = view.execute_service_area(&request, street)?;
                 let engine = "joined_connection_scan_transit_service_area";
-                (network_context(&view, engine, credits), result)
+                (network_context(&view, engine, credits, edits), result)
             }
         })
     })
@@ -598,6 +599,65 @@ impl<'a> StreetEngineTimeEstimator<'a> {
             .execute_route_between_candidates(&request, origin_candidates, destination_candidates)
             .ok()?;
         Some(api_route_to_street_path(route))
+    }
+}
+
+/// Walks between stops for the transfers of one profile.
+pub(crate) struct TransferWalkEstimator {
+    engines: TransitStreetEngines,
+}
+
+impl TransferWalkEstimator {
+    pub(crate) fn new(profile_id: &str, engine: Arc<PreparedRoutingEngine>) -> Self {
+        Self {
+            engines: TransitStreetEngines {
+                walk: (profile_id.to_owned(), engine),
+                access: HashMap::new(),
+                egress: HashMap::new(),
+            },
+        }
+    }
+}
+
+impl StreetTimeEstimator for TransferWalkEstimator {
+    fn street_time_s(
+        &self,
+        mode: AccessMode,
+        egress: bool,
+        from_lon: f64,
+        from_lat: f64,
+        to_lon: f64,
+        to_lat: f64,
+    ) -> Option<u32> {
+        StreetEngineTimeEstimator::new(&self.engines)
+            .street_time_s(mode, egress, from_lon, from_lat, to_lon, to_lat)
+    }
+
+    /// The way with its geometry and edges, as in a table that was built for
+    /// the feed.
+    fn stop_to_stop_path(
+        &self,
+        mode: AccessMode,
+        from: &TransitStop,
+        to: &TransitStop,
+    ) -> Option<TransitStreetPath> {
+        let estimator = StreetEngineTimeEstimator::new(&self.engines);
+        let origins = estimator.candidates_for_stop(mode, from, true)?;
+        let destinations = estimator.candidates_for_stop(mode, to, false)?;
+        let point = |stop: &TransitStop| LabeledPoint {
+            id: stop.stop_id.clone(),
+            lon: stop.lon,
+            lat: stop.lat,
+            z: None,
+        };
+        estimator.route_with_candidates(
+            &self.engines.walk.1,
+            "transit_transfer",
+            point(from),
+            point(to),
+            &origins,
+            &destinations,
+        )
     }
 }
 

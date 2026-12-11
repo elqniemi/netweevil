@@ -10,19 +10,25 @@ use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, Mutex, OnceLock, RwLock, Weak};
 use std::time::Duration;
 
-use anyhow::{Result, ensure};
+use anyhow::{Context, Result, ensure};
 use axum::Json;
 use axum::extract::{Path, State};
 use netweevil_feeds::CatalogReference;
 use netweevil_feedstore::{FeedStore, stored_region_feeds};
 use netweevil_persist::WorkspacePaths;
+use netweevil_query::PreparedRoutingEngine;
 use netweevil_transit::{
-    PreparedTransitRouter, TransitModeOptions, TransitNamedCredit, TransitRealtimeMode, TransitStop,
+    PreparedTransitRouter, TransitModeOptions, TransitNamedCredit, TransitRealtimeMode,
+    TransitStop, TransitTransferBuildOptions,
+};
+use netweevil_transit_edits::{
+    ChosenEdit, EditBrief, EditHost, EditIssue, Severity, StreetHost, UnknownEdit, unchosen_feeds,
 };
 use netweevil_transit_network::realtime::{DEFAULT_MAX_AGE_S, LiveData, LiveFeedStatus};
 use netweevil_transit_network::{
-    FeedSelection, FeedSet, LinkCorrections, LiveFeed, NetworkFeed, NetworkOptions, NetworkStore,
-    NetworkView, RealtimeUnavailable, StopLink, TransitNetworks, is_catalog_reference,
+    EditUse, FeedOverlay, FeedSelection, FeedSet, LinkCorrections, LiveFeed, NetworkFeed,
+    NetworkOptions, NetworkStore, NetworkView, RealtimeUnavailable, StopLink, TransitNetworks,
+    is_catalog_reference,
 };
 use serde::{Deserialize, Serialize};
 use time::OffsetDateTime;
@@ -33,12 +39,13 @@ use crate::error::ApiError;
 use crate::state::{
     ApiState, LoadedTransitFeed, ServiceRuntime, Workspace, execute_on_routing_worker,
 };
+use crate::transit::TransferWalkEstimator;
 use crate::transit_catalog::unknown_feed;
 
 pub(crate) struct TransitHost {
     networks: TransitNetworks,
     live: LiveData,
-    store: NetworkStore,
+    pub(crate) store: NetworkStore,
     /// The sources of live data, and the transport to them.
     feeds: FeedStore,
     /// Time between two requests to a source. Absent while nothing polls.
@@ -47,6 +54,7 @@ pub(crate) struct TransitHost {
     known: Mutex<HashMap<String, Weak<PreparedTransitRouter>>>,
     /// Link tables that are there and cannot be used.
     link_problems: RwLock<Vec<String>>,
+    pub(crate) edits: EditHost,
 }
 
 fn now_unix_s() -> i64 {
@@ -63,6 +71,7 @@ impl TransitHost {
             interval: OnceLock::new(),
             known: Mutex::default(),
             link_problems: RwLock::default(),
+            edits: EditHost::new(paths.transit_edits_dir(), paths.track_bundles_dir()),
         }
     }
 
@@ -191,13 +200,17 @@ impl TransitHost {
         }
     }
 
-    fn live_feed(&self, router: &Arc<PreparedTransitRouter>) -> LiveFeed {
+    fn live_feed(
+        &self,
+        router: &Arc<PreparedTransitRouter>,
+        edits: Option<&Arc<FeedOverlay>>,
+    ) -> LiveFeed {
         if self.interval.get().is_none() {
             return LiveFeed::Missing(
                 "the server does not get live data; start it with --transit-realtime".to_owned(),
             );
         }
-        self.live.live_feed(router, None, now_unix_s())
+        self.live.live_feed(router, edits, now_unix_s())
     }
 }
 
@@ -265,6 +278,8 @@ pub(crate) struct NetworkRequest {
     options: NetworkOptions,
     workspace: Arc<Workspace>,
     credits: Vec<TransitNamedCredit>,
+    /// The edits on top of the feeds, with the dataset that they can use.
+    edits: Option<(Vec<ChosenEdit>, Arc<ServiceRuntime>)>,
 }
 
 impl NetworkRequest {
@@ -273,13 +288,76 @@ impl NetworkRequest {
         std::mem::take(&mut self.credits)
     }
 
+    /// The scheduled feeds and the edits, for a job that is not a search.
+    pub(crate) fn into_edits(self) -> (Vec<Arc<PreparedTransitRouter>>, Vec<ChosenEdit>) {
+        let routers = self.feeds.into_iter().map(|feed| feed.router).collect();
+        (routers, self.edits.map_or(Vec::new(), |(edits, _)| edits))
+    }
+
     /// Joins the feeds. Takes a moment for feeds that were not joined before,
-    /// so it runs on a routing worker.
-    pub(crate) fn view(self) -> Result<NetworkView> {
-        self.workspace
-            .transit
+    /// so it runs on a routing worker. Edits that were not used before are
+    /// prepared here too.
+    pub(crate) fn view(
+        mut self,
+        modes: &TransitModeOptions,
+    ) -> Result<(NetworkView, Option<EditBrief>)> {
+        let transit = &self.workspace.transit;
+        let Some((edits, runtime)) = self.edits.take() else {
+            let view = transit.networks.view(self.feeds, &self.options)?;
+            return Ok((view, None));
+        };
+        let routers = self.feeds.iter().map(|feed| Arc::clone(&feed.router));
+        let edits = transit
+            .edits
+            .prepare(&edits, &routers.collect::<Vec<_>>(), Some(&*runtime))?;
+        for (feed, edited) in self.feeds.iter_mut().zip(&edits.feeds) {
+            let Some(overlay) = &edited.overlay else {
+                continue;
+            };
+            feed.edits = Some(Arc::clone(overlay));
+            if self.options.realtime != TransitRealtimeMode::Off {
+                feed.live = transit.live_feed(&feed.router, Some(overlay));
+            }
+        }
+        let mut brief = edits.brief.clone();
+        let mut notes = brief.notes();
+        let mut walks = None;
+        if let Some(profile_id) = &modes.transfer_profile_id {
+            match runtime.profiles.get(profile_id) {
+                Some(profile) => {
+                    let options = TransitTransferBuildOptions {
+                        dataset_id: runtime.active.dataset_id.clone(),
+                        profile_id: profile_id.clone(),
+                        max_transfer_distance_m: modes.max_transfer_distance_m,
+                        ..TransitTransferBuildOptions::default()
+                    };
+                    let engine = Arc::clone(&profile.engine);
+                    walks = transit.edits.walks(&edits, &options, |_| {
+                        Ok(TransferWalkEstimator::new(profile_id, engine))
+                    })?;
+                }
+                None => {
+                    let note = format!(
+                        "the stops that edits add have no transfers: profile '{profile_id}' is not loaded"
+                    );
+                    brief.issues.push(EditIssue {
+                        severity: Severity::Warning,
+                        code: "no_transfer_walks".into(),
+                        message: note.clone(),
+                        edit_id: String::new(),
+                        change: None,
+                        feed_id: None,
+                        route_id: None,
+                        stop_id: None,
+                    });
+                    notes.push(note);
+                }
+            }
+        }
+        let view = transit
             .networks
-            .view(self.feeds, &self.options)
+            .view_with_walks(self.feeds, &self.options, walks)?;
+        Ok((view.with_notes(notes), Some(brief)))
     }
 }
 
@@ -314,7 +392,11 @@ pub(crate) async fn feeds_not_loaded(
     runtime: &Arc<ServiceRuntime>,
     selection: &FeedSelection,
 ) -> Result<Vec<String>, ApiError> {
-    let store = &state.workspace.transit.store;
+    let transit = &state.workspace.transit;
+    let store = &transit.store;
+    let edits = choose_edits(transit, &selection.edits)?;
+    let of_edit = unchosen_feeds(selection, &edits);
+    let selection = of_edit.as_ref().unwrap_or(selection);
     let names = selection
         .names(|set| store.feeds_of_set(set))
         .map_err(|error| ApiError::bad_request(format!("{error:#}")))?;
@@ -350,12 +432,48 @@ pub(crate) async fn feeds_not_loaded(
     .await
 }
 
+/// Reads the edits that a request names.
+pub(crate) fn choose_edits(
+    transit: &TransitHost,
+    uses: &[EditUse],
+) -> Result<Vec<ChosenEdit>, ApiError> {
+    if uses.is_empty() {
+        return Ok(Vec::new());
+    }
+    transit.edits.store.choose(uses).map_err(edit_error)
+}
+
+/// 404 for an edit that is not stored, 400 for what is wrong with a document.
+pub(crate) fn edit_error(error: anyhow::Error) -> ApiError {
+    if error.is::<UnknownEdit>() {
+        ApiError::not_found(format!("{error:#}"))
+    } else {
+        ApiError::bad_request(format!("{error:#}"))
+    }
+}
+
+impl StreetHost for ServiceRuntime {
+    fn dataset_id(&self) -> &str {
+        &self.active.dataset_id
+    }
+
+    fn engine(&self, profile_id: &str) -> Result<Arc<PreparedRoutingEngine>> {
+        let profile = self.profiles.get(profile_id);
+        profile
+            .map(|profile| Arc::clone(&profile.engine))
+            .with_context(|| format!("profile '{profile_id}' is not loaded"))
+    }
+}
+
 pub(crate) fn request_feeds(
     state: &ApiState,
     runtime: &ServiceRuntime,
     selection: &FeedSelection,
 ) -> Result<RequestFeeds, ApiError> {
     let transit = &state.workspace.transit;
+    let edits = choose_edits(transit, &selection.edits)?;
+    let of_edit = unchosen_feeds(selection, &edits);
+    let selection = of_edit.as_ref().unwrap_or(selection);
     let feed_ids = selection
         .resolve(
             |set| transit.store.feeds_of_set(set),
@@ -376,6 +494,8 @@ pub(crate) fn request_feeds(
     }
     let feature = if feeds.len() > 1 {
         "a request over several feeds"
+    } else if !edits.is_empty() {
+        "timetable edits"
     } else {
         "`realtime`"
     };
@@ -396,7 +516,7 @@ pub(crate) fn request_feeds(
                 .map_err(|error| ApiError::bad_request(error.to_string()))?;
             let mut network_feed = NetworkFeed::scheduled(Arc::clone(router));
             if options.realtime != TransitRealtimeMode::Off {
-                network_feed.live = transit.live_feed(router);
+                network_feed.live = transit.live_feed(router, None);
             }
             Ok(network_feed)
         })
@@ -406,6 +526,10 @@ pub(crate) fn request_feeds(
         options,
         workspace: Arc::clone(&state.workspace),
         credits,
+        edits: match edits.is_empty() {
+            true => None,
+            false => Some((edits, state.runtime()?)),
+        },
     }))
 }
 
@@ -422,6 +546,7 @@ pub(crate) fn network_context(
     view: &NetworkView,
     route_engine: &str,
     mut credits: Vec<TransitNamedCredit>,
+    edits: Option<EditBrief>,
 ) -> TransitExecutionContext {
     let network = view.network();
     let ids = network
@@ -460,6 +585,7 @@ pub(crate) fn network_context(
         credit,
         credits,
         feeds_not_loaded: Vec::new(),
+        edits,
     }
 }
 
@@ -635,7 +761,7 @@ pub(crate) async fn stop_links(
             valid(modes.max_transfer_distance_m) && valid(modes.walk_speed_kph),
             "max_transfer_distance_m and walk_speed_kph need numbers above 0"
         );
-        let view = feeds.view()?;
+        let (view, _) = feeds.view(&modes)?;
         let (mut links, mut diagnostics) = view.stop_links(&modes)?;
         let problems = workspace.transit.link_problems.read();
         diagnostics.extend(problems.unwrap_or_else(|e| e.into_inner()).iter().cloned());

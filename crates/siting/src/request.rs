@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 use netweevil_facility::{ModeCombination, Problem, SiteRole, SolveOptions};
 use netweevil_query::CostModel;
 use netweevil_transit::{TransitFareOptions, TransitModeOptions, TransitRealtimeMode};
-use netweevil_transit_network::DuplicateRuns;
+use netweevil_transit_network::{DuplicateRuns, EditUse};
 use serde::{Deserialize, Serialize};
 
 use crate::interchange::PointColumns;
@@ -277,6 +277,9 @@ pub enum TravelMode {
         /// What to do with runs that several feeds have.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         duplicates: Option<DuplicateRuns>,
+        /// Timetable edits on top of the feeds, the first one lowest.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        edits: Vec<EditUse>,
         /// Local date and time: the arrival deadline at the facility when
         /// demand travels to it, the departure from the facility
         /// otherwise.

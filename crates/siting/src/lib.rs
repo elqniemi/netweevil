@@ -37,6 +37,7 @@ use netweevil_facility::{
 };
 use netweevil_h3::CellLayer;
 use netweevil_query::PreparedRoutingEngine;
+use netweevil_transit::TransitModeOptions;
 use netweevil_transit_network::FeedSelection;
 
 pub use interchange::*;
@@ -59,7 +60,11 @@ pub trait SitingHost {
     fn street_engine(&self, profile_id: Option<&str>) -> Result<StreetEngine>;
 
     /// The timetable of the feeds of a transit mode.
-    fn stop_network(&self, feeds: &FeedSelection) -> Result<Arc<dyn StopNetwork>>;
+    fn stop_network(
+        &self,
+        feeds: &FeedSelection,
+        modes: &TransitModeOptions,
+    ) -> Result<Arc<dyn StopNetwork>>;
 
     /// A stored H3 cell layer.
     fn cell_layer(&self, layer_id: &str) -> Result<CellLayer>;
@@ -192,6 +197,7 @@ pub fn run(host: &dyn SitingHost, request: &SitingRequest) -> Result<SitingOutco
                 feed_set,
                 realtime,
                 duplicates,
+                edits,
                 datetime,
                 search_window_s,
                 window,
@@ -208,9 +214,10 @@ pub fn run(host: &dyn SitingHost, request: &SitingRequest) -> Result<SitingOutco
                     feed_set: feed_set.clone(),
                     realtime: *realtime,
                     duplicates: *duplicates,
+                    edits: edits.clone(),
                 };
                 let network = host
-                    .stop_network(&feeds)
+                    .stop_network(&feeds, modes)
                     .with_context(|| format!("mode '{name}'"))?;
                 report.network = "transit".into();
                 report.feed_id.clone_from(feed_id);

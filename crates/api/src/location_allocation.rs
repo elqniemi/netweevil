@@ -17,7 +17,7 @@ use netweevil_siting::{
     FeatureTable, SitingHost, SitingOutcome, SitingRequest, SitingResult, StopNetwork,
     StreetEngine, Table, TravelMode,
 };
-use netweevil_transit::TransitNamedCredit;
+use netweevil_transit::{TransitModeOptions, TransitNamedCredit};
 use netweevil_transit_network::{FeedSelection, is_catalog_reference};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -230,7 +230,11 @@ impl SitingHost for RuntimeHost {
         })
     }
 
-    fn stop_network(&self, feeds: &FeedSelection) -> anyhow::Result<Arc<dyn StopNetwork>> {
+    fn stop_network(
+        &self,
+        feeds: &FeedSelection,
+        modes: &TransitModeOptions,
+    ) -> anyhow::Result<Arc<dyn StopNetwork>> {
         if let Some(feed_id) = &feeds.feed_id
             && !is_catalog_reference(feed_id)
             && self.runtime.transit_feed(feed_id).is_none()
@@ -255,7 +259,7 @@ impl SitingHost for RuntimeHost {
                 .router
                 .connections("location-allocation with a transit mode")
                 .cloned()?,
-            RequestFeeds::Network(feeds) => Arc::new(feeds.view()?),
+            RequestFeeds::Network(feeds) => Arc::new(feeds.view(modes)?.0),
         })
     }
 

@@ -113,7 +113,11 @@ impl SitingHost for Host {
         })
     }
 
-    fn stop_network(&self, feeds: &FeedSelection) -> anyhow::Result<Arc<dyn StopNetwork>> {
+    fn stop_network(
+        &self,
+        feeds: &FeedSelection,
+        _: &TransitModeOptions,
+    ) -> anyhow::Result<Arc<dyn StopNetwork>> {
         let ids = feeds.names(|_| Ok(None))?;
         let routers = ids
             .iter()

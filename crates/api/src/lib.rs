@@ -58,6 +58,7 @@ mod traffic;
 mod transit;
 mod transit_catalog;
 mod transit_directions;
+mod transit_edits;
 mod transit_feeds;
 mod trip;
 mod vrp;
@@ -224,6 +225,34 @@ fn router(state: ApiState, console_dir: Option<&Path>) -> Router {
         .route(
             "/v1/transit-feed-sets/{set_id}",
             axum::routing::put(transit_feeds::put_feed_set).delete(transit_feeds::delete_feed_set),
+        )
+        .route("/v1/transit-edits", get(transit_edits::list_edits))
+        .route(
+            "/v1/transit-edits/{edit_id}",
+            get(transit_edits::get_edit)
+                .put(transit_edits::put_edit)
+                .delete(transit_edits::delete_edit),
+        )
+        .route("/v1/transit-edits/apply/check", post(transit_edits::check))
+        .route("/v1/transit-edits/apply/map", post(transit_edits::map))
+        .route("/v1/transit-edits/apply/fleet", post(transit_edits::fleet))
+        .route(
+            "/v1/transit-edits/apply/export",
+            post(transit_edits::export),
+        )
+        .route("/v1/transit-edits/apply/build", post(transit_edits::build))
+        .route("/v1/transit-edits/convert/fill", post(transit_edits::fill))
+        .route(
+            "/v1/transit-edits/convert/compare",
+            post(transit_edits::compare),
+        )
+        .route(
+            "/v1/transit-edits/convert/scenario",
+            post(transit_edits::from_scenario),
+        )
+        .route(
+            "/v1/workspace/rail-tracks",
+            post(transit_edits::build_tracks),
         )
         .route("/v1/transit-links", post(transit_feeds::stop_links))
         .route(

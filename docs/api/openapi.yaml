@@ -79,6 +79,8 @@ tags:
     description: Edge betweenness and scenario batches that compare network changes.
   - name: Transit
     description: GTFS transit routes, transit directions, transit service areas and feed data.
+  - name: Transit edits
+    description: Timetable edits on top of the feeds, as stored documents or inside a request.
   - name: Transit catalogue
     description: Search of the public feed catalogue, and jobs that download and import feeds.
   - name: Traffic
@@ -1756,6 +1758,511 @@ paths:
           $ref: '#/components/responses/NotFound'
         '500':
           $ref: '#/components/responses/InternalError'
+
+  /v1/transit-edits:
+    get:
+      tags: [Transit edits]
+      operationId: listTransitEdits
+      summary: List the stored timetable edits
+      description: Sends a summary of each edit in its latest version.
+      responses:
+        '200':
+          description: The edits.
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/TransitEditSummary'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+
+  /v1/transit-edits/{edit_id}:
+    get:
+      tags: [Transit edits]
+      operationId: getTransitEdit
+      summary: Get the document of a timetable edit
+      description: Sends the latest version, or the one in `version`.
+      parameters:
+        - $ref: '#/components/parameters/TransitEditIdPath'
+        - name: version
+          in: query
+          schema: {type: integer, minimum: 1}
+      responses:
+        '200':
+          description: The document.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TransitEdit'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '404':
+          $ref: '#/components/responses/NotFound'
+    put:
+      tags: [Transit edits]
+      operationId: putTransitEdit
+      summary: Store a timetable edit
+      description: |
+        Stores the document as the next version. All versions stay. A document
+        without changes makes no version. The service sets `version`,
+        `created_at` and `updated_at`. When the feeds in `base` are loaded, it
+        also writes the names of the routes and stops that the edit uses, to
+        find them again in a newer import.
+      parameters:
+        - $ref: '#/components/parameters/TransitEditIdPath'
+        - name: expected_version
+          in: query
+          description: |
+            The version that the client has read; 0 for a new edit. With
+            another stored version the answer is 409.
+          schema: {type: integer, minimum: 0}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/TransitEdit'
+            example:
+              label: More buses
+              base: {feed_ids: [groningen]}
+              changes:
+                - op: set_headway
+                  select: {modes: [bus], days: weekdays}
+                  windows: [{start: '06:00', end: '20:00', headway_min: 10}]
+      responses:
+        '200':
+          description: The edit as stored.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [edit, is_new_version, base_recorded]
+                properties:
+                  edit:
+                    $ref: '#/components/schemas/TransitEdit'
+                  is_new_version: {type: boolean}
+                  base_recorded: {type: boolean, description: False when a base feed is not loaded.}
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '415':
+          $ref: '#/components/responses/UnsupportedMediaType'
+        '422':
+          $ref: '#/components/responses/UnprocessableBody'
+    delete:
+      tags: [Transit edits]
+      operationId: deleteTransitEdit
+      summary: Delete a timetable edit
+      description: Deletes the edit with all its versions. The feeds do not change.
+      parameters:
+        - $ref: '#/components/parameters/TransitEditIdPath'
+      responses:
+        '200':
+          description: The edit is deleted.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  deleted: {type: string}
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+  /v1/transit-edits/apply/check:
+    post:
+      tags: [Transit edits]
+      operationId: checkTransitEdits
+      summary: Check a stack of timetable edits
+      description: |
+        Applies the edits and sends what each change does, the conflicts
+        between the edits, and what the feeds do not have or no longer have.
+        An inline document is not stored.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/TransitEditStack'
+            example:
+              edits: [more_buses, 'lelylijn:via_drachten']
+      responses:
+        '200':
+          description: The report.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TransitEditReport'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '415':
+          $ref: '#/components/responses/UnsupportedMediaType'
+        '422':
+          $ref: '#/components/responses/UnprocessableBody'
+        '503':
+          $ref: '#/components/responses/SetupMode'
+
+  /v1/transit-edits/apply/map:
+    post:
+      tags: [Transit edits]
+      operationId: mapTransitEdits
+      summary: Get the changed lines and stops as GeoJSON
+      description: |
+        Sends the same report as `check`, and a GeoJSON `FeatureCollection`
+        for a map. Each stop sequence with new, changed or removed departures
+        is a `LineString`; each new or closed stop is a `Point`. A line editor
+        can send its document inline after each action of the user.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/TransitEditStack'
+            example:
+              edits:
+                - edit:
+                    base: {feed_ids: [groningen]}
+                    changes:
+                      - op: add_line
+                        line_id: N1
+                        mode: bus
+                        stops:
+                          - {name: North, lon: 6.55, lat: 53.25}
+                          - {name: Centre, lon: 6.56, lat: 53.21}
+                        services:
+                          - windows: [{start: '06:00', end: '22:00', headway_min: 15}]
+      responses:
+        '200':
+          description: The report and the map.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [report, map]
+                properties:
+                  report:
+                    $ref: '#/components/schemas/TransitEditReport'
+                  map:
+                    $ref: '#/components/schemas/TransitEditMap'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '415':
+          $ref: '#/components/responses/UnsupportedMediaType'
+        '422':
+          $ref: '#/components/responses/UnprocessableBody'
+        '503':
+          $ref: '#/components/responses/SetupMode'
+
+  /v1/transit-edits/apply/fleet:
+    post:
+      tags: [Transit edits]
+      operationId: fleetOfTransitEdits
+      summary: Compare vehicles and vehicle kilometres
+      description: |
+        Counts trips, vehicles, vehicle kilometres and vehicle hours of the
+        changed routes, before and after the edits.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              allOf:
+                - $ref: '#/components/schemas/TransitEditStack'
+                - type: object
+                  properties:
+                    date: {type: string, format: date, description: 'The day of `routes`, `before` and `after`. Default: the day with the most vehicles.'}
+                    layover_s: {type: integer, default: 300, description: Time of a vehicle at the end of a trip before its next trip.}
+                    all_routes: {type: boolean, default: false, description: Count the routes that the edits do not change too.}
+            example:
+              edits: [more_buses]
+              layover_s: 300
+      responses:
+        '200':
+          description: The figures.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TransitFleetReport'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '415':
+          $ref: '#/components/responses/UnsupportedMediaType'
+        '422':
+          $ref: '#/components/responses/UnprocessableBody'
+        '503':
+          $ref: '#/components/responses/SetupMode'
+
+  /v1/transit-edits/apply/export:
+    post:
+      tags: [Transit edits]
+      operationId: exportTransitEdits
+      summary: Download a feed with its edits as a GTFS zip file
+      description: |
+        `full` writes the whole feed with the edits, for the dates of the
+        imported timetable. `changes` writes only the new and changed trips
+        with their stops and routes, `removed_trips.txt` and the edit
+        documents (`netweevil_edit.json`).
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              allOf:
+                - $ref: '#/components/schemas/TransitEditStack'
+                - type: object
+                  properties:
+                    output_of: {type: string, description: The feed to write. Needed when the request has several.}
+                    content: {type: string, enum: [full, changes], default: full}
+            example:
+              edits: [more_buses]
+              content: changes
+      responses:
+        '200':
+          description: The GTFS zip file.
+          headers:
+            Content-Disposition:
+              schema: {type: string}
+            x-netweevil-left-out:
+              description: What the feed has and the file does not. Absent when the file has everything.
+              schema: {type: string}
+          content:
+            application/zip:
+              schema:
+                type: string
+                contentEncoding: binary
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '415':
+          $ref: '#/components/responses/UnsupportedMediaType'
+        '422':
+          $ref: '#/components/responses/UnprocessableBody'
+        '503':
+          $ref: '#/components/responses/SetupMode'
+
+  /v1/transit-edits/apply/build:
+    post:
+      tags: [Transit edits]
+      operationId: buildTransitEdits
+      summary: Build a feed of its own from a feed with its edits
+      description: |
+        Starts a background job. The new feed stands alone and takes no live
+        data. Requests do not need this step: they can name the edits.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              allOf:
+                - $ref: '#/components/schemas/TransitEditStack'
+                - type: object
+                  required: [output_feed_id]
+                  properties:
+                    output_of: {type: string, description: The feed to build from. Needed when the request has several.}
+                    output_feed_id: {type: string, description: Id of the new feed. A feed that was built from edits before is replaced.}
+                    label: {type: string}
+                    load: {type: boolean, default: true, description: Load the feed into the service.}
+            example:
+              edits: [more_buses]
+              output_feed_id: groningen_more_buses
+      responses:
+        '200':
+          description: |
+            The job started. The job `result` has `feed_id`, `label`,
+            `stop_count`, `route_count`, `trip_count`, `connection_count` and
+            `loaded`.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/JobStarted'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '415':
+          $ref: '#/components/responses/UnsupportedMediaType'
+        '422':
+          $ref: '#/components/responses/UnprocessableBody'
+        '503':
+          $ref: '#/components/responses/SetupMode'
+
+  /v1/transit-edits/convert/fill:
+    post:
+      tags: [Transit edits]
+      operationId: fillTransitEdit
+      summary: Write the ways of new lines into an edit
+      description: |
+        Finds the ways that follow streets or rail (`running.follow`) in the
+        active dataset and sends the document with a `path` for each stop. The
+        filled document gives the same result without the dataset. The
+        service does not store it.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              allOf:
+                - $ref: '#/components/schemas/TransitEditStack'
+                - type: object
+                  required: [edit]
+                  properties:
+                    edit:
+                      $ref: '#/components/schemas/TransitEdit'
+      responses:
+        '200':
+          description: The document with its ways.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [edit, way_count, length_m]
+                properties:
+                  edit:
+                    $ref: '#/components/schemas/TransitEdit'
+                  way_count: {type: integer}
+                  length_m: {type: number}
+                  issues:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/TransitEditIssue'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '415':
+          $ref: '#/components/responses/UnsupportedMediaType'
+        '422':
+          $ref: '#/components/responses/UnprocessableBody'
+        '503':
+          $ref: '#/components/responses/SetupMode'
+
+  /v1/transit-edits/convert/compare:
+    post:
+      tags: [Transit edits]
+      operationId: compareTransitFeeds
+      summary: Make an edit from two feeds
+      description: |
+        Compares two loaded feeds and sends the edit that turns the first one
+        into the second one, for the dates that both have. The service does
+        not store it.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [base_feed_id, changed_feed_id]
+              properties:
+                base_feed_id: {type: string}
+                changed_feed_id: {type: string}
+                edit_id: {type: string}
+                label: {type: string}
+                route_ids: {type: array, items: {type: string}, description: Compare only these routes.}
+                keep_missing_routes: {type: boolean, default: false, description: 'Keep routes that the second feed does not have, for a second feed with the changed lines only.'}
+                without_paths: {type: boolean, default: false, description: Leave out the geometry of changed trips.}
+            example:
+              base_feed_id: groningen
+              changed_feed_id: groningen_2027
+              edit_id: timetable_2027
+      responses:
+        '200':
+          description: The edit and what the comparison found.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [edit, summary]
+                properties:
+                  edit:
+                    $ref: '#/components/schemas/TransitEdit'
+                  summary:
+                    type: object
+                    properties:
+                      first_date: {type: [string, 'null'], format: date}
+                      last_date: {type: [string, 'null'], format: date}
+                      same_runs: {type: integer}
+                      added_runs: {type: integer}
+                      removed_runs: {type: integer}
+                      added_routes: {type: integer}
+                      removed_routes: {type: integer}
+                      changed_routes: {type: integer}
+                      added_stops: {type: integer}
+                      moved_stops: {type: integer}
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '415':
+          $ref: '#/components/responses/UnsupportedMediaType'
+        '422':
+          $ref: '#/components/responses/UnprocessableBody'
+        '503':
+          $ref: '#/components/responses/SetupMode'
+
+  /v1/transit-edits/convert/scenario:
+    post:
+      tags: [Transit edits]
+      operationId: transitEditFromScenario
+      summary: Open a GTFS scenario as an edit
+      description: |
+        Sends the edit that gives the same trips as the built scenario. Give
+        `scenario_id` or `scenario`. The service does not store the edit.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                scenario_id: {type: string, description: A stored scenario.}
+                scenario:
+                  $ref: '#/components/schemas/GtfsScenario'
+            example:
+              scenario_id: tram_line_zernike
+      responses:
+        '200':
+          description: The edit.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TransitEdit'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '415':
+          $ref: '#/components/responses/UnsupportedMediaType'
+        '422':
+          $ref: '#/components/responses/UnprocessableBody'
+
+  /v1/workspace/rail-tracks:
+    post:
+      tags: [Workspace]
+      operationId: buildRailTracks
+      summary: Read the rail tracks of the active dataset
+      description: |
+        Starts a background job that reads the tracks of the OSM file of the
+        active dataset. New lines with `running.follow.network: rail` need
+        them.
+      responses:
+        '200':
+          description: The job started. The job `result` has `dataset_id`, `point_count` and `path`.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/JobStarted'
+        '503':
+          $ref: '#/components/responses/SetupMode'
 
   /v1/transit-links:
     post:
@@ -4815,6 +5322,14 @@ components:
       schema:
         type: string
       example: tram_line_zernike
+    TransitEditIdPath:
+      name: edit_id
+      in: path
+      required: true
+      description: Id of a timetable edit.
+      schema:
+        type: string
+      example: more_buses
     SimulationIdPath:
       name: simulation_id
       in: path
@@ -7719,6 +8234,8 @@ components:
                     $ref: '#/components/schemas/TransitFeedIds'
                   feed_set:
                     $ref: '#/components/schemas/TransitFeedSetName'
+                  edits:
+                    $ref: '#/components/schemas/TransitEditUses'
                   realtime:
                     $ref: '#/components/schemas/TransitRealtimeMode'
                   duplicates:
@@ -9802,6 +10319,745 @@ components:
     TransitFeedSetName:
       type: string
       description: Name of a saved feed set, in place of `feed_ids`.
+    TransitEditUses:
+      type: array
+      description: |
+        Timetable edits on top of the feeds. The first edit is the lowest. A
+        request that names no feed uses the feeds that the first edit was made
+        for. A new or changed trip has the live status `no_data`.
+      items:
+        oneOf:
+          - type: string
+            description: 'A stored edit: `<edit>[@<version>][:<variant>]`.'
+            example: lelylijn@2:via_drachten
+          - type: object
+            additionalProperties: false
+            description: 'A stored edit (`edit_id`) or a whole document (`edit`).'
+            properties:
+              edit_id: {type: string}
+              version: {type: integer, description: 'With `edit_id`. Default: the latest one.'}
+              edit:
+                $ref: '#/components/schemas/TransitEdit'
+              variant: {type: string, description: 'Default: the `default_variant` of the edit.'}
+    TransitEditStack:
+      type: object
+      description: 'Edits and their feeds, as in a transit request.'
+      properties:
+        feed_id: {type: string}
+        feed_ids:
+          $ref: '#/components/schemas/TransitFeedIds'
+        feed_set:
+          $ref: '#/components/schemas/TransitFeedSetName'
+        edits:
+          $ref: '#/components/schemas/TransitEditUses'
+    TransitEdit:
+      type: object
+      additionalProperties: false
+      description: |
+        Changes to the timetable of one or several feeds. The feeds stay as they are.
+      properties:
+        schema_version: {type: integer, default: 1, const: 1}
+        edit_id: {type: string, description: 'Letters, digits, `_` and `-`.'}
+        version: {type: integer, description: 'Set when the document is stored.'}
+        label: {type: string}
+        description: {type: string}
+        base:
+          $ref: '#/components/schemas/TransitEditBase'
+        stops:
+          type: array
+          items:
+            $ref: '#/components/schemas/TransitEditStop'
+        changes:
+          type: array
+          items:
+            $ref: '#/components/schemas/TransitEditChange'
+        variants:
+          type: array
+          items:
+            $ref: '#/components/schemas/TransitEditVariant'
+        default_variant: {type: [string, 'null'], description: 'The variant of a request that names none.'}
+        created_at: {type: string}
+        updated_at: {type: string}
+    TransitEditBase:
+      type: object
+      additionalProperties: false
+      description: |
+        The feeds that the edit was made for. `feeds` is written when the document is stored.
+      properties:
+        feed_ids: {type: array, items: {type: string}}
+        feed_set: {type: [string, 'null']}
+        feeds: {type: array, items: {type: object, required: [feed_id, fingerprint], properties: {feed_id: {type: string}, fingerprint: {type: string}, routes: {type: object}, stops: {type: object}}}}
+    TransitEditVariant:
+      type: object
+      additionalProperties: false
+      required: [variant_id]
+      description: |
+        One version of the project. It has the shared `changes` of the edit without those in `without`, and then its own.
+      properties:
+        variant_id: {type: string}
+        label: {type: string}
+        without: {type: array, items: {type: string}, description: 'Ids of shared changes that the variant leaves out.'}
+        stops:
+          type: array
+          items:
+            $ref: '#/components/schemas/TransitEditStop'
+        changes:
+          type: array
+          items:
+            $ref: '#/components/schemas/TransitEditChange'
+    TransitEditStop:
+      type: object
+      additionalProperties: false
+      required: [stop_id, lon, lat]
+      description: |
+        A new stop.
+      properties:
+        stop_id: {type: string}
+        name: {type: string}
+        lon: {type: number}
+        lat: {type: number}
+        binding: {type: object, description: 'Where the stop is on the street or indoor network, as in a stop binding file.'}
+        fare_like_stop_id: {type: string, description: 'The base stop whose fare zone the stop has. Default: the nearest one.'}
+    TransitTripSelection:
+      type: object
+      additionalProperties: false
+      description: |
+        The trips that a change acts on. Every field that is given must hold; a list holds when one of its values does. An empty selection is every trip.
+      properties:
+        feed_ids: {type: array, items: {type: string}}
+        route_ids: {type: array, items: {type: string}, description: 'Route ids of the feed or `line_id` of an edit.'}
+        route_names: {type: array, items: {type: string}, description: 'Short names.'}
+        agency_ids: {type: array, items: {type: string}}
+        modes: {type: array, items: {$ref: '#/components/schemas/TransitMode'}}
+        trip_ids: {type: array, items: {type: string}}
+        directions: {type: array, items: {type: integer, enum: [0, 1]}}
+        stop_ids: {type: array, items: {type: string}, description: 'Trips that call at one of these stops.'}
+        area: {type: object, additionalProperties: false, properties: {bbox: {type: array, items: {type: number}, minItems: 4, maxItems: 4, description: '`[west, south, east, north]`.'}, geojson: {type: object, description: 'GeoJSON with polygons.'}, buffer_m: {type: number}, stops: {type: string, enum: [any, most, all], default: most, description: 'How many stops of a trip are in the area.'}}}
+        days: {type: [string, array], items: {type: string}, description: '`daily`, `weekdays`, `weekend`, or a list of days such as `[mon, tue]`.'}
+        dates: {type: array, items: {type: string, format: date}}
+        from_date: {type: string, format: date}
+        to_date: {type: string, format: date}
+        from_time: {type: string, example: '06:30', description: 'Time as `HH:MM`. Hours over 24 are after midnight.'}
+        to_time: {type: string, example: '06:30', description: 'Time as `HH:MM`. Hours over 24 are after midnight.'}
+    TransitLineStop:
+      type: object
+      additionalProperties: false
+      description: |
+        A stop of a new line or of a new part of a line: a stop by its id, or a new one by its position.
+      properties:
+        stop_id: {type: string}
+        feed_id: {type: string, description: 'The feed of `stop_id`, when several feeds have the id.'}
+        name: {type: string}
+        lon: {type: number}
+        lat: {type: number}
+        travel_s: {type: integer, description: 'Running time from the stop before.'}
+        dwell_s: {type: integer}
+        path: {type: array, description: 'The way from the stop before, with points as `[longitude, latitude]`.', items: {type: array, items: {type: number}, minItems: 2, maxItems: 2}}
+        no_pickup: {type: boolean, default: false}
+        no_drop_off: {type: boolean, default: false}
+    TransitRunning:
+      type: object
+      additionalProperties: false
+      description: |
+        How a new part of a line runs.
+      properties:
+        follow: {type: object, additionalProperties: false, required: [network], description: 'Finds the way between stops without a `path`.', properties: {network: {type: string, enum: [streets, rail]}, profile_id: {type: string, description: 'Routing profile for `streets`.'}}}
+        average_speed_kph: {type: number}
+        speed_profile:
+          $ref: '#/components/schemas/TransitSpeedProfile'
+        default_dwell_s: {type: integer, description: 'Time at stops that name none.'}
+    TransitSpeedProfile:
+      type: object
+      additionalProperties: false
+      required: [top_speed_kph, acceleration_ms2, braking_ms2]
+      description: |
+        A vehicle that speeds up, keeps its top speed and brakes between stops. Without it the mode has one.
+      properties:
+        top_speed_kph: {type: number}
+        acceleration_ms2: {type: number}
+        braking_ms2: {type: number}
+        margin: {type: number, default: 0, description: 'Share that is added to the running time.'}
+    TransitHeadwayWindow:
+      type: object
+      additionalProperties: false
+      required: [start, end, headway_min]
+      description: |
+        A departure each `headway_min` minutes from `start` to `end`.
+      properties:
+        start: {type: string, example: '06:30', description: 'Time as `HH:MM`. Hours over 24 are after midnight.'}
+        end: {type: string, example: '06:30', description: 'Time as `HH:MM`. Hours over 24 are after midnight.'}
+        headway_min: {type: number}
+    TransitLineService:
+      type: object
+      additionalProperties: false
+      description: |
+        Departures of a new line from its first stop.
+      properties:
+        days: {type: [string, array], items: {type: string}, description: '`daily`, `weekdays`, `weekend`, or a list of days such as `[mon, tue]`.'}
+        dates: {type: array, items: {type: string, format: date}}
+        from_date: {type: string, format: date}
+        to_date: {type: string, format: date}
+        windows:
+          type: array
+          items:
+            $ref: '#/components/schemas/TransitHeadwayWindow'
+        departures: {type: array, items: {type: string}}
+    TransitEditChange:
+      description: 'One change. `op` names the operation.'
+      oneOf:
+        - $ref: '#/components/schemas/TransitEditAddLine'
+        - $ref: '#/components/schemas/TransitEditCopyLine'
+        - $ref: '#/components/schemas/TransitEditSetHeadway'
+        - $ref: '#/components/schemas/TransitEditSetServiceHours'
+        - $ref: '#/components/schemas/TransitEditCopyServiceDay'
+        - $ref: '#/components/schemas/TransitEditAddTrips'
+        - $ref: '#/components/schemas/TransitEditRemoveTrips'
+        - $ref: '#/components/schemas/TransitEditRemoveRoutes'
+        - $ref: '#/components/schemas/TransitEditShiftTrips'
+        - $ref: '#/components/schemas/TransitEditSetRunningTimes'
+        - $ref: '#/components/schemas/TransitEditSetDwellTimes'
+        - $ref: '#/components/schemas/TransitEditInsertStops'
+        - $ref: '#/components/schemas/TransitEditSkipStops'
+        - $ref: '#/components/schemas/TransitEditCloseStops'
+        - $ref: '#/components/schemas/TransitEditMoveStop'
+        - $ref: '#/components/schemas/TransitEditReplaceStop'
+        - $ref: '#/components/schemas/TransitEditExtendLine'
+        - $ref: '#/components/schemas/TransitEditCutLine'
+        - $ref: '#/components/schemas/TransitEditSplitLine'
+        - $ref: '#/components/schemas/TransitEditJoinLines'
+        - $ref: '#/components/schemas/TransitEditReroute'
+        - $ref: '#/components/schemas/TransitEditSetRoute'
+      discriminator:
+        propertyName: op
+        mapping:
+          add_line: '#/components/schemas/TransitEditAddLine'
+          copy_line: '#/components/schemas/TransitEditCopyLine'
+          set_headway: '#/components/schemas/TransitEditSetHeadway'
+          set_service_hours: '#/components/schemas/TransitEditSetServiceHours'
+          copy_service_day: '#/components/schemas/TransitEditCopyServiceDay'
+          add_trips: '#/components/schemas/TransitEditAddTrips'
+          remove_trips: '#/components/schemas/TransitEditRemoveTrips'
+          remove_routes: '#/components/schemas/TransitEditRemoveRoutes'
+          shift_trips: '#/components/schemas/TransitEditShiftTrips'
+          set_running_times: '#/components/schemas/TransitEditSetRunningTimes'
+          set_dwell_times: '#/components/schemas/TransitEditSetDwellTimes'
+          insert_stops: '#/components/schemas/TransitEditInsertStops'
+          skip_stops: '#/components/schemas/TransitEditSkipStops'
+          close_stops: '#/components/schemas/TransitEditCloseStops'
+          move_stop: '#/components/schemas/TransitEditMoveStop'
+          replace_stop: '#/components/schemas/TransitEditReplaceStop'
+          extend_line: '#/components/schemas/TransitEditExtendLine'
+          cut_line: '#/components/schemas/TransitEditCutLine'
+          split_line: '#/components/schemas/TransitEditSplitLine'
+          join_lines: '#/components/schemas/TransitEditJoinLines'
+          reroute: '#/components/schemas/TransitEditReroute'
+          set_route: '#/components/schemas/TransitEditSetRoute'
+    TransitEditAddLine:
+      type: object
+      additionalProperties: false
+      required: [op, line_id]
+      description: |
+        A new line.
+      properties:
+        op: {const: add_line}
+        id: {type: string, description: 'Names the change in reports and in `without` of a variant.'}
+        label: {type: string}
+        line_id: {type: string, description: 'Becomes the route id.'}
+        feed_id: {type: string, description: 'Default: the feed of its first base stop.'}
+        route_id: {type: string, description: 'Puts the trips on this route in place of a new one.'}
+        short_name: {type: string}
+        long_name: {type: string}
+        mode:
+          $ref: '#/components/schemas/TransitMode'
+        color: {type: string}
+        headsign: {type: string}
+        reverse_headsign: {type: string}
+        stops:
+          type: array
+          items:
+            $ref: '#/components/schemas/TransitLineStop'
+        geojson: {type: object, description: 'A `FeatureCollection` with one `LineString` and a `Point` for each stop, in place of `stops`.'}
+        use_stops_within_m: {type: number, description: 'A stop given by its position uses a base stop within this distance.'}
+        running:
+          $ref: '#/components/schemas/TransitRunning'
+        bidirectional: {type: boolean, default: true}
+        direction: {type: integer, enum: [0, 1], default: 0}
+        services:
+          type: array
+          items:
+            $ref: '#/components/schemas/TransitLineService'
+        fare: {type: object, additionalProperties: false, properties: {like_route_id: {type: string}, price: {type: number}, currency: {type: string}}}
+    TransitEditCopyLine:
+      type: object
+      additionalProperties: false
+      required: [op, select, line_id]
+      description: |
+        A new line with the trips of the selection.
+      properties:
+        op: {const: copy_line}
+        id: {type: string, description: 'Names the change in reports and in `without` of a variant.'}
+        label: {type: string}
+        select:
+          $ref: '#/components/schemas/TransitTripSelection'
+        line_id: {type: string}
+        short_name: {type: string}
+        long_name: {type: string}
+        mode:
+          $ref: '#/components/schemas/TransitMode'
+        skip_stop_ids: {type: array, items: {type: string}}
+    TransitEditSetHeadway:
+      type: object
+      additionalProperties: false
+      required: [op, windows]
+      description: |
+        Replaces the departures inside the windows.
+      properties:
+        op: {const: set_headway}
+        id: {type: string, description: 'Names the change in reports and in `without` of a variant.'}
+        label: {type: string}
+        select:
+          $ref: '#/components/schemas/TransitTripSelection'
+        windows:
+          type: array
+          items:
+            $ref: '#/components/schemas/TransitHeadwayWindow'
+        per: {type: string, enum: [direction, pattern], default: direction, description: 'The trips that have the headway together.'}
+    TransitEditSetServiceHours:
+      type: object
+      additionalProperties: false
+      required: [op, start, end]
+      description: |
+        Cuts the trips outside the hours and fills the day up to both ends.
+      properties:
+        op: {const: set_service_hours}
+        id: {type: string, description: 'Names the change in reports and in `without` of a variant.'}
+        label: {type: string}
+        select:
+          $ref: '#/components/schemas/TransitTripSelection'
+        start: {type: string, example: '06:30', description: 'Time as `HH:MM`. Hours over 24 are after midnight.'}
+        end: {type: string, example: '06:30', description: 'Time as `HH:MM`. Hours over 24 are after midnight.'}
+        headway_min: {type: number}
+    TransitEditCopyServiceDay:
+      type: object
+      additionalProperties: false
+      required: [op, from_day, to_days]
+      description: |
+        Runs the timetable of one day on other days.
+      properties:
+        op: {const: copy_service_day}
+        id: {type: string, description: 'Names the change in reports and in `without` of a variant.'}
+        label: {type: string}
+        select:
+          $ref: '#/components/schemas/TransitTripSelection'
+        from_day: {type: string, description: 'A day of the week or a date.'}
+        to_days: {type: [string, array], items: {type: string}, description: '`daily`, `weekdays`, `weekend`, or a list of days such as `[mon, tue]`.'}
+        keep: {type: boolean, default: false, description: 'Keep the trips that the other days have.'}
+    TransitEditAddTrips:
+      type: object
+      additionalProperties: false
+      required: [op, select]
+      description: |
+        More trips like those of the selection.
+      properties:
+        op: {const: add_trips}
+        id: {type: string, description: 'Names the change in reports and in `without` of a variant.'}
+        label: {type: string}
+        select:
+          $ref: '#/components/schemas/TransitTripSelection'
+        windows:
+          type: array
+          items:
+            $ref: '#/components/schemas/TransitHeadwayWindow'
+        departures: {type: array, items: {type: string}}
+    TransitEditRemoveTrips:
+      type: object
+      additionalProperties: false
+      required: [op, select]
+      description: |
+        Cancels the trips.
+      properties:
+        op: {const: remove_trips}
+        id: {type: string, description: 'Names the change in reports and in `without` of a variant.'}
+        label: {type: string}
+        select:
+          $ref: '#/components/schemas/TransitTripSelection'
+    TransitEditRemoveRoutes:
+      type: object
+      additionalProperties: false
+      required: [op, select]
+      description: |
+        Cancels every trip of the routes and removes the routes.
+      properties:
+        op: {const: remove_routes}
+        id: {type: string, description: 'Names the change in reports and in `without` of a variant.'}
+        label: {type: string}
+        select:
+          $ref: '#/components/schemas/TransitTripSelection'
+    TransitEditShiftTrips:
+      type: object
+      additionalProperties: false
+      required: [op, select, by_s]
+      description: |
+        Moves the trips in time.
+      properties:
+        op: {const: shift_trips}
+        id: {type: string, description: 'Names the change in reports and in `without` of a variant.'}
+        label: {type: string}
+        select:
+          $ref: '#/components/schemas/TransitTripSelection'
+        by_s: {type: integer, description: 'Later when positive.'}
+    TransitEditSetRunningTimes:
+      type: object
+      additionalProperties: false
+      required: [op]
+      description: |
+        Changes the time between stops. Give one of `factor`, `add_s`, `average_speed_kph` and `speed_profile`.
+      properties:
+        op: {const: set_running_times}
+        id: {type: string, description: 'Names the change in reports and in `without` of a variant.'}
+        label: {type: string}
+        select:
+          $ref: '#/components/schemas/TransitTripSelection'
+        from_stop_id: {type: string}
+        to_stop_id: {type: string}
+        factor: {type: number}
+        add_s: {type: integer}
+        average_speed_kph: {type: number}
+        speed_profile:
+          $ref: '#/components/schemas/TransitSpeedProfile'
+        keep: {type: string, enum: [departure, arrival], default: departure}
+    TransitEditSetDwellTimes:
+      type: object
+      additionalProperties: false
+      required: [op]
+      description: |
+        Changes the time at stops. Give one of `dwell_s`, `add_s` and `factor`.
+      properties:
+        op: {const: set_dwell_times}
+        id: {type: string, description: 'Names the change in reports and in `without` of a variant.'}
+        label: {type: string}
+        select:
+          $ref: '#/components/schemas/TransitTripSelection'
+        stop_ids: {type: array, items: {type: string}}
+        dwell_s: {type: integer}
+        add_s: {type: integer}
+        factor: {type: number}
+    TransitEditInsertStops:
+      type: object
+      additionalProperties: false
+      required: [op, stops]
+      description: |
+        Puts stops between two calls that follow each other.
+      properties:
+        op: {const: insert_stops}
+        id: {type: string, description: 'Names the change in reports and in `without` of a variant.'}
+        label: {type: string}
+        select:
+          $ref: '#/components/schemas/TransitTripSelection'
+        stops:
+          type: array
+          items:
+            $ref: '#/components/schemas/TransitLineStop'
+        after_stop_id: {type: string}
+        before_stop_id: {type: string}
+        running:
+          $ref: '#/components/schemas/TransitRunning'
+        exact_stops: {type: boolean, default: false, description: 'Use these stop ids only. By default the other stops of the same place, such as the one across the street, count too.'}
+    TransitEditSkipStops:
+      type: object
+      additionalProperties: false
+      required: [op, stop_ids]
+      description: |
+        The trips pass the stops.
+      properties:
+        op: {const: skip_stops}
+        id: {type: string, description: 'Names the change in reports and in `without` of a variant.'}
+        label: {type: string}
+        select:
+          $ref: '#/components/schemas/TransitTripSelection'
+        stop_ids: {type: array, items: {type: string}}
+        saves_s: {type: integer}
+        keep_times: {type: boolean, default: false}
+        exact_stops: {type: boolean, default: false, description: 'Use these stop ids only. By default the other stops of the same place, such as the one across the street, count too.'}
+    TransitEditCloseStops:
+      type: object
+      additionalProperties: false
+      required: [op, stop_ids]
+      description: |
+        No vehicle stops there.
+      properties:
+        op: {const: close_stops}
+        id: {type: string, description: 'Names the change in reports and in `without` of a variant.'}
+        label: {type: string}
+        stop_ids: {type: array, items: {type: string}}
+        select:
+          $ref: '#/components/schemas/TransitTripSelection'
+        exact_stops: {type: boolean, default: false, description: 'Use these stop ids only. By default the other stops of the same place, such as the one across the street, count too.'}
+    TransitEditMoveStop:
+      type: object
+      additionalProperties: false
+      required: [op, stop_id]
+      description: |
+        Vehicles stop at another place, or the stop has another name.
+      properties:
+        op: {const: move_stop}
+        id: {type: string, description: 'Names the change in reports and in `without` of a variant.'}
+        label: {type: string}
+        stop_id: {type: string}
+        lon: {type: number}
+        lat: {type: number}
+        name: {type: string}
+        new_stop_id: {type: string}
+        select:
+          $ref: '#/components/schemas/TransitTripSelection'
+    TransitEditReplaceStop:
+      type: object
+      additionalProperties: false
+      required: [op, stop_id, with_stop_id]
+      description: |
+        The trips call at another stop at the same times.
+      properties:
+        op: {const: replace_stop}
+        id: {type: string, description: 'Names the change in reports and in `without` of a variant.'}
+        label: {type: string}
+        select:
+          $ref: '#/components/schemas/TransitTripSelection'
+        stop_id: {type: string}
+        with_stop_id: {type: string}
+    TransitEditExtendLine:
+      type: object
+      additionalProperties: false
+      required: [op, select, at_stop_id, stops]
+      description: |
+        Trips that end at `at_stop_id` go on to `stops`, and trips that start there come from them.
+      properties:
+        op: {const: extend_line}
+        id: {type: string, description: 'Names the change in reports and in `without` of a variant.'}
+        label: {type: string}
+        select:
+          $ref: '#/components/schemas/TransitTripSelection'
+        at_stop_id: {type: string}
+        stops:
+          type: array
+          items:
+            $ref: '#/components/schemas/TransitLineStop'
+        running:
+          $ref: '#/components/schemas/TransitRunning'
+        exact_stops: {type: boolean, default: false, description: 'Use these stop ids only. By default the other stops of the same place, such as the one across the street, count too.'}
+    TransitEditCutLine:
+      type: object
+      additionalProperties: false
+      required: [op, select]
+      description: |
+        Keeps the part of each trip between two stops.
+      properties:
+        op: {const: cut_line}
+        id: {type: string, description: 'Names the change in reports and in `without` of a variant.'}
+        label: {type: string}
+        select:
+          $ref: '#/components/schemas/TransitTripSelection'
+        from_stop_id: {type: string}
+        to_stop_id: {type: string}
+        exact_stops: {type: boolean, default: false, description: 'Use these stop ids only. By default the other stops of the same place, such as the one across the street, count too.'}
+    TransitEditSplitLine:
+      type: object
+      additionalProperties: false
+      required: [op, select, at_stop_id, toward_stop_id, line_id]
+      description: |
+        Ends each trip at a stop; the part on the side of `toward_stop_id` becomes a line of its own.
+      properties:
+        op: {const: split_line}
+        id: {type: string, description: 'Names the change in reports and in `without` of a variant.'}
+        label: {type: string}
+        select:
+          $ref: '#/components/schemas/TransitTripSelection'
+        at_stop_id: {type: string}
+        toward_stop_id: {type: string}
+        line_id: {type: string}
+        short_name: {type: string}
+        long_name: {type: string}
+        exact_stops: {type: boolean, default: false, description: 'Use these stop ids only. By default the other stops of the same place, such as the one across the street, count too.'}
+    TransitEditJoinLines:
+      type: object
+      additionalProperties: false
+      required: [op, select, with]
+      description: |
+        A trip of `select` that ends where a trip of `with` starts goes on as that trip, and the other way round.
+      properties:
+        op: {const: join_lines}
+        id: {type: string, description: 'Names the change in reports and in `without` of a variant.'}
+        label: {type: string}
+        select:
+          $ref: '#/components/schemas/TransitTripSelection'
+        with:
+          $ref: '#/components/schemas/TransitTripSelection'
+        at_stop_id: {type: string}
+        max_wait_s: {type: integer, default: 1200}
+        exact_stops: {type: boolean, default: false, description: 'Use these stop ids only. By default the other stops of the same place, such as the one across the street, count too.'}
+    TransitEditReroute:
+      type: object
+      additionalProperties: false
+      required: [op, select, from_stop_id, to_stop_id]
+      description: |
+        The trips go another way between two stops.
+      properties:
+        op: {const: reroute}
+        id: {type: string, description: 'Names the change in reports and in `without` of a variant.'}
+        label: {type: string}
+        select:
+          $ref: '#/components/schemas/TransitTripSelection'
+        from_stop_id: {type: string}
+        to_stop_id: {type: string}
+        stops:
+          type: array
+          items:
+            $ref: '#/components/schemas/TransitLineStop'
+        last_travel_s: {type: integer}
+        last_path: {type: array, description: 'Points as `[longitude, latitude]`.', items: {type: array, items: {type: number}, minItems: 2, maxItems: 2}}
+        running:
+          $ref: '#/components/schemas/TransitRunning'
+        exact_stops: {type: boolean, default: false, description: 'Use these stop ids only. By default the other stops of the same place, such as the one across the street, count too.'}
+    TransitEditSetRoute:
+      type: object
+      additionalProperties: false
+      required: [op, select]
+      description: |
+        Changes the name or the mode of routes.
+      properties:
+        op: {const: set_route}
+        id: {type: string, description: 'Names the change in reports and in `without` of a variant.'}
+        label: {type: string}
+        select:
+          $ref: '#/components/schemas/TransitTripSelection'
+        mode:
+          $ref: '#/components/schemas/TransitMode'
+        short_name: {type: string}
+        long_name: {type: string}
+    TransitEditSummary:
+      type: object
+      required: [edit_id, version, versions, variants, feed_ids, change_count]
+      properties:
+        edit_id: {type: string}
+        label: {type: string}
+        description: {type: string}
+        version: {type: integer}
+        versions: {type: array, items: {type: integer}}
+        variants: {type: array, items: {type: object, properties: {variant_id: {type: string}, label: {type: string}, change_count: {type: integer}}}}
+        default_variant: {type: [string, 'null']}
+        feed_ids: {type: array, items: {type: string}}
+        feed_set: {type: [string, 'null']}
+        change_count: {type: integer}
+        created_at: {type: string}
+        updated_at: {type: string}
+    TransitAppliedEdit:
+      type: object
+      required: [edit_id, base_changed]
+      properties:
+        edit_id: {type: string}
+        version: {type: integer}
+        variant: {type: string}
+        label: {type: string}
+        base_changed: {type: boolean, description: 'True when a feed is not the import that the edit was stored for.'}
+    TransitEditIssue:
+      type: object
+      required: [severity, code, message]
+      description: |
+        Something that a change did not find or could not do.
+      properties:
+        severity: {type: string, enum: [info, warning, error]}
+        code: {type: string}
+        message: {type: string}
+        edit_id: {type: string}
+        change: {type: string, description: 'Id of the change, or its number and operation.'}
+        feed_id: {type: string}
+        route_id: {type: string}
+        stop_id: {type: string}
+    TransitEditConflict:
+      type: object
+      required: [code, message, edit_id, change, with_edit_id, feed_id]
+      description: |
+        A change that acts on what a lower edit changed. The later change holds.
+      properties:
+        code: {type: string}
+        message: {type: string}
+        edit_id: {type: string}
+        change: {type: string}
+        with_edit_id: {type: string}
+        feed_id: {type: string}
+        route_id: {type: string}
+        stop_id: {type: string}
+        run_count: {type: integer}
+    TransitEditBrief:
+      type: object
+      required: [applied]
+      description: |
+        The edits of the answer, and what is wrong with them. Present when the request has edits.
+      properties:
+        applied:
+          type: array
+          items:
+            $ref: '#/components/schemas/TransitAppliedEdit'
+        conflicts:
+          type: array
+          items:
+            $ref: '#/components/schemas/TransitEditConflict'
+        issues:
+          type: array
+          items:
+            $ref: '#/components/schemas/TransitEditIssue'
+    TransitEditReport:
+      type: object
+      required: [edits, changes]
+      properties:
+        edits:
+          type: array
+          items:
+            $ref: '#/components/schemas/TransitAppliedEdit'
+        changes: {type: array, items: {type: object, required: [edit_id, change, op, changed_runs, added_runs, removed_runs], properties: {edit_id: {type: string}, change: {type: string}, op: {type: string}, changed_runs: {type: integer}, added_runs: {type: integer}, removed_runs: {type: integer}, route_ids: {type: array, items: {type: string}, description: 'At most 50.'}}}}
+        conflicts:
+          type: array
+          items:
+            $ref: '#/components/schemas/TransitEditConflict'
+        issues:
+          type: array
+          items:
+            $ref: '#/components/schemas/TransitEditIssue'
+    TransitEditMap:
+      type: object
+      required: [type, features]
+      description: |
+        GeoJSON `FeatureCollection`. `kind` of a feature is `line` or `stop`;
+        `status` is `added`, `changed` or `removed`. A line has `feed_id`,
+        `route_id`, `short_name`, `long_name`, `mode`, `color`, `direction`,
+        `headsign`, `runs_before`, `runs_after` (departures in the whole
+        timetable), `travel_time_s`, `length_m` and `stops` with `stop_id`, `name`,
+        `arrival_s`, `departure_s` (after the first departure) and `distance_m`. A
+        stop has `feed_id`, `stop_id`, `name`, `route_ids`, and for a new stop near
+        a base stop of that name `near_stop_id` and `near_stop_distance_m`.
+      properties:
+        type: {const: FeatureCollection}
+        features: {type: array, items: {type: object}}
+    TransitFleetFigures:
+      type: object
+      required: [trip_count, vehicle_count, trips_at_peak, vehicle_km, vehicle_hours]
+      properties:
+        trip_count: {type: integer}
+        vehicle_count: {type: integer, description: 'Vehicles that the trips need, when a vehicle stays on its route and leaves from where it arrived.'}
+        trips_at_peak: {type: integer, description: 'Most trips under way at one time.'}
+        vehicle_km: {type: number}
+        vehicle_hours: {type: number}
+    TransitFleetReport:
+      type: object
+      required: [date, layover_s, routes, before, after, days]
+      properties:
+        date: {type: string, format: date}
+        layover_s: {type: integer}
+        routes: {type: array, items: {type: object, properties: {feed_id: {type: string}, route_id: {type: string}, short_name: {type: string}, long_name: {type: string}, mode: {$ref: '#/components/schemas/TransitMode'}, before: {$ref: '#/components/schemas/TransitFleetFigures'}, after: {$ref: '#/components/schemas/TransitFleetFigures'}}}}
+        before:
+          $ref: '#/components/schemas/TransitFleetFigures'
+        after:
+          $ref: '#/components/schemas/TransitFleetFigures'
+        days: {type: array, description: 'The figures of each date of the timetable.', items: {type: object, properties: {date: {type: string, format: date}, before: {$ref: '#/components/schemas/TransitFleetFigures'}, after: {$ref: '#/components/schemas/TransitFleetFigures'}}}}
     TransitDuplicateRuns:
       type: string
       enum: [merge, keep]
@@ -10028,6 +11284,8 @@ components:
           $ref: '#/components/schemas/TransitFeedIds'
         feed_set:
           $ref: '#/components/schemas/TransitFeedSetName'
+        edits:
+          $ref: '#/components/schemas/TransitEditUses'
         realtime:
           $ref: '#/components/schemas/TransitRealtimeMode'
         duplicates:
@@ -10092,6 +11350,8 @@ components:
             the region that the service does not have. The answer does not
             include them.
           items: {type: string}
+        edits:
+          $ref: '#/components/schemas/TransitEditBrief'
     TransitTimeContext:
       type: object
       required: [agency_timezone, time_origin_unix_s]
@@ -10389,6 +11649,8 @@ components:
           $ref: '#/components/schemas/TransitFeedIds'
         feed_set:
           $ref: '#/components/schemas/TransitFeedSetName'
+        edits:
+          $ref: '#/components/schemas/TransitEditUses'
         realtime:
           $ref: '#/components/schemas/TransitRealtimeMode'
         duplicates:

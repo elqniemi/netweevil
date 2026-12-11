@@ -248,6 +248,9 @@ pub(crate) struct TransitExecutionContext {
     /// that are not loaded, so that the answer does not have them.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub(crate) feeds_not_loaded: Vec<String>,
+    /// The timetable edits of the request, with what did not fit.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) edits: Option<netweevil_transit_edits::EditBrief>,
 }
 
 impl TransitExecutionContext {

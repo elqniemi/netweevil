@@ -15,6 +15,8 @@ use tower::ServiceExt;
 
 use super::*;
 
+mod edits;
+
 const DATE: &str = "2026-12-14";
 /// 2026-12-14T00:00 in Amsterdam.
 const MIDNIGHT: i64 = 1_797_202_800;

@@ -108,7 +108,10 @@ fn validate_feed_ids(scenario: &GtfsScenario) -> Result<(), ApiError> {
     Ok(())
 }
 
-fn read_scenario(paths: &WorkspacePaths, scenario_id: &str) -> Result<GtfsScenario, ApiError> {
+pub(crate) fn read_scenario(
+    paths: &WorkspacePaths,
+    scenario_id: &str,
+) -> Result<GtfsScenario, ApiError> {
     validate_scenario_id(scenario_id)?;
     let path = scenario_path(paths, scenario_id);
     if !path.is_file() {
