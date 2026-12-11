@@ -141,6 +141,7 @@ const modes: TableSpec = {
   detail: [
     { kind: "text", key: "datetime", label: "Departure", when: isTransit, required: true, wide: true, placeholder: "2026-05-11T08:00:00+02:00" },
     { kind: "number", key: "search_window_s", label: "Departure window", unit: "s", integer: true, min: 0, when: isTransit, placeholder: "default" },
+    { kind: "custom", key: "edits", label: "Timetable edits", control: "edit_uses", when: isTransit, wide: true },
     { kind: "number", key: "fare.flat", label: "Fare per trip", min: 0, when: isTransit, placeholder: "0" },
     { kind: "number", key: "fare.per_boarding", label: "Fare per boarding", min: 0, when: isTransit, placeholder: "0" },
     positive("max_distance_m", "Longest distance", { unit: "m", placeholder: "unlimited", when: isStreet }),
