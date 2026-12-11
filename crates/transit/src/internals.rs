@@ -6,8 +6,16 @@
 //! connection engine changes how the compiler splits and inlines that
 //! engine, which made its queries slower.
 
+pub use crate::bounds::{ArrivalEstimate, TimetableShape};
 pub use crate::csr::Csr;
-pub use crate::fusion::index_transit_transfers;
+pub use crate::fare_engine::{
+    FareEngine, FareScratch, FareState, FareStep, Money, Ride, StepDetail,
+};
+pub use crate::fare_model::{from_milli, to_milli};
+pub use crate::fare_search::{FareContext, FareIndex};
+pub use crate::fusion::{
+    build_packed_transfer_table_where, index_transit_transfer_table, index_transit_transfers,
+};
 /// For the tests of the pattern engine, which run on the fixtures of this crate.
 pub use crate::gtfs::{GtfsFiles, build_bundle_from_files};
 pub use crate::gtfs::{
@@ -20,10 +28,20 @@ pub use crate::legs::{
     shape_visit, street_geometry_if_requested, summarize_legs, transit_geometry_requested,
     transit_leg_minimums_enabled,
 };
-pub use crate::router::unreachable_transit_route_diagnostic;
-pub use crate::runtime::{StopCandidate, StreetCandidate, best_street_candidates_of};
-pub use crate::service_area::{
-    STOPS_LIMIT_ADVICE, ensure_transit_service_area_output_room, geometry_point_count,
+pub use crate::network::{
+    FarePricing, ReachableStates, ReachedStates, ReverseTransferWalk, RidePricing, SearchNetwork,
 };
-pub use crate::timetable_time::{request_time_seconds, service_time_basis};
+pub use crate::router::{SearchParts, execute_route_on, unreachable_transit_route_diagnostic};
+pub use crate::runtime::{
+    DepartureIndex, StateMap, StopCandidate, StopSpatialIndex, StreetCandidate, TransitRuntime,
+    best_street_candidates_of,
+};
+pub use crate::service_area::{
+    STOPS_LIMIT_ADVICE, ensure_transit_service_area_output_room, execute_service_area_on,
+    geometry_point_count,
+};
+pub use crate::stop_costs::stop_costs_on;
+pub use crate::timetable_time::{
+    in_service_window, request_time_seconds, request_unix_s, service_time_basis,
+};
 pub use crate::transfer_rules::TIMED_TRANSFER_DIAGNOSTIC;

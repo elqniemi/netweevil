@@ -40,7 +40,7 @@ const BACKWARD_WINDOW_TAIL_S: u32 = 6 * 60 * 60;
 /// Timetable and transfer indexes the latest-departure scan needs. Connections
 /// are referenced by index into `TransitBundle::connections`, so the forward
 /// scan's arrays and the bundle itself are never duplicated.
-pub(crate) struct BackwardIndex {
+pub struct BackwardIndex {
     timetable: Arc<BackwardTimetable>,
     /// Per stop, the transfers that end there. Transfer tables are directed,
     /// so the reverse scan cannot read the forward adjacency.
@@ -49,7 +49,7 @@ pub(crate) struct BackwardIndex {
 
 /// The transfer-independent half of [`BackwardIndex`], shared by the indexes
 /// of every transfer profile.
-pub(crate) struct BackwardTimetable {
+pub struct BackwardTimetable {
     /// Per stop, connections ending there, ordered by arrival time.
     arrivals_by_stop: Csr<u32>,
     /// Previous connection on the same vehicle, or u32::MAX at its first stop.

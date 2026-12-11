@@ -18,11 +18,11 @@ use crate::runtime::{StopCandidate, StreetCandidate};
 /// Timetable facts the passes need, computed once per feed.
 pub struct TimetableShape {
     /// True when `bundle.connections` is ordered by departure time.
-    pub(crate) connections_sorted: bool,
-    pub(crate) run_count: usize,
+    pub connections_sorted: bool,
+    pub run_count: usize,
     /// Longest single connection, to turn an arrival floor into a departure
     /// floor.
-    pub(crate) max_ride_s: u32,
+    pub max_ride_s: u32,
 }
 
 impl TimetableShape {

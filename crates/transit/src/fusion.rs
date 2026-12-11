@@ -271,6 +271,17 @@ pub fn build_packed_transit_transfer_table(
     options: &TransitTransferBuildOptions,
     estimator: &dyn StreetTimeEstimator,
 ) -> Result<PackedTransitTransferTable> {
+    build_packed_transfer_table_where(bundle, options, estimator, |_, _| true)
+}
+
+/// The same for the pairs of stops that `wanted` keeps, as for the links
+/// between two feeds.
+pub fn build_packed_transfer_table_where(
+    bundle: &TransitBundle,
+    options: &TransitTransferBuildOptions,
+    estimator: &dyn StreetTimeEstimator,
+    wanted: impl Fn(usize, usize) -> bool + Sync,
+) -> Result<PackedTransitTransferTable> {
     if options.profile_id.trim().is_empty() {
         bail!("transfer profile_id must not be empty");
     }
@@ -310,7 +321,10 @@ pub fn build_packed_transit_transfer_table(
                         from.lat,
                         options.max_transfer_distance_m,
                     );
-                    candidates.retain(|candidate| candidate.stop_index as usize != from_index);
+                    candidates.retain(|candidate| {
+                        let to_index = candidate.stop_index as usize;
+                        to_index != from_index && wanted(from_index, to_index)
+                    });
                     candidates.sort_by(|left, right| {
                         left.distance_m
                             .total_cmp(&right.distance_m)
@@ -411,7 +425,7 @@ fn validate_transfer_table_header(table: &PackedTransitTransferTable) -> Result<
 
 /// Per-stop transfer adjacency for routing. Candidates reference their packed
 /// transfer by index; paths are materialized only for returned legs.
-pub(crate) fn index_transit_transfer_table(
+pub fn index_transit_transfer_table(
     bundle: &TransitBundle,
     table: &PackedTransitTransferTable,
 ) -> Result<Csr<StopCandidate>> {

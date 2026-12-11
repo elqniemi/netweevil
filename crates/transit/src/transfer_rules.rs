@@ -224,14 +224,14 @@ impl TransitTransferRule {
     }
 }
 
-pub(crate) struct TransferRuleIndex {
+pub struct TransferRuleIndex {
     by_stop_pair: HashMap<(u32, u32), Vec<usize>>,
     from_stops: HashSet<u32>,
     to_stops: HashSet<u32>,
 }
 
 impl TransferRuleIndex {
-    pub(crate) fn new(bundle: &TransitBundle) -> Self {
+    pub fn new(bundle: &TransitBundle) -> Self {
         let mut by_stop_pair = HashMap::<_, Vec<_>>::new();
         let mut from_stops = HashSet::new();
         let mut to_stops = HashSet::new();
@@ -255,15 +255,15 @@ impl TransferRuleIndex {
         }
     }
 
-    pub(crate) fn has_origin(&self, stop_index: u32) -> bool {
+    pub fn has_origin(&self, stop_index: u32) -> bool {
         self.from_stops.contains(&stop_index)
     }
 
-    pub(crate) fn has_destination(&self, stop_index: u32) -> bool {
+    pub fn has_destination(&self, stop_index: u32) -> bool {
         self.to_stops.contains(&stop_index)
     }
 
-    pub(crate) fn allows(
+    pub fn allows(
         &self,
         bundle: &TransitBundle,
         from: &TransitConnection,
@@ -275,6 +275,10 @@ impl TransferRuleIndex {
         else {
             return Ok(true);
         };
+        let trip_id = |connection: &TransitConnection| {
+            let trip = bundle.trips.get(connection.trip_index as usize);
+            trip.map_or("added trip", |trip| trip.trip_id.as_str())
+        };
         let mut selected = None::<&TransitTransferRule>;
         for &index in indexes {
             let rule = &bundle.transfer_rules[index];
@@ -285,8 +289,8 @@ impl TransferRuleIndex {
                 if selected.is_some() {
                     bail!(
                         "equally specific GTFS transfer rules apply to trip pair {} -> {}",
-                        bundle.trips[from.trip_index as usize].trip_id,
-                        bundle.trips[to.trip_index as usize].trip_id
+                        trip_id(from),
+                        trip_id(to)
                     );
                 }
                 selected = Some(rule);

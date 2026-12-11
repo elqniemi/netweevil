@@ -125,6 +125,13 @@ impl<T: Clone> RadiusCache<T> {
     }
 }
 
+/// What one request takes from a prepared feed beside the timetable.
+#[doc(hidden)]
+pub struct SearchParts {
+    transfers: TransferSet,
+    backward: Option<Arc<BackwardIndex>>,
+}
+
 pub struct PreparedTransitRouter {
     bundle: Arc<TransitBundle>,
     departures_by_stop: DepartureIndex,
@@ -346,7 +353,8 @@ impl PreparedTransitRouter {
         Ok(engine)
     }
 
-    fn fare_index(&self) -> &FareIndex {
+    #[doc(hidden)]
+    pub fn fare_index(&self) -> &FareIndex {
         self.fare_index
             .get_or_init(|| FareIndex::build(self.bundle.as_ref(), &self.departures_by_stop))
     }
@@ -375,6 +383,70 @@ impl PreparedTransitRouter {
         ))
     }
 
+    /// The transfers and reverse indexes of a request.
+    #[doc(hidden)]
+    pub fn search_parts(&self, modes: &TransitModeOptions, arrive_by: bool) -> Result<SearchParts> {
+        let transfers = self.transfer_candidates_for(modes)?;
+        let backward = arrive_by
+            .then(|| self.backward_index_for(modes, transfers.candidates()))
+            .transpose()?;
+        Ok(SearchParts {
+            transfers,
+            backward,
+        })
+    }
+
+    /// This feed as a search sees it.
+    #[doc(hidden)]
+    pub fn runtime<'a>(
+        &'a self,
+        parts: &'a SearchParts,
+        modes: &TransitModeOptions,
+        street_estimator: Option<&'a dyn StreetTimeEstimator>,
+    ) -> TransitRuntime<'a> {
+        let runtime = parts.transfers.runtime(TransitRuntime::new(
+            self.bundle.as_ref(),
+            &self.departures_by_stop,
+            &self.stop_index,
+            parts.transfers.candidates(),
+            modes,
+            street_estimator,
+        ));
+        match parts.backward.as_deref() {
+            Some(index) => runtime.with_backward_index(index),
+            None => runtime,
+        }
+    }
+
+    /// Adds what bounds a route search.
+    #[doc(hidden)]
+    pub fn bounded<'a>(
+        &'a self,
+        parts: &'a SearchParts,
+        runtime: TransitRuntime<'a>,
+    ) -> TransitRuntime<'a> {
+        runtime.with_search_bounds(SearchBounds {
+            shape: self.timetable_shape(),
+            walks: parts.transfers.reverse_walks(),
+        })
+    }
+
+    #[doc(hidden)]
+    pub fn timetable_shape(&self) -> &TimetableShape {
+        self.timetable_shape
+            .get_or_init(|| TimetableShape::build(self.bundle.as_ref()))
+    }
+
+    #[doc(hidden)]
+    pub fn departure_index(&self) -> &DepartureIndex {
+        &self.departures_by_stop
+    }
+
+    #[doc(hidden)]
+    pub fn stop_spatial_index(&self) -> &StopSpatialIndex {
+        &self.stop_index
+    }
+
     pub fn execute_route(&self, request: &TransitRouteRequest) -> Result<TransitRouteResult> {
         self.execute_route_with_street_estimator(request, None)
     }
@@ -396,30 +468,11 @@ impl PreparedTransitRouter {
                 anyhow::bail!("transit {side} '{}' needs lon and lat", point.id);
             }
         }
-        let transfers = self.transfer_candidates_for(&request.modes)?;
-        let backward_index = request
-            .time
-            .arrive_by
-            .then(|| self.backward_index_for(&request.modes, transfers.candidates()))
-            .transpose()?;
-        let runtime = transfers.runtime(TransitRuntime::new(
-            self.bundle.as_ref(),
-            &self.departures_by_stop,
-            &self.stop_index,
-            transfers.candidates(),
-            &request.modes,
-            street_estimator,
-        ));
-        let runtime = runtime.with_search_bounds(SearchBounds {
-            shape: self
-                .timetable_shape
-                .get_or_init(|| TimetableShape::build(self.bundle.as_ref())),
-            walks: transfers.reverse_walks(),
-        });
-        let runtime = match backward_index.as_deref() {
-            Some(index) => runtime.with_backward_index(index),
-            None => runtime,
-        };
+        let parts = self.search_parts(&request.modes, request.time.arrive_by)?;
+        let runtime = self.bounded(
+            &parts,
+            self.runtime(&parts, &request.modes, street_estimator),
+        );
         let fare_engine = request
             .fares
             .as_ref()
@@ -450,24 +503,8 @@ impl PreparedTransitRouter {
         request: &TransitServiceAreaRequest,
         street_estimator: Option<&dyn StreetTimeEstimator>,
     ) -> Result<TransitServiceAreaResult> {
-        let transfers = self.transfer_candidates_for(&request.modes)?;
-        let backward_index = request
-            .time
-            .arrive_by
-            .then(|| self.backward_index_for(&request.modes, transfers.candidates()))
-            .transpose()?;
-        let runtime = transfers.runtime(TransitRuntime::new(
-            self.bundle.as_ref(),
-            &self.departures_by_stop,
-            &self.stop_index,
-            transfers.candidates(),
-            &request.modes,
-            street_estimator,
-        ));
-        let runtime = match backward_index.as_deref() {
-            Some(index) => runtime.with_backward_index(index),
-            None => runtime,
-        };
+        let parts = self.search_parts(&request.modes, request.time.arrive_by)?;
+        let runtime = self.runtime(&parts, &request.modes, street_estimator);
         execute_service_area_on(&runtime, request)
     }
 
@@ -480,24 +517,8 @@ impl PreparedTransitRouter {
         if request.modes.street_access != crate::TransitStreetAccessModel::StraightLine {
             anyhow::bail!("stop costs use straight-line street access");
         }
-        let transfers = self.transfer_candidates_for(request.modes)?;
-        let backward_index = request
-            .time
-            .arrive_by
-            .then(|| self.backward_index_for(request.modes, transfers.candidates()))
-            .transpose()?;
-        let runtime = transfers.runtime(TransitRuntime::new(
-            self.bundle.as_ref(),
-            &self.departures_by_stop,
-            &self.stop_index,
-            transfers.candidates(),
-            request.modes,
-            None,
-        ));
-        let runtime = match backward_index.as_deref() {
-            Some(index) => runtime.with_backward_index(index),
-            None => runtime,
-        };
+        let parts = self.search_parts(request.modes, request.time.arrive_by)?;
+        let runtime = self.runtime(&parts, request.modes, None);
         let engine = request
             .fares
             .map(|options| self.fare_engine_for(options))

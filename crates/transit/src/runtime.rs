@@ -16,10 +16,10 @@ use crate::transfer_pack::PackedTransitTransferTable;
 
 pub struct DepartureIndex {
     /// Per stop, connections leaving there, ordered by departure time.
-    pub(crate) by_stop: Csr<u32>,
+    pub by_stop: Csr<u32>,
     /// Next connection on the same vehicle, or u32::MAX at its last stop.
-    pub(crate) next_connection: Vec<u32>,
-    pub(crate) transfer_rules: crate::transfer_rules::TransferRuleIndex,
+    pub next_connection: Vec<u32>,
+    pub transfer_rules: crate::transfer_rules::TransferRuleIndex,
 }
 
 /// Links each connection to the next one of its run, in timetable order.
@@ -92,7 +92,7 @@ pub(crate) fn build_departures_by_stop(bundle: &TransitBundle) -> DepartureIndex
 }
 
 #[derive(Debug)]
-pub(crate) struct StopSpatialIndex {
+pub struct StopSpatialIndex {
     cell_degrees: f64,
     /// Occupied cells as `(column, row)`, sorted.
     cells: Vec<(i32, i32)>,
@@ -101,7 +101,7 @@ pub(crate) struct StopSpatialIndex {
 }
 
 impl StopSpatialIndex {
-    pub(crate) fn new(stops: &[TransitStop]) -> Self {
+    pub fn new(stops: &[TransitStop]) -> Self {
         let cell_degrees = 0.01_f64;
         let keys = stops
             .iter()
@@ -125,7 +125,7 @@ impl StopSpatialIndex {
         }
     }
 
-    pub(crate) fn nearby_stops(
+    pub fn nearby_stops(
         &self,
         bundle: &TransitBundle,
         lon: f64,
@@ -351,27 +351,27 @@ pub trait StreetTimeEstimator: Send + Sync {
 }
 
 pub struct TransitRuntime<'a> {
-    pub(crate) bundle: &'a TransitBundle,
-    pub(crate) departures_by_stop: &'a DepartureIndex,
-    stop_index: &'a StopSpatialIndex,
+    pub bundle: &'a TransitBundle,
+    pub departures_by_stop: &'a DepartureIndex,
+    pub stop_index: &'a StopSpatialIndex,
     transfer_candidates: &'a Csr<StopCandidate>,
     /// Packed paths behind `StopCandidate::network_transfer` references.
     transfer_paths: Option<&'a PackedTransitTransferTable>,
-    pub(crate) allowed_routes: Vec<bool>,
-    pub(crate) street_estimator: Option<&'a dyn StreetTimeEstimator>,
+    pub allowed_routes: Vec<bool>,
+    pub street_estimator: Option<&'a dyn StreetTimeEstimator>,
     /// Reverse timetable and transfer indexes for arrive-by searches.
-    pub(crate) backward_index: Option<&'a BackwardIndex>,
+    pub backward_index: Option<&'a BackwardIndex>,
     /// Bound data for route searches; absent on one-off runtimes, which
     /// then search unbounded.
-    pub(crate) search_bounds: Option<SearchBounds<'a>>,
+    pub search_bounds: Option<SearchBounds<'a>>,
     /// Fare pricing for requests with `fares`.
-    pub(crate) fares: Option<crate::fare_search::FareContext<'a>>,
+    pub fares: Option<crate::fare_search::FareContext<'a>>,
 }
 
 /// What a route search needs to bound itself (see `bounds`).
-pub(crate) struct SearchBounds<'a> {
-    pub(crate) shape: &'a crate::bounds::TimetableShape,
-    pub(crate) walks: crate::bounds::ReverseWalks<'a>,
+pub struct SearchBounds<'a> {
+    pub shape: &'a crate::bounds::TimetableShape,
+    pub walks: crate::bounds::ReverseWalks<'a>,
 }
 
 impl<'a> TransitRuntime<'a> {
@@ -523,7 +523,7 @@ impl StopCandidate {
         }
     }
 
-    pub(crate) fn network(stop_index: u32, distance_m: f64, transfer: u32, time_s: u32) -> Self {
+    pub fn network(stop_index: u32, distance_m: f64, transfer: u32, time_s: u32) -> Self {
         debug_assert_ne!(transfer, u32::MAX);
         Self {
             stop_index,
@@ -692,7 +692,7 @@ pub fn best_street_candidates_of<'a>(
 /// integer tuples the searches generate themselves, so the default hasher's
 /// flood resistance buys nothing there and costs most of a lookup.
 #[derive(Default, Clone, Copy)]
-pub(crate) struct StateHasher(u64);
+pub struct StateHasher(u64);
 
 impl StateHasher {
     #[inline]
@@ -738,7 +738,7 @@ impl Hasher for StateHasher {
 }
 
 /// Hash map keyed by search states.
-pub(crate) type StateMap<K, V> = HashMap<K, V, BuildHasherDefault<StateHasher>>;
+pub type StateMap<K, V> = HashMap<K, V, BuildHasherDefault<StateHasher>>;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct StateKey {

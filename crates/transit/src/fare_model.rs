@@ -404,10 +404,10 @@ pub enum TransitFareComponentKind {
 }
 
 /// Thousandths of a currency unit from a decimal amount.
-pub(crate) fn to_milli(amount: f64) -> i64 {
+pub fn to_milli(amount: f64) -> i64 {
     (amount * 1000.0).round() as i64
 }
 
-pub(crate) fn from_milli(amount: i64) -> f64 {
+pub fn from_milli(amount: i64) -> f64 {
     amount as f64 / 1000.0
 }

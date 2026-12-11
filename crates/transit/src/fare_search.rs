@@ -41,29 +41,29 @@ const MAX_COMPARISONS: u64 = 200_000_000;
 /// What pricing needs beside the bundle, for one request.
 #[derive(Clone, Copy)]
 pub struct FareContext<'a> {
-    pub(crate) engine: &'a FareEngine,
-    pub(crate) index: &'a FareIndex,
-    pub(crate) bundle: &'a TransitBundle,
-    pub(crate) departures: &'a DepartureIndex,
+    pub engine: &'a FareEngine,
+    pub index: &'a FareIndex,
+    pub bundle: &'a TransitBundle,
+    pub departures: &'a DepartureIndex,
 }
 
 /// Lookups shared by every fare request on a bundle.
 pub struct FareIndex {
-    stop_by_id: HashMap<String, u32>,
+    pub stop_by_id: HashMap<String, u32>,
     /// Per connection, an id shared by the connections at the same position
     /// of runs with the same route and stop sequence. The ids of one run
     /// follow each other. They are below `slot_count` when a later run of
     /// that sequence never overtakes an earlier one.
-    slot: Vec<u32>,
-    slot_count: usize,
+    pub slot: Vec<u32>,
+    pub slot_count: usize,
     /// Straight-line length of the connections with each id.
-    slot_m: Vec<f64>,
+    pub slot_m: Vec<f64>,
     /// Per stop, the number of different slots among its boardable
     /// departures; `u32::MAX` when one of them has no slot.
-    stop_slots: Vec<u32>,
+    pub stop_slots: Vec<u32>,
     /// Stops with a `transfers.txt` rule that names the arriving route or
     /// trip.
-    specific_origins: HashSet<u32>,
+    pub specific_origins: HashSet<u32>,
 }
 
 impl FareIndex {
