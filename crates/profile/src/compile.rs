@@ -436,12 +436,7 @@ where
         components,
         vehicle_exclusions,
         temporal_rules,
-    } = compile_edges(
-        profile,
-        topology,
-        0..topology.edge_count(),
-        &mut progress,
-    )?;
+    } = compile_edges(profile, topology, 0..topology.edge_count(), &mut progress)?;
     let mode_bit = mode_access_bit(profile.profile.mode);
 
     let turn_costs = CompiledTurnCostConfig {

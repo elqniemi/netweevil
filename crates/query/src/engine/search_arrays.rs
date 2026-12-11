@@ -241,7 +241,7 @@ pub(crate) fn build_search_arrays(
                     costs[transition - base] = edge_costs[next]
                         + (seconds * weight
                             + transition_access_cost(topology, metrics, edge, next));
-                    if let Some(class) = class_of(&mut turns.values, seconds) {
+                    if let Some(class) = turn_class_of(&mut turns.values, seconds) {
                         classes[transition - base] = class;
                     } else {
                         turns.overflow = true;
@@ -301,7 +301,7 @@ pub(crate) fn build_search_arrays(
 
 /// Index of `seconds` among `values` by its bits, appending it when it is
 /// new. `None` when there is no class left for it.
-fn class_of(values: &mut Vec<f64>, seconds: f64) -> Option<u8> {
+pub(crate) fn turn_class_of(values: &mut Vec<f64>, seconds: f64) -> Option<u8> {
     let class = values
         .iter()
         .position(|known| known.to_bits() == seconds.to_bits())
@@ -329,7 +329,7 @@ fn merge_turn_classes(chunks: &[TurnChunk], classes: Vec<&mut [u8]>) -> Option<V
             chunk
                 .values
                 .iter()
-                .map(|&seconds| class_of(&mut values, seconds))
+                .map(|&seconds| turn_class_of(&mut values, seconds))
                 .collect::<Option<Vec<_>>>()
         })
         .collect::<Option<Vec<_>>>()?;

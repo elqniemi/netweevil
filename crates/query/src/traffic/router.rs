@@ -181,6 +181,7 @@ impl TrafficService {
                         shared: shared.clone(),
                         cache: EngineCache::new(cache_entries),
                         conditional_turns: OnceLock::new(),
+                        always_exact: false,
                     }),
                 ))
             })
@@ -355,6 +356,8 @@ pub struct TrafficRouter {
     /// Time-conditional turn restrictions of this profile's mode, for
     /// replaying departure-bucket paths; built on first use.
     conditional_turns: OnceLock<ConditionalTurns>,
+    /// The network has time rules that the departure bucket does not hold.
+    always_exact: bool,
 }
 
 enum TrafficPlan {
@@ -375,6 +378,27 @@ struct Prepared {
 }
 
 impl TrafficRouter {
+    /// This router on another engine of the same profile and edges (a
+    /// changed network). It shares the historical speeds and the live
+    /// updates and has its own bucket engines. `always_exact` sends every
+    /// request to the time-dependent engine, for networks with time rules.
+    pub fn on_engine(
+        &self,
+        engine: Arc<PreparedRoutingEngine>,
+        cache_entries: usize,
+        always_exact: bool,
+    ) -> Self {
+        Self {
+            profile_id: self.profile_id.clone(),
+            base: engine,
+            policy: self.policy,
+            shared: self.shared.clone(),
+            cache: EngineCache::new(cache_entries.max(1)),
+            conditional_turns: OnceLock::new(),
+            always_exact,
+        }
+    }
+
     pub fn profile_id(&self) -> &str {
         &self.profile_id
     }
@@ -399,7 +423,8 @@ impl TrafficRouter {
             );
         }
         let use_live = temporal.traffic != TrafficMode::Historical;
-        let exact = temporal.traffic == TrafficMode::TimeDependent
+        let exact = self.always_exact
+            || temporal.traffic == TrafficMode::TimeDependent
             || temporal.arrive_by.is_some()
             || temporal.scenario.is_some()
             || !temporal.overlays.is_empty();

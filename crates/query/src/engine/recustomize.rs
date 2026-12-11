@@ -42,7 +42,7 @@ pub(crate) fn recustomize_changed_edges(
 ) -> Option<RankedCch> {
     let base = base_graph.acceleration.as_deref()?;
     let transitions = touched_transitions(topology, base_graph, changed_edges);
-    let (upward, downward) = recustomize_transitions(
+    let weights = recustomize_transitions(
         topology,
         metrics,
         None,
@@ -50,7 +50,7 @@ pub(crate) fn recustomize_changed_edges(
         base.ranked.weight_columns(),
         &transitions,
     );
-    Some(base.ranked.with_weights(upward, downward))
+    Some(base.ranked.with_weights(weights.upward, weights.downward))
 }
 
 /// The transitions into and out of `changed_edges` whose weight can differ
@@ -84,6 +84,15 @@ pub(crate) fn touched_transitions(
     touched
 }
 
+/// Arc weights from [`recustomize_transitions`].
+pub(crate) struct RecustomizedWeights {
+    pub(crate) upward: Column<u32>,
+    pub(crate) downward: Column<u32>,
+    /// A changed weight is too large to encode, which makes both arrays
+    /// unusable.
+    pub(crate) overflow: bool,
+}
+
 /// Arc weights of `metrics` from those of a customization that differs from
 /// it only in the costs of the transitions `touched`. `metric` tells which
 /// weight set it is (see [`CostBaseArcs::new`]). Only the memory pages that
@@ -95,9 +104,17 @@ pub(crate) fn recustomize_transitions(
     source: &DatasetAccelerationBundle,
     (upward, downward): (&Column<u32>, &Column<u32>),
     touched: &[(u32, u32)],
-) -> (Column<u32>, Column<u32>) {
+) -> RecustomizedWeights {
+    if touched.is_empty() {
+        return RecustomizedWeights {
+            upward: upward.clone(),
+            downward: downward.clone(),
+            overflow: false,
+        };
+    }
     let base_arcs = CostBaseArcs::new(topology, metrics, metric);
     let (mut upward, mut downward) = (upward.private_copy(), downward.private_copy());
+    let mut overflow = false;
 
     // The arc `tail -> head` (ranks) as a ranked position: upward when the
     // head ranks higher.
@@ -165,6 +182,7 @@ pub(crate) fn recustomize_transitions(
             continue;
         }
         weights[target.position as usize] = value;
+        overflow |= value == netweevil_core::CCH_WEIGHT_OVERFLOW;
         if target.is_downward {
             // `tail -> head` is the left child of `tail -> y` for every
             // upward arc `head -> y`.
@@ -179,8 +197,12 @@ pub(crate) fn recustomize_transitions(
             }
         }
     }
-    (upward.freeze(), downward.freeze())
+    RecustomizedWeights {
+        upward: upward.freeze(),
+        downward: downward.freeze(),
+        overflow,
+    }
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

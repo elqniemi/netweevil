@@ -131,7 +131,7 @@ impl TransitionTurnSeconds {
 }
 
 /// Ends of the rows that start at `first`, when no row ends early.
-pub(super) fn row_ends(first: &Column<u32>) -> Column<u32> {
+pub(crate) fn row_ends(first: &Column<u32>) -> Column<u32> {
     first.view(1.min(first.len())..first.len())
 }
 
@@ -189,8 +189,7 @@ impl RoutingGraph {
     }
 
     pub(crate) fn transition_range(&self, edge_index: usize) -> std::ops::Range<usize> {
-        self.transition_first_out[edge_index] as usize
-            ..self.transition_end[edge_index] as usize
+        self.transition_first_out[edge_index] as usize..self.transition_end[edge_index] as usize
     }
 
     /// Cost of the reverse transition at `reverse_index`: the cost of its
@@ -223,6 +222,9 @@ pub(crate) struct AccelerationGraph {
     /// carry request-specific penalties (failure modes), which must never
     /// gain plain per-metric weights.
     pub(crate) deferred_metric_weights: Option<Arc<DeferredMetricWeights>>,
+    /// For the graph of a network patch: where its deferred weights come
+    /// from, so that they are patched too and not customized in full.
+    pub(crate) patched_from: Option<PatchedFrom>,
     pub(crate) unpack: UnpackTable,
     /// Lower-bound customization for restriction-aware A* potentials,
     /// built on first use.
@@ -232,7 +234,16 @@ pub(crate) struct AccelerationGraph {
     pub(crate) temporal_bounds: std::sync::OnceLock<Option<Arc<crate::temporal::TemporalBounds>>>,
 }
 
-type ArcWeights = Option<(Vec<u32>, Vec<u32>)>;
+/// The graph that a patched graph differs from, and how.
+#[derive(Clone)]
+pub(crate) struct PatchedFrom {
+    pub(crate) base: Arc<AccelerationGraph>,
+    pub(crate) topology: Arc<TopologyBundle>,
+    /// Transitions whose weights can differ (see `touched_transitions`).
+    pub(crate) transitions: Arc<[(u32, u32)]>,
+}
+
+type ArcWeights = Option<(Column<u32>, Column<u32>)>;
 
 /// Travel-time and distance CCH weights customized on first use and shared
 /// by every routing graph of one prepared engine. Only service areas read
@@ -247,7 +258,7 @@ impl AccelerationGraph {
     fn compiled_metric_weights(
         &self,
         metric_kind: crate::service_area::ServiceAreaMetricKind,
-    ) -> Option<(&[u32], &[u32])> {
+    ) -> Option<(&Column<u32>, &Column<u32>)> {
         let compiled = self.metrics.acceleration.as_ref()?;
         let (upward, downward) = match metric_kind {
             crate::service_area::ServiceAreaMetricKind::TravelTimeS => {
@@ -261,7 +272,7 @@ impl AccelerationGraph {
         (compiled.source_hierarchy_key == self.source.hierarchy_key
             && upward.len() == self.source.upward_head.len()
             && downward.len() == self.source.downward_tail.len())
-        .then_some((upward.as_slice(), downward.as_slice()))
+        .then_some((upward, downward))
     }
 
     fn deferred_cell(
@@ -294,11 +305,33 @@ impl AccelerationGraph {
         metric_kind: crate::service_area::ServiceAreaMetricKind,
         topology: &TopologyBundle,
     ) -> Option<(&[u32], &[u32])> {
+        self.metric_weight_columns(metric_kind, topology)
+            .map(|(upward, downward)| (upward.as_slice(), downward.as_slice()))
+    }
+
+    fn metric_weight_columns(
+        &self,
+        metric_kind: crate::service_area::ServiceAreaMetricKind,
+        topology: &TopologyBundle,
+    ) -> Option<(&Column<u32>, &Column<u32>)> {
         if let Some(weights) = self.compiled_metric_weights(metric_kind) {
             return Some(weights);
         }
         let (cell, metric) = self.deferred_cell(metric_kind)?;
         cell.get_or_init(|| {
+            if let Some(from) = &self.patched_from
+                && let Some(base) = from.base.metric_weight_columns(metric_kind, &from.topology)
+            {
+                let weights = recustomize_transitions(
+                    topology,
+                    &self.metrics,
+                    Some(metric),
+                    &self.source,
+                    base,
+                    &from.transitions,
+                );
+                return (!weights.overflow).then_some((weights.upward, weights.downward));
+            }
             build_detached(|| {
                 netweevil_profile::customize_service_area_metric(
                     topology,
@@ -307,9 +340,10 @@ impl AccelerationGraph {
                     metric,
                 )
             })
+            .map(|(upward, downward)| (Column::share(upward), Column::share(downward)))
         })
         .as_ref()
-        .map(|(upward, downward)| (upward.as_slice(), downward.as_slice()))
+        .map(|(upward, downward)| (upward, downward))
     }
 
     /// Whether [`Self::metric_weights`] can return weights, without
@@ -567,7 +601,7 @@ pub(crate) struct StaticRestrictions {
     /// Forbidden turns `(from edge, to edge)`, left out of the transitions.
     pub(crate) pairs: Vec<(u32, u32)>,
     /// Restricted edge sequences, which searches track with an automaton.
-    sequences: Vec<Vec<usize>>,
+    pub(super) sequences: Vec<Vec<usize>>,
 }
 
 impl StaticRestrictions {
@@ -908,8 +942,11 @@ impl RoutingGraph {
             (new_first_out, new_items)
         };
         let (first_out, edge_order) = filter_csr(&self.first_out, &self.row_end, &self.edge_order);
-        let (incoming_first_out, incoming_edge_order) =
-            filter_csr(&self.incoming_first_out, &self.incoming_end, &self.incoming_edge_order);
+        let (incoming_first_out, incoming_edge_order) = filter_csr(
+            &self.incoming_first_out,
+            &self.incoming_end,
+            &self.incoming_edge_order,
+        );
 
         // Forward transitions of open edges into open edges, in this graph's
         // order, with costs by the builder's arithmetic.
@@ -1022,6 +1059,29 @@ impl RoutingGraph {
 }
 
 impl AccelerationGraph {
+    /// This hierarchy with the weights `ranked` of `metrics`. `patched_from`
+    /// tells how the deferred service-area weights follow from this graph's.
+    pub(super) fn patched(
+        &self,
+        metrics: Arc<CompiledProfileBundle>,
+        ranked: RankedCch,
+        patched_from: Option<PatchedFrom>,
+    ) -> Self {
+        Self {
+            source: self.source.clone(),
+            metrics,
+            ranked,
+            deferred_metric_weights: None,
+            patched_from,
+            unpack: UnpackTable::new(
+                self.source.upward_head.len(),
+                self.source.downward_tail.len(),
+            ),
+            lower_bounds: std::sync::OnceLock::new(),
+            temporal_bounds: std::sync::OnceLock::new(),
+        }
+    }
+
     /// The same hierarchy with the customized weights of `metrics`, taken
     /// from `weights` when given and from the bundle otherwise. Shares the
     /// hierarchy; only the weights are new. `None` when the weights do not
@@ -1066,6 +1126,7 @@ impl AccelerationGraph {
             metrics,
             ranked,
             deferred_metric_weights: None,
+            patched_from: None,
             unpack: UnpackTable::new(
                 self.source.upward_head.len(),
                 self.source.downward_tail.len(),
@@ -1284,6 +1345,7 @@ pub(crate) fn build_acceleration_graph(
         metrics,
         ranked,
         deferred_metric_weights: None,
+        patched_from: None,
         unpack: UnpackTable::new(upward_len, downward_len),
         lower_bounds: std::sync::OnceLock::new(),
         temporal_bounds: std::sync::OnceLock::new(),

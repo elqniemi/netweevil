@@ -9,6 +9,8 @@ mod exact;
 mod fallback;
 mod graph;
 mod many_to_many;
+mod network_patch;
+mod patched_graph;
 mod radix_heap;
 mod recustomize;
 mod restricted_astar;
@@ -33,6 +35,10 @@ pub(crate) use fallback::*;
 pub(crate) use graph::*;
 pub use many_to_many::SparseMatrixStats;
 pub(crate) use many_to_many::*;
+pub use network_patch::{
+    EdgeAdjustment, EdgeEdit, NetworkPatch, NetworkPatchBuilder, PatchPreparation, PatchReport,
+};
+pub(crate) use network_patch::{GraphChanges, static_edge_cost};
 pub(crate) use radix_heap::*;
 pub(crate) use recustomize::*;
 pub(crate) use restricted_astar::*;
@@ -76,6 +82,8 @@ pub struct PreparedRoutingEngine {
     /// Customization tables for metrics derived from this engine's.
     customizer: Arc<SharedCustomizer>,
     avoid_index: std::sync::OnceLock<Option<crate::edge_spatial_index::EdgeSpatialIndex>>,
+    /// How the engine of a network patch was made (see `network_patch`).
+    patch: Option<PatchReport>,
 }
 
 impl PreparedRoutingEngine {
@@ -154,6 +162,7 @@ impl PreparedRoutingEngine {
             cost: None,
             customizer: Arc::default(),
             avoid_index: std::sync::OnceLock::new(),
+            patch: None,
         }
     }
 
@@ -222,6 +231,7 @@ impl PreparedRoutingEngine {
             cost: None,
             customizer: self.customizer.clone(),
             avoid_index: std::sync::OnceLock::new(),
+            patch: None,
         })
     }
 

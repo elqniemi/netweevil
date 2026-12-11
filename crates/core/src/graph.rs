@@ -609,6 +609,20 @@ impl TopologyEdgeLayers {
         self.set_profile(edge_index, profile);
     }
 
+    /// Replaces the routing entry and the profile attributes of the listed
+    /// edges. Columns in a mapped file keep sharing all memory pages that no
+    /// listed edge is in.
+    pub fn patch_edges(&mut self, changes: &[(u32, RoutingEdge, EdgeProfileAttributes)]) {
+        let mut routing = self.routing.private_copy();
+        let mut rows = self.profile_row_index.private_copy();
+        for &(edge, entry, attributes) in changes {
+            routing[edge as usize] = entry;
+            rows[edge as usize] = self.intern_profile(attributes);
+        }
+        self.routing = routing.freeze();
+        self.profile_row_index = rows.freeze();
+    }
+
     pub fn name_index(&self, edge_index: usize) -> Option<u32> {
         let raw = self.name_indexes[edge_index];
         (raw != NO_NAME).then_some(raw)
@@ -678,7 +692,7 @@ pub enum TurnRestrictionKind {
     OnlyTurn,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct TurnRestriction {
     pub relation_id: i64,
     pub kind: TurnRestrictionKind,

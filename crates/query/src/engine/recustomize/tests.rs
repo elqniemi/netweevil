@@ -9,7 +9,7 @@ const SIDE: u32 = 5;
 
 /// A 5x5 two-way grid with varied costs, turn penalties and one forbidden
 /// turn, so base arcs carry turn costs and some transitions are missing.
-fn grid() -> (TopologyBundle, CompiledProfileBundle) {
+pub(crate) fn grid() -> (TopologyBundle, CompiledProfileBundle) {
     let nodes = (0..SIDE * SIDE)
         .map(|id| {
             (
@@ -105,7 +105,7 @@ fn recustomized_weights_equal_a_full_customization() {
 }
 
 /// Everything a routing graph exposes to searches, for comparing graphs.
-type GraphView = (
+pub(crate) type GraphView = (
     Vec<Vec<u32>>,
     Vec<Vec<u32>>,
     Vec<u64>,
@@ -114,7 +114,7 @@ type GraphView = (
     bool,
 );
 
-fn graph_view(graph: &RoutingGraph, topology: &TopologyBundle) -> GraphView {
+pub(crate) fn graph_view(graph: &RoutingGraph, topology: &TopologyBundle) -> GraphView {
     let edges = 0..topology.edge_count();
     let nodes = 0..topology.nodes.len();
     (

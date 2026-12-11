@@ -21,6 +21,18 @@ pub(crate) struct EdgeSpatialIndex {
     tree: Arc<EdgeTree>,
     /// Routable edges as a bitset; `None` when every indexed edge is.
     routable: Option<Arc<[u64]>>,
+    /// Edges that a network patch closes and opens.
+    patch: Option<Arc<IndexPatch>>,
+}
+
+struct IndexPatch {
+    /// Indexed edges that are closed, sorted.
+    closed: Vec<u32>,
+    /// A tree over the opened edges, which the main tree may or may not
+    /// hold.
+    opened: EdgeTree,
+    /// The opened edges, sorted.
+    opened_edges: Vec<u32>,
 }
 
 /// A balanced tree, in memory or mapped from a compiled profile.
@@ -62,6 +74,7 @@ impl EdgeSpatialIndex {
         Self {
             tree: Arc::new(EdgeTree { nodes, edge_ids }),
             routable: None,
+            patch: None,
         }
     }
 
@@ -76,6 +89,47 @@ impl EdgeSpatialIndex {
         Self {
             tree: self.tree.clone(),
             routable: Some(routable),
+            patch: None,
+        }
+    }
+
+    /// This index without the edges `closed` and with the edges `opened`
+    /// (both sorted). It works on an index that is not patched itself.
+    pub(crate) fn patched(
+        &self,
+        topology: &TopologyBundle,
+        closed: Vec<u32>,
+        opened: Vec<u32>,
+    ) -> Self {
+        debug_assert!(self.patch.is_none());
+        let (nodes, edge_ids) = build_tree_of(topology, opened.clone());
+        Self {
+            tree: self.tree.clone(),
+            routable: self.routable.clone(),
+            patch: Some(Arc::new(IndexPatch {
+                closed,
+                opened: EdgeTree {
+                    nodes: nodes.into(),
+                    edge_ids: edge_ids.into(),
+                },
+                opened_edges: opened,
+            })),
+        }
+    }
+
+    /// Keeps the routable edges of the main tree and adds those that a patch
+    /// opened, which `opened` finds in their own tree.
+    fn finish(&self, edges: &mut Vec<u32>, opened: impl FnOnce(&EdgeTree) -> Vec<u32>) {
+        if self.routable.is_some() {
+            edges.retain(|&edge| self.is_routable(edge));
+        }
+        if let Some(patch) = &self.patch {
+            edges.retain(|edge| {
+                patch.closed.binary_search(edge).is_err()
+                    && patch.opened_edges.binary_search(edge).is_err()
+            });
+            edges.extend(opened(&patch.opened));
+            edges.sort_unstable();
         }
     }
 
@@ -89,9 +143,7 @@ impl EdgeSpatialIndex {
 
     pub(crate) fn candidates(&self, lon: f64, lat: f64, radius_m: f64) -> Vec<u32> {
         let mut edges = self.tree.candidates(lon, lat, radius_m);
-        if self.routable.is_some() {
-            edges.retain(|&edge| self.is_routable(edge));
-        }
+        self.finish(&mut edges, |tree| tree.candidates(lon, lat, radius_m));
         edges
     }
 
@@ -101,9 +153,7 @@ impl EdgeSpatialIndex {
     /// that only passes a corner of the area is included too.
     pub(crate) fn edges_in_bbox(&self, topology: &TopologyBundle, bbox: [f64; 4]) -> Vec<u32> {
         let mut edges = self.tree.edges_in_bbox(topology, bbox);
-        if self.routable.is_some() {
-            edges.retain(|&edge| self.is_routable(edge));
-        }
+        self.finish(&mut edges, |tree| tree.edges_in_bbox(topology, bbox));
         edges
     }
 }
@@ -153,15 +203,32 @@ pub(crate) fn build_tree(
     topology: &TopologyBundle,
     edge_costs: &[f64],
 ) -> (Vec<EdgeTreeNode>, Vec<u32>) {
-    let mut entries = edge_costs
+    let entries = edge_costs
         .par_iter()
         .enumerate()
         .filter(|(_, cost)| cost.is_finite())
-        .map(|(edge, _)| Entry {
-            bounds: topology.edge_bounds(edge),
-            edge: edge as u32,
-        })
+        .map(|(edge, _)| tree_entry(topology, edge as u32))
         .collect::<Vec<_>>();
+    build_tree_from(entries)
+}
+
+/// [`build_tree`] over a list of edges.
+fn build_tree_of(topology: &TopologyBundle, edges: Vec<u32>) -> (Vec<EdgeTreeNode>, Vec<u32>) {
+    let entries = edges
+        .into_iter()
+        .map(|edge| tree_entry(topology, edge))
+        .collect();
+    build_tree_from(entries)
+}
+
+fn tree_entry(topology: &TopologyBundle, edge: u32) -> Entry {
+    Entry {
+        bounds: topology.edge_bounds(edge as usize),
+        edge,
+    }
+}
+
+fn build_tree_from(mut entries: Vec<Entry>) -> (Vec<EdgeTreeNode>, Vec<u32>) {
     if entries.is_empty() {
         return Default::default();
     }

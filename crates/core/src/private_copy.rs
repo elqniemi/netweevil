@@ -146,9 +146,8 @@ mod tests {
             .and_then(|mut file| file.write_all(bytemuck::cast_slice(&values)))
             .unwrap();
         // SAFETY: nothing else writes to the file.
-        let file = Arc::new(
-            unsafe { MappedFile::map(std::fs::File::open(&path).unwrap()) }.unwrap(),
-        );
+        let file =
+            Arc::new(unsafe { MappedFile::map(std::fs::File::open(&path).unwrap()) }.unwrap());
         // A view that does not start at a page boundary.
         let bytes: *const [u8] = &file[400..];
         // SAFETY: the bytes live as long as the map.
