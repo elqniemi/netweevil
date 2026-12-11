@@ -1,12 +1,14 @@
 import { GROUP_LABELS, TOOLS } from "../tools/registry";
 import { setState, useStore } from "../state/store";
 import { closeProfiles, openProfiles, useProfilesOpen } from "../editors/profile/host";
+import { closeTimetable, openTimetable, useTimetableOpen } from "../editors/timetable/host";
 
 export function Rail() {
   const tool = useStore((s) => s.tool);
   const setupOpen = useStore((s) => s.setupOpen);
   const service = useStore((s) => s.service);
   const profilesOpen = useProfilesOpen();
+  const timetableOpen = useTimetableOpen();
   const groups = Array.from(new Set(TOOLS.map((t) => t.group)));
   return (
     <nav className="rail" aria-label="Analyses">
@@ -33,7 +35,10 @@ export function Rail() {
         ))}
       </div>
       <div className="rail-foot">
-        <button type="button" className={`rail-setup${profilesOpen ? " is-active" : ""}`} onClick={() => (profilesOpen ? closeProfiles() : openProfiles())} title="Create and change routing profiles" aria-pressed={profilesOpen}>
+        <button type="button" className={`rail-setup${timetableOpen ? " is-active" : ""}`} onClick={() => (timetableOpen ? closeTimetable() : (closeProfiles(), openTimetable({ kind: "list" })))} title="Change timetables: new lines, frequencies, stops, variants" aria-pressed={timetableOpen}>
+          Timetables
+        </button>
+        <button type="button" className={`rail-setup${profilesOpen ? " is-active" : ""}`} onClick={() => (profilesOpen ? closeProfiles() : (closeTimetable(), openProfiles()))} title="Create and change routing profiles" aria-pressed={profilesOpen}>
           Profiles
         </button>
         <button
