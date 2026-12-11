@@ -726,7 +726,7 @@ fn median_crossover_collapses_into_a_u_turn_on_the_driving_side() {
         country_code: "GB".to_string(),
         ..Default::default()
     }];
-    topology.regions.node_admin_area = vec![0; topology.nodes.len()];
+    topology.regions.node_admin_area = vec![0; topology.nodes.len()].into();
     let costs = net
         .edges
         .iter()

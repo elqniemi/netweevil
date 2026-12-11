@@ -575,6 +575,7 @@ pub(crate) fn customize_failure_mode_acceleration(
         time_downward_weight: Default::default(),
         distance_upward_weight: Default::default(),
         distance_downward_weight: Default::default(),
+        cost_weights_overflow: None,
     })
 }
 

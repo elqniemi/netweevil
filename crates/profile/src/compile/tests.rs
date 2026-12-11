@@ -49,7 +49,7 @@ fn sub_metre_edges_keep_physical_cost_without_penalizing_coincident_connectors()
         surface: SurfaceClass::Unknown,
         ..edge(0, RoadClass::Path, AccessMask::FOOT)
     }]);
-    topology.nodes = nodes(&[(114.18, 22.28, 0.0), (114.180003, 22.28, 0.0)]);
+    topology.nodes = nodes(&[(114.18, 22.28, 0.0), (114.180003, 22.28, 0.0)]).into();
     let physical_length =
         netweevil_core::geo::distance_3d_meters(114.18, 22.28, 0.0, 114.180003, 22.28, 0.0);
     assert!(physical_length > 0.0 && physical_length < 0.5);
@@ -294,8 +294,8 @@ fn graded_topology() -> TopologyBundle {
         edge(1, RoadClass::Residential, AccessMask::BICYCLE),
         edge(2, RoadClass::Residential, AccessMask::BICYCLE),
     ]);
-    topology.elevation.edge_max_uphill_permille = vec![30, 90, 0];
-    topology.elevation.edge_max_downhill_permille = vec![0, 0, 120];
+    topology.elevation.edge_max_uphill_permille = vec![30, 90, 0].into();
+    topology.elevation.edge_max_downhill_permille = vec![0, 0, 120].into();
     topology
 }
 
@@ -429,7 +429,7 @@ fn compiles_acceleration_weights_from_dataset_bundle() {
             ..edge(1, RoadClass::Residential, AccessMask::CAR)
         },
     ]);
-    topology.nodes = nodes(&[(0.0, 0.0, 0.0), (1.0, 0.0, 0.0), (2.0, 0.0, 0.0)]);
+    topology.nodes = nodes(&[(0.0, 0.0, 0.0), (1.0, 0.0, 0.0), (2.0, 0.0, 0.0)]).into();
     topology.edge_based_topology = EdgeBasedTopology {
         node_first_out: vec![0, 1, 2, 2].into(),
         node_edge_order: vec![0, 1].into(),

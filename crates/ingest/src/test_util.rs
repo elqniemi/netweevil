@@ -469,8 +469,8 @@ pub(crate) fn topology(nodes: &[(f64, f64, f64)], edges: &[DirectedEdge]) -> Top
         edge_based_topology: build_edge_based_topology(nodes.len(), edges)
             .expect("transitions fit"),
         spatial_index: None,
-        node_component_ids: vec![0; nodes.len()],
-        edge_component_ids: vec![0; edges.len()],
+        node_component_ids: vec![0; nodes.len()].into(),
+        edge_component_ids: vec![0; edges.len()].into(),
         feature_attributes: Default::default(),
         temporal_rule_sets: Vec::new(),
         regions: Default::default(),

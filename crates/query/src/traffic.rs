@@ -809,7 +809,7 @@ fn bucket_edge_metrics(
     policy: TrafficSpeedPolicy,
 ) -> Vec<CompiledEdgeMetric> {
     let weight = base.turn_costs.cost_time_weight;
-    let mut metrics = base.edge_metrics.clone();
+    let mut metrics = base.edge_metrics.to_vec();
     metrics
         .par_iter_mut()
         .enumerate()

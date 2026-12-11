@@ -240,7 +240,7 @@ pub(crate) fn build_enriched_topology(
     );
     let (timezones, node_timezone) = assign_timezones(&bundle.nodes);
     bundle.regions.timezones = timezones;
-    bundle.regions.node_timezone = node_timezone;
+    bundle.regions.node_timezone = node_timezone.into();
     let index = AdminIndex::new(boundaries);
     if !index.is_empty() {
         emit_progress(
@@ -255,7 +255,7 @@ pub(crate) fn build_enriched_topology(
         let (areas, node_areas) = index.assign(&bundle.nodes);
         bundle.regions.admin_source = Some(admin_source);
         bundle.regions.admin_areas = areas;
-        bundle.regions.node_admin_area = node_areas;
+        bundle.regions.node_admin_area = node_areas.into();
     } else if enrichment.admin_boundaries.is_some() {
         warnings
             .push("the boundaries file contains no usable admin_level 2 or 4 areas".to_string());
@@ -640,14 +640,14 @@ pub(crate) fn build_topology(
     let bundle = TopologyBundle {
         schema_version: TOPOLOGY_BUNDLE_SCHEMA_VERSION,
         source_path: source_path.display().to_string(),
-        nodes,
+        nodes: nodes.into(),
         edge_layers,
         turn_restrictions,
         names: Vec::new(),
         edge_based_topology,
         spatial_index,
-        node_component_ids: components.node_component_ids.clone(),
-        edge_component_ids: components.edge_component_ids.clone(),
+        node_component_ids: components.node_component_ids.clone().into(),
+        edge_component_ids: components.edge_component_ids.clone().into(),
         feature_attributes,
         temporal_rule_sets,
         regions: Default::default(),

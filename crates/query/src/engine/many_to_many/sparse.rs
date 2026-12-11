@@ -124,7 +124,7 @@ fn cost_bound(
     if !limits.max_time_s.is_finite() && !limits.max_distance_m.is_finite() {
         return limits.max_cost.is_finite().then_some(limits.max_cost);
     }
-    let turn_table = graph.transition_turn_seconds(topology, metrics);
+    let turn_table = graph.transition_turn_seconds();
     let ratio = |cost: f64, measure: f64| -> f64 {
         if cost <= 0.0 {
             0.0

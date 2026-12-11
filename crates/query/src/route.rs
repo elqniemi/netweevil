@@ -312,6 +312,7 @@ fn build_failure_mode_bundle(
     let mut degraded_topology = topology.clone();
     let mut degraded_metrics = metrics.clone();
     degraded_metrics.acceleration = None;
+    degraded_metrics.stored_routing_graph = None;
     let mut virtual_reverse_of = vec![None; degraded_topology.edge_count()];
 
     if fallback.allow_reverse_oneway {

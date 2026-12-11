@@ -8,6 +8,8 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::Column;
+
 /// Regular north-up raster grid in its CRS units. Row 0 is the top
 /// (northernmost) row; column 0 is the leftmost column. Cell values describe
 /// the cell centre.
@@ -203,9 +205,9 @@ pub struct TopologyElevation {
     pub dem: Option<DemImportSummary>,
     /// Steepest uphill grade along each directed edge, in permille
     /// (`85` = 8.5 %). Empty without a DEM.
-    pub edge_max_uphill_permille: Vec<u16>,
+    pub edge_max_uphill_permille: Column<u16>,
     /// Steepest downhill grade along each directed edge, in permille.
-    pub edge_max_downhill_permille: Vec<u16>,
+    pub edge_max_downhill_permille: Column<u16>,
 }
 
 impl TopologyElevation {

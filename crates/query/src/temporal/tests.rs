@@ -99,7 +99,7 @@ fn opening_hours_topology(zone: Option<&str>) -> TopologyBundle {
     );
     if let Some(zone) = zone {
         topology.regions.timezones = vec![zone.to_string()];
-        topology.regions.node_timezone = vec![0; topology.nodes.len()];
+        topology.regions.node_timezone = vec![0; topology.nodes.len()].into();
     }
     topology
 }
@@ -680,6 +680,7 @@ fn edge_metric(seconds: f64) -> CompiledEdgeMetric {
 /// Edges 0 (a->b, 10 s), 1 (b->c, 20 s) and 2 (a->c direct, 100 s).
 fn test_metrics(allow_wait: bool) -> CompiledProfileBundle {
     CompiledProfileBundle {
+        stored_routing_graph: None,
         schema_version: 4,
         profile_id: "foot".to_string(),
         metric_key: "abc".to_string(),
@@ -693,7 +694,7 @@ fn test_metrics(allow_wait: bool) -> CompiledProfileBundle {
         },
         source_topology_bundle_id: CacheBundleId::new("topology-test"),
         acceleration: None,
-        edge_metrics: vec![edge_metric(10.0), edge_metric(20.0), edge_metric(100.0)],
+        edge_metrics: vec![edge_metric(10.0), edge_metric(20.0), edge_metric(100.0)].into(),
         vehicle: Default::default(),
     }
 }
@@ -729,7 +730,7 @@ fn test_topology() -> TopologyBundle {
     let mut topology = TopologyBundle {
         schema_version: 1,
         source_path: "test".to_string(),
-        nodes: vec![node(0, 6.0), node(1, 6.001), node(2, 6.002)],
+        nodes: vec![node(0, 6.0), node(1, 6.001), node(2, 6.002)].into(),
         edge_layers: TopologyEdgeLayers::from_directed_edges(&[
             test_edge(0, 0, 1, 100),
             test_edge(1, 1, 2, 100),
@@ -739,8 +740,8 @@ fn test_topology() -> TopologyBundle {
         names: Vec::new(),
         edge_based_topology: Default::default(),
         spatial_index: None,
-        node_component_ids: vec![0, 0, 0],
-        edge_component_ids: vec![0, 0, 0],
+        node_component_ids: vec![0, 0, 0].into(),
+        edge_component_ids: vec![0, 0, 0].into(),
         feature_attributes: Default::default(),
         temporal_rule_sets: Vec::new(),
         regions: Default::default(),

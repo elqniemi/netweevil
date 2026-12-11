@@ -9,7 +9,7 @@ use std::time::Instant;
 
 use anyhow::{Result, bail};
 use netweevil_core::{
-    CompiledAcceleration, CompiledProfileBundle, TopologyBundle, TrafficSpeedBundle,
+    Column, CompiledAcceleration, CompiledProfileBundle, TopologyBundle, TrafficSpeedBundle,
 };
 use netweevil_profile::ReturnGeometry;
 use serde::Serialize;
@@ -543,9 +543,11 @@ impl TrafficRouter {
                     time_downward_weight: Default::default(),
                     distance_upward_weight: Default::default(),
                     distance_downward_weight: Default::default(),
+                    cost_weights_overflow: None,
                 }),
-            edge_metrics,
+            edge_metrics: Column::share(edge_metrics),
             vehicle: base.vehicle.clone(),
+            stored_routing_graph: None,
         };
         let excluded = &self.base.metrics().vehicle.edges;
         if !excluded.is_empty() {

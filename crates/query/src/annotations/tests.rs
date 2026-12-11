@@ -34,13 +34,13 @@ fn hilly_border_topology() -> TopologyBundle {
             ..AdminArea::default()
         },
     ];
-    topology.regions.node_admin_area = vec![0, 0, 1, 1];
+    topology.regions.node_admin_area = vec![0, 0, 1, 1].into();
     topology.regions.timezones = vec!["Europe/Amsterdam".into(), "Europe/Berlin".into()];
-    topology.regions.node_timezone = vec![0, 0, 1, 1];
+    topology.regions.node_timezone = vec![0, 0, 1, 1].into();
     topology.elevation = TopologyElevation {
         dem: None,
-        edge_max_uphill_permille: vec![30, 0, 70],
-        edge_max_downhill_permille: vec![0, 15, 0],
+        edge_max_uphill_permille: vec![30, 0, 70].into(),
+        edge_max_downhill_permille: vec![0, 15, 0].into(),
     };
     topology
 }

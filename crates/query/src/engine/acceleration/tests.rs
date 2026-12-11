@@ -24,6 +24,7 @@ fn hierarchy(upward_head_0: u32) -> Arc<DatasetAccelerationBundle> {
 /// costs 2 + 4, so arc 1 unpacks through edge 0 only when that weight is 6.
 fn graph(source: Arc<DatasetAccelerationBundle>, direct_weight: u32) -> AccelerationGraph {
     let metrics = Arc::new(CompiledProfileBundle {
+        stored_routing_graph: None,
         schema_version: 3,
         profile_id: "witness-test".into(),
         metric_key: direct_weight.to_string(),
@@ -32,9 +33,10 @@ fn graph(source: Arc<DatasetAccelerationBundle>, direct_weight: u32) -> Accelera
         components: vec![],
         temporal: Default::default(),
         source_topology_bundle_id: CacheBundleId::new("witness-test"),
-        edge_metrics: vec![],
+        edge_metrics: vec![].into(),
         vehicle: Default::default(),
         acceleration: Some(CompiledAcceleration {
+            cost_weights_overflow: None,
             source_hierarchy_key: source.hierarchy_key,
             schema_version: netweevil_core::COMPILED_ACCELERATION_SCHEMA_VERSION,
             source_acceleration_bundle_id: CacheBundleId::new("witness-test"),

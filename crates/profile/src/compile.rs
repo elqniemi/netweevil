@@ -2,7 +2,6 @@ use netweevil_core::{
     CCH_WEIGHT_INFINITY, CCH_WEIGHT_OVERFLOW, Column, add_cch_weights, encode_cch_weight,
 };
 use std::collections::{BTreeMap, BTreeSet, HashMap};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
 
 use rayon::prelude::*;
@@ -155,7 +154,7 @@ where
             compiled: CompiledCostComponent {
                 name: name.clone(),
                 weight: *weight,
-                edge_values: Arc::default(),
+                edge_values: Default::default(),
                 scales_with_travel_time: parsed.scales_with_travel_time(),
                 overlay_name: parsed.overlay_name.clone(),
                 invert_overlay: parsed.invert_overlay,
@@ -267,7 +266,7 @@ where
                         compiled: CompiledCostComponent {
                             name: name.clone(),
                             weight: 0.0,
-                            edge_values: Arc::default(),
+                            edge_values: Default::default(),
                             scales_with_travel_time: false,
                             overlay_name: None,
                             invert_overlay: false,
@@ -400,7 +399,7 @@ where
         components: components
             .into_iter()
             .map(|component| CompiledCostComponent {
-                edge_values: component.edge_values.into(),
+                edge_values: netweevil_core::Column::share(component.edge_values),
                 ..component.compiled
             })
             .collect(),
@@ -411,8 +410,9 @@ where
         },
         source_topology_bundle_id,
         acceleration: compiled_acceleration,
-        edge_metrics,
+        edge_metrics: netweevil_core::Column::share(edge_metrics),
         vehicle,
+        stored_routing_graph: None,
     })
 }
 
@@ -1369,6 +1369,7 @@ fn compile_acceleration_with_progress(
         time_downward_weight: Column::new(),
         distance_upward_weight: Column::new(),
         distance_downward_weight: Column::new(),
+        cost_weights_overflow: None,
     };
     if !customization_shapes_match(bundle, topology, edge_metrics) {
         // Shape mismatch: emit empty weights; engine preparation rejects the

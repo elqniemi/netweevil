@@ -84,8 +84,8 @@ pub(crate) fn topology(
         names: Vec::new(),
         edge_based_topology: Default::default(),
         spatial_index: Some(spatial_index),
-        node_component_ids: Vec::new(),
-        edge_component_ids: Vec::new(),
+        node_component_ids: Vec::new().into(),
+        edge_component_ids: Vec::new().into(),
         feature_attributes: Default::default(),
         temporal_rule_sets: Vec::new(),
         regions: Default::default(),
@@ -340,6 +340,7 @@ pub(crate) fn hop_disconnected_topology() -> TopologyBundle {
 /// penalties do not contribute to the cost (`cost_time_weight = 0`).
 pub(crate) fn metrics(costs: &[f64]) -> CompiledProfileBundle {
     CompiledProfileBundle {
+        stored_routing_graph: None,
         schema_version: 3,
         profile_id: "test".to_string(),
         metric_key: "abc".to_string(),
@@ -379,7 +380,7 @@ pub(crate) fn cost_component(name: &str, edge_values: &[f32]) -> CompiledCostCom
     CompiledCostComponent {
         name: name.to_string(),
         weight: 0.0,
-        edge_values: edge_values.into(),
+        edge_values: edge_values.to_vec().into(),
         scales_with_travel_time: false,
         overlay_name: None,
         invert_overlay: false,
@@ -651,8 +652,8 @@ pub(crate) fn with_edge_based_topology(mut topology: TopologyBundle) -> Topology
         || topology.edge_component_ids.len() != topology.edge_count()
     {
         let (node_component_ids, edge_component_ids) = weak_components_for_test(&topology);
-        topology.node_component_ids = node_component_ids;
-        topology.edge_component_ids = edge_component_ids;
+        topology.node_component_ids = node_component_ids.into();
+        topology.edge_component_ids = edge_component_ids.into();
     }
     topology
 }
@@ -722,7 +723,8 @@ fn spatial_index_for_all_nodes(
         cells: vec![SpatialIndexCell {
             node_start: 0,
             node_len: node_count,
-        }],
+        }]
+        .into(),
         node_ids: (0..node_count).collect(),
     }
 }
@@ -896,6 +898,7 @@ pub(crate) fn build_test_cch(
     let (distance_upward_weight, distance_downward_weight) = metric_weights(&distance_arcs);
     let mut metrics = metrics.clone();
     metrics.acceleration = Some(CompiledAcceleration {
+        cost_weights_overflow: None,
         source_hierarchy_key: bundle.hierarchy_key,
         schema_version: netweevil_core::COMPILED_ACCELERATION_SCHEMA_VERSION,
         source_acceleration_bundle_id: CacheBundleId::new("test-cch"),

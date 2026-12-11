@@ -927,9 +927,7 @@ pub(crate) fn build_service_area_expansion_with_settle_limit(
     let mut labels = EdgeLabelBuilder::new(edge_count);
     let track_components = !metrics.components.is_empty();
     let turn_seconds = match metric_kind {
-        ServiceAreaMetricKind::TravelTimeS => {
-            routing_graph.transition_turn_seconds(topology, metrics)
-        }
+        ServiceAreaMetricKind::TravelTimeS => routing_graph.transition_turn_seconds(),
         ServiceAreaMetricKind::DistanceM => None,
     };
     let turn_cost = |transition_index: usize, edge_index: usize, next_edge: usize| match (

@@ -1,7 +1,9 @@
 use std::sync::Arc;
 
-use anyhow::{Context, Result, bail};
-use netweevil_core::{Column, CompiledProfileBundle, DatasetAccelerationBundle, TopologyBundle};
+use anyhow::{Result, bail};
+use netweevil_core::{
+    Column, CompiledProfileBundle, DatasetAccelerationBundle, RoutingGraphArrays, TopologyBundle,
+};
 use rayon::prelude::*;
 
 use crate::*;
@@ -16,23 +18,25 @@ pub(crate) struct RoutePath {
 /// and lazily built tables are reference counted, so graphs that differ only
 /// in their restriction automata
 /// ([`RoutingGraph::without_restriction_sequences`]) or only in edge costs
-/// (traffic bucket engines, [`RoutingGraph::with_metrics`]) share them.
+/// (traffic bucket engines, [`RoutingGraph::with_metrics`]) share them. The
+/// arrays are shared columns: views of the compiled profile file, or arrays
+/// built in memory.
 #[derive(Clone)]
 pub(crate) struct RoutingGraph {
     pub(crate) edge_spatial_index: Arc<crate::edge_spatial_index::EdgeSpatialIndex>,
-    first_out: Arc<[u32]>,
-    edge_order: Arc<[u32]>,
-    incoming_first_out: Arc<[u32]>,
-    incoming_edge_order: Arc<[u32]>,
-    pub(crate) edge_costs: Arc<[f64]>,
-    transition_first_out: Arc<[u32]>,
-    pub(crate) transition_edges: Arc<[u32]>,
-    pub(crate) transition_costs: Arc<[f64]>,
-    reverse_transition_first_out: Arc<[u32]>,
-    pub(crate) reverse_transition_edges: Arc<[u32]>,
+    first_out: Column<u32>,
+    edge_order: Column<u32>,
+    incoming_first_out: Column<u32>,
+    incoming_edge_order: Column<u32>,
+    pub(crate) edge_costs: Column<f64>,
+    transition_first_out: Column<u32>,
+    pub(crate) transition_edges: Column<u32>,
+    pub(crate) transition_costs: Column<f64>,
+    reverse_transition_first_out: Column<u32>,
+    pub(crate) reverse_transition_edges: Column<u32>,
     /// Forward transition of each reverse transition, so reverse searches
     /// read the forward costs instead of a permuted copy.
-    reverse_transition_forward: Arc<[u32]>,
+    reverse_transition_forward: Column<u32>,
     pub(crate) acceleration: Option<Arc<AccelerationGraph>>,
     /// True when the attached acceleration weights were customized with the
     /// request's failure-mode penalties baked in (degraded graphs only);
@@ -50,8 +54,9 @@ pub(crate) struct RoutingGraph {
     /// restrictions as their `applies_statically` flag says and leave this
     /// empty.
     pub(crate) conditional_turns: Arc<ConditionalTurns>,
-    /// Turn penalty seconds per forward transition, computed on first use.
-    turn_seconds: Arc<std::sync::OnceLock<Option<TransitionTurnSeconds>>>,
+    /// Turn penalty seconds per forward transition, unless they take too
+    /// many distinct values.
+    turn_seconds: Option<Arc<TransitionTurnSeconds>>,
 }
 
 /// `(from edge, to edge, temporal rule set)` of time-conditional pairwise
@@ -107,7 +112,7 @@ impl ConditionalTurns {
 /// distinct penalty values, so searches avoid recomputing turn geometry.
 pub(crate) struct TransitionTurnSeconds {
     values: Vec<f64>,
-    classes: Vec<u8>,
+    classes: Column<u8>,
 }
 
 impl TransitionTurnSeconds {
@@ -116,61 +121,17 @@ impl TransitionTurnSeconds {
     }
 }
 
-impl TransitionTurnSeconds {
-    fn build(
-        graph: &RoutingGraph,
-        topology: &TopologyBundle,
-        metrics: &CompiledProfileBundle,
-    ) -> Option<Self> {
-        use rayon::prelude::*;
-        let seconds = (0..graph.edge_costs.len())
-            .into_par_iter()
-            .flat_map_iter(|edge_index| {
-                graph
-                    .transition_range(edge_index)
-                    .map(move |transition_index| {
-                        let next_edge = graph.transition_edges[transition_index] as usize;
-                        turn_penalty_seconds(topology, metrics, edge_index, next_edge)
-                    })
-            })
-            .collect::<Vec<_>>();
-        let mut values = Vec::<f64>::new();
-        let mut classes = Vec::with_capacity(seconds.len());
-        for seconds in seconds {
-            let class = match values
-                .iter()
-                .position(|known| known.to_bits() == seconds.to_bits())
-            {
-                Some(class) => class,
-                None => {
-                    values.push(seconds);
-                    values.len() - 1
-                }
-            };
-            classes.push(u8::try_from(class).ok()?);
-        }
-        Some(Self { values, classes })
-    }
-}
-
 impl RoutingGraph {
-    /// Exact `turn_penalty_seconds` for every forward transition, built on
-    /// first use. `None` when more than 256 distinct values occur; callers
-    /// then compute turns directly. `topology` and `metrics` must be the
-    /// ones the graph was built from.
-    pub(crate) fn transition_turn_seconds(
-        &self,
-        topology: &TopologyBundle,
-        metrics: &CompiledProfileBundle,
-    ) -> Option<&TransitionTurnSeconds> {
-        self.turn_seconds
-            .get_or_init(|| TransitionTurnSeconds::build(self, topology, metrics))
-            .as_ref()
+    /// Exact `turn_penalty_seconds` for every forward transition. `None`
+    /// when more than 256 distinct values occur; callers then compute turns
+    /// directly.
+    pub(crate) fn transition_turn_seconds(&self) -> Option<&TransitionTurnSeconds> {
+        self.turn_seconds.as_deref()
     }
 
     /// `turn_penalty_seconds(previous_edge, next_edge)`, read from the
-    /// transition table when it has already been built and the transition
-    /// belongs to this graph; computed from the turn geometry otherwise.
+    /// transition table when the graph has one and the transition belongs to
+    /// this graph; computed from the turn geometry otherwise.
     /// The table holds the same values, so both paths agree bit for bit.
     /// `topology` and `metrics` must be the ones the graph was built from.
     pub(crate) fn turn_seconds_between(
@@ -180,7 +141,7 @@ impl RoutingGraph {
         previous_edge: usize,
         next_edge: usize,
     ) -> f64 {
-        if let Some(Some(table)) = self.turn_seconds.get()
+        if let Some(table) = self.transition_turn_seconds()
             && previous_edge < self.edge_costs.len()
             && let Some(transition_index) = self
                 .transition_range(previous_edge)
@@ -351,14 +312,16 @@ pub(crate) struct SearchStateKey {
 pub(crate) const NO_PREVIOUS_EDGE: u32 = u32::MAX;
 pub(crate) const NO_PREVIOUS_ARC: u32 = u32::MAX;
 
-struct EdgeBasedTopologyView<'a> {
-    node_first_out: &'a [u32],
-    node_edge_order: &'a [u32],
-    edge_transition_first_out: &'a [u32],
-    edge_transition_edges: &'a [u32],
+pub(crate) struct EdgeBasedTopologyView<'a> {
+    pub(crate) node_first_out: &'a [u32],
+    pub(crate) node_edge_order: &'a [u32],
+    pub(crate) edge_transition_first_out: &'a [u32],
+    pub(crate) edge_transition_edges: &'a [u32],
 }
 
-fn edge_based_topology_view(topology: &TopologyBundle) -> Option<EdgeBasedTopologyView<'_>> {
+pub(crate) fn edge_based_topology_view(
+    topology: &TopologyBundle,
+) -> Option<EdgeBasedTopologyView<'_>> {
     let edge_topology = &topology.edge_based_topology;
     let edge_count = topology.edge_count();
     if edge_topology.node_first_out.len() != topology.nodes.len() + 1
@@ -502,7 +465,6 @@ pub(crate) fn build_routing_graph_with_options_from_shared(
 
 /// [`build_routing_graph_with_options_from_shared`] with the hierarchy's
 /// cost weights passed separately (see [`build_acceleration_graph`]).
-#[allow(clippy::needless_range_loop)]
 pub(crate) fn build_routing_graph_with_weights(
     topology: &TopologyBundle,
     metrics: Arc<CompiledProfileBundle>,
@@ -511,242 +473,46 @@ pub(crate) fn build_routing_graph_with_weights(
     options: RoutingGraphBuildOptions,
 ) -> Result<RoutingGraph> {
     let edge_count = topology.edge_count();
-    let mut out_degree = vec![0_u32; topology.nodes.len()];
-    let mut in_degree = vec![0_u32; topology.nodes.len()];
-    let mut edge_costs = vec![f64::INFINITY; edge_count];
-
     let mode_bit = metrics.mode.access_bit();
-    for edge_index in 0..edge_count {
-        let edge = topology.routing_edge(edge_index);
-        let metric = &metrics.edge_metrics[edge_index];
-        // Scenario-materialized directions and edges the mode may use only
-        // under a time condition belong to time-dependent searches alone.
-        if !options.include_temporal_materialized_directions
-            && !netweevil_profile::is_statically_usable(topology, edge_index, mode_bit)
-        {
-            continue;
-        }
-        if let (Some(cost), Some(_)) = (metric.generalized_cost(), metric.travel_time_s()) {
-            edge_costs[edge_index] = cost;
-            in_degree[edge.to.0 as usize] += 1;
-        }
-    }
-
-    let edge_topology = edge_based_topology_view(topology).context(
-        "topology bundle is missing persisted edge-based adjacency; re-import the dataset with the current format",
-    )?;
-
-    for node_index in 0..topology.nodes.len() {
-        for &edge_index in &edge_topology.node_edge_order[edge_topology.node_first_out[node_index]
-            as usize
-            ..edge_topology.node_first_out[node_index + 1] as usize]
-        {
-            if edge_costs[edge_index as usize].is_finite() {
-                out_degree[node_index] += 1;
-            }
-        }
-    }
-
-    let mut first_out = vec![0_u32; topology.nodes.len() + 1];
-    for (node_index, degree) in out_degree.iter().enumerate() {
-        first_out[node_index + 1] = first_out[node_index] + degree;
-    }
-    let mut edge_order = vec![0_u32; first_out[topology.nodes.len()] as usize];
-    let mut write_positions = first_out[..topology.nodes.len()].to_vec();
-    let mut incoming_first_out = vec![0_u32; topology.nodes.len() + 1];
-    for (node_index, degree) in in_degree.iter().enumerate() {
-        incoming_first_out[node_index + 1] = incoming_first_out[node_index] + degree;
-    }
-    let mut incoming_edge_order = vec![0_u32; incoming_first_out[topology.nodes.len()] as usize];
-    let mut incoming_write_positions = incoming_first_out[..topology.nodes.len()].to_vec();
-    for node_index in 0..topology.nodes.len() {
-        for &edge_index in &edge_topology.node_edge_order[edge_topology.node_first_out[node_index]
-            as usize
-            ..edge_topology.node_first_out[node_index + 1] as usize]
-        {
-            if !edge_costs[edge_index as usize].is_finite() {
-                continue;
-            }
-            let write_index = &mut write_positions[node_index];
-            edge_order[*write_index as usize] = edge_index;
-            *write_index += 1;
-            let head_node = topology.routing_edge(edge_index as usize).to.0 as usize;
-            let incoming_write_index = &mut incoming_write_positions[head_node];
-            incoming_edge_order[*incoming_write_index as usize] = edge_index;
-            *incoming_write_index += 1;
-        }
-    }
-
-    let mut pairwise_forbidden = Vec::<(u32, u32)>::new();
-    let mut restricted_sequences = Vec::new();
-    // Time-dependent graphs keep conditional pairwise turns as transitions
-    // and check them at the junction (see `ConditionalTurns`); conditional
-    // sequences keep their static treatment there too.
     let time_dependent = options.include_temporal_materialized_directions;
-    for restriction in topology.turn_restrictions.iter().filter(|restriction| {
-        restriction.mode_mask.contains(mode_bit) && restriction.applies_statically()
-    }) {
-        if restriction.edge_path.len() < 2
-            || (time_dependent
-                && restriction.condition.is_some()
-                && restriction.edge_path.len() == 2)
-        {
-            continue;
+    let restrictions = StaticRestrictions::collect(topology, mode_bit, options);
+    // Compiled profiles carry the arrays of the plain static graph.
+    let stored = if time_dependent || options.search_time_turn_restrictions {
+        None
+    } else {
+        metrics.routing_graph().cloned()
+    };
+    let arrays = match stored {
+        Some(arrays) => {
+            arrays
+                .validate(topology.nodes.len(), edge_count)
+                .map_err(|error| {
+                    anyhow::anyhow!("{error}; recompile the profile against the current dataset")
+                })?;
+            arrays
         }
-        if options.search_time_turn_restrictions {
-            if restriction.edge_path.len() > 2 && options.ignore_multi_edge_restriction_sequences {
-                continue;
-            }
-            restricted_sequences.push(
-                restriction
-                    .edge_path
-                    .iter()
-                    .map(|edge| edge.0 as usize)
-                    .collect::<Vec<_>>(),
-            );
-            continue;
-        }
-        if restriction.edge_path.len() == 2 {
-            pairwise_forbidden.push((restriction.edge_path[0].0, restriction.edge_path[1].0));
-            continue;
-        }
-        if options.ignore_multi_edge_restriction_sequences {
-            continue;
-        }
-        restricted_sequences.push(
-            restriction
-                .edge_path
-                .iter()
-                .map(|edge| edge.0 as usize)
-                .collect::<Vec<_>>(),
-        );
-    }
-
-    pairwise_forbidden.sort_unstable();
-    pairwise_forbidden.dedup();
-    let mut forbidden_turn_first_out = vec![0_u32; edge_count + 1];
-    for &(from_edge, _) in &pairwise_forbidden {
-        forbidden_turn_first_out[from_edge as usize + 1] += 1;
-    }
-    for edge_index in 0..edge_count {
-        forbidden_turn_first_out[edge_index + 1] += forbidden_turn_first_out[edge_index];
-    }
-    let mut forbidden_turns = vec![0_u32; pairwise_forbidden.len()];
-    let mut write_positions = forbidden_turn_first_out[..edge_count].to_vec();
-    for (from_edge, to_edge) in pairwise_forbidden {
-        let write_index = &mut write_positions[from_edge as usize];
-        forbidden_turns[*write_index as usize] = to_edge;
-        *write_index += 1;
-    }
-
-    let mut transition_degree = vec![0_u32; edge_count];
-    for edge_index in 0..edge_count {
-        if !edge_costs[edge_index].is_finite() {
-            continue;
-        }
-        for &next_edge in &edge_topology.edge_transition_edges[edge_topology
-            .edge_transition_first_out[edge_index]
-            as usize
-            ..edge_topology.edge_transition_first_out[edge_index + 1] as usize]
-        {
-            if !edge_costs[next_edge as usize].is_finite() {
-                continue;
-            }
-            if options.search_time_turn_restrictions
-                || forbidden_turns[forbidden_turn_first_out[edge_index] as usize
-                    ..forbidden_turn_first_out[edge_index + 1] as usize]
-                    .binary_search(&next_edge)
-                    .is_err()
-            {
-                transition_degree[edge_index] += 1;
-            }
-        }
-    }
-    let mut transition_first_out = vec![0_u32; edge_count + 1];
-    for edge_index in 0..edge_count {
-        transition_first_out[edge_index + 1] =
-            transition_first_out[edge_index] + transition_degree[edge_index];
-    }
-    let transition_count = transition_first_out[edge_count] as usize;
-    let mut transition_edges = vec![0_u32; transition_count];
-    let mut transition_costs = vec![0.0_f64; transition_count];
-    let mut transition_write_positions = transition_first_out[..edge_count].to_vec();
-    for edge_index in 0..edge_count {
-        if !edge_costs[edge_index].is_finite() {
-            continue;
-        }
-        for &next_edge in &edge_topology.edge_transition_edges[edge_topology
-            .edge_transition_first_out[edge_index]
-            as usize
-            ..edge_topology.edge_transition_first_out[edge_index + 1] as usize]
-        {
-            let next_edge = next_edge as usize;
-            if !edge_costs[next_edge].is_finite() {
-                continue;
-            }
-            let write_index = &mut transition_write_positions[edge_index];
-            if !options.search_time_turn_restrictions
-                && forbidden_turns[forbidden_turn_first_out[edge_index] as usize
-                    ..forbidden_turn_first_out[edge_index + 1] as usize]
-                    .binary_search(&(next_edge as u32))
-                    .is_ok()
-            {
-                continue;
-            }
-            let slot = *write_index as usize;
-            transition_edges[slot] = next_edge as u32;
-            transition_costs[slot] = edge_costs[next_edge]
-                + turn_penalty_cost(metrics.as_ref(), topology, edge_index, next_edge);
-            *write_index += 1;
-        }
-    }
-    let mut reverse_transition_first_out = vec![0_u32; edge_count + 1];
-    for &next_edge in &transition_edges {
-        reverse_transition_first_out[next_edge as usize + 1] += 1;
-    }
-    for edge_index in 0..edge_count {
-        reverse_transition_first_out[edge_index + 1] += reverse_transition_first_out[edge_index];
-    }
-    let mut reverse_transition_edges = vec![0_u32; transition_count];
-    let mut reverse_transition_forward = vec![0_u32; transition_count];
-    let mut reverse_write_positions = reverse_transition_first_out[..edge_count].to_vec();
-    for edge_index in 0..edge_count {
-        for transition_index in
-            transition_first_out[edge_index] as usize..transition_first_out[edge_index + 1] as usize
-        {
-            let next_edge = transition_edges[transition_index] as usize;
-            let write_index = &mut reverse_write_positions[next_edge];
-            let slot = *write_index as usize;
-            reverse_transition_edges[slot] = edge_index as u32;
-            reverse_transition_forward[slot] = transition_index as u32;
-            *write_index += 1;
-        }
-    }
-
-    let reverse_restricted_sequences = restricted_sequences
+        None => build_search_arrays(topology, &metrics, time_dependent, restrictions.pairs)?,
+    };
+    let reverse_restricted_sequences = restrictions
+        .sequences
         .iter()
         .map(|sequence| sequence.iter().rev().copied().collect::<Vec<_>>())
         .collect::<Vec<_>>();
-
-    // Profiles that agree on the traversable edges share these arrays and
-    // the spatial index with each other (see `shared_structure`).
-    let edge_order = U32_ARRAYS.intern(edge_order);
-    let edge_spatial_index = shared_spatial_index(topology, &edge_order, &edge_costs, || {
-        crate::edge_spatial_index::EdgeSpatialIndex::build(topology, &edge_costs)
-    });
+    let shared = SharedArrays::new(topology, arrays);
     Ok(RoutingGraph {
-        edge_spatial_index,
-        first_out: U32_ARRAYS.intern(first_out),
-        edge_order,
-        incoming_first_out: U32_ARRAYS.intern(incoming_first_out),
-        incoming_edge_order: U32_ARRAYS.intern(incoming_edge_order),
-        edge_costs: F64_ARRAYS.intern(edge_costs),
-        transition_first_out: U32_ARRAYS.intern(transition_first_out),
-        transition_edges: U32_ARRAYS.intern(transition_edges),
-        transition_costs: F64_ARRAYS.intern(transition_costs),
-        reverse_transition_first_out: U32_ARRAYS.intern(reverse_transition_first_out),
-        reverse_transition_edges: U32_ARRAYS.intern(reverse_transition_edges),
-        reverse_transition_forward: U32_ARRAYS.intern(reverse_transition_forward),
+        edge_spatial_index: shared.edge_spatial_index,
+        first_out: shared.first_out,
+        edge_order: shared.edge_order,
+        incoming_first_out: shared.incoming_first_out,
+        incoming_edge_order: shared.incoming_edge_order,
+        edge_costs: shared.edge_costs,
+        transition_first_out: shared.transition_first_out,
+        transition_edges: shared.transition_edges,
+        transition_costs: shared.transition_costs,
+        reverse_transition_first_out: shared.reverse_transition_first_out,
+        reverse_transition_edges: shared.reverse_transition_edges,
+        reverse_transition_forward: shared.reverse_transition_forward,
+        turn_seconds: shared.turn_seconds,
         // Temporal-inclusive graphs intentionally run exact searches: their
         // scenario-only directions are absent from the static CCH weights.
         // Do not invoke the acceleration loader here, because a missing
@@ -758,7 +524,7 @@ pub(crate) fn build_routing_graph_with_weights(
             build_acceleration_graph(metrics, weights, acceleration, edge_count)?.map(Arc::new)
         },
         acceleration_includes_failure_penalties: false,
-        automaton: Arc::new(RestrictionAutomaton::build(&restricted_sequences)),
+        automaton: Arc::new(RestrictionAutomaton::build(&restrictions.sequences)),
         reverse_automaton: Arc::new(RestrictionAutomaton::build(&reverse_restricted_sequences)),
         virtual_reverse_of: Arc::default(),
         includes_temporal_materialized_directions: options.include_temporal_materialized_directions,
@@ -767,8 +533,107 @@ pub(crate) fn build_routing_graph_with_weights(
         } else {
             ConditionalTurns::default()
         }),
-        turn_seconds: Arc::default(),
     })
+}
+
+/// The turn restrictions a static graph applies to one mode.
+pub(crate) struct StaticRestrictions {
+    /// Forbidden turns `(from edge, to edge)`, left out of the transitions.
+    pub(crate) pairs: Vec<(u32, u32)>,
+    /// Restricted edge sequences, which searches track with an automaton.
+    sequences: Vec<Vec<usize>>,
+}
+
+impl StaticRestrictions {
+    pub(crate) fn collect(
+        topology: &TopologyBundle,
+        mode_bit: u16,
+        options: RoutingGraphBuildOptions,
+    ) -> Self {
+        // Time-dependent graphs keep conditional pairwise turns as
+        // transitions and check them at the junction (see
+        // `ConditionalTurns`); conditional sequences keep their static
+        // treatment there too.
+        let time_dependent = options.include_temporal_materialized_directions;
+        let mut pairs = Vec::new();
+        let mut sequences = Vec::new();
+        for restriction in topology.turn_restrictions.iter().filter(|restriction| {
+            restriction.mode_mask.contains(mode_bit) && restriction.applies_statically()
+        }) {
+            let path = &restriction.edge_path;
+            let pairwise = path.len() == 2;
+            if path.len() < 2 || (time_dependent && restriction.condition.is_some() && pairwise) {
+                continue;
+            }
+            if pairwise && !options.search_time_turn_restrictions {
+                pairs.push((path[0].0, path[1].0));
+            } else if pairwise || !options.ignore_multi_edge_restriction_sequences {
+                sequences.push(path.iter().map(|edge| edge.0 as usize).collect());
+            }
+        }
+        Self { pairs, sequences }
+    }
+}
+
+/// Search arrays as the shared columns of a graph. Profiles that agree on
+/// the traversable edges share the arrays and the spatial index with each
+/// other (see `shared_structure`).
+struct SharedArrays {
+    edge_spatial_index: Arc<crate::edge_spatial_index::EdgeSpatialIndex>,
+    first_out: Column<u32>,
+    edge_order: Column<u32>,
+    incoming_first_out: Column<u32>,
+    incoming_edge_order: Column<u32>,
+    edge_costs: Column<f64>,
+    transition_first_out: Column<u32>,
+    transition_edges: Column<u32>,
+    transition_costs: Column<f64>,
+    reverse_transition_first_out: Column<u32>,
+    reverse_transition_edges: Column<u32>,
+    reverse_transition_forward: Column<u32>,
+    turn_seconds: Option<Arc<TransitionTurnSeconds>>,
+}
+
+impl SharedArrays {
+    fn new(topology: &TopologyBundle, arrays: RoutingGraphArrays) -> Self {
+        let edge_order = U32_ARRAYS.intern(arrays.edge_order);
+        let edge_costs = F64_ARRAYS.intern(arrays.edge_costs);
+        let edge_spatial_index = if arrays.tree_nodes.values.is_empty() {
+            shared_spatial_index(topology, &edge_order, &edge_costs, || {
+                crate::edge_spatial_index::EdgeSpatialIndex::build(topology, &edge_costs)
+            })
+        } else {
+            stored_spatial_index(topology, &edge_order, || {
+                crate::edge_spatial_index::EdgeSpatialIndex::from_tree(
+                    arrays.tree_nodes.values,
+                    arrays.tree_edges.values,
+                )
+            })
+        };
+        let transition_edges = U32_ARRAYS.intern(arrays.transition_edges);
+        let classes = arrays.turn_second_classes.values;
+        let turn_seconds = (classes.len() == transition_edges.len()).then(|| {
+            Arc::new(TransitionTurnSeconds {
+                values: arrays.turn_second_values,
+                classes,
+            })
+        });
+        Self {
+            edge_spatial_index,
+            first_out: U32_ARRAYS.intern(arrays.first_out),
+            edge_order,
+            incoming_first_out: U32_ARRAYS.intern(arrays.incoming_first_out),
+            incoming_edge_order: U32_ARRAYS.intern(arrays.incoming_edge_order),
+            edge_costs,
+            transition_first_out: U32_ARRAYS.intern(arrays.transition_first_out),
+            transition_edges,
+            transition_costs: F64_ARRAYS.intern(arrays.transition_costs),
+            reverse_transition_first_out: U32_ARRAYS.intern(arrays.reverse_transition_first_out),
+            reverse_transition_edges: U32_ARRAYS.intern(arrays.reverse_transition_edges),
+            reverse_transition_forward: U32_ARRAYS.intern(arrays.reverse_transition_forward),
+            turn_seconds,
+        }
+    }
 }
 
 impl RoutingGraph {
@@ -845,7 +710,7 @@ impl RoutingGraph {
         // The builder's arithmetic: head cost plus turn seconds times the
         // time weight plus the destination-only entry cost, so the costs
         // equal those of a fresh build bit for bit.
-        let turn_seconds = self.transition_turn_seconds(topology, base_metrics);
+        let turn_seconds = self.transition_turn_seconds();
         let weight = metrics.turn_costs.cost_time_weight;
         // Transition ranges are consecutive in edge order, so the per-edge
         // rows concatenate to the transition array.
@@ -882,10 +747,10 @@ impl RoutingGraph {
             edge_order: self.edge_order.clone(),
             incoming_first_out: self.incoming_first_out.clone(),
             incoming_edge_order: self.incoming_edge_order.clone(),
-            edge_costs: edge_costs.into(),
+            edge_costs: Column::share(edge_costs),
             transition_first_out: self.transition_first_out.clone(),
             transition_edges: self.transition_edges.clone(),
-            transition_costs: transition_costs.into(),
+            transition_costs: Column::share(transition_costs),
             reverse_transition_first_out: self.reverse_transition_first_out.clone(),
             reverse_transition_edges: self.reverse_transition_edges.clone(),
             reverse_transition_forward: self.reverse_transition_forward.clone(),
@@ -956,9 +821,7 @@ impl RoutingGraph {
         metrics: &Arc<CompiledProfileBundle>,
         ranked: &mut Option<RankedCch>,
     ) -> Option<Result<Self>> {
-        let Some(Some(turn_seconds)) = self.turn_seconds.get() else {
-            return None;
-        };
+        let turn_seconds = self.transition_turn_seconds()?;
         if self.includes_temporal_materialized_directions
             || self.acceleration_includes_failure_penalties
             || !self.virtual_reverse_of.is_empty()
@@ -1053,10 +916,6 @@ impl RoutingGraph {
             reverse_transition_first_out.push(reverse_transition_edges.len() as u32);
         }
 
-        let edge_order = U32_ARRAYS.intern(edge_order);
-        let edge_spatial_index = shared_spatial_index(topology, &edge_order, &edge_costs, || {
-            crate::edge_spatial_index::EdgeSpatialIndex::build(topology, &edge_costs)
-        });
         let acceleration = match (ranked.take(), self.acceleration.as_ref()) {
             (Some(ranked), Some(base)) => match build_acceleration_graph(
                 metrics.clone(),
@@ -1069,23 +928,39 @@ impl RoutingGraph {
             },
             _ => None,
         };
-        let turn_table = TransitionTurnSeconds {
-            values: turn_seconds.values.clone(),
-            classes,
-        };
+        let shared = SharedArrays::new(
+            topology,
+            RoutingGraphArrays {
+                first_out: first_out.into(),
+                edge_order: edge_order.into(),
+                incoming_first_out: incoming_first_out.into(),
+                incoming_edge_order: incoming_edge_order.into(),
+                edge_costs: edge_costs.into(),
+                transition_first_out: transition_first_out.into(),
+                transition_edges: transition_edges.into(),
+                transition_costs: transition_costs.into(),
+                reverse_transition_first_out: reverse_transition_first_out.into(),
+                reverse_transition_edges: reverse_transition_edges.into(),
+                reverse_transition_forward: reverse_transition_forward.into(),
+                turn_second_values: turn_seconds.values.clone(),
+                turn_second_classes: classes.into(),
+                ..RoutingGraphArrays::default()
+            },
+        );
         Some(Ok(Self {
-            edge_spatial_index,
-            first_out: U32_ARRAYS.intern(first_out),
-            edge_order,
-            incoming_first_out: U32_ARRAYS.intern(incoming_first_out),
-            incoming_edge_order: U32_ARRAYS.intern(incoming_edge_order),
-            edge_costs: F64_ARRAYS.intern(edge_costs),
-            transition_first_out: U32_ARRAYS.intern(transition_first_out),
-            transition_edges: U32_ARRAYS.intern(transition_edges),
-            transition_costs: F64_ARRAYS.intern(transition_costs),
-            reverse_transition_first_out: U32_ARRAYS.intern(reverse_transition_first_out),
-            reverse_transition_edges: U32_ARRAYS.intern(reverse_transition_edges),
-            reverse_transition_forward: U32_ARRAYS.intern(reverse_transition_forward),
+            edge_spatial_index: shared.edge_spatial_index,
+            first_out: shared.first_out,
+            edge_order: shared.edge_order,
+            incoming_first_out: shared.incoming_first_out,
+            incoming_edge_order: shared.incoming_edge_order,
+            edge_costs: shared.edge_costs,
+            transition_first_out: shared.transition_first_out,
+            transition_edges: shared.transition_edges,
+            transition_costs: shared.transition_costs,
+            reverse_transition_first_out: shared.reverse_transition_first_out,
+            reverse_transition_edges: shared.reverse_transition_edges,
+            reverse_transition_forward: shared.reverse_transition_forward,
+            turn_seconds: shared.turn_seconds,
             acceleration,
             acceleration_includes_failure_penalties: false,
             automaton: self.automaton.clone(),
@@ -1095,7 +970,6 @@ impl RoutingGraph {
             // Only time-dependent graphs carry conditional turns, and those
             // are never filtered here.
             conditional_turns: Arc::default(),
-            turn_seconds: Arc::new(std::sync::OnceLock::from(Some(turn_table))),
         }))
     }
 }
@@ -1115,16 +989,12 @@ impl AccelerationGraph {
         let fits = |upward: &[u32], downward: &[u32]| {
             upward.len() == self.source.upward_head.len()
                 && downward.len() == self.source.downward_tail.len()
-                && !upward
-                    .par_iter()
-                    .chain(downward.par_iter())
-                    .any(|weight| *weight == netweevil_core::CCH_WEIGHT_OVERFLOW)
         };
         // Customized weights move into the graph once they are known to
         // fit; otherwise the caller keeps them for a fresh build.
         let (upward_weight, downward_weight): (Column<u32>, Column<u32>) = match weights {
             Some(CchWeights::Arcs((upward, downward))) => {
-                if !fits(upward, downward) {
+                if !fits(upward, downward) || weights_overflow(upward, downward) {
                     return None;
                 }
                 let Some(CchWeights::Arcs((upward, downward))) = weights.take() else {
@@ -1133,7 +1003,8 @@ impl AccelerationGraph {
                 (upward.into(), downward.into())
             }
             _ if has_weights_for(&metrics, &self.source)
-                && fits(&compiled.upward_weight, &compiled.downward_weight) =>
+                && fits(&compiled.upward_weight, &compiled.downward_weight)
+                && !compiled.has_cost_weight_overflow() =>
             {
                 (
                     compiled.upward_weight.clone(),
@@ -1156,6 +1027,15 @@ impl AccelerationGraph {
             temporal_bounds: std::sync::OnceLock::new(),
         })
     }
+}
+
+/// Whether a weight was too large to encode, which makes both arrays
+/// unusable.
+fn weights_overflow(upward: &[u32], downward: &[u32]) -> bool {
+    upward
+        .par_iter()
+        .chain(downward.par_iter())
+        .any(|weight| *weight == netweevil_core::CCH_WEIGHT_OVERFLOW)
 }
 
 /// `(upward, downward)` generalized-cost weights of a hierarchy, aligned
@@ -1266,20 +1146,17 @@ pub(crate) fn build_acceleration_graph(
         }
         return Ok(None);
     };
-    {
-        let (upward_weight, downward_weight) = match &weights {
-            Some(CchWeights::Arcs((upward, downward))) => (upward.as_slice(), downward.as_slice()),
-            Some(CchWeights::Ranked(ranked)) => ranked.weights(),
-            None => (
-                acceleration.upward_weight.as_slice(),
-                acceleration.downward_weight.as_slice(),
-            ),
-        };
-        if upward_weight.contains(&netweevil_core::CCH_WEIGHT_OVERFLOW)
-            || downward_weight.contains(&netweevil_core::CCH_WEIGHT_OVERFLOW)
-        {
-            return Ok(None);
+    let overflow = match &weights {
+        Some(CchWeights::Arcs((upward, downward))) => weights_overflow(upward, downward),
+        Some(CchWeights::Ranked(ranked)) => {
+            let (upward, downward) = ranked.weights();
+            weights_overflow(upward, downward)
         }
+        // Recorded in the bundle, so that loading one reads no weights.
+        None => acceleration.has_cost_weight_overflow(),
+    };
+    if overflow {
+        return Ok(None);
     }
     let Some(topology_source) = dataset_acceleration else {
         // Profiles compiled without a dataset CCH bundle in reach run on the

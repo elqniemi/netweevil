@@ -54,14 +54,14 @@ pub fn grid_engine_for(
     let mut bundle = TopologyBundle {
         schema_version: 1,
         source_path: "synthetic-grid".to_string(),
-        nodes,
+        nodes: nodes.into(),
         edge_layers: Default::default(),
         turn_restrictions: Vec::new(),
         names: Vec::new(),
         edge_based_topology: Default::default(),
         spatial_index: None,
-        node_component_ids: Vec::new(),
-        edge_component_ids: Vec::new(),
+        node_component_ids: Vec::new().into(),
+        edge_component_ids: Vec::new().into(),
         feature_attributes: Default::default(),
         temporal_rule_sets: Vec::new(),
         regions: Default::default(),
@@ -118,6 +118,7 @@ pub fn grid_engine_for(
         })
         .collect();
     let metrics = CompiledProfileBundle {
+        stored_routing_graph: None,
         schema_version: 1,
         profile_id: profile_id.to_string(),
         metric_key: "synthetic".to_string(),
@@ -127,7 +128,7 @@ pub fn grid_engine_for(
         temporal: Default::default(),
         source_topology_bundle_id: CacheBundleId::new("synthetic"),
         acceleration: None,
-        edge_metrics,
+        edge_metrics: edge_metrics.into(),
         vehicle: Default::default(),
     };
 

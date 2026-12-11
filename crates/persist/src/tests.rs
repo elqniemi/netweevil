@@ -111,7 +111,8 @@ fn round_trips_topology_bundle_binary() {
         nodes: vec![
             TopologyNode::new(6.5, 53.2, 12.5),
             TopologyNode::new(6.6, 53.3, 18.0),
-        ],
+        ]
+        .into(),
         edge_layers: {
             let mut layers = TopologyEdgeLayers::from_directed_edges(&[forward, reverse]);
             layers.vehicle_restrictions = VehicleRestrictionTable {
@@ -143,8 +144,8 @@ fn round_trips_topology_bundle_binary() {
         names: vec!["path name".to_string()],
         edge_based_topology: Default::default(),
         spatial_index: None,
-        node_component_ids: vec![0, 0],
-        edge_component_ids: vec![0, 0],
+        node_component_ids: vec![0, 0].into(),
+        edge_component_ids: vec![0, 0].into(),
         feature_attributes: FeatureAttributeTable {
             row_count: 2,
             strings: vec!["outdoor".to_string(), "paid".to_string()],
@@ -203,9 +204,9 @@ fn round_trips_topology_bundle_binary() {
                     ..AdminArea::default()
                 },
             ],
-            node_admin_area: vec![0, 1],
+            node_admin_area: vec![0, 1].into(),
             timezones: vec!["Europe/Amsterdam".to_string(), "Europe/Berlin".to_string()],
-            node_timezone: vec![0, NO_TIMEZONE],
+            node_timezone: vec![0, NO_TIMEZONE].into(),
         },
         elevation: TopologyElevation {
             dem: Some(DemImportSummary {
@@ -231,8 +232,8 @@ fn round_trips_topology_bundle_binary() {
                 missing_node_count: 0,
                 structure_node_count: 0,
             }),
-            edge_max_uphill_permille: vec![45, 0],
-            edge_max_downhill_permille: vec![0, 45],
+            edge_max_uphill_permille: vec![45, 0].into(),
+            edge_max_downhill_permille: vec![0, 45].into(),
         },
     };
 
@@ -382,10 +383,10 @@ fn round_trips_source_snapshot_and_rejects_inconsistent_columns() {
     assert!(write_source_snapshot_bundle(file.path(), &snapshot).is_err());
 }
 
-/// Equal component columns read from different bundles (or twice from one)
-/// share one allocation; columns that differ in any bit do not.
+/// Equal component columns of a profile are stored once; columns that differ
+/// in any bit are not merged.
 #[test]
-fn compiled_profile_reads_share_equal_component_columns() {
+fn compiled_profiles_store_equal_component_columns_once() {
     let component = |name: &str, values: Vec<f32>| netweevil_core::CompiledCostComponent {
         name: name.to_string(),
         weight: 1.0,
@@ -395,6 +396,7 @@ fn compiled_profile_reads_share_equal_component_columns() {
         invert_overlay: false,
     };
     let bundle = |components: Vec<netweevil_core::CompiledCostComponent>| CompiledProfileBundle {
+        stored_routing_graph: None,
         vehicle: netweevil_core::CompiledVehicleExclusions {
             component_values: vec![Vec::new(); components.len()],
             ..Default::default()
@@ -408,7 +410,7 @@ fn compiled_profile_reads_share_equal_component_columns() {
         temporal: CompiledTemporalProfile::default(),
         source_topology_bundle_id: CacheBundleId::new("topology-test"),
         acceleration: None,
-        edge_metrics: vec![CompiledEdgeMetric::new(Some(1.0), Some(1.0)); 3],
+        edge_metrics: vec![CompiledEdgeMetric::new(Some(1.0), Some(1.0)); 3].into(),
     };
     let first = TempFile::new("columns-first");
     let second = TempFile::new("columns-second");
@@ -434,18 +436,8 @@ fn compiled_profile_reads_share_equal_component_columns() {
     let second = read_compiled_profile_bundle(second.path()).expect("second bundle reads");
     let column =
         |bundle: &CompiledProfileBundle, index: usize| bundle.components[index].edge_values.clone();
-    assert!(std::sync::Arc::ptr_eq(
-        &column(&first, 0),
-        &column(&first, 1)
-    ));
-    assert!(std::sync::Arc::ptr_eq(
-        &column(&first, 0),
-        &column(&second, 0)
-    ));
-    assert!(!std::sync::Arc::ptr_eq(
-        &column(&second, 1),
-        &column(&second, 2)
-    ));
+    assert!(column(&first, 0).same_values_in_memory(&column(&first, 1)));
+    assert!(!column(&second, 1).same_values_in_memory(&column(&second, 2)));
     assert_eq!(column(&second, 1)[0].to_bits(), (-0.0_f32).to_bits());
     assert_eq!(&*column(&second, 0), &[0.5, 1.25, 7.0]);
 }
@@ -453,6 +445,7 @@ fn compiled_profile_reads_share_equal_component_columns() {
 #[test]
 fn round_trips_compiled_profile_bundle_with_turn_costs() {
     let mut bundle = CompiledProfileBundle {
+        stored_routing_graph: None,
         schema_version: COMPILED_PROFILE_BUNDLE_SCHEMA_VERSION,
         profile_id: "test".to_string(),
         metric_key: "abc".to_string(),
@@ -486,7 +479,8 @@ fn round_trips_compiled_profile_bundle_with_turn_costs() {
         edge_metrics: vec![
             CompiledEdgeMetric::new(Some(12.0), Some(18.0)),
             CompiledEdgeMetric::ABSENT,
-        ],
+        ]
+        .into(),
         // Edge 1 is too low for the profile's 4 m vehicle.
         vehicle: netweevil_core::CompiledVehicleExclusions {
             vehicle: Some(netweevil_core::VehicleParams {
@@ -514,6 +508,7 @@ fn round_trips_compiled_profile_bundle_with_turn_costs() {
     // per-metric weight set with the hierarchy key they belong to.
     let weights = vec![0, 12345, CCH_WEIGHT_OVERFLOW, CCH_WEIGHT_INFINITY];
     bundle.acceleration = Some(CompiledAcceleration {
+        cost_weights_overflow: None,
         schema_version: COMPILED_ACCELERATION_SCHEMA_VERSION,
         source_acceleration_bundle_id: CacheBundleId::new("acceleration-test"),
         source_hierarchy_key: 0x1234_5678_9abc_def0,
@@ -560,7 +555,7 @@ fn prune_keeps_the_newest_compile_and_referenced_bundles() {
     let paths = super::WorkspacePaths::discover(&root).expect("workspace");
     let bundle = |dir: &Path, name: &str| {
         let path = dir.join(name);
-        std::fs::write(&path, b"NWSECB08").expect("bundle written");
+        std::fs::write(&path, b"NWSECB09").expect("bundle written");
         BundleRef {
             bundle_id: CacheBundleId::new(name),
             path: path.display().to_string(),
@@ -685,4 +680,119 @@ fn dataset_manifests_without_compaction_still_parse_and_write_unchanged() {
     assert!(written["compaction"].get("shape_point_count").is_none());
     let read: DatasetManifest = serde_json::from_value(written).expect("manifest parses");
     assert_eq!(read.compaction, manifest.compaction);
+}
+
+/// A compiled profile with its search arrays reads back as views of the
+/// file that equal the arrays built in memory, and an engine over the file
+/// routes like one that builds them.
+#[test]
+fn compiled_profiles_carry_their_search_arrays() {
+    use netweevil_query::testing::{edge, metrics, topology};
+    use netweevil_query::{PreparedRoutingEngine, compile_routing_graph};
+
+    let side = 12_u32;
+    let nodes = (0..side * side)
+        .map(|index| {
+            (
+                6.0 + f64::from(index % side) * 0.001,
+                53.0 + f64::from(index / side) * 0.001,
+            )
+        })
+        .collect::<Vec<_>>();
+    let mut edges = Vec::new();
+    for index in 0..side * side {
+        for neighbour in [index + 1, index + side] {
+            if neighbour < side * side && (neighbour == index + side || neighbour % side != 0) {
+                for (from, to) in [(index, neighbour), (neighbour, index)] {
+                    edges.push(edge(edges.len() as u32, from, to, i64::from(index), 70));
+                }
+            }
+        }
+    }
+    let topology = topology(&nodes, &edges);
+    let costs = (0..edges.len())
+        .map(|edge| 5.0 + f64::from(edge as u32 % 7))
+        .collect::<Vec<_>>();
+    let mut bundle = metrics(&costs);
+    bundle.schema_version = COMPILED_PROFILE_BUNDLE_SCHEMA_VERSION;
+    bundle.turn_costs.left_penalty_s = 4.0;
+    bundle.turn_costs.right_penalty_s = 2.0;
+    bundle.turn_costs.uturn_penalty_s = 30.0;
+    assert!(bundle.routing_graph().is_none());
+    let built_engine = PreparedRoutingEngine::new(
+        std::sync::Arc::new(topology.clone()),
+        std::sync::Arc::new(bundle.clone()),
+        None,
+    )
+    .expect("engine without stored arrays");
+    compile_routing_graph(&topology, &mut bundle).expect("search arrays build");
+
+    let file = TempFile::new("search-arrays");
+    write_compiled_profile_bundle(file.path(), &bundle).expect("bundle writes");
+    let mut read = read_compiled_profile_bundle(file.path()).expect("bundle reads");
+    let built = bundle.routing_graph().expect("arrays are attached");
+    let stored = read.routing_graph().expect("arrays are stored");
+    assert!(stored.edge_order.values.is_shared() && stored.edge_order.key.is_some());
+    assert_eq!(stored.first_out.values, built.first_out.values);
+    assert_eq!(stored.edge_order.values, built.edge_order.values);
+    assert_eq!(
+        stored.incoming_first_out.values,
+        built.incoming_first_out.values
+    );
+    assert_eq!(
+        stored.incoming_edge_order.values,
+        built.incoming_edge_order.values
+    );
+    assert_eq!(stored.edge_costs.values, built.edge_costs.values);
+    assert_eq!(
+        stored.transition_edges.values,
+        built.transition_edges.values
+    );
+    assert_eq!(
+        stored.transition_costs.values,
+        built.transition_costs.values
+    );
+    assert_eq!(
+        stored.reverse_transition_edges.values,
+        built.reverse_transition_edges.values
+    );
+    assert_eq!(
+        stored.reverse_transition_forward.values,
+        built.reverse_transition_forward.values
+    );
+    assert_eq!(stored.tree_nodes.values, built.tree_nodes.values);
+    assert_eq!(stored.tree_edges.values, built.tree_edges.values);
+    assert_eq!(stored.turn_second_values, built.turn_second_values);
+    assert_eq!(
+        stored.turn_second_classes.values,
+        built.turn_second_classes.values
+    );
+
+    // Changed metrics or turn costs do not match the stored arrays.
+    let mut changed = read.clone();
+    changed.edge_metrics[0] = CompiledEdgeMetric::ABSENT;
+    assert!(changed.routing_graph().is_none());
+    let mut changed = read.clone();
+    changed.turn_costs.left_penalty_s = 5.0;
+    assert!(changed.routing_graph().is_none());
+
+    read.metric_key = bundle.metric_key.clone();
+    let mapped_engine = PreparedRoutingEngine::new(
+        std::sync::Arc::new(topology),
+        std::sync::Arc::new(read),
+        None,
+    )
+    .expect("engine over stored arrays");
+    for (from, to) in [(0, 143), (11, 132), (70, 3), (25, 26)] {
+        let request: netweevil_query::RouteRequest = serde_json::from_value(serde_json::json!({
+            "route_id": format!("{from}-{to}"),
+            "origin": {"id": "a", "lon": nodes[from].0, "lat": nodes[from].1},
+            "destination": {"id": "b", "lon": nodes[to].0, "lat": nodes[to].1},
+        }))
+        .expect("request parses");
+        let route = |engine: &PreparedRoutingEngine| {
+            serde_json::to_value(engine.execute_route(&request).expect("route found")).unwrap()
+        };
+        assert_eq!(route(&mapped_engine), route(&built_engine));
+    }
 }

@@ -211,9 +211,7 @@ fn closing_edges_filters_the_base_graph_like_a_fresh_build() {
         graph_view(fresh, &topology)
     );
     let turns = |graph: &RoutingGraph| {
-        let table = graph
-            .transition_turn_seconds(&topology, &changed_metrics)
-            .expect("turn table");
+        let table = graph.transition_turn_seconds().expect("turn table");
         (0..graph.transition_edges.len())
             .map(|index| table.get(index).to_bits())
             .collect::<Vec<_>>()
@@ -229,11 +227,7 @@ fn closing_edges_filters_the_base_graph_like_a_fresh_build() {
     let mut closed = metrics.clone();
     set_edge_cost(&mut closed, 3, None);
     let closed_graph = crate::build_routing_graph(&topology, &closed).expect("graph builds");
-    assert!(
-        closed_graph
-            .transition_turn_seconds(&topology, &closed)
-            .is_some()
-    );
+    assert!(closed_graph.transition_turn_seconds().is_some());
     assert!(
         closed_graph
             .with_closed_edges(&topology, &closed, &Arc::new(metrics), &mut None)
