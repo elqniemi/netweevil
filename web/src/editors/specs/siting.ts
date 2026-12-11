@@ -158,6 +158,7 @@ const modes: TableSpec = {
     { kind: "text", key: "feed_set", label: "Feed set", when: isTransit, placeholder: "none", hint: "A saved feed set, in place of Timetable." },
     { kind: "select", key: "duplicates", label: "Runs in several feeds", when: (row) => isTransit(row) && (hasFeedIds(row) || hasFeedSet(row)), default: "merge", options: [{ value: "merge", label: "kept once" }, { value: "keep", label: "all kept" }] },
     { kind: "select", key: "realtime", label: "Live data", when: isTransit, default: "off", options: [{ value: "off", label: "schedule" }, { value: "auto", label: "live where there is" }, { value: "required", label: "live, required" }] },
+    { kind: "custom", key: "edits", label: "Timetable edits", control: "edit_uses", when: isTransit, wide: true },
     { kind: "number", key: "fare.flat", label: "Fare per trip", min: 0, when: isTransit, placeholder: "0" },
     { kind: "number", key: "fare.per_boarding", label: "Fare per boarding", min: 0, when: isTransit, placeholder: "0" },
     positive("max_distance_m", "Longest distance", { unit: "m", placeholder: "unlimited", when: isStreet }),

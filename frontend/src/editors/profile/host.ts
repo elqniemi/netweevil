@@ -5,6 +5,7 @@
  */
 
 import { useSyncExternalStore } from "react";
+import { sidePanel } from "../sidePanels";
 
 /** A profile file as `GET /v1/workspace` lists it. */
 export interface ProfileFile {
@@ -51,6 +52,7 @@ export type ProfileRequest = { kind: "list" } | { kind: "file"; path: string } |
 
 let open = false;
 let request: ProfileRequest | null = null;
+const closeOthers = sidePanel("profiles", { isOpen: () => open, close: () => closeProfiles() });
 const listeners = new Set<() => void>();
 
 function changed(): void {
@@ -59,6 +61,7 @@ function changed(): void {
 
 /** Opens the creator; without a request it shows what it showed last. */
 export function openProfiles(next: ProfileRequest | null = null): void {
+  closeOthers();
   open = true;
   request = next;
   changed();

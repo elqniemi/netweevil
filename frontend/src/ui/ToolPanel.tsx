@@ -37,9 +37,15 @@ import { formatClock, parseClock, stopLetter } from "../tools/clock";
 import { IndoorSitePanel } from "./IndoorSitePanel";
 import { CellsPanel } from "./CellsPanel";
 import { EDITORS } from "../editors/defs";
+import { EditsPicker, useChoiceFits } from "../editors/timetable/EditsPicker";
+import { listEdits, setEditsLister } from "../editors/timetable/host";
+import type { EditSummary } from "../editors/timetable/model";
 import { StructuredField } from "./StructuredField";
 import { VrpImport } from "./VrpImport";
 import { FeedChoiceControl } from "../editors/transit/FeedChoiceControl";
+
+// The edit pickers of the transit tools and forms read the stored edits from the API.
+setEditsLister(async () => (await apiRequest<EditSummary[]>(getState().apiBase, "/v1/transit-edits", { tool: "transit_edits" })).data);
 
 // Single-tool panels, loaded when their tool is first opened.
 const SimulationPanel = lazy(() => import("./SimulationPanel").then((m) => ({ default: m.SimulationPanel })));
@@ -531,6 +537,13 @@ function FormFields({ tool, service }: { tool: ToolDef; service: ServiceInfo | n
   );
 }
 
+/** The edits of a transit tool: only those whose base fits the tool's feed or feed choice are offered. */
+function ToolEditsPicker({ value, onChange, service }: { value: unknown; onChange: (next: string) => void; service: ServiceInfo | null }) {
+  const feedId = useStore((s) => s.feedId) ?? service?.loaded_transit_feeds[0]?.feed_id ?? null;
+  const fits = useChoiceFits(feedId);
+  return <EditsPicker value={value} onChange={onChange} list={listEdits} fits={fits} />;
+}
+
 function FieldControl({ tool, field, value, service }: { tool: ToolId; field: Field; value: unknown; service: ServiceInfo | null }) {
   const set = (v: unknown) => setFormValue(tool, field.key, v);
   if (field.type === "multiselect") {
@@ -583,6 +596,15 @@ function FieldControl({ tool, field, value, service }: { tool: ToolId; field: Fi
         </select>
         {(field.key === "pedestrian_profile_id" || field.key === "transfer_profile_id") && <WalkingProfileHint profile={String(value ?? "")} service={service} />}
       </label>
+    );
+  }
+  if (field.type === "edits") {
+    return (
+      <div className="field">
+        <span>{field.label}</span>
+        <ToolEditsPicker value={value} onChange={set} service={service} />
+        {field.hint && <small className="muted">{field.hint}</small>}
+      </div>
     );
   }
   if (field.type === "clock") {

@@ -1275,6 +1275,16 @@ An edit is a small document that changes the timetable without a new import: mor
 stop, a new line. Put `edits` beside the feed in a request, or use `--edit` on the command line. See
 [Edit a timetable](transit-edits.md).
 
+### Edit in the GUIs
+
+The [web console](../tools/web-console.md#timetable-editor) and the
+[browser app](browser-app.md#timetable-editor) have a timetable editor for
+these documents. It draws new lines on the map, changes the service of a
+mode, line or map area in a few clicks, keeps variants side by side, and
+shows the report, the vehicles and a journey with and without the edit
+while you edit. The transit tools have a **Timetable edits** field that
+adds `edits` to their requests.
+
 ## GTFS editor
 
 The web console has a GTFS editor. Use it to draw new lines on the map, copy

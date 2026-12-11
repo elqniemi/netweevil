@@ -78,6 +78,22 @@ All notable changes to NetWeevil are in this file.
   or only the changes as GTFS, make an edit from two feeds or from a GTFS
   scenario, and build a feed of its own. A request without an edit gives the
   same bytes as before. See the guide "Edit a timetable".
+- Timetable editor in the web console and the browser app, for the edit
+  documents of `/v1/transit-edits`. New lines are drawn on the map, copied
+  from a route (also as an express copy) or read from GeoJSON; the 22
+  operations change existing service, with trips chosen by mode, line,
+  agency, map area, days and times. Variants show together on the map, and
+  stored edits stack in a given order. The engine checks the edit while it
+  is typed, and the issues show at the change that causes them. The editor
+  counts vehicles and vehicle kilometres, routes a journey with and without
+  the edit, stores versions (a conflict offers to reload, overwrite or save
+  a copy), exports the edit and GTFS, imports edits, GTFS editor scenarios
+  and the difference of two feeds, and builds a separate feed. Transit
+  route, directions, reach and the transit modes of location-allocation
+  have a field for the edits; requests without one do not change.
+- API: `POST /v1/workspace/rail-tracks` takes an optional `source`, an
+  upload with the OSM file of the dataset, for the browser app, which does
+  not keep the file after the import.
 - `netweevil bench transit`: latency and a result digest of transit routes
   and service areas.
 - Web console and browser app: a profile creator. It has a form for every

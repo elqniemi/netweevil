@@ -6,6 +6,7 @@
  */
 
 import { useSyncExternalStore } from "react";
+import { sidePanel } from "../sidePanels";
 import { DEFAULT_CHOICE, type CatalogImportResult, type FeedChoice, type FeedOrigin, type FeedSet } from "./model";
 
 /** A feed of the workspace, as `GET /v1/workspace` lists it. */
@@ -78,6 +79,7 @@ export type FeedsTab = "catalog" | "feeds" | "links" | "live" | "credits";
 
 let open = false;
 let tab: FeedsTab = "catalog";
+const closeOthers = sidePanel("feeds", { isOpen: () => open, close: () => closeTransitFeeds() });
 /** A catalogue id to show when the panel opens. */
 let focus: string | null = null;
 const listeners = new Set<() => void>();
@@ -92,6 +94,7 @@ function subscribe(listener: () => void): () => void {
 }
 
 export function openTransitFeeds(next: FeedsTab = tab, catalogId: string | null = null): void {
+  closeOthers();
   open = true;
   tab = next;
   focus = catalogId;

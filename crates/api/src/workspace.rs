@@ -502,7 +502,7 @@ fn sanitize_file_name(raw: &str) -> Result<String, ApiError> {
 /// Resolves an import source given as the name of a file in
 /// `.netweevil/uploads/`. Paths are rejected: the API never reads files
 /// outside the state directory on a caller's behalf.
-fn resolve_upload(paths: &WorkspacePaths, raw: &str) -> Result<PathBuf> {
+pub(crate) fn resolve_upload(paths: &WorkspacePaths, raw: &str) -> Result<PathBuf> {
     let raw = raw.trim();
     if raw.is_empty() {
         bail!("source is empty; upload a file and pass its name");

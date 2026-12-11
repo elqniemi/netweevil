@@ -5,11 +5,12 @@ import { choiceProblem, withFeedChoice } from "../editors/transit/model";
 import { DEFAULT_TRANSIT_MODES, TRANSIT_MODE_OPTIONS, transitModeSelection } from "../state/transitModes";
 import { parseClock } from "./clock";
 import type { EditorId } from "../editors/defs";
+import { withEdits } from "../editors/timetable/model";
 import { costModelBody, hasCostModel } from "./costModel";
 import { bool, list, num, numberList, parseJson, round, scenarioDocument, str } from "./formValues";
 import { locationAllocationTool, vrpTool } from "./planning";
 
-export type FieldType = "number" | "text" | "select" | "multiselect" | "checkbox" | "datetime" | "json" | "list" | "clock";
+export type FieldType = "number" | "text" | "select" | "multiselect" | "checkbox" | "datetime" | "json" | "list" | "clock" | "edits";
 
 export interface FieldOption {
   value: string;
@@ -1134,6 +1135,7 @@ const accessModeOptions: FieldOption[] = [
 ];
 
 const transitModeFields = (): Field[] => [
+  { key: "edits", label: "Timetable edits", type: "edits", default: "" },
   { key: "datetime", label: "Date and time (feed timezone)", type: "datetime", default: "2026-05-12T08:30:00+02:00", group: "Time" },
   { key: "arrive_by_flag", label: "Treat time as arrival", type: "checkbox", default: false, group: "Time" },
   { key: "search_window_s", label: "Search window (s)", type: "number", default: 3600, min: 60, step: 300, group: "Time" },
@@ -1261,7 +1263,7 @@ const transitRouteTool: ToolDef = {
   ],
   buildEach: (ctx, route, index) => {
     const form = ctx.form;
-    const body: Record<string, unknown> = { feed_id: ctx.feedId ?? "" };
+    const body: Record<string, unknown> = withEdits({ feed_id: ctx.feedId ?? "" }, form.edits);
     for (const key of ["pedestrian_profile_id", "access_profile_id", "egress_profile_id"]) {
       const v = str(form, key);
       if (v) body[key] = v;
@@ -1335,7 +1337,7 @@ const transitServiceAreaTool: ToolDef = {
     const maxStops = num(form, "max_stops");
     if (maxStops !== undefined) returns.max_stops = maxStops;
     return withFeedChoice({
-      feed_id: ctx.feedId ?? "",
+      ...withEdits({ feed_id: ctx.feedId ?? "" }, form.edits),
       request: {
         analysis_id: str(form, "analysis_id") ?? "console_transit_reach",
         catchment_mode: str(form, "catchment_mode") ?? "stops",

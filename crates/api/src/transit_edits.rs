@@ -591,22 +591,41 @@ pub(crate) async fn from_scenario(
     .map(Json)
 }
 
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct TracksRequest {
+    /// An upload with the OSM file of the dataset, for a workspace that no
+    /// longer has the file that the dataset was imported from (the browser
+    /// app removes it after the import).
+    #[serde(default)]
+    source: Option<String>,
+}
+
 /// `POST /v1/workspace/rail-tracks`: starts a job that reads the rail tracks of
 /// the active dataset, which lines with `follow: rail` need.
 pub(crate) async fn build_tracks(
     State(state): State<ApiState>,
+    payload: Option<Json<TracksRequest>>,
 ) -> Result<Json<JobStarted>, ApiError> {
     let runtime = state.runtime()?;
     let workspace = Arc::clone(&state.workspace);
     let dataset_id = runtime.dataset_id().to_owned();
+    let source = match payload.and_then(|Json(request)| request.source) {
+        Some(name) => Some(
+            crate::workspace::resolve_upload(&workspace.paths, &name)
+                .map_err(|error| ApiError::bad_request(error.to_string()))?,
+        ),
+        None => None,
+    };
     let job_id = spawn_job(
         Arc::clone(&state.workspace),
         "rail-tracks",
         &dataset_id.clone(),
         move |job| {
             job.progress("Read", "Reading the tracks of the OSM file", None);
-            let source = &runtime.dataset_manifest.source_path;
-            let tracks = TrackNetwork::from_osm(source.as_ref())?;
+            let source =
+                source.unwrap_or_else(|| runtime.dataset_manifest.source_path.clone().into());
+            let tracks = TrackNetwork::from_osm(&source)?;
             job.progress("Write", "Writing the track network", None);
             let path = workspace.transit.edits.write_tracks(&dataset_id, &tracks)?;
             Ok(json!({

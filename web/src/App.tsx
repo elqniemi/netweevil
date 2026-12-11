@@ -13,10 +13,12 @@ import { ToolPanel, runCurrentTool } from "./ui/ToolPanel";
 import { getState } from "./state/store";
 import { useProfilesOpen } from "./editors/profile/host";
 import { useTransitFeedsOpen } from "./editors/transit/host";
+import { useTimetableOpen } from "./editors/timetable/host";
 
 // Loaded when first opened, so it stays out of the first paint.
 const TransitFeedsPanel = lazy(() => import("./panels/TransitFeedsPanel").then((m) => ({ default: m.TransitFeedsPanel })));
 const ProfileCreatorPanel = lazy(() => import("./panels/ProfileCreatorPanel").then((m) => ({ default: m.ProfileCreatorPanel })));
+const TimetablePanel = lazy(() => import("./panels/TimetablePanel").then((m) => ({ default: m.TimetablePanel })));
 
 function Sidebar() {
   const panel = useStore((s) => s.panel);
@@ -161,6 +163,7 @@ export function App() {
   const updateReady = useStore((s) => s.updateReady);
   const profilesOpen = useProfilesOpen();
   const feedsOpen = useTransitFeedsOpen();
+  const timetableOpen = useTimetableOpen();
   return (
     <div className="app">
       <a className="skip-link" href="#panel">
@@ -176,6 +179,10 @@ export function App() {
           ) : feedsOpen ? (
             <Suspense fallback={null}>
               <TransitFeedsPanel />
+            </Suspense>
+          ) : timetableOpen ? (
+            <Suspense fallback={null}>
+              <TimetablePanel />
             </Suspense>
           ) : (
             <Sidebar />

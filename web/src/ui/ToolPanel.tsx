@@ -29,6 +29,9 @@ import { formatClock, parseClock, stopLetter } from "../tools/clock";
 import { fieldDefaults, type Field, type SlotDef, type ToolDef } from "../tools/registry";
 import { selectedModes } from "../state/transitModes";
 import { EDITORS } from "../editors/defs";
+import { EditsPicker, useChoiceFits } from "../editors/timetable/EditsPicker";
+import { listEdits, setEditsLister } from "../editors/timetable/host";
+import type { EditSummary } from "../editors/timetable/model";
 import { fmtNumber } from "./format";
 import { StructuredField } from "./StructuredField";
 import { VrpImport, type InstanceSource } from "./VrpImport";
@@ -41,6 +44,9 @@ import { GtfsEditorPanel } from "../panels/GtfsEditorPanel";
 import { FeedChoiceControl } from "../editors/transit/FeedChoiceControl";
 import { useFeedChoice } from "../editors/transit/host";
 
+// The edit pickers of the transit tools and forms read the stored edits from the engine.
+setEditsLister(async () => (await engine().call<EditSummary[]>("GET", "/v1/transit-edits")).data);
+
 function coordinate(point: InputPoint, digits = 5): string {
   return `${point.lat.toFixed(digits)}, ${point.lon.toFixed(digits)}`;
 }
@@ -50,6 +56,13 @@ function isWide(field: Field, service: ServiceInfo | null): boolean {
   if (field.label.length > 24 || (field.hint?.length ?? 0) > 48) return true;
   const options = typeof field.options === "function" ? field.options(service) : (field.options ?? []);
   return options.some((option) => option.label.length > 18);
+}
+
+/** The edits of a transit tool: only those whose base fits the tool's feed or feed choice are offered. */
+function ToolEditsPicker({ value, onChange, service }: { value: unknown; onChange: (next: string) => void; service: ServiceInfo | null }) {
+  const feedId = useStore((s) => s.feedId) ?? service?.loaded_transit_feeds[0]?.feed_id ?? null;
+  const fits = useChoiceFits(feedId);
+  return <EditsPicker value={value} onChange={onChange} list={listEdits} fits={fits} />;
 }
 
 function FieldControl({ tool, field, value, service }: { tool: ToolDef; field: Field; value: unknown; service: ServiceInfo | null }) {
@@ -103,6 +116,15 @@ function FieldControl({ tool, field, value, service }: { tool: ToolDef; field: F
         </select>
         {hint}
       </label>
+    );
+  }
+  if (field.type === "edits") {
+    return (
+      <div className="field field-wide">
+        <span>{field.label}</span>
+        <ToolEditsPicker value={value} onChange={set} service={service} />
+        {hint}
+      </div>
     );
   }
   if (field.type === "clock") {

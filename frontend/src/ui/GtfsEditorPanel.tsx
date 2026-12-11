@@ -8,6 +8,7 @@ import { DAY_LABELS, TRANSIT_MODES, lineColor } from "./editorShared";
 import { fmtDuration, fmtNumber } from "./format";
 import { JobProgress } from "./SetupPanel";
 import { Icon } from "./icons";
+import { openTimetable } from "../editors/timetable/host";
 
 interface Props {
   service: ServiceInfo | null;
@@ -255,6 +256,9 @@ function ScenarioPicker({ list, service, onError }: { list: ScenarioInfo[]; serv
         <span className="section-title">Scenario</span>
         <button type="button" className="btn btn-ghost btn-small" onClick={() => setCreating((v) => !v)}>
           {creating ? "Cancel" : "New scenario"}
+        </button>
+        <button type="button" className="btn btn-ghost btn-small" title={scenarioId ? "Convert this scenario to a timetable edit" : "The timetable editor also changes existing service"} onClick={() => openTimetable(scenarioId ? { kind: "scenario", scenarioId } : { kind: "list" })}>
+          {scenarioId ? "As a timetable edit" : "Timetable editor"}
         </button>
       </div>
       <div className="slot-body">
