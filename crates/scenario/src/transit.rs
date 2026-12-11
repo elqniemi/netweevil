@@ -161,7 +161,9 @@ impl TransitChanges {
             Target::Route | Target::Batch => {
                 self.select(object, lookup)?;
                 add_edits(object, &edits);
-                if let Some(fares) = self.fares() {
+                // A service area has no fares.
+                let priced = analysis != Analysis::TransitServiceArea;
+                if let Some(fares) = self.fares().filter(|_| priced) {
                     if target == Target::Route {
                         merge_fares(&mut object["request"], &fares);
                     } else if let Some(Value::Array(requests)) = object.get_mut("requests") {
@@ -203,7 +205,14 @@ impl TransitChanges {
             return Ok(share);
         }
         for (origin, kind) in &self.changes {
-            share.applied.push(applied(origin, kind));
+            let fares_only = matches!(kind, ChangeKind::Transit(change)
+                if change.fares.is_some() && change.edits.is_empty()
+                    && change.operations.is_empty() && change.document.is_none());
+            if fares_only && analysis == Analysis::TransitServiceArea {
+                share.not_applicable.push(origin.clone());
+            } else {
+                share.applied.push(applied(origin, kind));
+            }
         }
         share.key = key;
         share.edits = edits;
