@@ -22,13 +22,15 @@
         "id": "lelylijn",
         "parts": [
           {
-            "schema": "netweevil.part/1",
-            "id": "lelylijn_line",
-            "label": "Lelylijn",
-            "parameters": {"alignment": {"default": "via_heerenveen"}},
-            "changes": [
-              {"id": "line", "kind": "transit", "edits": ["lelylijn"], "variant": "${alignment}"}
-            ]
+            "part": {
+              "schema": "netweevil.part/1",
+              "id": "lelylijn_line",
+              "label": "Lelylijn",
+              "parameters": {"alignment": {"default": "via_heerenveen"}},
+              "changes": [
+                {"id": "line", "kind": "transit", "edits": ["lelylijn"], "variant": "${alignment}"}
+              ]
+            }
           }
         ]
       },
@@ -40,32 +42,34 @@
         "id": "line_1",
         "parts": [
           {
-            "schema": "netweevil.part/1",
-            "id": "line_1_headway",
-            "label": "Bus line 1 in the morning peak",
-            "parameters": {"headway": {"default": 10, "unit": "min"}},
-            "changes": [
-              {
-                "id": "headway",
-                "kind": "transit",
-                "edits": [
-                  {
-                    "edit": {
-                      "label": "Line 1 every ${headway} minutes",
-                      "base": {"feed_ids": ["gtfs_nl"]},
-                      "changes": [
-                        {
-                          "id": "peak",
-                          "op": "set_headway",
-                          "select": {"route_ids": ["152021"]},
-                          "windows": [{"start": "07:00", "end": "09:00", "headway_min": "${headway}"}]
-                        }
-                      ]
+            "part": {
+              "schema": "netweevil.part/1",
+              "id": "line_1_headway",
+              "label": "Bus line 1 in the morning peak",
+              "parameters": {"headway": {"default": 10, "unit": "min"}},
+              "changes": [
+                {
+                  "id": "headway",
+                  "kind": "transit",
+                  "edits": [
+                    {
+                      "edit": {
+                        "label": "Line 1 every ${headway} minutes",
+                        "base": {"feed_ids": ["gtfs_nl"]},
+                        "changes": [
+                          {
+                            "id": "peak",
+                            "op": "set_headway",
+                            "select": {"route_ids": ["152021"]},
+                            "windows": [{"start": "07:00", "end": "09:00", "headway_min": "${headway}"}]
+                          }
+                        ]
+                      }
                     }
-                  }
-                ]
-              }
-            ]
+                  ]
+                }
+              ]
+            }
           }
         ]
       },
@@ -84,7 +88,7 @@
             "route_id": "groningen_lelystad",
             "origin": {"id": "groningen_station", "lon": 6.5646, "lat": 53.2107},
             "destination": {"id": "lelystad_centrum", "lon": 5.4731, "lat": 52.508},
-            "time": {"datetime": "2026-12-14T07:30:00", "search_window_s": 3600},
+            "time": {"datetime": "2026-12-14T07:30:00", "search_window_s": 10800},
             "modes": {"max_access_distance_m": 1200, "max_egress_distance_m": 1200, "max_transfers": 3}
           },
           {

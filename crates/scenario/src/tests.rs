@@ -56,6 +56,22 @@ fn a_plan_resolves_parts_parameters_and_sweeps() {
 }
 
 #[test]
+fn lelylijn_example_resolves_both_sweeps() {
+    let store = MemoryStore::default();
+    let bridge = parse_text(include_str!(
+        "../../../examples/scenarios/herebrug_closed.yml"
+    ))
+    .unwrap();
+    put(&store, DocumentKind::Scenario, bridge);
+    let example = parse_text(include_str!(
+        "../../../examples/scenarios/lelylijn_plan.json"
+    ))
+    .unwrap();
+    let plan = resolve_plan(&store, &example).unwrap();
+    assert_eq!(plan.scenarios.len(), 6);
+}
+
+#[test]
 fn versions_guard_edits_and_references_guard_deletes() {
     let store = library();
     let edit = json!({"id": "zone", "changes": []});
