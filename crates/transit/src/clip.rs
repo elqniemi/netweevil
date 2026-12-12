@@ -1445,10 +1445,8 @@ impl Decider<'_> {
             .filter(|index| keeps(*index))
             .map(|index| rows[index].sequence)
             .is_sorted_by(|left, right| left < right);
-        let mut next_sequence = 0;
         let (mut first_kept, mut last_kept) = (usize::MAX, 0);
-        for index in (0..count).filter(|index| keeps(*index)) {
-            next_sequence += 1;
+        for (next_sequence, index) in (1..).zip((0..count).filter(|index| keeps(*index))) {
             first_kept = first_kept.min(index);
             last_kept = index;
             let row = &rows[index];
@@ -1498,9 +1496,7 @@ impl Decider<'_> {
             let (from, to) = (rows[first_kept], rows[last_kept]);
             let need = self.shape_need(trip.shape);
             need.used = true;
-            if !cut_start && !cut_end {
-                need.whole = true;
-            } else if from.stop == NONE || to.stop == NONE {
+            if (!cut_start && !cut_end) || from.stop == NONE || to.stop == NONE {
                 need.whole = true;
             } else {
                 if from.distance.is_finite() && to.distance.is_finite() {

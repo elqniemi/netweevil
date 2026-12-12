@@ -981,17 +981,23 @@ fn agency_route_type_and_route_filters_work_without_a_region() {
     assert_eq!(by_route.column("routes.txt", "route_id"), strings(&["R2"]));
 
     // Filters combine: route R2 is not of type 3.
-    let mut none = GtfsClipOptions::default();
-    none.routes = strings(&["R2"]);
-    none.route_types = vec![3];
+    let none = GtfsClipOptions {
+        routes: strings(&["R2"]),
+        route_types: vec![3],
+        ..Default::default()
+    };
     assert!(try_clip(&corridor(), &none).is_err());
 
-    let mut unknown = GtfsClipOptions::default();
-    unknown.agencies = strings(&["NOPE"]);
+    let unknown = GtfsClipOptions {
+        agencies: strings(&["NOPE"]),
+        ..Default::default()
+    };
     let error = try_clip(&corridor(), &unknown).err().unwrap();
     assert!(error.to_string().contains("no agency_id NOPE"), "{error}");
-    let mut unknown = GtfsClipOptions::default();
-    unknown.routes = strings(&["R9"]);
+    let unknown = GtfsClipOptions {
+        routes: strings(&["R9"]),
+        ..Default::default()
+    };
     assert!(try_clip(&corridor(), &unknown).is_err());
 }
 

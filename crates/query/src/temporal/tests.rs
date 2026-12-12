@@ -23,7 +23,7 @@ fn open_only_waits_across_a_direction_flip_boundary() {
             &HashSet::new(),
         )
     };
-    let (entry, _) = best_available_entry(
+    let (entry, _, wait_s) = best_available_entry(
         timestamp,
         true,
         120.0,
@@ -34,6 +34,7 @@ fn open_only_waits_across_a_direction_flip_boundary() {
     )
     .unwrap();
     assert_eq!(entry, at("2026-07-10T10:00:00+08:00"));
+    assert_eq!(wait_s, 30.0);
 }
 
 #[test]
@@ -50,10 +51,10 @@ fn constant_edges_do_not_scan_the_voluntary_wait_horizon() {
             evaluations.set(evaluations.get() + 1);
             RuleEvaluation::Available { speed_factor: 1.0 }
         },
-        &|_, factor| 10.0 / f64::from(factor),
+        &|_, _| panic!("constant speed needs no trial traversal"),
     )
     .expect("constant edge is immediately available");
-    assert_eq!(result, (timestamp, 1.0));
+    assert_eq!(result, (timestamp, 1.0, 0.0));
     assert_eq!(evaluations.get(), 1);
 }
 

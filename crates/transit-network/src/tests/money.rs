@@ -120,3 +120,64 @@ fn a_feed_without_fares_leaves_the_fare_incomplete() {
     let fare = fares(&view, options).unwrap().summary.fare.unwrap();
     assert_eq!((fare.total, fare.complete), (2.0, false));
 }
+
+#[test]
+fn returning_to_the_first_feed_after_four_others_keeps_the_ticket() {
+    // The only path is A-B-C-D-E-F-G. The first and last rides share a ticket.
+    let first = load(
+        "outer",
+        feed(
+            &[
+                "A,A,53.0,6.00",
+                "B,B,53.0,6.01",
+                "F,F,53.0,6.05",
+                "G,G,53.0,6.06",
+            ],
+            &["R,1,Outer,3"],
+            &["R,WEEK,T1,B", "R,WEEK,T6,G"],
+            &[
+                "T1,08:05:00,08:05:00,A,1",
+                "T1,08:07:00,08:07:00,B,2",
+                "T6,08:30:00,08:30:00,F,1",
+                "T6,08:32:00,08:32:00,G,2",
+            ],
+        ),
+    );
+    let middle = [("B", "C"), ("C", "D"), ("D", "E"), ("E", "F")]
+        .into_iter()
+        .enumerate()
+        .map(|(i, (from, to))| {
+            let start = 10 + 5 * i;
+            load(
+                from,
+                feed(
+                    &[
+                        &format!("{from},{from},53.0,6.0{}", i + 1),
+                        &format!("{to},{to},53.0,6.0{}", i + 2),
+                    ],
+                    &["R,2,Middle,3"],
+                    &["R,WEEK,T,Next"],
+                    &[
+                        &format!("T,08:{start}:00,08:{start}:00,{from},1"),
+                        &format!("T,08:{0}:00,08:{0}:00,{to},2", start + 2),
+                    ],
+                ),
+            )
+        })
+        .collect::<Vec<_>>();
+    let view = joined(&[&first, &middle[0], &middle[1], &middle[2], &middle[3]]);
+    let mut request = depart_at(hm(8, 0));
+    request.destination = point("dest", 6.06);
+    request.modes.max_transfers = 5;
+    request.modes.max_transfer_distance_m = 100.0;
+    request.fares = Some(
+        serde_json::from_value(serde_json::json!({
+            "model": {"currency":"EUR", "boarding_fare":2.0, "transfer":{"window_s":3600}},
+            "optimize":{"objective":"cheapest", "max_cost":10.0}
+        }))
+        .unwrap(),
+    );
+    let result = route(&view, &request);
+    assert_eq!(rides(&result.legs).len(), 6, "{:?}", result.diagnostics);
+    assert_eq!(result.summary.fare.unwrap().total, 10.0);
+}

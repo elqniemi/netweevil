@@ -300,10 +300,10 @@ never added. Objectives that compare money (`cheapest`, `generalized_cost`, `par
 need one currency: with mixed currencies the request must give `fares.currency` and
 `fares.exchange_rates`. `fares.feeds` sets other rules for one feed.
 
-The cost-aware search keeps the open ticket of each feed in its labels. A label rules out another one only
-when the tickets of at most one feed differ and that feed's rules say so. At most four tickets are held
-at the same time; a fifth drops the oldest, which can only make the reported price higher, never lower than
-what the rules allow.
+The cost-aware search keeps each open ticket until its own rules close it. A rider can
+return to a feed after using any number of other feeds and still use a valid transfer.
+The search compares tickets separately for each feed or group of feeds that share a
+ticket. It counts a cheaper journey's savings only once when comparing the tickets.
 
 ### Scale
 

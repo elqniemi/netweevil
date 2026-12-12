@@ -4,7 +4,18 @@ All notable changes to NetWeevil are in this file.
 
 ## Unreleased
 
+### Fixed
+
+- Multi-feed fare searches retain tickets across more than four fare groups.
+- Exact traffic routing skips redundant traversal calculations on edges with
+  fixed speed factors. Timed closures and variable rules still use the wait search.
+- The Lelylijn example resolves both parameter sweeps and allows enough time for
+  the baseline journey to Lelystad.
+
 ### Added
+
+- Run scenario plans and read their results from the Python package. The QGIS
+  Python console can start a plan, check its job and load a comparison layer.
 
 - Scenario planner for transit. A `transit` change applies timetable edits
   (stored, with a version and a variant, or written in place), a GTFS editor

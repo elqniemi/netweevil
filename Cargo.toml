@@ -79,6 +79,7 @@ sha2 = "0.11.1"
 serde = { version = "1.0.228", features = ["derive", "rc"] }
 serde_json = { version = "1.0.145", features = ["float_roundtrip"] }
 serde_yaml = "0.9.34"
+smallvec = "1.15.1"
 spade = "2.15.1"
 rusqlite = { version = "0.37.0", features = ["bundled"] }
 tiff = { version = "0.11.3", default-features = false, features = ["deflate", "lzw"] }

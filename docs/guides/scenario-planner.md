@@ -373,8 +373,25 @@ netweevil plan run examples/scenarios/lelylijn_plan.json --dataset groningen \
   --report lelylijn.html
 ```
 
-This plan has not been run on the full Dutch feed yet, so this page shows no
-result table for it.
+The national feed used for this run contained 56,667 stops and 135,769 trips
+over 14–15 December 2026. All five journeys were reachable on the morning
+of 14 December. The Groningen–Lelystad request allows three hours because
+the baseline includes a replacement bus from Zwolle.
+
+| Scenario | Groningen to Lelystad (min) | Mean of five journeys (min) | Vehicles needed |
+| --- | ---: | ---: | ---: |
+| Baseline | 141.0 | 62.8 | 9 |
+| Via Heerenveen | 77.4 | 40.0 | 13 |
+| Direct | 77.3 | 40.0 | 13 |
+| Direct with Herebrug closed | 77.3 | 40.0 | 13 |
+| Line 1 every 5 minutes | 141.0 | 62.8 | 26 |
+| Line 1 every 10 minutes | 141.0 | 62.8 | 14 |
+| Line 1 every 15 minutes | 141.0 | 62.8 | 10 |
+
+Vehicle counts cover the routes changed by any scenario. None of the five
+baseline journeys used line 1, and changing its frequency did not improve
+their arrival times. These figures depend on this timetable and the assumed
+railway speeds and stops. The example does not model changes in demand.
 
 ## Make a report
 

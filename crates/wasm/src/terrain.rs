@@ -72,7 +72,12 @@ pub(crate) fn tile(sampler: &ElevationSampler, request: &TileRequest) -> Result<
     );
     let mut heights = vec![f64::NAN; TILE_SIZE * TILE_SIZE];
     let world = f64::from(tiles) * TILE_SIZE as f64;
-    for (row, line) in heights.chunks_exact_mut(TILE_SIZE).enumerate() {
+    for (row, line) in heights
+        .as_chunks_mut::<TILE_SIZE>()
+        .0
+        .iter_mut()
+        .enumerate()
+    {
         let v = (f64::from(request.y) * TILE_SIZE as f64 + row as f64 + 0.5) / world;
         let lat = (PI * (1.0 - 2.0 * v)).sinh().atan().to_degrees();
         for (column, height) in line.iter_mut().enumerate() {
@@ -220,7 +225,9 @@ mod tests {
             let pixels = tile(sampler, &wide).unwrap().unwrap();
             assert!(
                 pixels
-                    .chunks_exact(4)
+                    .as_chunks::<4>()
+                    .0
+                    .iter()
                     .all(|pixel| (639.0..=681.0).contains(&decode(pixel)))
             );
         });

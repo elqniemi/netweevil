@@ -18,13 +18,12 @@ use netweevil_transit::{
     TransitFareProduct, TransitFareRule, TransitFareSource, TransitFares, TransitFaresV1,
     TransitJourneyFare, TransitLeg, TransitLegType, TransitModeOptions,
 };
+use smallvec::SmallVec;
 
 use crate::network::TransitNetwork;
 use crate::numbers::Numbering;
 use crate::overlay::{FeedOverlay, NONE};
 
-/// Open tickets a label holds at the same time.
-const OPEN_TICKETS: usize = 4;
 /// The group of tickets that are valid across feeds.
 const SHARED: u16 = u16::MAX;
 
@@ -303,54 +302,32 @@ impl TransitNetwork {
     }
 }
 
-/// The open tickets of a rider, the latest used first. Group numbers are plus
-/// one; zero is an empty place.
-#[derive(Debug, Clone, Copy, Default)]
-pub struct Tickets([(u16, FareState); OPEN_TICKETS]);
+/// Keep the common case of one or two groups inline. A later ride can use
+/// any open ticket, even after the rider has crossed several other feeds.
+#[derive(Debug, Clone, Default)]
+pub struct Tickets(SmallVec<[(u16, FareState); 2]>);
 
 impl Tickets {
-    fn key(group: u16) -> u16 {
-        // Feeds are fewer than `SHARED`, so the sum does not wrap for them.
-        if group == SHARED { SHARED } else { group + 1 }
-    }
-
-    fn group_of(key: u16) -> u16 {
-        if key == SHARED { SHARED } else { key - 1 }
-    }
-
     fn get(&self, group: u16) -> FareState {
-        self.open(Self::key(group)).unwrap_or_default()
-    }
-
-    fn open(&self, key: u16) -> Option<FareState> {
         self.0
             .iter()
-            .find(|(known, _)| *known == key)
+            .find(|(id, _)| *id == group)
             .map(|(_, state)| *state)
+            .unwrap_or_default()
     }
 
-    fn iter(&self) -> impl Iterator<Item = (u16, &FareState)> {
-        self.0
-            .iter()
-            .filter(|(key, _)| *key != 0)
-            .map(|(key, state)| (*key, state))
-    }
-
-    /// The tickets after a ride that leaves `state` open. The ticket used
-    /// longest ago goes when there is no place.
     fn with(&self, group: u16, state: FareState) -> Self {
-        let key = Self::key(group);
-        let mut tickets = [(0, FareState::default()); OPEN_TICKETS];
-        let mut places = tickets.iter_mut();
-        if state.key != 0
-            && let Some(place) = places.next()
-        {
-            *place = (key, state);
+        let mut tickets = self.clone();
+        if let Some(pos) = tickets.0.iter().position(|(id, _)| *id == group) {
+            if state.key == 0 {
+                tickets.0.swap_remove(pos);
+            } else {
+                tickets.0[pos].1 = state;
+            }
+        } else if state.key != 0 {
+            tickets.0.push((group, state));
         }
-        for (place, kept) in places.zip(self.0.iter().filter(|(known, _)| *known != key)) {
-            *place = *kept;
-        }
-        Self(tickets)
+        tickets
     }
 }
 
@@ -606,7 +583,7 @@ impl FarePricing for NetworkFares<'_> {
         let (feed, ride) = self.local_ride(ride);
         let Some(engine) = self.engine(feed) else {
             out.push(FareStep {
-                state: *tickets,
+                state: tickets.clone(),
                 delta: 0,
                 detail: StepDetail::Unpriced,
                 time_free: true,
@@ -629,34 +606,37 @@ impl FarePricing for NetworkFares<'_> {
         }));
     }
 
-    /// The tickets of different groups do not affect each other, so the rules
-    /// of one group decide when only its ticket differs.
+    /// Each group can be compared independently, but the savings of the
+    /// cheaper label can only be spent once.
     fn dominates(&self, a: &Tickets, cost_a: Money, b: &Tickets, cost_b: Money) -> bool {
         if cost_a > cost_b {
             return false;
         }
-        let mut differing = None;
-        for (key, state_b) in b.iter() {
-            let state_a = a.open(key).unwrap_or_default();
-            if state_a == *state_b {
+        let mut available = cost_b.saturating_sub(cost_a);
+        for &(group, state_b) in &b.0 {
+            let state_a = a.get(group);
+            if state_a == state_b {
                 continue;
             }
-            if differing.replace((key, state_a, *state_b)).is_some() {
+            let Some(engine) = self.rules.group_engine(group) else {
                 return false;
+            };
+            if !engine.dominates(&state_a, 0, &state_b, 0) {
+                if available == 0 || !engine.dominates(&state_a, 0, &state_b, available) {
+                    return false;
+                }
+                available = 0;
             }
         }
-        differing.is_none_or(|(key, state_a, state_b)| {
-            self.rules
-                .group_engine(Tickets::group_of(key))
-                .is_some_and(|engine| engine.dominates(&state_a, cost_a, &state_b, cost_b))
-        })
+        true
     }
 
     fn floor(&self, tickets: &Tickets, paid: Money) -> Money {
         let refundable = tickets
+            .0
             .iter()
-            .filter_map(|(key, state)| {
-                let engine = self.rules.group_engine(Tickets::group_of(key))?;
+            .filter_map(|(group, state)| {
+                let engine = self.rules.group_engine(*group)?;
                 Some(engine.refundable(state))
             })
             .sum::<Money>();

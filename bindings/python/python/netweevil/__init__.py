@@ -54,6 +54,7 @@ __all__ = [
 ]
 
 Json = Any
+PlannerDocument = Union[str, Mapping[str, Json]]
 Points = Union[npt.ArrayLike, Sequence[Sequence[float]]]
 Path = Union[str, "PathLike[str]"]
 
@@ -124,9 +125,19 @@ class Engine:
         request: Mapping[str, Json],
         profile_id: Optional[str],
         engine_mode: Optional[str] = None,
-        **fields: Json,
+        *,
+        scenario: Optional[PlannerDocument] = None,
+        plan: Optional[PlannerDocument] = None,
+        plan_options: Optional[Mapping[str, Json]] = None,
     ) -> Json:
-        return self.call(path, _envelope(request, profile_id, engine_mode, **fields))
+        body = _envelope(request, profile_id, engine_mode)
+        if scenario is not None:
+            body["scenario"] = scenario
+        if plan is not None:
+            body["plan"] = plan
+        if plan_options is not None:
+            body["plan_options"] = plan_options
+        return self.call(path, body)
 
     # ---- service --------------------------------------------------------
 
@@ -160,15 +171,18 @@ class Engine:
         return self.call("/v1/workspace")
 
     def wait_job(self, job_id: str, timeout_s: Optional[float] = None, poll_s: float = 0.2) -> Json:
-        """Waits for a workspace job and returns its record. A failed job
-        raises :class:`NetweevilError`."""
+        """Waits for a workspace job and returns its record. A failed or
+        cancelled job raises :class:`NetweevilError`."""
         deadline = None if timeout_s is None else time.monotonic() + timeout_s
         while True:
             job = self.call(f"/v1/workspace/jobs/{quote(job_id, safe='')}")
             if job["state"] == "done":
                 return job
-            if job["state"] == "failed":
-                raise NetweevilError(job.get("error") or f"job {job_id} failed")
+            if job["state"] in ("failed", "cancelled"):
+                error = NetweevilError(job.get("error") or f"job {job_id} {job['state']}")
+                error.status = None
+                error.diagnostics = job
+                raise error
             if deadline is not None and time.monotonic() > deadline:
                 raise TimeoutError(f"job {job_id} is still running: {job.get('message', '')}")
             time.sleep(poll_s)
@@ -232,6 +246,60 @@ class Engine:
         }
         return self._job("/v1/workspace/activate", body, wait, timeout_s)
 
+    # ---- scenario planner -----------------------------------------------
+
+    def run_plan(
+        self,
+        plan: PlannerDocument,
+        *,
+        analysis: Optional[str] = None,
+        request: Optional[Mapping[str, Json]] = None,
+        plan_options: Optional[Mapping[str, Json]] = None,
+        wait: bool = True,
+        timeout_s: Optional[float] = None,
+    ) -> Json:
+        """Run a stored plan ID or inline plan. To override its analyses,
+        pass an endpoint name and its complete request body together.
+        Returns the run summary, or job and run IDs with ``wait=False``."""
+        if (analysis is None) != (request is None):
+            raise ValueError("supply analysis and request together")
+        body: dict[str, Json] = {"plan": plan}
+        if analysis is not None:
+            body.update(analysis=analysis, request=request)
+        if plan_options is not None:
+            body["plan_options"] = plan_options
+        job = self._job("/v1/plans/run", body, wait, timeout_s)
+        return job["result"] if wait else job
+
+    def plan_run(self, run_id: str) -> Json:
+        """List completed analyses and simulations, including during a run."""
+        return self.call(f"/v1/plans/runs/{quote(run_id, safe='')}")
+
+    def plan_result(
+        self,
+        run_id: str,
+        analysis_id: str,
+        *,
+        format: str = "json",
+        table: Optional[str] = None,
+    ) -> Json:
+        """Read an analysis as JSON, GeoJSON, or an Arrow ``Table``.
+        Use ``table="indicators"`` for the indicator table instead of the
+        default differences. For an Arrow analysis use ``format="arrow"``
+        without a table name. Other exports (CSV, HTML, Parquet, GeoPackage)
+        return bytes."""
+        path = f"/v1/plans/runs/{quote(run_id, safe='')}/{quote(analysis_id, safe='')}"
+        format = format.lower()
+        query = {"format": format}
+        if table is not None:
+            query["table"] = table
+        data = self._session.call("GET", f"{path}?{urlencode(query)}")
+        if format in ("arrow", "arrows"):
+            return Table.from_ipc(data)
+        if format in ("json", "geojson"):
+            return json.loads(data)
+        return data
+
     # ---- single routes --------------------------------------------------
 
     def route_barebones(
@@ -263,20 +331,48 @@ class Engine:
         profile_id: Optional[str] = None,
         engine_mode: Optional[str] = None,
         format: Optional[str] = None,
+        scenario: Optional[PlannerDocument] = None,
+        plan: Optional[PlannerDocument] = None,
+        plan_options: Optional[Mapping[str, Json]] = None,
     ) -> Json:
         """``POST /v1/route``: one route with its report."""
         path = "/v1/route" if format is None else f"/v1/route?{urlencode({'format': format})}"
-        return self._analysis(path, request, profile_id, engine_mode)
+        return self._analysis(
+            path, request, profile_id, engine_mode,
+            scenario=scenario, plan=plan, plan_options=plan_options,
+        )
 
-    def directions(self, request: Mapping[str, Json], *, profile_id: Optional[str] = None,
-                   engine_mode: Optional[str] = None) -> Json:
+    def directions(
+        self,
+        request: Mapping[str, Json],
+        *,
+        profile_id: Optional[str] = None,
+        engine_mode: Optional[str] = None,
+        scenario: Optional[PlannerDocument] = None,
+        plan: Optional[PlannerDocument] = None,
+        plan_options: Optional[Mapping[str, Json]] = None,
+    ) -> Json:
         """``POST /v1/directions``: a route with turn-by-turn steps."""
-        return self._analysis("/v1/directions", request, profile_id, engine_mode)
+        return self._analysis(
+            "/v1/directions", request, profile_id, engine_mode,
+            scenario=scenario, plan=plan, plan_options=plan_options,
+        )
 
-    def trip(self, request: Mapping[str, Json], *, profile_id: Optional[str] = None,
-             engine_mode: Optional[str] = None) -> Json:
+    def trip(
+        self,
+        request: Mapping[str, Json],
+        *,
+        profile_id: Optional[str] = None,
+        engine_mode: Optional[str] = None,
+        scenario: Optional[PlannerDocument] = None,
+        plan: Optional[PlannerDocument] = None,
+        plan_options: Optional[Mapping[str, Json]] = None,
+    ) -> Json:
         """``POST /v1/trip``: the order of stops with the least cost."""
-        return self._analysis("/v1/trip", request, profile_id, engine_mode)
+        return self._analysis(
+            "/v1/trip", request, profile_id, engine_mode,
+            scenario=scenario, plan=plan, plan_options=plan_options,
+        )
 
     def transit_route(self, request: Mapping[str, Json], **fields: Json) -> Json:
         """``POST /v1/transit-route``. ``fields`` are the other fields of
@@ -381,30 +477,83 @@ class Engine:
 
     # ---- analyses as JSON documents -------------------------------------
 
-    def od(self, request: Mapping[str, Json], *, profile_id: Optional[str] = None,
-           engine_mode: Optional[str] = None) -> Json:
+    def od(
+        self,
+        request: Mapping[str, Json],
+        *,
+        profile_id: Optional[str] = None,
+        engine_mode: Optional[str] = None,
+        scenario: Optional[PlannerDocument] = None,
+        plan: Optional[PlannerDocument] = None,
+        plan_options: Optional[Mapping[str, Json]] = None,
+    ) -> Json:
         """``POST /v1/od``."""
-        return self._analysis("/v1/od", request, profile_id, engine_mode)
+        return self._analysis(
+            "/v1/od", request, profile_id, engine_mode,
+            scenario=scenario, plan=plan, plan_options=plan_options,
+        )
 
-    def service_area(self, request: Mapping[str, Json], *,
-                     profile_id: Optional[str] = None) -> Json:
+    def service_area(
+        self,
+        request: Mapping[str, Json],
+        *,
+        profile_id: Optional[str] = None,
+        scenario: Optional[PlannerDocument] = None,
+        plan: Optional[PlannerDocument] = None,
+        plan_options: Optional[Mapping[str, Json]] = None,
+    ) -> Json:
         """``POST /v1/service-area``."""
-        return self._analysis("/v1/service-area", request, profile_id)
+        return self._analysis(
+            "/v1/service-area", request, profile_id,
+            scenario=scenario, plan=plan, plan_options=plan_options,
+        )
 
-    def accessibility(self, request: Mapping[str, Json], *, profile_id: Optional[str] = None,
-                      engine_mode: Optional[str] = None) -> Json:
+    def accessibility(
+        self,
+        request: Mapping[str, Json],
+        *,
+        profile_id: Optional[str] = None,
+        engine_mode: Optional[str] = None,
+        scenario: Optional[PlannerDocument] = None,
+        plan: Optional[PlannerDocument] = None,
+        plan_options: Optional[Mapping[str, Json]] = None,
+    ) -> Json:
         """``POST /v1/accessibility``."""
-        return self._analysis("/v1/accessibility", request, profile_id, engine_mode)
+        return self._analysis(
+            "/v1/accessibility", request, profile_id, engine_mode,
+            scenario=scenario, plan=plan, plan_options=plan_options,
+        )
 
-    def location_allocation(self, request: Mapping[str, Json], *,
-                            profile_id: Optional[str] = None,
-                            engine_mode: Optional[str] = None) -> Json:
+    def location_allocation(
+        self,
+        request: Mapping[str, Json],
+        *,
+        profile_id: Optional[str] = None,
+        engine_mode: Optional[str] = None,
+        scenario: Optional[PlannerDocument] = None,
+        plan: Optional[PlannerDocument] = None,
+        plan_options: Optional[Mapping[str, Json]] = None,
+    ) -> Json:
         """``POST /v1/location-allocation``."""
-        return self._analysis("/v1/location-allocation", request, profile_id, engine_mode)
+        return self._analysis(
+            "/v1/location-allocation", request, profile_id, engine_mode,
+            scenario=scenario, plan=plan, plan_options=plan_options,
+        )
 
-    def locate(self, request: Mapping[str, Json], *, profile_id: Optional[str] = None) -> Json:
+    def locate(
+        self,
+        request: Mapping[str, Json],
+        *,
+        profile_id: Optional[str] = None,
+        scenario: Optional[PlannerDocument] = None,
+        plan: Optional[PlannerDocument] = None,
+        plan_options: Optional[Mapping[str, Json]] = None,
+    ) -> Json:
         """``POST /v1/locate``: the nearest network position of points."""
-        return self._analysis("/v1/locate", request, profile_id)
+        return self._analysis(
+            "/v1/locate", request, profile_id,
+            scenario=scenario, plan=plan, plan_options=plan_options,
+        )
 
     # ---- simulation -----------------------------------------------------
 
