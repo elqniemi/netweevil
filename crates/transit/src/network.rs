@@ -192,7 +192,7 @@ pub trait RidePricing: Sync {
 /// What the cost-aware search and the fare report ask of the fare rules.
 pub trait FarePricing: Sync {
     /// The open tickets of a rider.
-    type Tickets: Copy + Default + Sync;
+    type Tickets: Clone + Default + Sync;
     type Scratch: Default;
 
     fn needs_distance(&self) -> bool;

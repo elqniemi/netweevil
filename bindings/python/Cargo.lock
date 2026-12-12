@@ -1367,6 +1367,7 @@ dependencies = [
  "anyhow",
  "axum",
  "futures-util",
+ "memchr",
  "mime_guess",
  "mvt",
  "netweevil-columnar",
@@ -1381,6 +1382,8 @@ dependencies = [
  "netweevil-persist",
  "netweevil-profile",
  "netweevil-query",
+ "netweevil-report",
+ "netweevil-scenario",
  "netweevil-simulate",
  "netweevil-site",
  "netweevil-siting",
@@ -1434,6 +1437,8 @@ name = "netweevil-core"
 version = "0.4.0-alpha"
 dependencies = [
  "bytemuck",
+ "libc",
+ "memmap2",
  "serde",
 ]
 
@@ -1612,7 +1617,6 @@ dependencies = [
  "bincode",
  "bytemuck",
  "flate2",
- "memmap2",
  "netweevil-core",
  "netweevil-profile",
  "netweevil-query",
@@ -1680,10 +1684,51 @@ dependencies = [
 ]
 
 [[package]]
+name = "netweevil-report"
+version = "0.4.0-alpha"
+dependencies = [
+ "anyhow",
+ "arrow-array",
+ "arrow-schema",
+ "netweevil-columnar",
+ "netweevil-core",
+ "netweevil-persist",
+ "netweevil-profile",
+ "netweevil-query",
+ "netweevil-scenario",
+ "parquet",
+ "rusqlite",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "netweevil-scenario"
+version = "0.4.0-alpha"
+dependencies = [
+ "anyhow",
+ "libm",
+ "memchr",
+ "netweevil-core",
+ "netweevil-h3",
+ "netweevil-ingest",
+ "netweevil-persist",
+ "netweevil-query",
+ "netweevil-transit-network",
+ "rustc-hash",
+ "serde",
+ "serde_json",
+ "serde_yaml",
+ "time",
+ "twox-hash",
+]
+
+[[package]]
 name = "netweevil-simulate"
 version = "0.4.0-alpha"
 dependencies = [
  "anyhow",
+ "libm",
  "netweevil-core",
  "netweevil-h3",
  "netweevil-profile",
@@ -1775,6 +1820,7 @@ dependencies = [
  "rayon",
  "serde",
  "serde_json",
+ "smallvec",
 ]
 
 [[package]]

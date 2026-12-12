@@ -968,7 +968,7 @@ pub(crate) fn optimize_route<N: SearchNetwork>(
     let needs_zones = engine.needs_zones();
 
     while let Some(Reverse((_, _, id))) = search.heap.pop() {
-        let label = search.labels[id as usize];
+        let label = search.labels[id as usize].clone();
         if label.dead {
             continue;
         }
@@ -1027,6 +1027,7 @@ pub(crate) fn optimize_route<N: SearchNetwork>(
                         walk_s,
                         network_transfer: transfer.network_transfer(),
                     },
+                    state: label.state.clone(),
                     ..label
                 });
             }
@@ -1145,7 +1146,7 @@ pub(crate) fn optimize_route<N: SearchNetwork>(
                         } else {
                             0
                         };
-                    for step in &steps {
+                    for step in steps.drain(..) {
                         time_free &= step.time_free;
                         search.push(Label {
                             time_s: connection.arrival_s,
@@ -1309,7 +1310,6 @@ pub(crate) fn optimize_route<N: SearchNetwork>(
         coalesce_transit_legs(&mut legs);
         let mut summary = summarize_legs(departure_s, found.arrival_s, &legs);
         let fare = summary_fare(fares, request, &summary, &legs);
-        // Several feeds can have more open tickets than a label holds.
         debug_assert!(
             to_milli(fare.total) <= found.total,
             "search and pricing agree"
