@@ -411,30 +411,10 @@ pub(crate) fn evaluate_edge_at(
     }
 
     let rule_set = imported_rule_set(topology, metrics, edge_index);
-    let mode_bit = metrics.mode.access_bit();
     let traffic = context
         .traffic
         .as_ref()
         .filter(|traffic| traffic.affects_edge(edge_index));
-    // Live closures behave like rules; their expiries fall on whole minutes.
-    let rules_vary_over_time = has_time_varying_rules(rule_set, scenario, mode_bit)
-        || traffic.is_some_and(|traffic| traffic.has_closure(edge_index));
-    let speed_factor_varies = has_time_varying_speed_factor(rule_set, scenario, mode_bit);
-    let zone = context.timezones(topology).edge_zone(topology, edge_index);
-    let rules = |timestamp| {
-        if traffic.is_some_and(|traffic| traffic.closed_at(edge_index, timestamp)) {
-            return RuleEvaluation::Unavailable;
-        }
-        evaluate_rules(
-            rule_set,
-            scenario,
-            mode_bit,
-            topology.edge_source_direction(edge_index),
-            timestamp,
-            zone,
-            &context.holidays,
-        )
-    };
     let fraction = fraction.clamp(0.0, 1.0);
     let profile_seconds = base_time_s * fraction;
     let traverse = |entry: OffsetDateTime, speed_factor: f32| match traffic {
@@ -448,27 +428,44 @@ pub(crate) fn evaluate_edge_at(
         ),
         None => profile_seconds / f64::from(speed_factor),
     };
-    let (actual_entry, speed_factor, waited) = best_entry(
-        requested_entry,
-        metrics.temporal.allow_wait && !scenario.is_some_and(|value| value.force_closed),
-        metrics.temporal.max_wait_s,
-        rules_vary_over_time,
-        speed_factor_varies,
-        &rules,
-        &traverse,
-    )?;
+    // Traffic speeds alone are FIFO. Only rules or closures can change
+    // whether we may enter now or benefit from waiting.
+    let has_closure = traffic.is_some_and(|traffic| traffic.has_closure(edge_index));
+    let (actual_entry, speed_factor, wait_s) =
+        if rule_set.is_none() && scenario.is_none() && !has_closure {
+            (requested_entry, 1.0, 0.0)
+        } else {
+            let mode_bit = metrics.mode.access_bit();
+            let zone = context.timezones(topology).edge_zone(topology, edge_index);
+            let rules = |timestamp| {
+                if traffic.is_some_and(|traffic| traffic.closed_at(edge_index, timestamp)) {
+                    return RuleEvaluation::Unavailable;
+                }
+                evaluate_rules(
+                    rule_set,
+                    scenario,
+                    mode_bit,
+                    topology.edge_source_direction(edge_index),
+                    timestamp,
+                    zone,
+                    &context.holidays,
+                )
+            };
+            best_available_entry(
+                requested_entry,
+                metrics.temporal.allow_wait,
+                metrics.temporal.max_wait_s,
+                has_closure || has_time_varying_rules(rule_set, scenario, mode_bit),
+                has_time_varying_speed_factor(rule_set, scenario, mode_bit),
+                &rules,
+                &traverse,
+            )?
+        };
     let speed_factor_f32 = speed_factor;
     let speed_factor = f64::from(speed_factor);
     if !speed_factor.is_finite() || speed_factor <= 0.0 {
         return None;
     }
-    // Without a wait the difference is zero; the subtraction of two dates
-    // costs more than the check.
-    let wait_s = if waited {
-        (actual_entry - requested_entry).as_seconds_f64()
-    } else {
-        0.0
-    };
     let (travel_time_s, time_multiplier) = match traffic {
         Some(_) => {
             let travel_time_s = traverse(actual_entry, speed_factor_f32);
@@ -535,7 +532,7 @@ pub(crate) fn evaluate_edge_at(
 
 /// `traverse(entry, speed_factor)` is the traversal time in seconds; it is
 /// FIFO for a fixed rule regime, so regime starts are the only candidates.
-#[cfg(test)]
+/// Returns the entry time, speed factor and seconds spent waiting.
 fn best_available_entry(
     requested_entry: OffsetDateTime,
     allow_wait: bool,
@@ -544,31 +541,13 @@ fn best_available_entry(
     speed_factor_varies: bool,
     rules: &impl Fn(OffsetDateTime) -> RuleEvaluation,
     traverse: &impl Fn(OffsetDateTime, f32) -> f64,
-) -> Option<(OffsetDateTime, f32)> {
-    best_entry(
-        requested_entry,
-        allow_wait,
-        max_wait_s,
-        rules_vary_over_time,
-        speed_factor_varies,
-        rules,
-        traverse,
-    )
-    .map(|(entry, speed_factor, _)| (entry, speed_factor))
-}
-
-/// [`best_available_entry`], and whether the entry is later than
-/// `requested_entry`.
-fn best_entry(
-    requested_entry: OffsetDateTime,
-    allow_wait: bool,
-    max_wait_s: f64,
-    rules_vary_over_time: bool,
-    speed_factor_varies: bool,
-    rules: &impl Fn(OffsetDateTime) -> RuleEvaluation,
-    traverse: &impl Fn(OffsetDateTime, f32) -> f64,
-) -> Option<(OffsetDateTime, f32, bool)> {
+) -> Option<(OffsetDateTime, f32, f64)> {
     let mut best = match rules(requested_entry) {
+        // An open edge with a fixed factor cannot be improved by waiting.
+        // Leave the traversal to the caller, which needs its duration anyway.
+        RuleEvaluation::Available { speed_factor } if !speed_factor_varies => {
+            return Some((requested_entry, speed_factor, 0.0));
+        }
         RuleEvaluation::Available { speed_factor } => Some((
             requested_entry,
             speed_factor,
@@ -576,13 +555,10 @@ fn best_entry(
         )),
         RuleEvaluation::Unavailable => None,
     };
-    if best.is_some() && !speed_factor_varies {
-        return best.map(|(entry, speed_factor, _)| (entry, speed_factor, false));
-    }
     let deadline =
         if allow_wait && rules_vary_over_time && max_wait_s.is_finite() && max_wait_s > 0.0 {
             requested_entry + Duration::seconds_f64(max_wait_s)
-        } else if let Some((_, _, immediate_exit)) = best.filter(|_| speed_factor_varies) {
+        } else if let Some((_, _, immediate_exit)) = best {
             // Without a waiting policy, entering an open edge later is still
             // possible by approaching it more slowly. Admitting later entries
             // that exit no later than the immediate traversal keeps the edge
@@ -591,7 +567,7 @@ fn best_entry(
             // waited for.
             immediate_exit
         } else {
-            return best.map(|(entry, speed_factor, _)| (entry, speed_factor, false));
+            return None;
         };
 
     // Rule effects have minute resolution. Evaluating every future minute
@@ -605,8 +581,6 @@ fn best_entry(
             60 - i64::from(requested_entry.second())
         };
     let mut candidate = requested_entry + Duration::seconds(seconds_to_next_minute);
-    // Every candidate is later than `requested_entry`.
-    let mut waited = false;
     while candidate <= deadline {
         if let RuleEvaluation::Available { speed_factor } = rules(candidate) {
             let exit = candidate + Duration::seconds_f64(traverse(candidate, speed_factor));
@@ -614,12 +588,17 @@ fn best_entry(
                 exit < *best_exit || (exit == *best_exit && candidate < *best_entry)
             }) {
                 best = Some((candidate, speed_factor, exit));
-                waited = true;
             }
         }
         candidate += Duration::minutes(1);
     }
-    best.map(|(entry, speed_factor, _)| (entry, speed_factor, waited))
+    best.map(|(entry, speed_factor, _)| {
+        (
+            entry,
+            speed_factor,
+            (entry - requested_entry).as_seconds_f64(),
+        )
+    })
 }
 
 /// The edge's dataset schedule as seen by this profile: the compiled
