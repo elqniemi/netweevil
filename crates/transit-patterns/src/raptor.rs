@@ -434,6 +434,9 @@ impl<'a> Search<'a> {
         let mut bound_s = limit_s.saturating_add(1);
         let mut best = None::<(u32, u32)>;
         for round in 1..=u32::from(self.modes.max_transfers) + 1 {
+            // Only a journey in this round can win a tie on egress.
+            // Earlier rounds used fewer vehicles.
+            let mut best_egress_s = 0;
             self.queue_patterns(scratch, PICKUP, false);
             if scratch.queue.is_empty() {
                 break;
@@ -486,14 +489,17 @@ impl<'a> Search<'a> {
                                     };
                                     scratch.best_vehicle.set(stop, label, UNREACHED);
                                     scratch.vehicle.set(stop, label, UNREACHED);
-                                    let total_s = arrival_s.saturating_add(
-                                        scratch.finish.labels[stop as usize].time_s,
-                                    );
+                                    let egress_s = scratch.finish.labels[stop as usize].time_s;
+                                    let total_s = arrival_s.saturating_add(egress_s);
                                     if total_s != UNREACHED
-                                        && best.is_none_or(|(best_s, _)| total_s < best_s)
+                                        && best.is_none_or(|(best_s, _)| {
+                                            (total_s, egress_s) < (best_s, best_egress_s)
+                                        })
                                     {
                                         best = Some((total_s, ride));
-                                        bound_s = bound_s.min(total_s);
+                                        best_egress_s = egress_s;
+                                        // A later stop may reach the destination with no walk.
+                                        bound_s = bound_s.min(total_s + u32::from(egress_s > 0));
                                     }
                                 }
                             }
@@ -737,9 +743,11 @@ impl<'a> Search<'a> {
                 });
             }
         }
-        // Latest departure found; boardings at or before it are no use.
+        // A boarding before the best departure cannot improve it.
         let mut best = None::<(u32, u32)>;
         for round in 1..=u32::from(self.modes.max_transfers) + 1 {
+            // As in the forward search, compare street legs within a round.
+            let mut best_access_s = 0;
             self.queue_patterns(scratch, DROP_OFF, true);
             if scratch.queue.is_empty() {
                 break;
@@ -763,7 +771,7 @@ impl<'a> Search<'a> {
                             self.timetable.departures(pattern, position)[aboard.profile as usize],
                         );
                         if departure_s < floor_s
-                            || best.is_some_and(|(best_s, _)| departure_s <= best_s)
+                            || best.is_some_and(|(best_s, _)| departure_s < best_s)
                         {
                             run = None;
                         } else if call & PICKUP != 0
@@ -802,9 +810,13 @@ impl<'a> Search<'a> {
                                     let access_s = scratch.finish.labels[stop as usize].time_s;
                                     if access_s != UNREACHED
                                         && let Some(leave_s) = on_foot_s.checked_sub(access_s)
-                                        && best.is_none_or(|(best_s, _)| leave_s > best_s)
+                                        && best.is_none_or(|(best_s, _)| {
+                                            leave_s > best_s
+                                                || (leave_s == best_s && access_s < best_access_s)
+                                        })
                                     {
                                         best = Some((leave_s, ride));
+                                        best_access_s = access_s;
                                     }
                                 }
                             }

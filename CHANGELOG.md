@@ -6,6 +6,10 @@ All notable changes to NetWeevil are in this file.
 
 ### Fixed
 
+- Transit routes now prefer fewer transfers at equal door-to-door times.
+  When those also tie, depart-after searches prefer a shorter final street
+  leg and arrive-by searches prefer a shorter initial street leg.
+
 - Multi-feed fare searches retain tickets across more than four fare groups.
 - Exact traffic routing skips redundant traversal calculations on edges with
   fixed speed factors. Timed closures and variable rules still use the wait search.

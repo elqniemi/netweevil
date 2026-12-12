@@ -7,7 +7,7 @@
 //! access estimator, and slack rules, so an arrive-by journey obeys exactly
 //! the transfer and boarding constraints a depart-after journey does.
 
-use std::cmp::Ordering;
+use std::cmp::{Ordering, Reverse};
 use std::collections::{BinaryHeap, HashMap, HashSet};
 use std::hash::BuildHasher;
 use std::sync::Arc;
@@ -281,6 +281,16 @@ struct BackwardFinalCandidate {
     access_network_path: Option<TransitStreetPath>,
 }
 
+impl BackwardFinalCandidate {
+    fn rank(&self) -> (Reverse<u32>, u8, u32) {
+        (
+            Reverse(self.departure_s),
+            self.state.boardings,
+            self.access_time_s,
+        )
+    }
+}
+
 pub(crate) fn execute_transit_route_arrive_by<N: SearchNetwork>(
     network: &N,
     request: &TransitRouteRequest,
@@ -504,7 +514,7 @@ fn backward_search<N: SearchNetwork>(
         }
         if !transit_leg_minimums_enabled(&request.modes) && !collect_alternatives {
             if let Some(found) = best_final.as_ref()
-                && entry.time_s <= found.departure_s
+                && entry.time_s < found.departure_s
             {
                 continue;
             }
@@ -628,7 +638,7 @@ fn backward_search<N: SearchNetwork>(
                         }
                         if best_final
                             .as_ref()
-                            .is_none_or(|found| departure_s > found.departure_s)
+                            .is_none_or(|found| candidate.rank() < found.rank())
                         {
                             best_final = Some(candidate);
                         }
@@ -817,7 +827,7 @@ fn select_arrive_by_final_candidate<N: SearchNetwork>(
         return Ok(Some((candidate.departure_s, arrival_s, legs)));
     }
 
-    sort_arrive_by_candidates(final_candidates);
+    final_candidates.sort_by_key(BackwardFinalCandidate::rank);
     for candidate in final_candidates.iter() {
         let (arrival_s, legs) = reconstruct_arrive_by_legs(
             network,
@@ -839,15 +849,6 @@ fn select_arrive_by_final_candidate<N: SearchNetwork>(
     Ok(None)
 }
 
-fn sort_arrive_by_candidates(candidates: &mut [BackwardFinalCandidate]) {
-    candidates.sort_by_key(|candidate| {
-        (
-            std::cmp::Reverse(candidate.departure_s),
-            candidate.state.boardings,
-        )
-    });
-}
-
 fn build_arrive_by_alternatives<N: SearchNetwork>(
     network: &N,
     request: &TransitRouteRequest,
@@ -860,7 +861,7 @@ fn build_arrive_by_alternatives<N: SearchNetwork>(
     if request.alternatives.max_routes <= 1 {
         return Ok(Vec::new());
     }
-    sort_arrive_by_candidates(&mut final_candidates);
+    final_candidates.sort_by_key(BackwardFinalCandidate::rank);
     let mut alternatives = Vec::new();
     let mut signatures = HashSet::new();
     signatures.insert(transit_leg_signature(best_legs));
