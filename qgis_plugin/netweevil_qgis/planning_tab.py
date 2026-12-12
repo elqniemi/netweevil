@@ -98,6 +98,35 @@ class PlanningTabMixin:
             rows.append(row)
         return rows
 
+    def run_plan(self, plan, *, analysis=None, request=None, plan_options=None):
+        """Start a stored or inline scenario plan and return its job and run IDs."""
+        if (analysis is None) != (request is None):
+            raise ValueError("Supply both analysis and request to override the plan.")
+        payload = {"plan": plan}
+        if analysis is not None:
+            payload.update(analysis=analysis, request=request)
+        if plan_options is not None:
+            payload["plan_options"] = plan_options
+        _, body = self.http_post_json(self.service_url("/v1/plans/run"), payload)
+        return json.loads(body)
+
+    def plan_job(self, job_id):
+        """Read progress without blocking the QGIS event loop until completion."""
+        path = "/v1/workspace/jobs/" + urllib.parse.quote(job_id, safe="")
+        return self.http_get_json(self.service_url(path))
+
+    def load_plan_result(self, run_id, analysis_id, layer_name=None):
+        """Load a completed plan comparison as a GeoJSON layer."""
+        path = "/v1/plans/runs/{}/{}?format=geojson".format(
+            urllib.parse.quote(run_id, safe=""), urllib.parse.quote(analysis_id, safe="")
+        )
+        result = self.http_get_json(self.service_url(path))
+        name = layer_name or "{} - {}".format(run_id, analysis_id)
+        layer = self.load_output_layer(self.write_temp_geojson(name, result), name)
+        if layer is not None:
+            self.set_last_output_layers([layer])
+        return layer
+
     def start_planning_job(self, kind, endpoint, payload, on_done):
         """Send a job request and poll it. `kind` is "vrp" or "la"."""
         if getattr(self, "_planning_job", None) is not None:

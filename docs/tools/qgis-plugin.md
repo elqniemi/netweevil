@@ -318,3 +318,26 @@ with a status of succeeded.
 
 The QGIS plugin is available under the MIT license. The plugin folder
 contains a `LICENSE` file, so each ZIP package contains the license text.
+
+## Run a scenario plan from the QGIS Python console
+
+Open the plugin, connect to the API, and save a plan such as
+[`groningen_works`](../guides/scenario-planner.md) in that workspace.
+Start the job in the QGIS Python console.
+
+```python
+from qgis.utils import plugins
+dock = plugins["netweevil_qgis"].dock
+job = dock.run_plan("groningen_works")
+```
+
+Check progress with `dock.plan_job(job["job_id"])`. Once its `state` is
+`done`, load a comparison by the analysis ID in the plan.
+
+```python
+layer = dock.load_plan_result(job["run_id"], "travel_times")
+```
+
+The layer uses the API's GeoJSON export. A comparison without spatial
+features appears as a table. Pass an inline plan dictionary to
+`run_plan` to try a plan without saving it first.

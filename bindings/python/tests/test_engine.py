@@ -50,6 +50,23 @@ def test_service_properties(engine: netweevil.Engine) -> None:
     assert engine.default_profile_id in engine.profile_ids
 
 
+def test_inline_plan_matches_stored_comparison(engine, points) -> None:
+    plan = {"id": "test_times", "scenarios": [{"id": "unchanged"}]}
+    request = od_request(points, 3)
+    direct = engine.od(request, plan=plan)
+    run = engine.run_plan(plan, analysis="od", request={"request": request}, timeout_s=30)
+    run_id = run["run_id"]
+    analysis_id = engine.plan_run(run_id)["analyses"][0]["id"]
+    result = engine.plan_result(run_id, analysis_id)
+    assert result["indicators"] == direct["indicators"]
+    assert result["scenarios"][0]["difference"]["unchanged"] == 3
+    table = engine.plan_result(run_id, analysis_id, format="arrow", table="indicators")
+    assert isinstance(table, netweevil.Table)
+    assert "scenario" in table.column_names
+    layer = engine.plan_result(run_id, analysis_id, format="geojson")
+    assert layer["type"] == "FeatureCollection"
+
+
 def test_route_barebones_matches_the_json_endpoint(engine, points) -> None:
     origin, destination = points[0], points[1]
     route = engine.route_barebones(origin, destination, geometry="polyline6")
