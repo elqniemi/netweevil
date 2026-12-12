@@ -42,6 +42,8 @@ check_python() {
 
 check_frontend() {
   run pnpm --dir frontend install --frozen-lockfile
+  # Console tests import the shared transit editor from web/src.
+  run pnpm --dir web install --frozen-lockfile
   run pnpm --dir frontend typecheck
   run pnpm --dir frontend test
 }
