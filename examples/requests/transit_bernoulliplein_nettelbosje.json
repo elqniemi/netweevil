@@ -1,0 +1,7 @@
+{
+  "route_id": "bernoulliplein_nettelbosje",
+  "origin": {"id": "Bernoulliplein", "lon": 6.56659, "lat": 53.22814},
+  "destination": {"id": "Nettelbosje", "lon": 6.535035, "lat": 53.23896},
+  "time": {"datetime": "2026-12-18T08:22:00+01:00", "search_window_s": 3600},
+  "modes": {"street_access": "network"}
+}

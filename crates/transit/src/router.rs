@@ -43,6 +43,14 @@ struct FinalCandidate {
     egress_network_path: Option<TransitStreetPath>,
 }
 
+impl FinalCandidate {
+    // At equal door-to-door times, avoid unnecessary changes, then prefer
+    // staying aboard to a stop with a shorter final street leg.
+    fn rank(&self) -> (u32, u8, u32) {
+        (self.arrival_s, self.state.boardings, self.egress_time_s)
+    }
+}
+
 /// A loaded network transfer table: the routing adjacency plus the packed
 /// paths its candidates reference.
 struct NetworkTransfers {
@@ -860,7 +868,7 @@ fn forward_search<N: SearchNetwork>(
         }
         if !transit_leg_minimums_enabled(&request.modes) && !collect_alternatives {
             if let Some(found) = best_final.as_ref()
-                && entry.time_s >= found.arrival_s
+                && entry.time_s > found.arrival_s
             {
                 continue;
             }
@@ -893,7 +901,7 @@ fn forward_search<N: SearchNetwork>(
             }
             if best_final
                 .as_ref()
-                .is_none_or(|found| arrival_s < found.arrival_s)
+                .is_none_or(|found| candidate.rank() < found.rank())
             {
                 best_final = Some(candidate);
             }
@@ -1109,7 +1117,7 @@ fn select_transit_final_candidate<N: SearchNetwork>(
         return Ok(Some((candidate.arrival_s, legs)));
     }
 
-    final_candidates.sort_by_key(|candidate| (candidate.arrival_s, candidate.state.boardings));
+    final_candidates.sort_by_key(FinalCandidate::rank);
     for candidate in final_candidates.iter() {
         let legs = reconstruct_legs(
             network,
@@ -1156,7 +1164,7 @@ fn build_transit_alternatives<N: SearchNetwork>(
     if request.alternatives.max_routes <= 1 {
         return Ok(Vec::new());
     }
-    final_candidates.sort_by_key(|candidate| (candidate.arrival_s, candidate.state.boardings));
+    final_candidates.sort_by_key(FinalCandidate::rank);
     let mut alternatives = Vec::new();
     let mut signatures = HashSet::new();
     signatures.insert(transit_leg_signature(best_legs));

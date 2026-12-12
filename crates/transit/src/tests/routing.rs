@@ -494,3 +494,43 @@ fn stop_spatial_index_matches_exact_distance_at_boundaries_poles_and_dateline() 
         assert_eq!(found, expected, "search at {lon}, {lat}, radius {radius}");
     }
 }
+
+#[test]
+fn equal_door_to_door_times_favor_the_direct_bus() {
+    // The change at B looks better at both ends of a timetable scan. The
+    // minute spent walking to A2 and from C2 cancels both apparent gains.
+    let bundle = import(
+        feed(
+            &[
+                "A,A,53.0,6.0",
+                "A2,A2,53.000715,6.0",
+                "B,B,53.0,6.01",
+                "C2,C2,53.000715,6.02",
+                "C,C,53.0,6.02",
+            ],
+            &["R,1,Line 1,3", "S,10,Line 10,3"],
+            &["R,WEEK,DIRECT,C", "S,WEEK,FIRST,B", "R,WEEK,LAST,C2"],
+            &[
+                "DIRECT,08:10:00,08:10:00,A,1",
+                "DIRECT,08:30:00,08:30:00,C,2",
+                "FIRST,08:11:00,08:11:00,A2,1",
+                "FIRST,08:15:00,08:15:00,B,2",
+                "LAST,08:20:00,08:20:00,B,1",
+                "LAST,08:29:00,08:29:00,C2,2",
+            ],
+        ),
+        1,
+    );
+    for reverse in [false, true] {
+        let mut request = timed_request(reverse, hm(8, 0), hm(8, 35));
+        let result = execute_transit_route(&bundle, &request).unwrap();
+        assert_eq!(result.summary.boarding_count, 1, "arrive_by={reverse}");
+        let ride = first_leg(&result, TransitLegType::Transit);
+        assert_eq!((&*ride.from_id, &*ride.to_id), ("A", "C"));
+
+        // A faster walk makes the transfer strictly better in either direction.
+        request.modes.walk_speed_kph = 5.0;
+        let faster = execute_transit_route(&bundle, &request).unwrap();
+        assert_eq!(faster.summary.boarding_count, 2, "arrive_by={reverse}");
+    }
+}

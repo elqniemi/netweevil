@@ -86,8 +86,7 @@ impl Engines {
         new
     }
 
-    /// Both engines find a journey with the same best time, and the pattern
-    /// engine finds the one with the fewest transfers.
+    /// Both engines find the best time with the fewest transfers.
     fn assert_optimal(&self, request: &TransitRouteRequest) -> bool {
         let time = |result: &TransitRouteResult| {
             let summary = &result.summary;
@@ -107,7 +106,7 @@ impl Engines {
             return false;
         }
         let boardings = new.summary.boarding_count;
-        assert!(boardings <= old.summary.boarding_count, "{}", context());
+        assert_eq!(boardings, old.summary.boarding_count, "{}", context());
         let with_transfers = |max_transfers| {
             let mut request = request.clone();
             request.modes.max_transfers = max_transfers;
@@ -492,4 +491,40 @@ fn damaged_timetable_files_are_rejected() {
         assert!(PatternTimetable::open(&path).is_err(), "{length} bytes");
     }
     std::fs::remove_file(&path).unwrap();
+}
+
+#[test]
+fn same_bus_prefers_the_shorter_walk_at_equal_door_to_door_times() {
+    // At 4.8 km/h the walk to A2 or from C2 takes exactly one minute.
+    let files = feed(
+        &[
+            "A,A,53.0,6.0",
+            "A2,A2,53.000715,6.0",
+            "C2,C2,53.000715,6.02",
+            "C,C,53.0,6.02",
+        ],
+        &["R,1,Line 1,3"],
+        &["R,WEEK,T1,C"],
+        &[
+            "T1,08:10:00,08:10:00,A,1",
+            "T1,08:11:00,08:11:00,A2,2",
+            "T1,08:29:00,08:29:00,C2,3",
+            "T1,08:30:00,08:30:00,C,4",
+        ],
+    );
+    let engines = Engines::new(files, SERVICE_START, 1);
+    for reverse in [false, true] {
+        let request = timed_request(reverse, hm(8, 0), hm(8, 35));
+        for result in [
+            engines.connections.execute_route(&request).unwrap(),
+            engines.patterns.execute_route(&request).unwrap(),
+        ] {
+            let ride = first_leg(&result, TransitLegType::Transit);
+            if reverse {
+                assert_eq!(ride.from_id, "A");
+            } else {
+                assert_eq!(ride.to_id, "C");
+            }
+        }
+    }
 }

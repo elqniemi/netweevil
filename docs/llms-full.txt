@@ -8316,9 +8316,12 @@ console, the transit step of Setup has the list "Service days".
 
 Both layouts use the same rules for boarding, slack, transfers, service days
 and street legs. They find the same arrival time (the same departure time
-for arrive-by). When several journeys arrive at that time, `patterns`
-returns one with the fewest transfers. `connections` can return one with
-more transfers, so the legs can differ.
+for arrive-by). Both layouts break ties by choosing fewer transfers.
+If the number of transfers also matches, a depart-after search prefers
+the shorter street leg to the destination. An arrive-by search prefers
+the shorter street leg from the origin. For example, if staying on the
+bus for one more minute saves exactly one minute of walking, a depart-after
+search keeps you on the bus. A transfer that gets you there earlier still wins.
 
 | Feature | `connections` | `patterns` |
 | --- | --- | --- |
@@ -8670,6 +8673,14 @@ Transit routes and transit service areas plan in both directions:
 - With `time.arrive_by: true`, the scan finds the latest departure that
   reaches the destination by `time.datetime`. `search_window_s` limits how
   long before that deadline a trip can arrive.
+
+For a Groningen example, use
+`examples/requests/transit_bernoulliplein_nettelbosje.json` with the
+pedestrian street profile. In the timetable for Friday 18 December 2026,
+leaving at 08:22 and walking to Station Noord catches bus 1. Taking bus 10
+for one stop and changing to that same bus 1 gains no time. Staying on
+bus 1 to Nijenborgh instead of getting off at Aletta Jacobshal saves a
+minute of walking for this destination at the same arrival time.
 
 The arrive-by scan is the mirror of the depart-after scan. It reads the same
 connection arrays. Board slack, transfer slack, `max_transfers`, mode filters,
