@@ -10,7 +10,7 @@
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use anyhow::{Result, bail};
-use netweevil_core::{MemoryLimit, SourceFormat};
+use netweevil_core::{MemoryLimit, RoadClass, SourceFormat};
 
 use crate::compact::CompactionMode;
 
@@ -54,10 +54,12 @@ pub fn estimate_import_memory(
     source_bytes: u64,
     format: SourceFormat,
     compaction: Option<CompactionMode>,
+    road_classes: &[RoadClass],
 ) -> Option<MemoryEstimate> {
     if format != SourceFormat::OsmPbf {
         return None;
     }
+    let share = road_class_share_percent(road_classes);
     let (low, high) = match compaction {
         Some(CompactionMode::Junction) => (PBF_JUNCTION_LOW_PERCENT, PBF_JUNCTION_HIGH_PERCENT),
         // Removal within a tolerance keeps more nodes than junctions; how
@@ -66,7 +68,7 @@ pub fn estimate_import_memory(
         None => (PBF_LOW_PERCENT, PBF_HIGH_PERCENT),
     };
     let scaled = |percent: u64| {
-        let bytes = u128::from(source_bytes) * u128::from(percent) / 100;
+        let bytes = u128::from(source_bytes) * u128::from(percent) / 100 * share / 100;
         BASE_BYTES.saturating_add(u64::try_from(bytes).unwrap_or(u64::MAX))
     };
     Some(MemoryEstimate {
@@ -74,6 +76,44 @@ pub fn estimate_import_memory(
         high_bytes: scaled(high),
     })
 }
+
+/// The share of the memory of a complete import that an import of only
+/// `road_classes` needs, in percent; 100 without a filter.
+///
+/// The per-class figures are the shares of the directed edges of the
+/// Netherlands, Germany and Poland extracts, rounded up. The floor is for
+/// what does not shrink with the roads: the decode buffers of the scan and
+/// the admin boundaries. `docs/guides/heavy-transport.md` has the measured
+/// import that the floor comes from.
+fn road_class_share_percent(road_classes: &[RoadClass]) -> u128 {
+    if road_classes.is_empty() {
+        return 100;
+    }
+    let share = |class: &RoadClass| -> u128 {
+        match class {
+            RoadClass::Motorway => 2,
+            RoadClass::Trunk => 2,
+            RoadClass::Primary => 4,
+            RoadClass::Secondary => 7,
+            RoadClass::Tertiary => 9,
+            RoadClass::Residential => 26,
+            RoadClass::Service => 20,
+            RoadClass::Track => 16,
+            RoadClass::Path => 22,
+            RoadClass::Ferry | RoadClass::Unknown => 1,
+        }
+    };
+    let mut seen = Vec::new();
+    for class in road_classes {
+        if !seen.contains(&class) {
+            seen.push(class);
+        }
+    }
+    (ROAD_CLASS_FLOOR_PERCENT + seen.into_iter().map(share).sum::<u128>()).min(100)
+}
+
+/// See [`road_class_share_percent`].
+const ROAD_CLASS_FLOOR_PERCENT: u128 = 10;
 
 static CHECK: AtomicBool = AtomicBool::new(true);
 
@@ -216,7 +256,7 @@ mod tests {
     #[test]
     fn estimates_grow_with_the_extract_and_shrink_with_compaction() {
         let estimate = |bytes, compaction| {
-            estimate_import_memory(bytes, SourceFormat::OsmPbf, compaction).expect("estimate")
+            estimate_import_memory(bytes, SourceFormat::OsmPbf, compaction, &[]).expect("estimate")
         };
         let plain = estimate(30 * GB, None);
         assert!(plain.low_bytes > 55 * GB && plain.low_bytes < 65 * GB);
@@ -230,14 +270,14 @@ mod tests {
         assert_eq!(estimate(0, None).low_bytes, BASE_BYTES);
         assert_eq!(estimate(u64::MAX, None).high_bytes, u64::MAX);
         for format in [SourceFormat::OvertureParquet, SourceFormat::GeoPackage] {
-            assert_eq!(estimate_import_memory(GB, format, None), None);
+            assert_eq!(estimate_import_memory(GB, format, None, &[]), None);
         }
     }
 
     #[test]
     fn an_import_that_cannot_fit_is_refused_with_both_numbers() {
         let estimate =
-            estimate_import_memory(30 * GB, SourceFormat::OsmPbf, None).expect("estimate");
+            estimate_import_memory(30 * GB, SourceFormat::OsmPbf, None, &[]).expect("estimate");
         let laptop = MemoryLimit {
             bytes: 16 * GB,
             control_group: false,

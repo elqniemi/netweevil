@@ -2,8 +2,8 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
 use netweevil_core::{
-    BuildStage, CacheBundleId, DatasetAccelerationBundle, DatasetId, EdgeNameBundle, SourceFormat,
-    TopologyBundle,
+    BuildStage, CacheBundleId, DatasetAccelerationBundle, DatasetId, EdgeNameBundle, RoadClass,
+    SourceFormat, TopologyBundle,
 };
 use netweevil_persist::manifest::{AccelerationOrdering, BundleRef, DatasetManifest, now_rfc3339};
 use netweevil_persist::{
@@ -36,6 +36,9 @@ pub struct DatasetImportOptions {
     pub dem: Option<DemImportOptions>,
     /// Remove shape nodes within a tolerance to shrink the network.
     pub compaction: Option<CompactionOptions>,
+    /// Road classes that an OSM import keeps; empty keeps every class. A
+    /// class includes its link roads (`motorway` keeps `motorway_link`).
+    pub road_classes: Vec<RoadClass>,
 }
 
 /// A DEM to sample during import.
@@ -132,8 +135,11 @@ where
     let source_format = options
         .format
         .unwrap_or_else(|| detect_source_format(&source_paths[0]));
-    if source_format != SourceFormat::GeoPackage && source_paths.len() != 1 {
-        bail!("multi-source dataset import is currently supported only for GeoPackage inputs");
+    if source_format == SourceFormat::OvertureParquet && source_paths.len() != 1 {
+        bail!("an Overture import takes one file or one directory");
+    }
+    if source_format != SourceFormat::OsmPbf && !options.road_classes.is_empty() {
+        bail!("a road-class filter applies to OSM PBF sources only");
     }
     if source_paths
         .iter()
@@ -160,7 +166,8 @@ where
     // later when the operating system kills the process.
     let compaction_mode = options.compaction.map(|compaction| compaction.mode);
     if crate::memory_check::memory_check()
-        && let Some(estimate) = estimate_import_memory(size, source_format, compaction_mode)
+        && let Some(estimate) =
+            estimate_import_memory(size, source_format, compaction_mode, &options.road_classes)
         && let Some(limit) = netweevil_core::memory_limit()
         && let Some(warning) = check_import_memory(estimate, limit, compaction_mode)?
     {
@@ -185,6 +192,7 @@ where
         mapping.as_ref(),
         &enrichment,
         options.compaction,
+        (!options.road_classes.is_empty()).then_some(options.road_classes.as_slice()),
         SnapshotTarget {
             path: snapshot_path,
             topology_bundle_id: bundles.topology.bundle_id.clone(),
@@ -252,6 +260,7 @@ where
         last_update: None,
         change_files: Vec::new(),
         compaction,
+        road_classes: options.road_classes,
     };
 
     emit_progress(

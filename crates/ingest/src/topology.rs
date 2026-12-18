@@ -74,6 +74,7 @@ pub(crate) fn build_topology_bundle(
     mapping: Option<&crate::GeoPackageMapping>,
     enrichment: &EnrichmentInputs,
     compaction: Option<CompactionOptions>,
+    road_classes: Option<&[netweevil_core::RoadClass]>,
     snapshot: SnapshotTarget<'_>,
     progress: &mut impl FnMut(DatasetImportProgress),
 ) -> Result<BuiltTopology> {
@@ -84,7 +85,7 @@ pub(crate) fn build_topology_bundle(
     let mut removal = None;
     let scan = match source_format {
         SourceFormat::OsmPbf => {
-            let state = OsmSourceState::scan_pbf(source_path, progress)?;
+            let state = OsmSourceState::scan_pbf_files(source_paths, road_classes, progress)?;
             let source_node_ids = state.topology_node_ids();
             removal = compaction.map(|options| {
                 emit_compaction_progress(progress, options);

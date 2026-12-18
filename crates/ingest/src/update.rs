@@ -193,6 +193,15 @@ where
     };
     timer.lap("load previous build");
 
+    if !matches!(options.input, DatasetUpdateInput::Compaction(_))
+        && (manifest.source_paths.len() > 1 || !manifest.road_classes.is_empty())
+    {
+        bail!(
+            "dataset '{}' was imported from several extracts or with `--road-classes`; \
+             `dataset update` cannot change such a dataset: import it again",
+            options.dataset_id
+        );
+    }
     let (state, kind, inputs, changed_objects) = match &options.input {
         DatasetUpdateInput::OsmChanges(files) => {
             if files.is_empty() {

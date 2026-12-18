@@ -810,3 +810,90 @@ fn change_files_read_new_references_from_the_unchanged_extract_only() {
     .expect_err("a replaced extract is rejected");
     assert!(error.to_string().contains("differs"), "{error:#}");
 }
+
+/// Two extracts that share a border way become one dataset, a road-class
+/// filter leaves the other classes out, bridge and tunnel ways carry their
+/// flags, and such a dataset refuses change files.
+#[test]
+fn several_extracts_with_a_road_class_filter_make_one_dataset() {
+    use crate::test_util::{osm_node, osm_way};
+    use netweevil_core::{EDGE_FLAG_BRIDGE, EDGE_FLAG_TUNNEL, RoadClass};
+
+    let dir = TempDir::new("multi-extract");
+    let paths = WorkspacePaths::discover(dir.path()).expect("workspace");
+    let node = |id: i64| osm_node(id, 60_000_000 + id as i32 * 10_000, 530_000_000, &[]);
+    // West: 1-2 primary, 2-3 the border way (a bridge), 2-9 residential.
+    let west = vec![
+        node(1),
+        node(2),
+        node(3),
+        osm_node(9, 60_020_000, 530_010_000, &[]),
+        osm_way(10, &[1, 2], &[("highway", "primary")]),
+        osm_way(11, &[2, 3], &[("highway", "motorway"), ("bridge", "yes")]),
+        osm_way(12, &[2, 9], &[("highway", "residential")]),
+    ];
+    // East: the border way again, then 3-4 secondary_link in a tunnel.
+    let east = vec![
+        node(2),
+        node(3),
+        node(4),
+        osm_way(11, &[2, 3], &[("highway", "motorway"), ("bridge", "yes")]),
+        osm_way(
+            13,
+            &[3, 4],
+            &[("highway", "secondary_link"), ("tunnel", "yes")],
+        ),
+    ];
+    let (west_path, east_path) = (dir.join("west.osm.pbf"), dir.join("east.osm.pbf"));
+    write_pbf(&west_path, &west);
+    write_pbf(&east_path, &east);
+    let manifest = import_dataset(
+        &paths,
+        &[west_path, east_path],
+        DatasetImportOptions {
+            name: "both".to_string(),
+            source: "both".to_string(),
+            road_classes: vec![
+                RoadClass::Motorway,
+                RoadClass::Primary,
+                RoadClass::Secondary,
+            ],
+            ..Default::default()
+        },
+        |_| {},
+    )
+    .expect("the extracts import");
+    assert_eq!(manifest.source_paths.len(), 2);
+    assert_eq!(manifest.road_classes.len(), 3);
+    let topology = read_topology_bundle(&manifest.topology_bundle.as_ref().expect("topology").path)
+        .expect("topology reads");
+    let mut ways = (0..topology.edge_count())
+        .map(|edge| {
+            let edge = topology.edge(edge);
+            let kind = edge.flags & (EDGE_FLAG_BRIDGE | EDGE_FLAG_TUNNEL);
+            (edge.source_way_id, kind)
+        })
+        .collect::<Vec<_>>();
+    ways.sort_unstable();
+    ways.dedup();
+    // The border way is there once, and the residential way is not.
+    assert_eq!(
+        ways,
+        vec![(10, 0), (11, EDGE_FLAG_BRIDGE), (13, EDGE_FLAG_TUNNEL)]
+    );
+    assert_eq!(topology.nodes.len(), 4);
+
+    let change = dir.join("change.osc");
+    std::fs::write(&change, write_osc(&[])).expect("change file");
+    let error = update_dataset(
+        &paths,
+        DatasetUpdateOptions {
+            dataset_id: "both".to_string(),
+            input: DatasetUpdateInput::OsmChanges(vec![change]),
+            reorder: ReorderPolicy::Never,
+        },
+        |_| {},
+    )
+    .expect_err("change files are refused");
+    assert!(error.to_string().contains("import it again"), "{error}");
+}
