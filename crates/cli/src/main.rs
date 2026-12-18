@@ -94,7 +94,26 @@ fn main() -> std::process::ExitCode {
     out::finish(&names.join(" "), run(cli))
 }
 
+/// Environment variable that sets how searches hold their per-state labels:
+/// `auto` (the default), `dense` or `sparse`.
+const SEARCH_MEMORY_ENV: &str = "NETWEEVIL_SEARCH_MEMORY";
+
+/// Applies [`SEARCH_MEMORY_ENV`] to every search of this process.
+fn apply_search_memory_setting() -> Result<()> {
+    let Some(value) = env::var_os(SEARCH_MEMORY_ENV) else {
+        return Ok(());
+    };
+    let mode = value
+        .to_str()
+        .unwrap_or_default()
+        .parse::<netweevil_query::SearchMemory>()
+        .map_err(|error| anyhow::anyhow!("{SEARCH_MEMORY_ENV}: {error}"))?;
+    netweevil_query::set_search_memory(mode);
+    Ok(())
+}
+
 fn run(cli: Cli) -> Result<()> {
+    apply_search_memory_setting()?;
     let cwd = env::current_dir().context("resolving current directory")?;
     let paths = WorkspacePaths::discover(cwd)?;
 

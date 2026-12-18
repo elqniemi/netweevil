@@ -10,6 +10,7 @@ mod many_to_many;
 mod policies;
 mod route_components;
 mod routing;
+mod search_memory;
 mod seeded_service_area;
 mod snap_constraints;
 mod sparse_matrix;
@@ -17,3 +18,5 @@ mod trace_matching;
 mod traffic;
 mod trip;
 mod waypoints;
+#[cfg(all(unix, target_pointer_width = "64"))]
+mod wide_offsets;

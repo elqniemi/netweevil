@@ -1133,7 +1133,7 @@ impl AccelerationGraph {
         ranked: RankedCch,
     ) -> Self {
         Self {
-            unpack: UnpackTable::new(source.upward_head.len(), source.downward_tail.len()),
+            unpack: UnpackTable::new(&source),
             source,
             metrics,
             ranked,
@@ -1189,10 +1189,7 @@ impl AccelerationGraph {
             ranked,
             deferred_metric_weights: None,
             patched_from: None,
-            unpack: UnpackTable::new(
-                self.source.upward_head.len(),
-                self.source.downward_tail.len(),
-            ),
+            unpack: UnpackTable::new(&self.source),
             lower_bounds: std::sync::OnceLock::new(),
             temporal_bounds: std::sync::OnceLock::new(),
         })
@@ -1403,12 +1400,12 @@ pub(crate) fn build_acceleration_graph(
         );
     }
     Ok(Some(AccelerationGraph {
+        unpack: UnpackTable::new(&topology_source),
         source: topology_source,
         metrics,
         ranked,
         deferred_metric_weights: None,
         patched_from: None,
-        unpack: UnpackTable::new(upward_len, downward_len),
         lower_bounds: std::sync::OnceLock::new(),
         temporal_bounds: std::sync::OnceLock::new(),
     }))
