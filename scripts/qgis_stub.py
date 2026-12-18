@@ -158,9 +158,14 @@ class Iface:
         self.window = QMainWindow()
         self.canvas = mock.MagicMock(name="mapCanvas")
         self.bar = mock.MagicMock(name="messageBar")
+        # The layer that is active in the layer tree. A test sets it.
+        self.active_layer = None
 
     def mainWindow(self):
         return self.window
+
+    def activeLayer(self):
+        return self.active_layer
 
     def mapCanvas(self):
         return self.canvas

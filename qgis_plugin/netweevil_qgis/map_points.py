@@ -1,17 +1,20 @@
 """Map canvas point picking, markers, and selected-feature helpers."""
 
 from qgis.PyQt.QtGui import QColor
-from qgis.core import (
-    QgsCoordinateTransform,
-    QgsFeatureRequest,
-    QgsPointXY,
-    QgsProject,
-    QgsWkbTypes,
-)
+from qgis.core import QgsCoordinateTransform, QgsPointXY, QgsProject
 from qgis.gui import QgsMapToolEmitPoint, QgsVertexMarker
 
-from .compat import vertex_marker_icon, GEOM_POINT
+from .compat import vertex_marker_icon
 from .constants import PickTarget
+from .point_sources import LayerPoint
+
+# What a route or transit point is called in a message.
+POINT_TARGET_NOUNS = {
+    PickTarget.ORIGIN: "start point",
+    PickTarget.DESTINATION: "end point",
+    PickTarget.TRANSIT_ORIGIN: "transit origin",
+    PickTarget.TRANSIT_DESTINATION: "transit destination",
+}
 
 
 class MapPointsMixin:
@@ -144,75 +147,107 @@ class MapPointsMixin:
         self.pick_target = None
 
     def use_selected_feature_for_target(self, target):
-        layer = self.iface.activeLayer()
+        """Set a route or transit point from the one selected feature of the active layer."""
+        noun = POINT_TARGET_NOUNS[target]
+        layer = self.active_layer_selection(noun, exactly_one=True)
         if layer is None:
-            self.alert("Select a point layer and one feature first.")
             return
-        if QgsWkbTypes.geometryType(layer.wkbType()) != GEOM_POINT:
-            self.alert("The active layer must be a point layer.")
+        loaded = self.read_points_or_alert(layer, "", True, what=noun)
+        if loaded is None:
             return
+        self.set_points_from_layer(
+            [(target, loaded.points[0])], loaded, "the selected feature"
+        )
 
-        selected_ids = layer.selectedFeatureIds()
-        if len(selected_ids) != 1:
-            self.alert("Select exactly one point feature in the active layer.")
+    def use_layer_feature_for_target(self, target):
+        """Set a route or transit point from the first feature of a layer or file."""
+        noun = POINT_TARGET_NOUNS[target]
+        source = self.choose_point_source(
+            "{} from a layer or file".format(noun.capitalize()),
+            "The first feature of the source gives the {}.".format(noun),
+        )
+        if source is None:
             return
-
-        request = QgsFeatureRequest().setFilterFid(selected_ids[0])
-        feature = None
-        for candidate in layer.getFeatures(request):
-            feature = candidate
-            break
-        if feature is None:
-            self.alert("Failed to read the selected feature.")
+        loaded = self.read_points_or_alert(
+            source.layer, source.id_field, source.selected_only, limit=1, what=noun
+        )
+        if loaded is None:
             return
+        how = "the first feature"
+        if loaded.total > 1:
+            how = "the first of {} features".format(loaded.total)
+        self.set_points_from_layer([(target, loaded.points[0])], loaded, how)
 
-        try:
-            point = self.feature_point(feature)
-            transform = QgsCoordinateTransform(layer.crs(), self.wgs84, QgsProject.instance())
-            wgs84_point = transform.transform(point)
-        except Exception as exc:
-            self.alert("Failed to read selected feature geometry: {}".format(exc))
+    def use_layer_for_point_pair(self, first_target, second_target):
+        """Set two points from one layer or file.
+
+        One line gives its two ends. Other sources give the point of the
+        first feature and the point of the last feature.
+        """
+        nouns = "{} and {}".format(
+            POINT_TARGET_NOUNS[first_target], POINT_TARGET_NOUNS[second_target]
+        )
+        source = self.choose_point_source(
+            "{} from a layer or file".format(nouns.capitalize()),
+            "The first feature gives the first point and the last feature the "
+            "second. A source with one line gives the two ends of the line.",
+        )
+        if source is None:
             return
-
-        point_id = self.feature_label(feature, target)
-        if target in [PickTarget.TRANSIT_ORIGIN, PickTarget.TRANSIT_DESTINATION]:
-            self.set_transit_point(target, wgs84_point.x(), wgs84_point.y(), point_id)
-            label = "origin" if target == PickTarget.TRANSIT_ORIGIN else "destination"
-            self.transit_pick_status_label.setText(
-                "Set the transit {} from the selected feature in '{}'.".format(
-                    label, layer.name()
+        layer = source.layer
+        if source.selected_only:
+            count = layer.selectedFeatureCount()
+        else:
+            count = layer.featureCount()
+        if count == 1:
+            try:
+                lines = self.read_layer_lines(layer, source.id_field, source.selected_only)
+            except Exception as exc:
+                self.alert("Failed to read the {}: {}".format(nouns, exc))
+                return
+            if lines.points:
+                line = lines.points[0]
+                ends = []
+                for target, end in [(first_target, line.start), (second_target, line.end)]:
+                    point_id = self.default_point_id(target)
+                    if line.raw_id:
+                        point_id = "{}_{}".format(line.raw_id, point_id)
+                    ends.append((target, LayerPoint(point_id, end[0], end[1], (), line.fid)))
+                self.set_points_from_layer(ends, lines, "the ends of the line")
+                return
+        loaded = self.read_points_or_alert(
+            layer, source.id_field, source.selected_only, what=nouns
+        )
+        if loaded is None:
+            return
+        if len(loaded.points) < 2:
+            self.alert(
+                "'{}' needs two features, or one line, to give the {}.".format(
+                    loaded.source, nouns
                 )
             )
-        else:
-            self.set_route_point(target, wgs84_point.x(), wgs84_point.y(), point_id)
-            label = "start" if target == PickTarget.ORIGIN else "end"
-            self.pick_status_label.setText(
-                "Set the {} point from the selected feature in '{}'.".format(
-                    label, layer.name()
-                )
-            )
+            return
+        self.set_points_from_layer(
+            [(first_target, loaded.points[0]), (second_target, loaded.points[-1])],
+            loaded,
+            "the first and the last of {} features".format(len(loaded.points)),
+        )
 
-    def feature_point(self, feature):
-        geometry = feature.geometry()
-        if geometry is None or geometry.isEmpty():
-            raise ValueError("selected feature has no point geometry")
-        if geometry.isMultipart():
-            points = geometry.asMultiPoint()
-            if not points:
-                raise ValueError("selected feature has no point geometry")
-            point = points[0]
-        else:
-            point = geometry.asPoint()
-        return QgsPointXY(point.x(), point.y())
+    def set_points_from_layer(self, targets, loaded, how):
+        """Set route or transit points from points of a layer and say where they came from.
 
-    def feature_label(self, feature, fallback_prefix):
-        for candidate in ["id", "name", "label", "fid"]:
-            index = feature.fields().indexFromName(candidate)
-            if index >= 0:
-                value = feature.attributes()[index]
-                if value is not None and str(value).strip():
-                    return str(value).strip()
-        return "{}_{}".format(fallback_prefix, feature.id())
+        `targets` are `(target, LayerPoint)`. `how` names the features that
+        were used.
+        """
+        for target, point in targets:
+            point_id = point.raw_id or "{}_{}".format(target, point.fid)
+            if target in [PickTarget.TRANSIT_ORIGIN, PickTarget.TRANSIT_DESTINATION]:
+                self.set_transit_point(target, point.lon, point.lat, point_id)
+            else:
+                self.set_route_point(target, point.lon, point.lat, point_id)
+        nouns = " and the ".join(POINT_TARGET_NOUNS[target] for target, _point in targets)
+        text = "Set the {} from {} in '{}'.".format(nouns, how, loaded.source)
+        self.pick_status_label_for(targets[0][0]).setText(" ".join([text] + loaded.notes()))
 
     def default_point_id(self, target):
         if target == PickTarget.ORIGIN:

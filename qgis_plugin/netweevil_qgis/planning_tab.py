@@ -23,7 +23,6 @@ from qgis.PyQt.QtWidgets import (
 )
 from qgis.core import (
     QgsCategorizedSymbolRenderer,
-    QgsCoordinateTransform,
     QgsFeature,
     QgsGeometry,
     QgsLineSymbol,
@@ -36,12 +35,11 @@ from qgis.core import (
     QgsTextFormat,
     QgsVectorLayer,
     QgsVectorLayerSimpleLabeling,
-    QgsWkbTypes,
 )
 from qgis.gui import QgsMapLayerComboBox
 
 from . import planning_model as model
-from .compat import GEOM_POINT, LAYER_FILTER_POINT, MSG_WARNING
+from .compat import LAYER_FILTER_GEOMETRY, MSG_WARNING
 from .constants import SETTINGS_PREFIX
 from .request_runner import JobFailed, JobRunner
 
@@ -72,30 +70,33 @@ class PlanningTabMixin:
                     break
 
     def planning_points(self, layer, id_combo, selected_only, what, extra_fields=None):
-        """Point rows of a project layer in WGS84: id, lon, lat and the extra raw values."""
-        if layer is None:
-            raise ValueError("choose a point layer for the {}".format(what))
-        if QgsWkbTypes.geometryType(layer.wkbType()) != GEOM_POINT:
-            raise ValueError("layer '{}' is not a point layer".format(layer.name()))
-        features = layer.getSelectedFeatures() if selected_only else layer.getFeatures()
-        id_field = id_combo.currentText().strip()
-        transform = QgsCoordinateTransform(layer.crs(), self.wgs84, QgsProject.instance())
+        """Point rows of a layer in WGS84: id, lon, lat and the extra raw values.
+
+        The layer is a layer of the project or a file opened with File. A
+        feature that is not a single point gives one point.
+        """
+        keys = list(extra_fields or {})
+        loaded = self.read_layer_points(
+            layer,
+            id_combo.currentText().strip(),
+            selected_only,
+            [extra_fields[key].currentText().strip() for key in keys],
+            what=what,
+        )
+        if loaded.cancelled:
+            raise ValueError("reading the {} was cancelled".format(what))
+        self.log_point_notes(what.capitalize(), loaded)
         rows = []
         seen = set()
-        for feature in features:
-            point = transform.transform(self.feature_point(feature))
-            point_id = self.feature_value(feature, id_field) or "{}_{}".format(
-                layer.name(), feature.id()
-            )
+        for point in loaded.points:
+            point_id = point.raw_id or "{}_{}".format(layer.name(), point.fid)
             if point_id in seen:
                 raise ValueError(
                     "the {} have two points with the id '{}'".format(what, point_id)
                 )
             seen.add(point_id)
-            row = {"id": point_id, "lon": point.x(), "lat": point.y()}
-            for key, combo in (extra_fields or {}).items():
-                name = combo.currentText().strip()
-                row[key] = self.feature_value(feature, name) if name and name != NO_FIELD else ""
+            row = {"id": point_id, "lon": point.lon, "lat": point.lat}
+            row.update(zip(keys, point.extras))
             rows.append(row)
         return rows
 
@@ -297,9 +298,10 @@ class PlanningTabMixin:
         tab = QWidget()
         layout = QVBoxLayout(tab)
         summary = QLabel(
-            "Assign the jobs of a point layer to a fleet and order the stops of each "
+            "Assign the jobs of a layer to a fleet and order the stops of each "
             "route with the selected profile. Times are seconds on your own clock; "
-            "H:MM or H:MM:SS is accepted too."
+            "H:MM or H:MM:SS is accepted too. The layers come from the project "
+            "or from a file (File...); a line or a polygon gives one point on it."
         )
         summary.setWordWrap(True)
         layout.addWidget(summary)
@@ -307,11 +309,11 @@ class PlanningTabMixin:
         points_group = QGroupBox("Depots and jobs")
         points_form = QFormLayout(points_group)
         self.vrp_depot_layer_combo = QgsMapLayerComboBox()
-        self.vrp_depot_layer_combo.setFilters(LAYER_FILTER_POINT)
+        self.vrp_depot_layer_combo.setFilters(LAYER_FILTER_GEOMETRY)
         self.vrp_depot_layer_combo.setToolTip("The vehicles start and end at the first depot.")
         self.vrp_depot_id_combo = QComboBox()
         self.vrp_job_layer_combo = QgsMapLayerComboBox()
-        self.vrp_job_layer_combo.setFilters(LAYER_FILTER_POINT)
+        self.vrp_job_layer_combo.setFilters(LAYER_FILTER_GEOMETRY)
         self.vrp_job_id_combo = QComboBox()
         self.vrp_job_selected_check = QCheckBox("Use selected jobs only")
         self.vrp_delivery_combo = self._planning_field_combo(
@@ -322,9 +324,11 @@ class PlanningTabMixin:
         )
         self.vrp_earliest_combo = self._planning_field_combo("Earliest start of the service.")
         self.vrp_latest_combo = self._planning_field_combo("Latest start of the service.")
-        points_form.addRow("Depot layer", self.vrp_depot_layer_combo)
+        points_form.addRow(
+            "Depot layer", self.layer_combo_with_file(self.vrp_depot_layer_combo)
+        )
         points_form.addRow("Depot ID field", self.vrp_depot_id_combo)
-        points_form.addRow("Job layer", self.vrp_job_layer_combo)
+        points_form.addRow("Job layer", self.layer_combo_with_file(self.vrp_job_layer_combo))
         points_form.addRow("Job ID field", self.vrp_job_id_combo)
         points_form.addRow("", self.vrp_job_selected_check)
         points_form.addRow("Delivery field", self.vrp_delivery_combo)
@@ -533,7 +537,9 @@ class PlanningTabMixin:
         layout = QVBoxLayout(tab)
         summary = QLabel(
             "Choose sites from the candidate points and allocate the weighted demand "
-            "points to them by travel time with the selected profile."
+            "points to them by travel time with the selected profile. The layers "
+            "come from the project or from a file (File...); a line or a polygon "
+            "gives one point on it."
         )
         summary.setWordWrap(True)
         layout.addWidget(summary)
@@ -541,13 +547,15 @@ class PlanningTabMixin:
         demand_group = QGroupBox("Demand")
         demand_form = QFormLayout(demand_group)
         self.la_demand_layer_combo = QgsMapLayerComboBox()
-        self.la_demand_layer_combo.setFilters(LAYER_FILTER_POINT)
+        self.la_demand_layer_combo.setFilters(LAYER_FILTER_GEOMETRY)
         self.la_demand_id_combo = QComboBox()
         self.la_weight_combo = self._planning_field_combo(
             "Demand at the point; '(none)' gives each point the weight 1."
         )
         self.la_demand_selected_check = QCheckBox("Use selected features only")
-        demand_form.addRow("Demand layer", self.la_demand_layer_combo)
+        demand_form.addRow(
+            "Demand layer", self.layer_combo_with_file(self.la_demand_layer_combo)
+        )
         demand_form.addRow("ID field", self.la_demand_id_combo)
         demand_form.addRow("Weight field", self.la_weight_combo)
         demand_form.addRow("", self.la_demand_selected_check)
@@ -557,7 +565,8 @@ class PlanningTabMixin:
         candidate_form = QFormLayout(candidate_group)
         self.la_from_demand_check = QCheckBox("Use the demand points as candidates")
         self.la_candidate_layer_combo = QgsMapLayerComboBox()
-        self.la_candidate_layer_combo.setFilters(LAYER_FILTER_POINT)
+        self.la_candidate_layer_combo.setFilters(LAYER_FILTER_GEOMETRY)
+        self.la_candidate_layer_row = self.layer_combo_with_file(self.la_candidate_layer_combo)
         self.la_candidate_id_combo = QComboBox()
         self.la_capacity_combo = self._planning_field_combo(
             "Largest demand weight a site can serve; used with 'Obey site capacities'."
@@ -567,7 +576,7 @@ class PlanningTabMixin:
         )
         self.la_candidate_selected_check = QCheckBox("Use selected features only")
         candidate_form.addRow("", self.la_from_demand_check)
-        candidate_form.addRow("Candidate layer", self.la_candidate_layer_combo)
+        candidate_form.addRow("Candidate layer", self.la_candidate_layer_row)
         candidate_form.addRow("ID field", self.la_candidate_id_combo)
         candidate_form.addRow("Capacity field", self.la_capacity_combo)
         candidate_form.addRow("Fixed cost field", self.la_fixed_cost_combo)
@@ -675,7 +684,7 @@ class PlanningTabMixin:
         problem = self.la_problem_combo.currentData()
         from_demand = self.la_from_demand_check.isChecked()
         for widget in [
-            self.la_candidate_layer_combo,
+            self.la_candidate_layer_row,
             self.la_candidate_id_combo,
             self.la_capacity_combo,
             self.la_fixed_cost_combo,

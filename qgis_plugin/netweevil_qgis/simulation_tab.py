@@ -39,7 +39,7 @@ from qgis.gui import QgsMapLayerComboBox
 from .compat import (
     qt_orientation,
     MSG_WARNING,
-    LAYER_FILTER_POINT,
+    LAYER_FILTER_GEOMETRY,
     LAYER_FILTER_POLYGON,
 )
 from .request_runner import RequestRunner, format_count, json_body
@@ -110,9 +110,12 @@ class SimulationTabMixin:
             combo.addItem("Random in dataset bounds", "dataset_bounds")
             combo.addItem("Random in canvas extent", "canvas_extent")
             combo.addItem("Random inside polygon layer", "polygon_layer")
-            combo.addItem("Weighted points from point layer", "point_layer")
+            combo.addItem("Weighted points from a layer or file", "point_layer")
         self.sim_origin_layer_combo = QgsMapLayerComboBox()
         self.sim_dest_layer_combo = QgsMapLayerComboBox()
+        # The rows are made first: the filter sync below enables them.
+        sim_origin_layer_row = self.layer_combo_with_file(self.sim_origin_layer_combo)
+        sim_dest_layer_row = self.layer_combo_with_file(self.sim_dest_layer_combo)
         self.sim_origin_source_combo.currentIndexChanged.connect(
             lambda _: self.sim_sync_layer_filter(
                 self.sim_origin_source_combo, self.sim_origin_layer_combo
@@ -140,9 +143,9 @@ class SimulationTabMixin:
         fleet_form.addRow("Profile (travel mode)", self.sim_profile_combo)
         fleet_form.addRow("Agent count", self.sim_agent_count_edit)
         fleet_form.addRow("Origins", self.sim_origin_source_combo)
-        fleet_form.addRow("Origins layer", self.sim_origin_layer_combo)
+        fleet_form.addRow("Origins layer", sim_origin_layer_row)
         fleet_form.addRow("Destinations", self.sim_dest_source_combo)
-        fleet_form.addRow("Destinations layer", self.sim_dest_layer_combo)
+        fleet_form.addRow("Destinations layer", sim_dest_layer_row)
         fleet_form.addRow("Departures", self.sim_departure_combo)
         fleet_form.addRow("Departure param A", self.sim_departure_a_edit)
         fleet_form.addRow("Departure param B", self.sim_departure_b_edit)
@@ -330,14 +333,16 @@ class SimulationTabMixin:
 
     def sim_sync_layer_filter(self, source_combo, layer_combo):
         kind = source_combo.currentData()
+        # The row holds the layer list and its File button.
+        row = layer_combo.parentWidget() or layer_combo
         if kind == "polygon_layer":
             layer_combo.setFilters(LAYER_FILTER_POLYGON)
-            layer_combo.setEnabled(True)
+            row.setEnabled(True)
         elif kind == "point_layer":
-            layer_combo.setFilters(LAYER_FILTER_POINT)
-            layer_combo.setEnabled(True)
+            layer_combo.setFilters(LAYER_FILTER_GEOMETRY)
+            row.setEnabled(True)
         else:
-            layer_combo.setEnabled(False)
+            row.setEnabled(False)
 
     def sim_float(self, edit, name, default=None):
         text = edit.text().strip()
@@ -380,24 +385,28 @@ class SimulationTabMixin:
         return rings
 
     def sim_points_from_layer(self, layer):
+        """Weighted points of a layer: the selected features, or all without a selection."""
         if layer is None:
-            raise RuntimeError("Select a point layer first.")
-        features = list(layer.selectedFeatures()) or list(layer.getFeatures())
-        weight_index = layer.fields().indexOf("weight")
+            raise RuntimeError("Select a layer with the points first.")
+        try:
+            loaded = self.read_layer_points(
+                layer,
+                selected_only=layer.selectedFeatureCount() > 0,
+                extra_fields=("weight",),
+                what="fleet points",
+            )
+        except ValueError as exc:
+            raise RuntimeError(str(exc))
+        if loaded.cancelled:
+            raise RuntimeError("Reading the points of '{}' was cancelled.".format(layer.name()))
+        self.log_point_notes("Fleet points", loaded)
         points = []
-        for feature in features:
-            geometry = feature.geometry()
-            if geometry is None or geometry.isEmpty():
-                continue
-            geometry = self.sim_transform_to_wgs84(geometry, layer.crs())
-            point = geometry.asPoint()
-            weight = 1.0
-            if weight_index >= 0:
-                try:
-                    weight = max(0.0, float(feature.attributes()[weight_index]))
-                except (TypeError, ValueError):
-                    weight = 1.0
-            points.append({"lon": point.x(), "lat": point.y(), "weight": weight})
+        for point in loaded.points:
+            try:
+                weight = max(0.0, float(point.extras[0]))
+            except ValueError:
+                weight = 1.0
+            points.append({"lon": point.lon, "lat": point.lat, "weight": weight})
         if not points:
             raise RuntimeError("No points found in layer '{}'.".format(layer.name()))
         return points

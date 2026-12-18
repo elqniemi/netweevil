@@ -30,6 +30,7 @@ from .connection import ConnectionMixin
 from .constants import SETTINGS_PREFIX
 from .map_points import MapPointsMixin
 from .planning_tab import PlanningTabMixin
+from .point_sources import PointSourcesMixin
 from .request_ui import RequestsMixin
 from .results import ResultsMixin
 from .route_tab import RouteTabMixin
@@ -46,6 +47,7 @@ class NetweevilDock(
     ConnectionMixin,
     RequestsMixin,
     MapPointsMixin,
+    PointSourcesMixin,
     AdvancedControlsMixin,
     TemporalControlsMixin,
     RouteTabMixin,

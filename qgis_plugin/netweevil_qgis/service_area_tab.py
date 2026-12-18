@@ -16,10 +16,9 @@ from qgis.PyQt.QtWidgets import (
     QVBoxLayout,
     QWidget,
 )
-from qgis.core import QgsCoordinateTransform, QgsProject, QgsWkbTypes
 
-from .compat import GEOM_POINT
 from .constants import SETTINGS_PREFIX, PickTarget
+from .point_data import append_points, loaded_message
 
 # The API's own default for `returns.max_geometry_points`.
 DEFAULT_MAX_GEOMETRY_POINTS = 1000000
@@ -44,7 +43,8 @@ class ServiceAreaTabMixin:
         origins_layout = QVBoxLayout(origins_group)
         origins_note = QLabel(
             "One origin per line in the form id,lon,lat. Append map-picked points, "
-            "selected point features, or the current route endpoints."
+            "selected features, the features of a layer or a file, or the "
+            "current route endpoints."
         )
         origins_note.setWordWrap(True)
         origins_layout.addWidget(origins_note)
@@ -54,11 +54,13 @@ class ServiceAreaTabMixin:
         )
         origins_layout.addWidget(self.service_area_origins_edit)
         self.service_area_pick_status_label = QLabel(
-            "Pick On Map appends one origin per map click. Selected point features "
-            "are transformed into WGS84 automatically."
+            "Pick On Map appends one origin per map click. Features are "
+            "transformed into WGS84 automatically; a line or a polygon gives "
+            "one point on it."
         )
         self.service_area_pick_status_label.setWordWrap(True)
         origins_layout.addWidget(self.service_area_pick_status_label)
+        origin_source_row = QHBoxLayout()
         origin_button_row = QHBoxLayout()
         pick_origin_button = QPushButton("Pick On Map")
         pick_origin_button.setToolTip(
@@ -70,9 +72,15 @@ class ServiceAreaTabMixin:
         )
         add_selected_button = QPushButton("Add Selected Features")
         add_selected_button.setToolTip(
-            "Append every selected feature of the active point layer as an origin."
+            "Append every selected feature of the active layer as an origin."
         )
         add_selected_button.clicked.connect(self.add_service_area_origins_from_selected_features)
+        add_source_button = QPushButton("Add From Layer or File...")
+        add_source_button.setToolTip(
+            "Append the features of a layer of the project, or of a file, as "
+            "origins. You choose the field with the ids."
+        )
+        add_source_button.clicked.connect(self.add_service_area_origins_from_source)
         use_route_start_button = QPushButton("Use Route Start")
         use_route_start_button.clicked.connect(self.use_route_start_for_service_area)
         use_route_both_button = QPushButton("Use Route Start + End")
@@ -81,12 +89,16 @@ class ServiceAreaTabMixin:
         reuse_last_origins_button.clicked.connect(self.reuse_last_service_area_origins)
         clear_origins_button = QPushButton("Clear Origins")
         clear_origins_button.clicked.connect(self.clear_service_area_origins)
-        origin_button_row.addWidget(pick_origin_button)
-        origin_button_row.addWidget(add_selected_button)
+        origin_source_row.addWidget(pick_origin_button)
+        origin_source_row.addWidget(add_selected_button)
+        origin_source_row.addWidget(add_source_button)
+        origin_source_row.addStretch(1)
         origin_button_row.addWidget(use_route_start_button)
         origin_button_row.addWidget(use_route_both_button)
         origin_button_row.addWidget(reuse_last_origins_button)
         origin_button_row.addWidget(clear_origins_button)
+        origin_button_row.addStretch(1)
+        origins_layout.addLayout(origin_source_row)
         origins_layout.addLayout(origin_button_row)
         layout.addWidget(origins_group)
 
@@ -430,40 +442,41 @@ class ServiceAreaTabMixin:
         self.service_area_origins_edit.setPlainText("\n".join(lines))
 
     def add_service_area_origins_from_selected_features(self):
-        layer = self.iface.activeLayer()
-        if layer is None:
-            self.alert("Select a point layer with one or more selected features first.")
-            return
-        if QgsWkbTypes.geometryType(layer.wkbType()) != GEOM_POINT:
-            self.alert("The active layer must be a point layer.")
-            return
-        selected_ids = layer.selectedFeatureIds()
-        if not selected_ids:
-            self.alert("Select one or more point features in the active layer.")
-            return
+        layer = self.active_layer_selection("origins")
+        if layer is not None:
+            self.add_service_area_origins_from_layer(layer, "", True)
 
-        try:
-            transform = QgsCoordinateTransform(layer.crs(), self.wgs84, QgsProject.instance())
-            origins = []
-            for feature in layer.getSelectedFeatures():
-                point = self.feature_point(feature)
-                wgs84_point = transform.transform(point)
-                origins.append(
-                    (
-                        self.feature_label(feature, "origin"),
-                        wgs84_point.x(),
-                        wgs84_point.y(),
-                    )
-                )
-        except Exception as exc:
-            self.alert("Failed to append selected service-area origins: {}".format(exc))
-            return
+    def add_service_area_origins_from_source(self):
+        source = self.choose_point_source(
+            "Service-area origins from a layer or file",
+            "Each feature of the source becomes one origin.",
+        )
+        if source is not None:
+            self.add_service_area_origins_from_layer(
+                source.layer, source.id_field, source.selected_only
+            )
 
-        # One update for the whole selection: an update for each feature
-        # rewrites the list every time and stops QGIS on a large selection.
-        self.append_service_area_origins(origins)
+    def add_service_area_origins_from_layer(self, layer, id_field, selected_only):
+        """Append the points of a layer to the origin list and say what was added."""
+        loaded = self.read_points_or_alert(layer, id_field, selected_only, what="origins")
+        if loaded is None:
+            return
+        # One update for the whole list: an update for each feature rewrites
+        # the list every time and stops QGIS on a large input.
+        text, added, renamed = append_points(
+            self.service_area_origins_edit.toPlainText(),
+            [
+                (point.raw_id or "origin_{}".format(point.fid), point.lon, point.lat)
+                for point in loaded.points
+            ],
+            "origin",
+        )
+        self.service_area_origins_edit.setPlainText(text)
         self.service_area_pick_status_label.setText(
-            "Added {} origin(s) from '{}'.".format(len(origins), layer.name())
+            loaded_message(
+                added, "origin", loaded.source, loaded.reduced, loaded.skipped, renamed,
+                loaded.no_crs,
+            )
         )
 
     def use_route_start_for_service_area(self):
