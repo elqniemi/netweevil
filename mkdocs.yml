@@ -99,6 +99,7 @@ nav:
       - Street routing:
           - Routing: guides/routing.md
           - Batch analysis: guides/batch-analysis.md
+          - Low-memory mode: guides/low-memory.md
           - Progress and cancellation: guides/progress.md
           - Scenario planner: guides/scenario-planner.md
           - Service areas: guides/service-areas.md

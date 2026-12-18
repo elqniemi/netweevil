@@ -98,6 +98,10 @@ combines the reachable spans:
 
 See `examples/requests/service_area_multi_origin.json`.
 
+A request with many origins holds the reachable network of every origin at
+once. With a memory budget the engine works through a few origins at a time.
+See [Low-memory mode](low-memory.md).
+
 ## Component vectors
 
 When a compiled profile declares named components, each service-area segment
@@ -210,6 +214,7 @@ first origin. See [Regions and elevation](regions-and-elevation.md#time-zones).
 
 - [Routing](routing.md).
 - [Batch analysis](batch-analysis.md).
+- [Low-memory mode](low-memory.md) for requests with many origins.
 - [Transit](transit.md#transit-service-areas) for transit catchments.
 - [Traffic](traffic.md) for service areas with traffic speeds.
 - [HTTP API reference](../api/reference.md) for the full schema.
