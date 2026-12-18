@@ -90,6 +90,21 @@ pub(crate) struct ServiceAreaOriginExpansion {
     pub(crate) warnings: Vec<String>,
 }
 
+impl ServiceAreaOriginExpansion {
+    /// About how many bytes the labels take, for the accounting of the
+    /// low-memory mode.
+    pub(crate) fn heap_bytes(&self) -> u64 {
+        // A reached edge has its id, three values and a position entry.
+        // With cost components it also has a map entry and two vectors.
+        let range_bytes = self
+            .edge_component_ranges
+            .values()
+            .next()
+            .map_or(0, |range| 112 + 8 * (range.before.len() + range.end.len()));
+        (self.reached_edges.len() * 48 + self.edge_component_ranges.len() * range_bytes) as u64
+    }
+}
+
 #[derive(Debug, Clone)]
 struct ServiceAreaOriginBand {
     origin_id: String,
@@ -190,97 +205,254 @@ pub(crate) fn execute_service_area_with_graph(
     drop(snap_stage);
     let (origin_refs, unique_origin_candidates) = intern_candidate_sets(origin_candidate_sets);
 
-    // Expansions are independent per unique (origin, metric) pair; build
-    // them in parallel up front and share them afterwards instead of cloning
-    // the per-edge cost arrays per origin.
-    let mut expansion_jobs: Vec<((usize, ServiceAreaMetricKind), (&LabeledPoint, f64))> =
-        Vec::new();
-    let mut seen_expansions = std::collections::HashSet::new();
-    for (origin, origin_ref) in request.origins.iter().zip(&origin_refs) {
-        let Ok(origin_set_id) = origin_ref else {
-            continue;
-        };
-        for (metric_kind, thresholds) in &thresholds_by_metric {
-            let max_threshold = thresholds
-                .last()
-                .map(|threshold| threshold.limit)
-                .unwrap_or_default();
-            if seen_expansions.insert((*origin_set_id, *metric_kind)) {
-                expansion_jobs.push(((*origin_set_id, *metric_kind), (origin, max_threshold)));
+    let build_expansion = |origin_set_id: usize,
+                           metric_kind: ServiceAreaMetricKind,
+                           origin: &LabeledPoint| {
+        let max_threshold = thresholds_by_metric
+            .iter()
+            .find(|(kind, _)| *kind == metric_kind)
+            .and_then(|(_, thresholds)| thresholds.last())
+            .map(|threshold| threshold.limit)
+            .unwrap_or_default();
+        if let Some((context, departure)) = temporal_runtime.as_ref() {
+            build_temporal_service_area_expansion(
+                topology,
+                metrics,
+                routing_graph,
+                origin,
+                &unique_origin_candidates[origin_set_id],
+                request.snap.max_distance_m,
+                &request.connectivity,
+                *departure,
+                max_threshold,
+                context,
+            )
+        } else if inbound {
+            inbound::build_inbound_service_area_expansion(
+                topology,
+                metrics,
+                routing_graph,
+                origin,
+                &unique_origin_candidates[origin_set_id],
+                request.snap.max_distance_m,
+                &request.connectivity,
+                metric_kind,
+                max_threshold,
+            )
+        } else {
+            build_service_area_expansion(
+                topology,
+                metrics,
+                routing_graph,
+                origin,
+                &unique_origin_candidates[origin_set_id],
+                request.snap.max_distance_m,
+                &request.connectivity,
+                metric_kind,
+                max_threshold,
+            )
+        }
+        .map_err(|error| {
+            analysis_failure(&error).cloned().unwrap_or_else(|| {
+                AnalysisFailure::new(error.to_string(), AnalysisOutcome::Unreachable, Vec::new())
+            })
+        })
+    };
+    // An origin without a legal snap is ignored or ends the request.
+    let unsnapped_origin = |origin: &LabeledPoint, error: &AnalysisFailure| {
+        if matches!(
+            request.connectivity.disconnected,
+            DisconnectedNetworkMode::IgnoreUnreachable
+        ) {
+            return Ok(OriginAreas {
+                skipped: true,
+                diagnostics: error.diagnostics.clone(),
+                warnings: vec![format!(
+                    "Service-area origin '{}' was ignored because it had no legal snap candidate within policy.",
+                    origin.id
+                )],
+                ..OriginAreas::default()
+            });
+        }
+        Err(anyhow::Error::new(error.clone()))
+            .with_context(|| format!("executing service-area origin '{}'", origin.id))
+    };
+
+    let budget = crate::low_memory::resolve_budget([request.temporal.memory_budget])?;
+    // With overlapping areas every origin's output is its own, so the
+    // low-memory mode builds it per origin and keeps no bands.
+    let output_per_origin = budget.is_some()
+        && matches!(
+            request.multi_origin_mode,
+            ServiceAreaMultiOriginMode::Overlap
+        );
+    let mut origin_areas = Vec::with_capacity(request.origins.len());
+    if let Some(budget) = budget {
+        // Low-memory mode: the origins that share a snap are one group. The
+        // groups are worked through in tile order and a group's expansions
+        // are dropped as soon as its bands are built, so the run holds the
+        // expansions of one group per worker instead of all of them.
+        let mut groups = vec![Vec::new(); unique_origin_candidates.len()];
+        for (index, origin_ref) in origin_refs.iter().enumerate() {
+            if let Ok(origin_set_id) = origin_ref {
+                groups[*origin_set_id].push(index);
             }
         }
-    }
-    let expansion_stage = progress::stage("service areas", expansion_jobs.len() as u64);
-    let expansion_cache: HashMap<
-        (usize, ServiceAreaMetricKind),
-        std::result::Result<std::sync::Arc<ServiceAreaOriginExpansion>, AnalysisFailure>,
-    > = expansion_jobs
-        .into_par_iter()
-        .map(|((origin_set_id, metric_kind), (origin, max_threshold))| {
-            // A cancelled run drops the expansions; the failure is a
-            // stand-in.
-            if expansion_stage.is_cancelled() {
-                let cancelled = AnalysisFailure::new(
-                    progress::Cancelled.to_string(),
-                    AnalysisOutcome::Unreachable,
-                    Vec::new(),
-                );
-                return ((origin_set_id, metric_kind), Err(cancelled));
+        let group_points = groups
+            .iter()
+            .map(|group| {
+                let origin = &request.origins[group[0]];
+                (origin.lon, origin.lat)
+            })
+            .collect::<Vec<_>>();
+        let order = crate::low_memory::tile_order(&group_points);
+        let plan = crate::low_memory::BudgetPlan::new(
+            budget,
+            crate::low_memory::expansion_worker_bytes(topology.edge_count()),
+        );
+        let gate = crate::low_memory::ByteGate::new(plan.block_bytes);
+        let totals = ServiceAreaOutputTotals::default();
+        let stage = progress::stage("service areas", request.origins.len() as u64);
+        let built = plan.map_in_order(order.len(), |position| {
+            let origin_set_id = order[position] as usize;
+            let group = &groups[origin_set_id];
+            if stage.is_cancelled() {
+                return Vec::new();
             }
-            let expansion = if let Some((context, departure)) = temporal_runtime.as_ref() {
-                build_temporal_service_area_expansion(
-                    topology,
-                    metrics,
-                    routing_graph,
-                    origin,
-                    &unique_origin_candidates[origin_set_id],
-                    request.snap.max_distance_m,
-                    &request.connectivity,
-                    *departure,
-                    max_threshold,
-                    context,
-                )
-            } else if inbound {
-                inbound::build_inbound_service_area_expansion(
-                    topology,
-                    metrics,
-                    routing_graph,
-                    origin,
-                    &unique_origin_candidates[origin_set_id],
-                    request.snap.max_distance_m,
-                    &request.connectivity,
-                    metric_kind,
-                    max_threshold,
-                )
-            } else {
-                build_service_area_expansion(
-                    topology,
-                    metrics,
-                    routing_graph,
-                    origin,
-                    &unique_origin_candidates[origin_set_id],
-                    request.snap.max_distance_m,
-                    &request.connectivity,
-                    metric_kind,
-                    max_threshold,
-                )
+            let mut pass = gate.enter();
+            // The first origin of a group stands for it, as in the default
+            // mode.
+            let expansions = thresholds_by_metric
+                .iter()
+                .map(|(metric_kind, _)| {
+                    let expansion =
+                        build_expansion(origin_set_id, *metric_kind, &request.origins[group[0]]);
+                    (*metric_kind, expansion)
+                })
+                .collect::<Vec<_>>();
+            pass.resize(
+                expansions
+                    .iter()
+                    .filter_map(|(_, expansion)| expansion.as_ref().ok())
+                    .map(ServiceAreaOriginExpansion::heap_bytes)
+                    .sum(),
+            );
+            group
+                .iter()
+                .map(|&index| {
+                    let _origin_done = UnitDone(&stage);
+                    let mut areas = service_area_origin_bands(
+                        topology,
+                        metrics,
+                        request,
+                        &request.origins[index],
+                        &thresholds_by_metric,
+                        |metric_kind| {
+                            expansions
+                                .iter()
+                                .find(|(kind, _)| *kind == metric_kind)
+                                .map(|(_, expansion)| expansion)
+                                .expect("an expansion per metric of the request")
+                        },
+                    )?;
+                    if output_per_origin {
+                        areas.counts = service_area_output_counts(request, &areas.bands);
+                        // Past a limit the request fails once every origin
+                        // is counted; its output is not built.
+                        if totals.add_within_limits(request, areas.counts) {
+                            (areas.segments, areas.features) =
+                                service_area_band_output(topology, metrics, request, &areas.bands)?;
+                        }
+                        areas.bands = Vec::new();
+                    }
+                    Ok(areas)
+                })
+                .collect::<Vec<Result<OriginAreas>>>()
+        });
+        stage.check()?;
+        let mut by_origin = (0..request.origins.len()).map(|_| None).collect::<Vec<_>>();
+        for (position, group_areas) in built.into_iter().enumerate() {
+            let group = &groups[order[position] as usize];
+            for (&index, areas) in group.iter().zip(group_areas) {
+                by_origin[index] = Some(areas);
             }
-            .map(std::sync::Arc::new)
-            .map_err(|error| {
-                analysis_failure(&error).cloned().unwrap_or_else(|| {
-                    AnalysisFailure::new(
-                        error.to_string(),
+        }
+        // The first failing origin in request order ends the request, as in
+        // the default mode.
+        for ((origin, origin_ref), areas) in request.origins.iter().zip(&origin_refs).zip(by_origin)
+        {
+            origin_areas.push(match (origin_ref, areas) {
+                (Err(error), _) => {
+                    stage.advance(1);
+                    unsnapped_origin(origin, error)?
+                }
+                (Ok(_), Some(areas)) => areas?,
+                (Ok(_), None) => unreachable!("every snapped origin belongs to a group"),
+            });
+        }
+    } else {
+        // Expansions are independent per unique (origin, metric) pair; build
+        // them in parallel up front and share them afterwards instead of
+        // cloning the per-edge cost arrays per origin.
+        let mut expansion_jobs: Vec<((usize, ServiceAreaMetricKind), &LabeledPoint)> = Vec::new();
+        let mut seen_expansions = std::collections::HashSet::new();
+        for (origin, origin_ref) in request.origins.iter().zip(&origin_refs) {
+            let Ok(origin_set_id) = origin_ref else {
+                continue;
+            };
+            for (metric_kind, _) in &thresholds_by_metric {
+                if seen_expansions.insert((*origin_set_id, *metric_kind)) {
+                    expansion_jobs.push(((*origin_set_id, *metric_kind), origin));
+                }
+            }
+        }
+        let expansion_stage = progress::stage("service areas", expansion_jobs.len() as u64);
+        let expansion_cache: HashMap<
+            (usize, ServiceAreaMetricKind),
+            std::result::Result<ServiceAreaOriginExpansion, AnalysisFailure>,
+        > = expansion_jobs
+            .into_par_iter()
+            .map(|((origin_set_id, metric_kind), origin)| {
+                // A cancelled run drops the expansions; the failure is a
+                // stand-in.
+                if expansion_stage.is_cancelled() {
+                    let cancelled = AnalysisFailure::new(
+                        progress::Cancelled.to_string(),
                         AnalysisOutcome::Unreachable,
                         Vec::new(),
-                    )
-                })
+                    );
+                    return ((origin_set_id, metric_kind), Err(cancelled));
+                }
+                let expansion = build_expansion(origin_set_id, metric_kind, origin);
+                expansion_stage.advance(1);
+                ((origin_set_id, metric_kind), expansion)
+            })
+            .collect();
+        expansion_stage.check()?;
+        drop(expansion_stage);
+
+        let bands_stage = progress::stage("service area bands", request.origins.len() as u64);
+        for (origin, origin_ref) in request.origins.iter().zip(&origin_refs) {
+            bands_stage.check()?;
+            let _origin_done = UnitDone(&bands_stage);
+            origin_areas.push(match origin_ref {
+                Err(error) => unsnapped_origin(origin, error)?,
+                Ok(origin_set_id) => service_area_origin_bands(
+                    topology,
+                    metrics,
+                    request,
+                    origin,
+                    &thresholds_by_metric,
+                    |metric_kind| {
+                        expansion_cache
+                            .get(&(*origin_set_id, metric_kind))
+                            .expect("expansion precomputed for every snapped origin/metric")
+                    },
+                )?,
             });
-            expansion_stage.advance(1);
-            ((origin_set_id, metric_kind), expansion)
-        })
-        .collect();
-    expansion_stage.check()?;
-    drop(expansion_stage);
+        }
+    }
+
     let mut diagnostics = Vec::new();
     let mut warnings = Vec::new();
     let mut threshold_summaries = Vec::new();
@@ -288,214 +460,46 @@ pub(crate) fn execute_service_area_with_graph(
     let mut processed_origin_count = 0_usize;
     let mut skipped_origin_count = 0_usize;
     let mut fallback_origin_count = 0_usize;
-
-    let bands_stage = progress::stage("service area bands", request.origins.len() as u64);
-    for (origin, origin_ref) in request.origins.iter().zip(&origin_refs) {
-        bands_stage.check()?;
-        let _origin_done = UnitDone(&bands_stage);
-        let origin_set_id = match origin_ref {
-            Ok(origin_set_id) => *origin_set_id,
-            Err(error) => {
-                if matches!(
-                    request.connectivity.disconnected,
-                    DisconnectedNetworkMode::IgnoreUnreachable
-                ) {
-                    skipped_origin_count += 1;
-                    diagnostics.extend(error.diagnostics.clone());
-                    warnings.push(format!(
-                        "Service-area origin '{}' was ignored because it had no legal snap candidate within policy.",
-                        origin.id
-                    ));
-                    continue;
-                }
-                return Err(anyhow::Error::new(error.clone()))
-                    .with_context(|| format!("executing service-area origin '{}'", origin.id));
-            }
-        };
-
-        let mut origin_processed = false;
-        let mut origin_skipped = false;
-
-        for (metric_kind, thresholds) in &thresholds_by_metric {
-            let expansion = expansion_cache
-                .get(&(origin_set_id, *metric_kind))
-                .expect("expansion precomputed for every snapped origin/metric")
-                .clone();
-
-            let expansion = match expansion {
-                Ok(expansion) => expansion,
-                Err(error)
-                    if matches!(
-                        request.connectivity.disconnected,
-                        DisconnectedNetworkMode::IgnoreUnreachable
-                    ) =>
-                {
-                    origin_skipped = true;
-                    diagnostics.extend(error.diagnostics);
-                    warnings.push(format!(
-                        "Service-area origin '{}' was ignored because it could not be reached under the current connectivity policy.",
-                        origin.id
-                    ));
-                    continue;
-                }
-                Err(error) => {
-                    return Err(anyhow::Error::new(error))
-                        .with_context(|| format!("executing service-area origin '{}'", origin.id));
-                }
-            };
-
-            origin_processed = true;
-            if expansion.fallback_used {
-                fallback_origin_count += 1;
-            }
-            diagnostics.extend(expansion.diagnostics.clone());
-            warnings.extend(expansion.warnings.clone());
-
-            if matches!(request.band_mode, ServiceAreaBandMode::Unbanded) {
-                if let Some(threshold) = thresholds.last() {
-                    let segments = service_area_intervals_for_threshold(
-                        topology,
-                        metrics,
-                        expansion.as_ref(),
-                        *metric_kind,
-                        threshold.limit,
-                        request.boundary_mode,
-                    );
-
-                    if request.returns.per_threshold_summary {
-                        let (reachable_network_length_m, reachable_edge_count) =
-                            summarize_service_area_segments(
-                                topology,
-                                &segments,
-                                request.returns.attributes,
-                            );
-                        threshold_summaries.push(ServiceAreaThresholdSummary {
-                            origin_id: Some(expansion.origin_id.clone()),
-                            band_start_limit: None,
-                            threshold_id: None,
-                            threshold_limit: threshold.limit,
-                            threshold_metric: threshold.metric,
-                            fallback_used: expansion.fallback_used,
-                            origin_component_id: expansion.representative_origin.component_id,
-                            origin_hop_distance_m: expansion.origin_hop_distance_m,
-                            reachable_network_length_m,
-                            reachable_edge_count,
-                        });
-                    }
-
-                    origin_bands.push(ServiceAreaOriginBand {
-                        origin_id: expansion.origin_id.clone(),
-                        origin_component_id: expansion.representative_origin.component_id,
-                        fallback_used: expansion.fallback_used,
-                        origin_hop_distance_m: expansion.origin_hop_distance_m,
-                        threshold_id: None,
-                        band_start_limit: None,
-                        threshold_limit: threshold.limit,
-                        threshold_metric: threshold.metric,
-                        segments,
-                    });
-                }
-            } else {
-                let mut previous_limit = None;
-                for threshold in thresholds {
-                    let cumulative = service_area_intervals_for_threshold(
-                        topology,
-                        metrics,
-                        expansion.as_ref(),
-                        *metric_kind,
-                        threshold.limit,
-                        request.boundary_mode,
-                    );
-                    let segments = if matches!(request.band_mode, ServiceAreaBandMode::Ring) {
-                        let previous = previous_limit.map(|limit| {
-                            service_area_intervals_for_threshold(
-                                topology,
-                                metrics,
-                                expansion.as_ref(),
-                                *metric_kind,
-                                limit,
-                                request.boundary_mode,
-                            )
-                        });
-                        difference_service_area_intervals(cumulative, previous.unwrap_or_default())
-                    } else {
-                        cumulative
-                    };
-
-                    if request.returns.per_threshold_summary {
-                        let (reachable_network_length_m, reachable_edge_count) =
-                            summarize_service_area_segments(
-                                topology,
-                                &segments,
-                                request.returns.attributes,
-                            );
-                        threshold_summaries.push(ServiceAreaThresholdSummary {
-                            origin_id: Some(expansion.origin_id.clone()),
-                            band_start_limit: previous_limit,
-                            threshold_id: threshold.id.clone(),
-                            threshold_limit: threshold.limit,
-                            threshold_metric: threshold.metric,
-                            fallback_used: expansion.fallback_used,
-                            origin_component_id: expansion.representative_origin.component_id,
-                            origin_hop_distance_m: expansion.origin_hop_distance_m,
-                            reachable_network_length_m,
-                            reachable_edge_count,
-                        });
-                    }
-
-                    origin_bands.push(ServiceAreaOriginBand {
-                        origin_id: expansion.origin_id.clone(),
-                        origin_component_id: expansion.representative_origin.component_id,
-                        fallback_used: expansion.fallback_used,
-                        origin_hop_distance_m: expansion.origin_hop_distance_m,
-                        threshold_id: threshold.id.clone(),
-                        band_start_limit: previous_limit,
-                        threshold_limit: threshold.limit,
-                        threshold_metric: threshold.metric,
-                        segments,
-                    });
-                    previous_limit = Some(threshold.limit);
-                }
-            }
-        }
-
-        if origin_processed {
+    let mut counts = ServiceAreaOutputCounts::default();
+    let mut segments = Vec::new();
+    let mut features = Vec::new();
+    for areas in origin_areas {
+        if areas.processed {
             processed_origin_count += 1;
-        } else if origin_skipped {
+        } else if areas.skipped {
             skipped_origin_count += 1;
         }
-    }
-    drop(bands_stage);
-
-    let origin_bands = match request.multi_origin_mode {
-        ServiceAreaMultiOriginMode::Overlap => origin_bands,
-        ServiceAreaMultiOriginMode::Merge => merge_service_area_bands(origin_bands),
-        ServiceAreaMultiOriginMode::Cut => cut_service_area_bands(origin_bands),
-    };
-    if matches!(request.multi_origin_mode, ServiceAreaMultiOriginMode::Merge)
-        && processed_origin_count > 1
-        && !metrics.components.is_empty()
-    {
-        warnings.push(
-            "Merged multi-origin service-area segments omit cumulative component vectors because the union has no single origin path; use multi_origin_mode=overlap or cut for path-owned labels."
-                .to_string(),
-        );
+        fallback_origin_count += areas.fallback_count;
+        diagnostics.extend(areas.diagnostics);
+        warnings.extend(areas.warnings);
+        threshold_summaries.extend(areas.summaries);
+        origin_bands.extend(areas.bands);
+        counts = counts.plus(areas.counts);
+        segments.extend(areas.segments);
+        features.extend(areas.features);
     }
 
-    ensure_service_area_output_limits(request, &origin_bands)?;
-
-    let segments =
-        if request.returns.segments || matches!(request.band_mode, ServiceAreaBandMode::Unbanded) {
-            build_service_area_segments(topology, metrics, request, &origin_bands)
-        } else {
-            Vec::new()
-        };
-
-    let features = if request.returns.geometry || request.returns.attributes {
-        build_service_area_features(topology, metrics, request, &origin_bands)?
+    if output_per_origin {
+        ensure_service_area_output_counts(request, counts)?;
     } else {
-        Vec::new()
-    };
+        let origin_bands = match request.multi_origin_mode {
+            ServiceAreaMultiOriginMode::Overlap => origin_bands,
+            ServiceAreaMultiOriginMode::Merge => merge_service_area_bands(origin_bands),
+            ServiceAreaMultiOriginMode::Cut => cut_service_area_bands(origin_bands),
+        };
+        if matches!(request.multi_origin_mode, ServiceAreaMultiOriginMode::Merge)
+            && processed_origin_count > 1
+            && !metrics.components.is_empty()
+        {
+            warnings.push(
+                "Merged multi-origin service-area segments omit cumulative component vectors because the union has no single origin path; use multi_origin_mode=overlap or cut for path-owned labels."
+                    .to_string(),
+            );
+        }
+
+        ensure_service_area_output_limits(request, &origin_bands)?;
+        (segments, features) = service_area_band_output(topology, metrics, request, &origin_bands)?;
+    }
 
     let diagnostics = if request.returns.diagnostics {
         diagnostics
@@ -532,47 +536,294 @@ pub(crate) fn execute_service_area_with_graph(
     })
 }
 
+/// What one origin adds to a service-area result.
+#[derive(Default)]
+struct OriginAreas {
+    bands: Vec<ServiceAreaOriginBand>,
+    summaries: Vec<ServiceAreaThresholdSummary>,
+    diagnostics: Vec<AnalysisDiagnostic>,
+    warnings: Vec<String>,
+    /// An expansion of the origin succeeded.
+    processed: bool,
+    /// An expansion of the origin failed and the request ignores that.
+    skipped: bool,
+    fallback_count: usize,
+    /// Output of the bands, when the low-memory mode built it per origin;
+    /// `bands` is then empty.
+    counts: ServiceAreaOutputCounts,
+    segments: Vec<ServiceAreaSegment>,
+    features: Vec<ServiceAreaFeature>,
+}
+
+/// The bands of one snapped origin, from its expansion per metric.
+fn service_area_origin_bands<'e>(
+    topology: &TopologyBundle,
+    metrics: &CompiledProfileBundle,
+    request: &ServiceAreaRequest,
+    origin: &LabeledPoint,
+    thresholds_by_metric: &[(ServiceAreaMetricKind, Vec<&ServiceAreaThreshold>)],
+    expansion_of: impl Fn(
+        ServiceAreaMetricKind,
+    ) -> &'e std::result::Result<ServiceAreaOriginExpansion, AnalysisFailure>,
+) -> Result<OriginAreas> {
+    let mut areas = OriginAreas::default();
+    for (metric_kind, thresholds) in thresholds_by_metric {
+        let expansion = match expansion_of(*metric_kind) {
+            Ok(expansion) => expansion,
+            Err(error)
+                if matches!(
+                    request.connectivity.disconnected,
+                    DisconnectedNetworkMode::IgnoreUnreachable
+                ) =>
+            {
+                areas.skipped = true;
+                areas.diagnostics.extend(error.diagnostics.clone());
+                areas.warnings.push(format!(
+                    "Service-area origin '{}' was ignored because it could not be reached under the current connectivity policy.",
+                    origin.id
+                ));
+                continue;
+            }
+            Err(error) => {
+                return Err(anyhow::Error::new(error.clone()))
+                    .with_context(|| format!("executing service-area origin '{}'", origin.id));
+            }
+        };
+
+        areas.processed = true;
+        if expansion.fallback_used {
+            areas.fallback_count += 1;
+        }
+        areas.diagnostics.extend(expansion.diagnostics.clone());
+        areas.warnings.extend(expansion.warnings.clone());
+
+        if matches!(request.band_mode, ServiceAreaBandMode::Unbanded) {
+            if let Some(threshold) = thresholds.last() {
+                let segments = service_area_intervals_for_threshold(
+                    topology,
+                    metrics,
+                    expansion,
+                    *metric_kind,
+                    threshold.limit,
+                    request.boundary_mode,
+                );
+
+                if request.returns.per_threshold_summary {
+                    let (reachable_network_length_m, reachable_edge_count) =
+                        summarize_service_area_segments(
+                            topology,
+                            &segments,
+                            request.returns.attributes,
+                        );
+                    areas.summaries.push(ServiceAreaThresholdSummary {
+                        origin_id: Some(expansion.origin_id.clone()),
+                        band_start_limit: None,
+                        threshold_id: None,
+                        threshold_limit: threshold.limit,
+                        threshold_metric: threshold.metric,
+                        fallback_used: expansion.fallback_used,
+                        origin_component_id: expansion.representative_origin.component_id,
+                        origin_hop_distance_m: expansion.origin_hop_distance_m,
+                        reachable_network_length_m,
+                        reachable_edge_count,
+                    });
+                }
+
+                areas.bands.push(ServiceAreaOriginBand {
+                    origin_id: expansion.origin_id.clone(),
+                    origin_component_id: expansion.representative_origin.component_id,
+                    fallback_used: expansion.fallback_used,
+                    origin_hop_distance_m: expansion.origin_hop_distance_m,
+                    threshold_id: None,
+                    band_start_limit: None,
+                    threshold_limit: threshold.limit,
+                    threshold_metric: threshold.metric,
+                    segments,
+                });
+            }
+        } else {
+            let mut previous_limit = None;
+            for threshold in thresholds {
+                let cumulative = service_area_intervals_for_threshold(
+                    topology,
+                    metrics,
+                    expansion,
+                    *metric_kind,
+                    threshold.limit,
+                    request.boundary_mode,
+                );
+                let segments = if matches!(request.band_mode, ServiceAreaBandMode::Ring) {
+                    let previous = previous_limit.map(|limit| {
+                        service_area_intervals_for_threshold(
+                            topology,
+                            metrics,
+                            expansion,
+                            *metric_kind,
+                            limit,
+                            request.boundary_mode,
+                        )
+                    });
+                    difference_service_area_intervals(cumulative, previous.unwrap_or_default())
+                } else {
+                    cumulative
+                };
+
+                if request.returns.per_threshold_summary {
+                    let (reachable_network_length_m, reachable_edge_count) =
+                        summarize_service_area_segments(
+                            topology,
+                            &segments,
+                            request.returns.attributes,
+                        );
+                    areas.summaries.push(ServiceAreaThresholdSummary {
+                        origin_id: Some(expansion.origin_id.clone()),
+                        band_start_limit: previous_limit,
+                        threshold_id: threshold.id.clone(),
+                        threshold_limit: threshold.limit,
+                        threshold_metric: threshold.metric,
+                        fallback_used: expansion.fallback_used,
+                        origin_component_id: expansion.representative_origin.component_id,
+                        origin_hop_distance_m: expansion.origin_hop_distance_m,
+                        reachable_network_length_m,
+                        reachable_edge_count,
+                    });
+                }
+
+                areas.bands.push(ServiceAreaOriginBand {
+                    origin_id: expansion.origin_id.clone(),
+                    origin_component_id: expansion.representative_origin.component_id,
+                    fallback_used: expansion.fallback_used,
+                    origin_hop_distance_m: expansion.origin_hop_distance_m,
+                    threshold_id: threshold.id.clone(),
+                    band_start_limit: previous_limit,
+                    threshold_limit: threshold.limit,
+                    threshold_metric: threshold.metric,
+                    segments,
+                });
+                previous_limit = Some(threshold.limit);
+            }
+        }
+    }
+
+    Ok(areas)
+}
+
+/// The segments and features of `bands`, as the result lists them.
+fn service_area_band_output(
+    topology: &TopologyBundle,
+    metrics: &CompiledProfileBundle,
+    request: &ServiceAreaRequest,
+    bands: &[ServiceAreaOriginBand],
+) -> std::result::Result<(Vec<ServiceAreaSegment>, Vec<ServiceAreaFeature>), progress::Cancelled> {
+    let segments =
+        if request.returns.segments || matches!(request.band_mode, ServiceAreaBandMode::Unbanded) {
+            build_service_area_segments(topology, metrics, request, bands)
+        } else {
+            Vec::new()
+        };
+    let features = if request.returns.geometry || request.returns.attributes {
+        build_service_area_features(topology, metrics, request, bands)?
+    } else {
+        Vec::new()
+    };
+    Ok((segments, features))
+}
+
+/// The sizes that the output limits of a request bound; zero for a part
+/// that the request does not return.
+#[derive(Debug, Clone, Copy, Default)]
+struct ServiceAreaOutputCounts {
+    segments: usize,
+    features: usize,
+    geometry_points: usize,
+}
+
+impl ServiceAreaOutputCounts {
+    fn plus(self, other: Self) -> Self {
+        Self {
+            segments: self.segments.saturating_add(other.segments),
+            features: self.features.saturating_add(other.features),
+            geometry_points: self.geometry_points.saturating_add(other.geometry_points),
+        }
+    }
+}
+
+/// Running output sizes of the origins that the low-memory mode has built.
+#[derive(Default)]
+struct ServiceAreaOutputTotals(std::sync::Mutex<ServiceAreaOutputCounts>);
+
+impl ServiceAreaOutputTotals {
+    /// Adds the sizes of one origin and says whether the totals are still
+    /// within the limits of `request`.
+    fn add_within_limits(
+        &self,
+        request: &ServiceAreaRequest,
+        counts: ServiceAreaOutputCounts,
+    ) -> bool {
+        let mut totals = self
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        *totals = totals.plus(counts);
+        ensure_service_area_output_counts(request, *totals).is_ok()
+    }
+}
+
+fn service_area_output_counts(
+    request: &ServiceAreaRequest,
+    bands: &[ServiceAreaOriginBand],
+) -> ServiceAreaOutputCounts {
+    let source_segment_count = bands.iter().map(|band| band.segments.len()).sum::<usize>();
+    ServiceAreaOutputCounts {
+        segments: if request.returns.segments
+            || matches!(request.band_mode, ServiceAreaBandMode::Unbanded)
+        {
+            source_segment_count
+        } else {
+            0
+        },
+        features: if request.returns.geometry || request.returns.attributes {
+            estimate_service_area_feature_count(request, bands)
+        } else {
+            0
+        },
+        geometry_points: if request.returns.geometry {
+            estimate_service_area_geometry_points(request, bands)
+        } else {
+            0
+        },
+    }
+}
+
 fn ensure_service_area_output_limits(
     request: &ServiceAreaRequest,
     bands: &[ServiceAreaOriginBand],
 ) -> Result<()> {
-    let source_segment_count = bands.iter().map(|band| band.segments.len()).sum::<usize>();
-    let result_segment_count =
-        if request.returns.segments || matches!(request.band_mode, ServiceAreaBandMode::Unbanded) {
-            source_segment_count
-        } else {
-            0
-        };
+    ensure_service_area_output_counts(request, service_area_output_counts(request, bands))
+}
+
+fn ensure_service_area_output_counts(
+    request: &ServiceAreaRequest,
+    counts: ServiceAreaOutputCounts,
+) -> Result<()> {
     ensure_service_area_limit(
-        result_segment_count,
+        counts.segments,
         request.returns.max_segments,
         "segments",
         "disable returns.segments, avoid band_mode=none, reduce thresholds/origins, or raise returns.max_segments explicitly",
     )?;
-
-    let feature_count = if request.returns.geometry || request.returns.attributes {
-        estimate_service_area_feature_count(request, bands)
-    } else {
-        0
-    };
     ensure_service_area_limit(
-        feature_count,
+        counts.features,
         request.returns.max_features,
         "features",
         "request polygon-only output, reduce thresholds/origins, avoid band_mode=none, or raise returns.max_features explicitly",
     )?;
-
-    if request.returns.geometry {
-        let geometry_point_count = estimate_service_area_geometry_points(request, bands);
-        ensure_service_area_limit(
-            geometry_point_count,
-            request.returns.max_geometry_points,
-            "geometry_points",
-            "request polygon-only output, disable returns.geometry, reduce thresholds/origins, or raise returns.max_geometry_points explicitly",
-        )?;
-    }
-
-    Ok(())
+    ensure_service_area_limit(
+        counts.geometry_points,
+        request.returns.max_geometry_points,
+        "geometry_points",
+        "request polygon-only output, disable returns.geometry, reduce thresholds/origins, or raise returns.max_geometry_points explicitly",
+    )
 }
 
 fn ensure_service_area_limit(

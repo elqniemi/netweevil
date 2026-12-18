@@ -565,7 +565,34 @@ impl PreparedRoutingEngine {
         document: &OdPairsDocument,
         mode: EngineMode,
     ) -> Result<OdResult> {
+        self.od_with_sink(document, mode, None)
+    }
+
+    /// An OD batch in the low-memory mode whose pairs go to `sink` block by
+    /// block instead of into the result, which carries the counts. The
+    /// blocks follow the tile order of the origins, not the request order;
+    /// each block names the pairs it holds. The request's `memory_budget`
+    /// sizes the blocks; without one a block takes up to 1 GB. Requests
+    /// with a cost model are not supported.
+    pub fn execute_od_blocks(
+        &self,
+        document: &OdPairsDocument,
+        sink: &mut OdSink<'_>,
+    ) -> Result<OdResult> {
+        self.od_with_sink(document, EngineMode::Auto, Some(sink))
+    }
+
+    fn od_with_sink(
+        &self,
+        document: &OdPairsDocument,
+        mode: EngineMode,
+        sink: Option<&mut OdSink<'_>>,
+    ) -> Result<OdResult> {
         if let Some(engine) = self.cost_target([&document.temporal], mode)? {
+            if sink.is_some() {
+                // The money of a pair is added to the finished result.
+                anyhow::bail!("block-wise OD batches do not take a cost_model");
+            }
             let mut inner = document.clone();
             inner.temporal.cost_model = None;
             let mut result = engine.execute_od_with_mode(&inner, mode)?;
@@ -575,7 +602,7 @@ impl PreparedRoutingEngine {
             return Ok(result);
         }
         if let Some(engine) = self.temporal_target(&document.temporal, mode)? {
-            return engine.execute_od_with_mode(document, mode);
+            return engine.od_with_sink(document, mode, sink);
         }
         if has_failure_modes(&document.fallback) {
             let degraded = cached_failure_mode_bundle(
@@ -584,19 +611,21 @@ impl PreparedRoutingEngine {
                 &document.fallback,
                 Some(&self.default_routing_graph),
             )?;
-            return execute_od_with_graph(
+            return execute_od_blocks_with_graph(
                 &degraded.topology,
                 degraded.metrics.as_ref(),
                 &degraded.routing_graph,
                 document,
+                sink,
             );
         }
         let (routing_graph, _) = self.routing_graph_for_mode(mode);
-        execute_od_with_graph(
+        execute_od_blocks_with_graph(
             self.topology.as_ref(),
             self.metrics.as_ref(),
             routing_graph,
             document,
+            sink,
         )
     }
 
@@ -614,7 +643,38 @@ impl PreparedRoutingEngine {
         destinations: &PointSetDocument,
         mode: EngineMode,
     ) -> Result<MatrixResult> {
+        self.matrix_with_sink(origins, destinations, mode, None)
+    }
+
+    /// A matrix in the low-memory mode whose cells go to `sink` block by
+    /// block instead of into the result, which carries the counts. Without
+    /// a whole result in memory the cell limit of [`Self::execute_matrix`]
+    /// does not apply. The blocks follow the tile order of the points, not
+    /// the request order; each block names its origins and destinations.
+    /// The `memory_budget` of the point sets sizes the blocks; without one
+    /// a block takes up to 1 GB. Requests with a cost model are not
+    /// supported.
+    pub fn execute_matrix_blocks(
+        &self,
+        origins: &PointSetDocument,
+        destinations: &PointSetDocument,
+        sink: &mut MatrixSink<'_>,
+    ) -> Result<MatrixResult> {
+        self.matrix_with_sink(origins, destinations, EngineMode::Auto, Some(sink))
+    }
+
+    fn matrix_with_sink(
+        &self,
+        origins: &PointSetDocument,
+        destinations: &PointSetDocument,
+        mode: EngineMode,
+        sink: Option<&mut MatrixSink<'_>>,
+    ) -> Result<MatrixResult> {
         if let Some(engine) = self.cost_target([&origins.temporal, &destinations.temporal], mode)? {
+            if sink.is_some() {
+                // The money of a cell is added to the finished result.
+                anyhow::bail!("block-wise matrices do not take a cost_model");
+            }
             let without = |points: &PointSetDocument| PointSetDocument {
                 temporal: without_cost_model(&points.temporal),
                 ..points.clone()
@@ -632,7 +692,7 @@ impl PreparedRoutingEngine {
             destinations.temporal.vehicle.as_ref(),
         ])?;
         if let Some(engine) = self.request_target(&avoid, vehicle, mode)? {
-            return engine.execute_matrix_with_mode(origins, destinations, mode);
+            return engine.matrix_with_sink(origins, destinations, mode, sink);
         }
         let fallback = merge_point_set_fallback_policy(&origins.fallback, &destinations.fallback);
         if has_failure_modes(&fallback) {
@@ -642,21 +702,23 @@ impl PreparedRoutingEngine {
                 &fallback,
                 Some(&self.default_routing_graph),
             )?;
-            return execute_matrix_with_graph(
+            return execute_matrix_blocks_with_graph(
                 &degraded.topology,
                 degraded.metrics.as_ref(),
                 &degraded.routing_graph,
                 origins,
                 destinations,
+                sink,
             );
         }
         let (routing_graph, _) = self.routing_graph_for_mode(mode);
-        execute_matrix_with_graph(
+        execute_matrix_blocks_with_graph(
             self.topology.as_ref(),
             self.metrics.as_ref(),
             routing_graph,
             origins,
             destinations,
+            sink,
         )
     }
 

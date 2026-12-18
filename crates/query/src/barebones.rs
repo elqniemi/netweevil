@@ -149,6 +149,8 @@ impl BarebonesRouteRequest {
         }
         let temporal = TemporalRequestOptions {
             traffic: request.temporal.traffic,
+            // The budget changes how a batch runs, not what a route is.
+            memory_budget: request.temporal.memory_budget,
             ..TemporalRequestOptions::default()
         };
         if request.temporal != temporal {
