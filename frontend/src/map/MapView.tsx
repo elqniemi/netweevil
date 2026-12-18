@@ -44,6 +44,7 @@ import { applyTerrain, selectedTerrain, terrainTileError, TERRAIN_SOURCE } from 
 import { applyNetworkTiles, networkTileUrl } from "./networkTiles";
 import { stopLetter } from "../tools/clock";
 import { paintStroke } from "../state/cells";
+import { setStructureClosed } from "../state/resilience";
 import { strokePreview, type LonLat } from "../geo/cells";
 
 const RESULT_SOURCE = "results";
@@ -703,6 +704,17 @@ export function MapView({ service }: Props) {
         const ref = markerRef(hits[0].properties as Record<string, unknown>);
         if (ref?.kind === "route" && ref.route !== undefined && ref.end !== "via") setActiveRoute(ref.route, ref.end);
         return;
+      }
+      // Bottlenecks: a click on a structure closes it, or opens it again.
+      if (state0.tool === "bottlenecks") {
+        const structure = map
+          .queryRenderedFeatures([[e.point.x - 4, e.point.y - 4], [e.point.x + 4, e.point.y + 4]], { layers: ["results-line", "results-point"].filter((id) => map.getLayer(id)) })
+          .find((f) => f.properties?._kind === "resilience_structures" && typeof f.properties.structure_id === "string");
+        if (structure) {
+          const status = structure.properties.status;
+          if (status === "open" || status === "closed") void setStructureClosed(structure.properties.structure_id, status === "open").catch(() => undefined);
+          return;
+        }
       }
       // A form editor that is placing rows or drawing an area takes the click.
       const target = clickTarget();

@@ -8,6 +8,7 @@ import type { JobRecord, NetworkEdgesMeta } from "../api/types";
 import { planFeatures, sitingFeatures } from "../geo/plan";
 import { addTransitConnections } from "../geo/transitConnections";
 import { heightFeatures, tripFeatures } from "../geo/trip";
+import { resilienceFeatures } from "../tools/resilience";
 import {
   completeRoutes,
   getForm,
@@ -437,6 +438,13 @@ export function responseFeatures(toolId: ToolId, data: unknown, body: unknown): 
   if (toolId === "height") return heightFeatures(body, data);
   if (toolId === "vrp") return planFeatures(data);
   if (toolId === "location_allocation") return sitingFeatures(data);
+  if (toolId === "bottlenecks") {
+    // The colour choice of the form goes with each feature to the style step.
+    const colorBy = String(getState().form.bottlenecks?.color_by ?? "status");
+    const collection = resilienceFeatures(data);
+    for (const f of collection.features) f.properties._color_by = colorBy;
+    return collection;
+  }
   const features = addTransitConnections(extractFeatures(data), body);
   return toolId === "trip" ? tripFeatures(features, body, data) : features;
 }

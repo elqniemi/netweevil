@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
+import { ResiliencePanel } from "./ResiliencePanel";
 import { copyText, downloadJson, downloadText, timestampSlug, toCsv, type TableData } from "../geo/export";
 import { PALETTE, routeColor } from "../geo/features";
 import { exportRequest, exportResponse, fetchServerGeojson, mapGeojson } from "../state/run";
@@ -494,6 +495,7 @@ function SummaryTab({ result }: { result: ResultRecord }) {
       {run && !run.error && result.tool === "height" && <HeightSummary run={run} />}
       {run && !run.error && result.tool === "vrp" && <VrpSummary run={run} />}
       {run && !run.error && result.tool === "location_allocation" && <SitingSummary run={run} />}
+      {run && !run.error && result.tool === "bottlenecks" && <ResiliencePanel run={run} />}
       {run && !run.error && <RouteExtras run={run} />}
       {run && !run.error && isPlainObject(run.response) && <TransitAnswerNotes service={run.response.service} result={run.response.result} />}
       {run && (

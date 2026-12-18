@@ -50,6 +50,7 @@ mod planner;
 mod points;
 mod profile_check;
 mod progress;
+mod resilience;
 mod rt;
 mod simulation;
 mod simulation_session;
@@ -284,6 +285,30 @@ fn router(state: ApiState, console_dir: Option<&Path>) -> Router {
             many(Analysis::ServiceAreaSequence),
         )
         .route("/v1/betweenness", many(Analysis::Betweenness))
+        .route(
+            "/v1/resilience/routes",
+            post(resilience::routes_handler).layer::<_, std::convert::Infallible>(tracked.clone()),
+        )
+        .route(
+            "/v1/resilience/bottlenecks",
+            post(resilience::bottlenecks_handler)
+                .layer::<_, std::convert::Infallible>(tracked.clone()),
+        )
+        .route(
+            "/v1/resilience/structures",
+            post(resilience::structures_handler)
+                .layer::<_, std::convert::Infallible>(tracked.clone()),
+        )
+        .route(
+            "/v1/resilience/closures",
+            get(resilience::list_closures)
+                .post(resilience::change_closures)
+                .delete(resilience::clear_closures),
+        )
+        .route(
+            "/v1/resilience/certainty",
+            post(resilience::set_certainty).delete(resilience::clear_certainty),
+        )
         .route(
             "/v1/scenario-batch",
             post(handlers::scenario_batch_handler)

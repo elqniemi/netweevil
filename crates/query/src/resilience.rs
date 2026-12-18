@@ -560,8 +560,10 @@ fn attachments(candidates: Vec<SnappedPoint>) -> Vec<Attachment> {
     groups
 }
 
-/// Attachments of one end that a search tries, nearest first.
-const MAX_ATTACHMENTS: usize = 4;
+/// Attachments of one end that a search tries, nearest first: every
+/// candidate of the snap. A search from or to a piece of road that is cut off
+/// from the other end stops at once, because its lower bound is infinite.
+const MAX_ATTACHMENTS: usize = 8;
 
 /// The search state of one origin and destination attachment: what stays
 /// the same when more edges are closed.

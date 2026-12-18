@@ -130,30 +130,21 @@ pub(crate) struct CertaintyField {
     unmatched: Vec<String>,
 }
 
-impl CertaintyField {
-    pub(crate) fn resolve(
-        context: &ResilienceContext<'_>,
-        options: &CertaintyOptions,
-    ) -> Result<Self> {
-        if !valid_score(options.default_score) {
+impl CertaintyOptions {
+    /// Checks the values that do not depend on a network.
+    pub fn validate(&self) -> Result<()> {
+        if !valid_score(self.default_score) {
             bail!("certainty.default_score must be above 0 and at most 1");
         }
-        if !(options.time_per_halving_s >= 0.0 && options.time_per_halving_s.is_finite()) {
+        if !(self.time_per_halving_s >= 0.0 && self.time_per_halving_s.is_finite()) {
             bail!("certainty.time_per_halving_s must be 0 or more");
         }
-        if let Some(floor) = options.min_score
+        if let Some(floor) = self.min_score
             && !(0.0..=1.0).contains(&floor)
         {
             bail!("certainty.min_score must be from 0 to 1");
         }
-        let topology = context.topology();
-        let mut way_scores = FxHashMap::<i64, f64>::default();
-        let mut unmatched = Vec::new();
-        let mut lower = |way: i64, score: f64| {
-            let known = way_scores.entry(way).or_insert(score);
-            *known = known.min(score);
-        };
-        for entry in &options.scores {
+        for entry in &self.scores {
             if !valid_score(entry.score) {
                 bail!(
                     "the score of {} must be above 0 and at most 1",
@@ -166,6 +157,25 @@ impl CertaintyField {
                      and polygon"
                 );
             }
+        }
+        Ok(())
+    }
+}
+
+impl CertaintyField {
+    pub(crate) fn resolve(
+        context: &ResilienceContext<'_>,
+        options: &CertaintyOptions,
+    ) -> Result<Self> {
+        options.validate()?;
+        let topology = context.topology();
+        let mut way_scores = FxHashMap::<i64, f64>::default();
+        let mut unmatched = Vec::new();
+        let mut lower = |way: i64, score: f64| {
+            let known = way_scores.entry(way).or_insert(score);
+            *known = known.min(score);
+        };
+        for entry in &options.scores {
             if let Some(way) = entry.way_id {
                 if context.structures.edges_of_way(way).next().is_some() {
                     lower(way, entry.score);

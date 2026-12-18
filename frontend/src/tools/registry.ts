@@ -9,6 +9,7 @@ import { withEdits } from "../editors/timetable/model";
 import { costModelBody, hasCostModel } from "./costModel";
 import { bool, list, num, numberList, parseJson, round, scenarioDocument, str } from "./formValues";
 import { locationAllocationTool, vrpTool } from "./planning";
+import { bottleneckBody } from "./resilience";
 
 export type FieldType = "number" | "text" | "select" | "multiselect" | "checkbox" | "datetime" | "json" | "list" | "clock" | "edits";
 
@@ -1039,6 +1040,74 @@ const betweennessTool: ToolDef = {
   ready: (ctx) => needPoints(ctx, "origins", 1, "origin") ?? needPoints(ctx, "destinations", 1, "destination"),
 };
 
+const bottlenecksTool: ToolDef = {
+  id: "bottlenecks",
+  label: "Bottlenecks",
+  group: "batch",
+  path: "/v1/resilience/bottlenecks",
+  layers: ["line"],
+  tableKey: "rows",
+  method: "POST",
+  description: "Routes with alternatives, the bridges and tunnels on them with a status, and the extra time when each one is closed. Click a structure to close it or to open it again.",
+  supportsGeojson: false,
+  usesProfile: true,
+  input: "routes",
+  runLabel: "Run bottleneck sweep",
+  slots: [],
+  fields: [
+    { key: "analysis_id", label: "Analysis id", type: "text", default: "console_bottlenecks" },
+    { key: "max_routes", label: "Routes for each pair", type: "number", default: 3, min: 1, step: 1, hint: "The best route and its alternatives." },
+    {
+      key: "candidates",
+      label: "Structures to close in turn",
+      type: "select",
+      default: "best_route",
+      options: [
+        { value: "best_route", label: "on the best route" },
+        { value: "all_routes", label: "on the best route and the alternatives" },
+      ],
+    },
+    {
+      key: "color_by",
+      label: "Colour structures by",
+      type: "select",
+      default: "status",
+      options: [
+        { value: "status", label: "status" },
+        { value: "score", label: "certainty score" },
+        { value: "extra_time", label: "extra time when closed" },
+      ],
+    },
+    { key: "use_current", label: "Use the current closures and scores of the API", type: "checkbox", default: true },
+    { key: "time_per_halving_s", label: "Time for a halving of certainty (s)", type: "number", min: 0, step: 600, group: "Certainty", placeholder: "0: report only", hint: "The cost that a route accepts to avoid a halving of its certainty." },
+    { key: "min_score", label: "Lowest score in use", type: "number", min: 0, step: 0.05, group: "Certainty", placeholder: "none", hint: "Roads with a score below this value are closed." },
+    { key: "default_score", label: "Score of unscored roads", type: "number", min: 0, step: 0.01, group: "Certainty", placeholder: "1" },
+    { key: "scores", label: "Scores (JSON list)", type: "text", group: "Certainty", placeholder: '[{"structure_id": "bridge-123", "score": 0.8}]', hint: "A list of entries with a score and one of way_id, structure_id, name, point, line or polygon." },
+    { key: "snap_max_distance_m", label: "Snap distance (m)", type: "number", default: 500, min: 1, step: 50, group: "Snapping" },
+  ],
+  build: (ctx) =>
+    bottleneckBody(
+      {
+        analysisId: str(ctx.form, "analysis_id") ?? "console_bottlenecks",
+        maxRoutes: num(ctx.form, "max_routes") ?? 3,
+        candidates: str(ctx.form, "candidates") ?? "best_route",
+        snapMaxDistanceM: num(ctx.form, "snap_max_distance_m") ?? 500,
+        timePerHalvingS: num(ctx.form, "time_per_halving_s"),
+        minScore: num(ctx.form, "min_score"),
+        defaultScore: num(ctx.form, "default_score"),
+        scores: parseJson(ctx.form, "scores"),
+        current: ctx.form.use_current !== false,
+      },
+      ctx.routes.map(({ route, index }) => ({
+        id: ctx.routes.length > 1 ? `pair_${index + 1}` : "pair",
+        origin: labeled(route.origin!) as { id: string; lon: number; lat: number },
+        destination: labeled(route.destination!) as { id: string; lon: number; lat: number },
+      })),
+      ctx.profileId,
+    ),
+  ready: needRoute,
+};
+
 const scenarioBatchTool: ToolDef = {
   id: "scenario_batch",
   label: "Scenario batch",
@@ -1921,6 +1990,7 @@ export const TOOLS: ToolDef[] = [
   serviceAreaTool,
   serviceAreaSequenceTool,
   betweennessTool,
+  bottlenecksTool,
   scenarioBatchTool,
   networkTool,
   vrpTool,

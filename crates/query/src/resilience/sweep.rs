@@ -190,6 +190,8 @@ pub struct BottleneckResult {
 
 /// The largest number of pairs of one sweep.
 const MAX_PAIRS: usize = 400;
+/// Closed structures that a result lists at most.
+const MAX_CLOSED_FEATURES: usize = 5_000;
 
 impl BottleneckRequest {
     fn resolved_pairs(&self) -> Result<Vec<(String, LabeledPoint, LabeledPoint)>> {
@@ -476,59 +478,67 @@ pub fn execute_bottlenecks(
     drop(stage);
     let baseline_done = Instant::now();
 
-    // One task for each pair and candidate, in pair order, so that a worker
-    // thread keeps the search of a pair for a run of tasks.
-    let tasks = baselines
+    // The pairs run one after another and the candidates of a pair in
+    // parallel, so that the searches of one pair only are in memory. A
+    // worker thread keeps the search of the pair for its candidates.
+    let task_count = baselines
         .iter()
-        .enumerate()
-        .flat_map(|(pair, baseline)| {
-            baseline
-                .iter()
-                .flat_map(move |baseline| 0..baseline.candidates.len())
-                .map(move |candidate| (pair, candidate))
-        })
-        .collect::<Vec<_>>();
-    let stage = progress::stage("closure reruns", tasks.len() as u64);
-    let reruns = tasks
-        .par_iter()
-        .map_init(
-            || None,
-            |state: &mut Option<(usize, Option<PairSearch<'_>>)>,
-             &(pair_index, candidate)|
-             -> Result<Rerun> {
-                stage.check()?;
-                let (_, origin, destination) = &pairs[pair_index];
-                let baseline = baselines[pair_index].as_ref().expect("task of a baseline");
-                if state.as_ref().is_none_or(|(known, _)| *known != pair_index) {
-                    *state = Some((
-                        pair_index,
-                        open_pair(context, origin, destination, &request.snap, &overlay, &[])?
-                            .map(|(pair, _)| pair),
-                    ));
-                }
-                let Some((_, Some(search))) = state.as_mut() else {
-                    return Ok(Rerun::NoRoute);
-                };
-                let structure = context.structures.get(baseline.candidates[candidate].0);
-                let rerun = rerun_one(
-                    context,
-                    origin,
-                    destination,
-                    &request.snap,
-                    &overlay,
-                    search,
-                    &baseline.best_edges,
-                    &structure.edges,
-                )?;
-                stage.advance(1);
-                Ok(rerun)
-            },
-        )
-        .collect::<Result<Vec<_>>>()?;
+        .flatten()
+        .map(|baseline| baseline.candidates.len())
+        .sum::<usize>();
+    let stage = progress::stage("closure reruns", task_count as u64);
+    let mut reruns = Vec::with_capacity(task_count);
+    for ((_, origin, destination), baseline) in pairs.iter().zip(&baselines) {
+        let Some(baseline) = baseline else {
+            continue;
+        };
+        let of_pair = baseline
+            .candidates
+            .par_iter()
+            .map_init(
+                || None,
+                |state: &mut Option<Option<PairSearch<'_>>>, candidate| -> Result<Rerun> {
+                    stage.check()?;
+                    let structure = context.structures.get(candidate.0);
+                    // A structure off the best route needs no search.
+                    if !structure
+                        .edges
+                        .iter()
+                        .any(|&edge| baseline.best_edges.contains(&(edge as usize)))
+                    {
+                        stage.advance(1);
+                        return Ok(Rerun::Unaffected);
+                    }
+                    if state.is_none() {
+                        *state = Some(
+                            open_pair(context, origin, destination, &request.snap, &overlay, &[])?
+                                .map(|(pair, _)| pair),
+                        );
+                    }
+                    let Some(Some(search)) = state.as_mut() else {
+                        return Ok(Rerun::NoRoute);
+                    };
+                    let rerun = rerun_one(
+                        context,
+                        origin,
+                        destination,
+                        &request.snap,
+                        &overlay,
+                        search,
+                        &baseline.best_edges,
+                        &structure.edges,
+                    )?;
+                    stage.advance(1);
+                    Ok(rerun)
+                },
+            )
+            .collect::<Result<Vec<_>>>()?;
+        reruns.extend(of_pair);
+    }
     drop(stage);
     let rerun_done = Instant::now();
 
-    let mut rows = Vec::with_capacity(tasks.len());
+    let mut rows = Vec::with_capacity(task_count);
     let mut pair_results = Vec::with_capacity(pairs.len());
     let mut used_structures = Vec::new();
     let mut rerun_count = 0;
@@ -649,6 +659,15 @@ pub fn execute_bottlenecks(
         });
         rows.extend(pair_rows);
     }
+    // The closed structures are listed too, so that a map can show them and
+    // a user can open them again.
+    used_structures.extend(
+        closure_summary(context, &overlay)
+            .closed_structure_ids
+            .iter()
+            .take(MAX_CLOSED_FEATURES)
+            .filter_map(|id| context.structures.position(id)),
+    );
     used_structures.sort_unstable();
     used_structures.dedup();
     let structures = used_structures
