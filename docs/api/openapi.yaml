@@ -69,6 +69,27 @@ info:
     - `415` when the `Content-Type` header is not `application/json`.
     - `422` when the JSON has a wrong field type or a missing required field.
 
+    ## Progress and cancellation
+
+    An analysis request can carry the header `X-NetWeevil-Progress` with a
+    token that the client makes: 8 to 64 characters of `A-Z`, `a-z`, `0-9`,
+    `_` and `-`. While the request runs, `GET /v1/progress/{token}` sends the
+    stage of the analysis and its count, and `DELETE /v1/progress/{token}`
+    asks the analysis to stop. A stopped analysis answers its own request
+    with status `409` and the error `the analysis was cancelled`. A request
+    whose connection closes before the answer stops the same way.
+
+    The service keeps the record of a request for 60 seconds after the
+    request ends. A request without the header has no record and runs as
+    before.
+
+    ## Request size
+
+    The operations that take lists of points (matrix, OD, accessibility,
+    service areas, betweenness, trips, vehicle routing, location-allocation,
+    transit batches, trace matching and scenario batches) accept bodies up to
+    256 MB. Other JSON operations accept 2 MB.
+
     ## Setup mode
 
     The service can start without a dataset. This is setup mode. In setup
@@ -5148,6 +5169,130 @@ paths:
         '409':
           $ref: '#/components/responses/Conflict'
 
+  /v1/progress/{token}:
+    get:
+      tags: [Service]
+      operationId: getProgress
+      summary: Get the progress of a running request
+      description: |
+        Sends the progress of the request that named this token in its
+        `X-NetWeevil-Progress` header. Status `404` means that the service
+        does not know the token: the request has not arrived, or it ended
+        more than 60 seconds ago.
+      parameters:
+        - $ref: '#/components/parameters/ProgressToken'
+      responses:
+        '200':
+          description: The progress of the request.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProgressRecord'
+              example:
+                id: run-4f2a9c1e
+                state: running
+                stage: matrix rows
+                done: 120
+                total: 5000
+                percent: 2.4
+                elapsed_s: 3.21
+                cancel_requested: false
+        '404':
+          $ref: '#/components/responses/NotFound'
+    delete:
+      tags: [Service]
+      operationId: cancelProgress
+      summary: Stop a running request
+      description: |
+        Asks the analysis of the request to stop. The analysis stops between
+        two units of its work, and its request then answers with status `409`
+        and the error `the analysis was cancelled`. An analysis that is in a
+        step without a check ends normally. For a request that has ended, the
+        response is its record and nothing changes.
+      parameters:
+        - $ref: '#/components/parameters/ProgressToken'
+      responses:
+        '200':
+          description: The record of the request, with `cancel_requested` set.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProgressRecord'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+  /v1/points/read:
+    post:
+      tags: [Service]
+      operationId: readPoints
+      summary: Read the points of a GIS file
+      description: |
+        Reads a GeoJSON, CSV, GeoPackage or GeoParquet file from the request
+        body and sends its points in WGS84. Use the points in an analysis
+        request. The service does not keep the file. The operation works in
+        setup mode.
+
+        A CSV file has longitude and latitude columns (`lon`, `lng`,
+        `longitude` or `x`, and `lat`, `latitude` or `y`) or a WKT column
+        (`wkt`, `geometry`, `geom`). A feature that is not a point gives one
+        point: a polygon its centroid, a line the mean of its vertices. A
+        multipoint gives one point for each part. The `warnings` tell how
+        many features changed.
+      parameters:
+        - name: filename
+          in: query
+          required: true
+          description: Name of the file. The extension selects the format (`.geojson`, `.json`, `.csv`, `.gpkg`, `.parquet`, `.geoparquet`).
+          schema: {type: string}
+        - name: layer
+          in: query
+          description: Table of a GeoPackage that has more than one feature table.
+          schema: {type: string}
+        - name: id_column
+          in: query
+          description: Attribute with the ids of the points. Without it the ids are the feature ids, the `fid` or `id` attribute, or the row numbers.
+          schema: {type: string}
+        - name: crs
+          in: query
+          description: CRS of the coordinates, as `EPSG:<code>` or a `+proj=` definition, for a file that does not declare one. A GeoPackage declares its own.
+          schema: {type: string}
+        - name: properties
+          in: query
+          description: Send `false` to leave the other attributes of the features out of the response.
+          schema:
+            type: boolean
+            default: true
+      requestBody:
+        required: true
+        description: The bytes of the file, up to 256 MB.
+        content:
+          application/octet-stream:
+            schema:
+              type: string
+              format: binary
+      responses:
+        '200':
+          description: The points of the file.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PointsReadResponse'
+              example:
+                format: geopackage
+                count: 2
+                points:
+                  - {id: north, lon: 6.56, lat: 53.22, properties: {name: North}}
+                  - {id: park, lon: 6.1, lat: 53.1, properties: {name: Park}}
+                warnings: [1 polygon was reduced to its centroid]
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '413':
+          description: The file is larger than 256 MB. The HTTP framework sends this response.
+          content:
+            text/plain:
+              schema:
+                type: string
+
   /v1/workspace/uploads:
     post:
       tags: [Workspace]
@@ -6545,6 +6690,14 @@ paths:
 
 components:
   parameters:
+    ProgressToken:
+      name: token
+      in: path
+      required: true
+      description: The token that the request sent in its `X-NetWeevil-Progress` header.
+      schema:
+        type: string
+        pattern: '^[A-Za-z0-9_-]{8,64}$'
     ScenarioReference:
       name: scenario
       in: query
@@ -15539,6 +15692,62 @@ components:
     SourceFormat:
       type: string
       enum: [osm_pbf, overture_parquet, geo_package]
+    ProgressRecord:
+      type: object
+      description: The progress of one request that named a progress token.
+      required: [id, state, stage, done, total, percent, elapsed_s, cancel_requested]
+      properties:
+        id:
+          type: string
+          description: The token.
+        state:
+          type: string
+          enum: [running, done, failed, cancelled]
+          description: '`running` until the request answers. `cancelled` when the analysis stopped on request or its connection closed.'
+        stage:
+          type: string
+          description: The loop of the analysis that counts, for example `matrix rows`. Empty before the first stage.
+        done:
+          type: integer
+          description: Units of the stage that are complete.
+        total:
+          type: integer
+          description: Units of the stage. 0 when the stage cannot tell.
+        percent:
+          type: [number, 'null']
+          description: The complete share of the stage, to one decimal. `null` without a total.
+        elapsed_s:
+          type: number
+          description: Seconds since the request arrived, up to its end.
+        cancel_requested:
+          type: boolean
+    PointsReadResponse:
+      type: object
+      required: [format, count, points, warnings]
+      properties:
+        format:
+          type: string
+          enum: [geojson, csv, geopackage, geoparquet]
+        count:
+          type: integer
+          description: Number of points.
+        points:
+          type: array
+          items:
+            type: object
+            required: [id, lon, lat]
+            properties:
+              id: {type: string}
+              lon: {type: number}
+              lat: {type: number}
+              properties:
+                type: object
+                description: The other attributes of the feature. Absent with `properties=false`.
+                additionalProperties: true
+        warnings:
+          type: array
+          description: What the reader changed or skipped.
+          items: {type: string}
     JobRecord:
       type: object
       required: [job_id, kind, label, state, stage, message, started_at]

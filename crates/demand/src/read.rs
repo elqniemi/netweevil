@@ -43,6 +43,16 @@ pub enum SourceFormat {
 }
 
 impl SourceFormat {
+    /// The name of the format in reports and answers.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::GeoJson => "geojson",
+            Self::Csv => "csv",
+            Self::GeoPackage => "geopackage",
+            Self::GeoParquet => "geoparquet",
+        }
+    }
+
     pub fn detect(path: &Path) -> Result<Self> {
         if path.is_dir() {
             return Ok(Self::GeoParquet);
@@ -743,7 +753,9 @@ fn geopackage_features(
         None if layers.len() == 1 => &layers[0],
         None if layers.is_empty() => bail!("the GeoPackage has no feature tables"),
         None => {
-            bail!("the GeoPackage has several feature tables ({names}); choose one with --table")
+            bail!(
+                "the GeoPackage has several feature tables ({names}); name one as the table or layer"
+            )
         }
     };
     let declared_crs = match (organization.as_deref(), code) {

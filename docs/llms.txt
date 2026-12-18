@@ -37,6 +37,7 @@ All pages in one file: [llms-full.txt](https://elqniemi.github.io/netweevil/llms
 
 - [Routing](https://elqniemi.github.io/netweevil/guides/routing/): This guide shows how to calculate a street route between two points. It also covers alternatives, avoid areas, vehicle dimensions, failure modes, waypoints, turn-by-turn directions, location inspection, search ...
 - [Batch analysis](https://elqniemi.github.io/netweevil/guides/batch-analysis/): This guide shows how to run many street routes in one operation. It covers route batches, origin-destination (OD) pairs, travel-time matrices, accessibility counts, edge betweenness and scenario batches.
+- [Progress and cancellation](https://elqniemi.github.io/netweevil/guides/progress/): Long analyses report their progress. A matrix reports its rows, an OD batch its pairs, a service-area request its origins.
 - [Scenario planner](https://elqniemi.github.io/netweevil/guides/scenario-planner/): This guide shows how to describe changes to streets, traffic, demand and places, run an analysis on them, compare several scenarios and make a report.
 - [Service areas](https://elqniemi.github.io/netweevil/guides/service-areas/): A service area is the part of the street network that origins reach within a time or distance limit. This guide shows how to calculate service areas, polygons, inbound service areas and service-area sequences over time.
 - [Location-allocation](https://elqniemi.github.io/netweevil/guides/location-allocation/): Location-allocation chooses sites for facilities from a set of candidates. It allocates weighted demand to the chosen sites over one or more travel modes.
@@ -58,6 +59,7 @@ All pages in one file: [llms-full.txt](https://elqniemi.github.io/netweevil/llms
 - [Datasets](https://elqniemi.github.io/netweevil/guides/datasets/): A dataset is an imported road or path network in the workspace. This guide shows how to import OSM, Overture Maps and GeoPackage sources.
 - [H3 cells](https://elqniemi.github.io/netweevil/guides/h3-cells/): This guide shows how to use H3 hexagonal cells as a spatial layer: for population and POI distributions, for traffic by area and for simulation demand and zones.
 - [Demand data](https://elqniemi.github.io/netweevil/guides/demand-data/): This guide shows how to make the inputs that the analyses need from OSM, Overture or your own data: demand points, candidate sites, cell layers and zones. The commands are in `netweevil demand`.
+- [Points from GIS files](https://elqniemi.github.io/netweevil/guides/point-files/): This guide shows how to take the origins, destinations, stops and origin-destination (OD) pairs of an analysis from a GIS file.
 - [AI agents](https://elqniemi.github.io/netweevil/guides/ai-agents/): This guide shows how an AI agent uses NetWeevil. An agent is a language model that calls tools: a coding assistant, a chat client with tool support or your own program.
 
 ## Tools

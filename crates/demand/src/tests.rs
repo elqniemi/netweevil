@@ -578,3 +578,164 @@ fn json_points_keep_the_distributed_weight() {
         r#"{"id":"a","lon":6.5,"lat":53.2,"weight":675.0,"class":"house"}"#
     );
 }
+
+fn wkb_point(point: [f64; 2]) -> Vec<u8> {
+    let mut bytes = vec![1];
+    bytes.extend_from_slice(&1_u32.to_le_bytes());
+    for value in point {
+        bytes.extend_from_slice(&value.to_le_bytes());
+    }
+    bytes
+}
+
+fn wkb_line(line: &[[f64; 2]]) -> Vec<u8> {
+    let mut bytes = vec![1];
+    bytes.extend_from_slice(&2_u32.to_le_bytes());
+    bytes.extend_from_slice(&(line.len() as u32).to_le_bytes());
+    for value in line.iter().flatten() {
+        bytes.extend_from_slice(&value.to_le_bytes());
+    }
+    bytes
+}
+
+/// A GeoPackage geometry without an envelope.
+fn gpkg_blob(srs: i32, wkb: Vec<u8>) -> Vec<u8> {
+    let mut blob = b"GP\0\x01".to_vec();
+    blob.extend_from_slice(&srs.to_le_bytes());
+    blob.extend(wkb);
+    blob
+}
+
+/// A GeoPackage with stops in RD New and trips as WGS84 lines.
+fn stops_and_trips(path: &std::path::Path) {
+    let connection = rusqlite::Connection::open(path).unwrap();
+    connection
+        .execute_batch(
+            "CREATE TABLE gpkg_spatial_ref_sys (srs_name TEXT, srs_id INTEGER PRIMARY KEY,
+                organization TEXT, organization_coordsys_id INTEGER, definition TEXT);
+             INSERT INTO gpkg_spatial_ref_sys VALUES ('Amersfoort / RD New', 28992, 'EPSG', 28992, '');
+             INSERT INTO gpkg_spatial_ref_sys VALUES ('WGS 84', 4326, 'EPSG', 4326, '');
+             CREATE TABLE gpkg_geometry_columns (table_name TEXT, column_name TEXT,
+                geometry_type_name TEXT, srs_id INTEGER, z INTEGER, m INTEGER);
+             INSERT INTO gpkg_geometry_columns VALUES ('stops', 'geom', 'POINT', 28992, 0, 0);
+             INSERT INTO gpkg_geometry_columns VALUES ('trips', 'geom', 'LINESTRING', 4326, 0, 0);
+             CREATE TABLE stops (fid INTEGER PRIMARY KEY, geom BLOB, name TEXT, zone INTEGER);
+             CREATE TABLE trips (fid INTEGER PRIMARY KEY, geom BLOB, purpose TEXT);",
+        )
+        .unwrap();
+    for (name, point) in [
+        ("grote markt", [233_900.0, 582_000.0]),
+        ("station", [233_600.0, 581_200.0]),
+    ] {
+        connection
+            .execute(
+                "INSERT INTO stops (geom, name, zone) VALUES (?1, ?2, 1)",
+                rusqlite::params![gpkg_blob(28992, wkb_point(point)), name],
+            )
+            .unwrap();
+    }
+    let trip = [[6.55, 53.21], [6.56, 53.215], [6.57, 53.22]];
+    connection
+        .execute(
+            "INSERT INTO trips (geom, purpose) VALUES (?1, 'work')",
+            rusqlite::params![gpkg_blob(4326, wkb_line(&trip))],
+        )
+        .unwrap();
+}
+
+#[test]
+fn analysis_points_come_from_a_layer_of_a_geopackage() {
+    let dir = TempDir::new("points");
+    let path = dir.join("city.gpkg");
+    stops_and_trips(&path);
+
+    let several = read_points(&path, &ReadOptions::default()).unwrap_err();
+    assert!(
+        format!("{several:#}").contains("several feature tables (stops, trips)"),
+        "{several:#}"
+    );
+    let options = ReadOptions {
+        table: Some("stops".into()),
+        id_column: Some("name".into()),
+        ..ReadOptions::default()
+    };
+    let file = read_points(&path, &options).unwrap();
+    assert_eq!(file.format.name(), "geopackage");
+    assert!(file.warnings.is_empty(), "{:?}", file.warnings);
+    let ids = file.points.iter().map(|point| point.id.as_str());
+    assert_eq!(ids.collect::<Vec<_>>(), ["grote markt", "station"]);
+    // RD New became WGS84, and the other attributes stay.
+    let first = &file.points[0];
+    assert!((first.lon - 6.567).abs() < 0.01 && (first.lat - 53.219).abs() < 0.01);
+    assert_eq!(first.properties["zone"], json!(1));
+
+    // Without an id column the ids are the fids.
+    let by_fid = ReadOptions {
+        table: Some("stops".into()),
+        ..ReadOptions::default()
+    };
+    assert_eq!(read_points(&path, &by_fid).unwrap().points[1].id, "2");
+
+    // A line gives one pair, from its first to its last vertex.
+    let trips = ReadOptions {
+        table: Some("trips".into()),
+        ..ReadOptions::default()
+    };
+    let pairs = read_pairs(&path, &trips).unwrap();
+    assert_eq!(pairs.pairs.len(), 1);
+    assert_eq!(pairs.pairs[0].origin, [6.55, 53.21]);
+    assert_eq!(pairs.pairs[0].destination, [6.57, 53.22]);
+    assert_eq!(pairs.pairs[0].properties["purpose"], json!("work"));
+    // Points are not pairs.
+    let error = read_pairs(&path, &by_fid).unwrap_err();
+    assert!(
+        format!("{error:#}").contains("no line features"),
+        "{error:#}"
+    );
+}
+
+#[test]
+fn features_that_are_not_points_give_one_point_and_a_warning() {
+    let dir = TempDir::new("mixed");
+    let path = dir.join("mixed.geojson");
+    let document = json!({"type": "FeatureCollection", "features": [
+        {"type": "Feature", "properties": {"name": "a"},
+         "geometry": {"type": "Point", "coordinates": [6.5, 53.2]}},
+        {"type": "Feature", "properties": {"name": "a"},
+         "geometry": {"type": "MultiPoint", "coordinates": [[6.6, 53.2], [6.7, 53.2]]}},
+        {"type": "Feature", "properties": {"name": "square"},
+         "geometry": {"type": "Polygon", "coordinates":
+            [[[6.0, 53.0], [6.2, 53.0], [6.2, 53.2], [6.0, 53.2], [6.0, 53.0]]]}},
+        {"type": "Feature", "properties": {"name": "road"},
+         "geometry": {"type": "LineString", "coordinates": [[6.0, 53.0], [6.2, 53.2]]}},
+        {"type": "Feature", "properties": {"name": "nowhere"}, "geometry": null}
+    ]});
+    std::fs::write(&path, document.to_string()).unwrap();
+    let options = ReadOptions {
+        id_column: Some("name".into()),
+        ..ReadOptions::default()
+    };
+    let file = read_points(&path, &options).unwrap();
+    let ids = file.points.iter().map(|point| point.id.as_str());
+    assert_eq!(ids.collect::<Vec<_>>(), ["a", "a", "a:2", "square", "road"]);
+    let square = &file.points[3];
+    assert!(close(square.lon, 6.1) && close(square.lat, 53.1));
+    let road = &file.points[4];
+    assert!(close(road.lon, 6.1) && close(road.lat, 53.1));
+    assert_eq!(
+        file.warnings,
+        [
+            "1 polygon was reduced to its centroid",
+            "1 line was reduced to the mean of its vertices",
+            "1 multipoint gave one point for each part",
+            "1 feature has an id that an earlier one has (for example 'a'); \
+             name an attribute with unique values as the id column",
+        ]
+    );
+
+    let empty = dir.join("empty.geojson");
+    std::fs::write(&empty, r#"{"type":"FeatureCollection","features":[]}"#).unwrap();
+    assert!(read_points(&empty, &ReadOptions::default()).is_err());
+    let shapefile = read_points(&dir.join("stops.shp"), &ReadOptions::default()).unwrap_err();
+    assert!(format!("{shapefile:#}").contains("ogr2ogr"));
+}

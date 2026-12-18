@@ -23,6 +23,7 @@ mod indoor;
 mod out;
 mod planner;
 mod profile;
+mod progress_bar;
 mod report;
 mod simulate;
 mod traffic;
@@ -84,6 +85,7 @@ fn main() -> std::process::ExitCode {
         Err(error) => error.exit(),
     };
     out::set_json_mode(cli.output == OutputFormat::Json);
+    netweevil_query::set_point_file_readers(analyze::GIS_POINT_FILE_READERS);
     // The subcommand path, for example `analyze route`.
     let mut names = Vec::new();
     let mut level = &matches;
@@ -91,7 +93,13 @@ fn main() -> std::process::ExitCode {
         names.push(name.to_string());
         level = sub;
     }
-    out::finish(&names.join(" "), run(cli))
+    let bar =
+        progress_bar::ProgressBar::for_command(cli.progress, names.first().map(String::as_str));
+    let outcome = match &bar {
+        Some(bar) => bar.run(|| run(cli)),
+        None => run(cli),
+    };
+    out::finish(&names.join(" "), outcome)
 }
 
 fn run(cli: Cli) -> Result<()> {
@@ -215,6 +223,9 @@ struct Cli {
     /// Output on stdout: `text`, or `json` for one JSON document when the command ends
     #[arg(long, global = true, value_enum, default_value_t = OutputFormat::Text)]
     output: OutputFormat,
+    /// Progress line of long analyses on stderr: `auto` shows it on a terminal, `on` always
+    #[arg(long, global = true, value_enum, default_value_t = progress_bar::ProgressMode::Auto)]
+    progress: progress_bar::ProgressMode,
     #[command(subcommand)]
     command: Command,
 }

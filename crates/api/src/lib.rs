@@ -47,7 +47,9 @@ mod location_allocation;
 mod mcp;
 mod network;
 mod planner;
+mod points;
 mod profile_check;
+mod progress;
 mod rt;
 mod simulation;
 mod simulation_session;
@@ -174,9 +176,18 @@ pub async fn serve_with_mcp(
         .context("running API server")
 }
 
+/// Body limit of the analyses that take lists of points. A service area of
+/// 100,000 origins is about 6 MB of JSON, over the 2 MB that other routes
+/// accept.
+const POINT_LIST_BODY_LIMIT: usize = 256 * 1024 * 1024;
+
 fn router(state: ApiState, console_dir: Option<&Path>) -> Router {
     use netweevil_scenario::compare::Analysis;
     use planner::planned;
+    // Analyses of the planner follow their progress token themselves.
+    let tracked = axum::middleware::from_fn_with_state(state.clone(), progress::track);
+    let many =
+        |analysis| planned(&state, analysis).layer(DefaultBodyLimit::max(POINT_LIST_BODY_LIMIT));
     let mut router = Router::new()
         .route("/healthz", get(handlers::healthz))
         .route("/readyz", get(handlers::readyz))
@@ -193,24 +204,21 @@ fn router(state: ApiState, console_dir: Option<&Path>) -> Router {
             "/v1/route/barebones",
             planned(&state, Analysis::BarebonesRoute),
         )
-        .route(
-            "/v1/route/barebones/batch",
-            planned(&state, Analysis::BarebonesBatch),
-        )
+        .route("/v1/route/barebones/batch", many(Analysis::BarebonesBatch))
         .route("/v1/directions", planned(&state, Analysis::Directions))
-        .route("/v1/match", planned(&state, Analysis::Match))
-        .route("/v1/locate", planned(&state, Analysis::Locate))
+        .route("/v1/match", many(Analysis::Match))
+        .route("/v1/locate", many(Analysis::Locate))
         .route(
             "/v1/location-allocation",
-            planned(&state, Analysis::LocationAllocation),
+            many(Analysis::LocationAllocation),
         )
-        .route("/v1/vrp", planned(&state, Analysis::Vrp))
+        .route("/v1/vrp", many(Analysis::Vrp))
         .route("/v1/expansion", planned(&state, Analysis::Expansion))
         .route("/v1/height", post(height::height_handler))
         .route("/v1/waypoints", planned(&state, Analysis::Waypoints))
-        .route("/v1/trip", planned(&state, Analysis::Trip))
+        .route("/v1/trip", many(Analysis::Trip))
         .route("/v1/transit-route", planned(&state, Analysis::TransitRoute))
-        .route("/v1/transit-batch", planned(&state, Analysis::TransitBatch))
+        .route("/v1/transit-batch", many(Analysis::TransitBatch))
         .route(
             "/v1/transit-directions",
             planned(&state, Analysis::TransitDirections),
@@ -221,7 +229,7 @@ fn router(state: ApiState, console_dir: Option<&Path>) -> Router {
         )
         .route(
             "/v1/transit-service-area",
-            planned(&state, Analysis::TransitServiceArea),
+            many(Analysis::TransitServiceArea),
         )
         .route("/v1/transit-realtime", get(transit_feeds::realtime_status))
         .route("/v1/transit-feed-sets", get(transit_feeds::list_feed_sets))
@@ -262,13 +270,10 @@ fn router(state: ApiState, console_dir: Option<&Path>) -> Router {
             "/v1/transit-links/corrections",
             get(transit_feeds::get_link_corrections).put(transit_feeds::put_link_corrections),
         )
-        .route("/v1/od", planned(&state, Analysis::Od))
-        .route("/v1/matrix", planned(&state, Analysis::Matrix))
-        .route(
-            "/v1/accessibility",
-            planned(&state, Analysis::Accessibility),
-        )
-        .route("/v1/service-area", planned(&state, Analysis::ServiceArea))
+        .route("/v1/od", many(Analysis::Od))
+        .route("/v1/matrix", many(Analysis::Matrix))
+        .route("/v1/accessibility", many(Analysis::Accessibility))
+        .route("/v1/service-area", many(Analysis::ServiceArea))
         .route("/v1/traffic", get(traffic::traffic_status))
         .route(
             "/v1/traffic/live",
@@ -276,12 +281,20 @@ fn router(state: ApiState, console_dir: Option<&Path>) -> Router {
         )
         .route(
             "/v1/service-area-sequence",
-            planned(&state, Analysis::ServiceAreaSequence),
+            many(Analysis::ServiceAreaSequence),
         )
-        .route("/v1/betweenness", planned(&state, Analysis::Betweenness))
-        .route("/v1/scenario-batch", post(handlers::scenario_batch_handler))
+        .route("/v1/betweenness", many(Analysis::Betweenness))
+        .route(
+            "/v1/scenario-batch",
+            post(handlers::scenario_batch_handler)
+                .layer::<_, std::convert::Infallible>(tracked.clone())
+                .layer(DefaultBodyLimit::max(POINT_LIST_BODY_LIMIT)),
+        )
         .route("/v1/h3/network", planned(&state, Analysis::H3Network))
-        .route("/v1/h3/aggregate", post(h3::h3_aggregate_handler))
+        .route(
+            "/v1/h3/aggregate",
+            post(h3::h3_aggregate_handler).layer(tracked),
+        )
         .route(
             "/v1/demand/distribute",
             post(demand::distribute_handler).layer(DefaultBodyLimit::max(256 * 1024 * 1024)),
@@ -354,6 +367,15 @@ fn router(state: ApiState, console_dir: Option<&Path>) -> Router {
         )
         // Workspace setup: where data lives, uploads, imports, profiles, activation.
         .route("/v1/workspace", get(workspace::workspace_info))
+        .route(
+            "/v1/progress/{token}",
+            get(progress::get_progress).delete(progress::cancel_progress),
+        )
+        .route(
+            "/v1/points/read",
+            post(points::read_points_handler)
+                .layer(DefaultBodyLimit::max(points::POINT_FILE_BODY_LIMIT)),
+        )
         .route("/v1/workspace/jobs", get(workspace::list_jobs))
         .route(
             "/v1/workspace/jobs/{job_id}",

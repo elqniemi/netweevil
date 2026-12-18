@@ -33,6 +33,13 @@ JSON and YAML documents can also carry the same `snap`, `connectivity`,
 as a route request. A CSV file uses the default values. See
 [Routing](routing.md#route-request-fields).
 
+Point sets and OD pairs can also come from a GeoPackage, GeoJSON or
+GeoParquet file, and a request document can name such a file in place of its
+points. See [Points from GIS files](point-files.md).
+
+Long batches show a progress line, and the API reports their progress. See
+[Progress and cancellation](progress.md).
+
 ## Output formats
 
 The `--out` extension selects the format. Without `--out`, the CLI writes

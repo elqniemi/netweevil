@@ -57,7 +57,9 @@ fn string_literal(segment: &str) -> Option<String> {
 }
 
 /// Method routers (`get(`, `.post(`, `axum::routing::delete(`) in one
-/// `.route(...)` call, and the method of a `planned(` analysis; handler names such as `get_job(` do not match.
+/// `.route(...)` call, and the method of a `planned(` analysis (`many(` is
+/// one with a larger body limit); handler names such as `get_job(` do not
+/// match.
 fn route_methods(segment: &str) -> Vec<&'static str> {
     let bytes = segment.as_bytes();
     let mut methods = Vec::new();
@@ -76,7 +78,7 @@ fn route_methods(segment: &str) -> Vec<&'static str> {
             from = at + needle.len();
         }
     }
-    if segment.contains("planned(&state, ") {
+    if segment.contains("planned(&state, ") || segment.contains("many(Analysis::") {
         let get = ["Analysis::H3Network", "Analysis::Tiles"];
         let get = get.iter().any(|analysis| segment.contains(analysis));
         methods.push(if get { "get" } else { "post" });

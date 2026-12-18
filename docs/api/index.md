@@ -45,8 +45,21 @@ The service also sends its own description:
 - The `/v1/arrow/*` endpoints return bulk results as Arrow IPC streams,
   Parquet files or CSV. See [Arrow tables](arrow.md).
 
+- `POST /v1/points/read` accepts a GIS file as the request body and sends
+  its points. See [Points from GIS files](../guides/point-files.md).
+
 The service allows requests from all origins (CORS). It has no
 authentication. Do not expose it to a network that you do not trust.
+
+The operations that take lists of points accept bodies up to 256 MB. Other
+JSON operations accept 2 MB.
+
+## Progress and cancellation
+
+An analysis request can carry the header `X-NetWeevil-Progress` with a token.
+`GET /v1/progress/{token}` then sends the stage and the count of the running
+analysis, and `DELETE /v1/progress/{token}` stops it. See
+[Progress and cancellation](../guides/progress.md).
 
 ## Request and response envelopes
 

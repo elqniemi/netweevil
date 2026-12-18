@@ -18,6 +18,26 @@ All notable changes to NetWeevil are in this file.
 
 ### Added
 
+- Progress and cancellation for long analyses. An analysis request with the
+  header `X-NetWeevil-Progress: <token>` reports its stage, its count and its
+  elapsed time on `GET /v1/progress/{token}`. `DELETE /v1/progress/{token}`
+  asks the analysis to stop; its request then answers with status 409. An
+  analysis with a token also stops when its client closes the connection.
+  The commands under `analyze`, `plan` and `experiment` show a progress line
+  on stderr (`--progress auto`, `on` or `off`). The handle behind both is
+  `netweevil_core::progress`. See the guide "Progress and cancellation".
+- Points of an analysis from GIS files. `analyze od`, `matrix`,
+  `accessibility` and `service-area` read their points from GeoJSON, CSV,
+  GeoPackage and GeoParquet files (`--pairs`, `--origins`, `--destinations`,
+  with `--origins-layer`, `--destinations-layer`, `--pairs-layer`,
+  `--id-column` and `--crs`). Request documents of the command line name a
+  file in place of a point list: `origins_file`, `destinations_file`,
+  `points_file`, `stops_file`, `waypoints_file`, `origin_file`,
+  `destination_file` and `pairs_file`. A file in another coordinate system is
+  reprojected. A line gives a pair from its first to its last vertex; an area
+  gives its centre, with a warning. `POST /v1/points/read` reads an uploaded
+  file and returns its points, for clients that have no GIS reader. See the
+  guide "Points from GIS files".
 - QGIS plugin: the Service Area tab takes any number of origins (the limit of
   500 lines is gone) and has a **Max geometry points** field for
   `returns.max_geometry_points` of road and transit service areas. **Add
@@ -719,6 +739,10 @@ All notable changes to NetWeevil are in this file.
 
 ### Changed
 
+- The analyses that take point lists accept request bodies up to 256 MB
+  (matrix, OD, service area, accessibility, batches, map matching, vehicle
+  routing, location-allocation and scenario batches). The limit was 2 MB,
+  which a service area of about 30,000 origins reached.
 - `dataset import` from OSM needs about a third of the memory and less time.
   The Netherlands extract peaks at 3.6 GB instead of 11.1 GB and takes 237 s
   instead of 334 s. The bundles are the same. Topology, names and elevation

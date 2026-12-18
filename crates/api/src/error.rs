@@ -134,7 +134,9 @@ impl ApiError {
     }
 
     pub(crate) fn from_execution_error(error: anyhow::Error) -> Self {
-        if let Some(unavailable) = crate::transit_feeds::unavailable(&error) {
+        if crate::progress::is_cancelled(&error) {
+            Self::conflict(netweevil_core::progress::Cancelled.to_string())
+        } else if let Some(unavailable) = crate::transit_feeds::unavailable(&error) {
             unavailable
         } else if let Some(failure) = analysis_failure(&error) {
             Self {

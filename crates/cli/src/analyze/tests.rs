@@ -861,3 +861,95 @@ fn vrp_fixture_example_runs() {
     let vroom = std::fs::read_to_string(repository().join("examples/api/vrp_vroom.json")).unwrap();
     netweevil_fleetplan::vrp::io::vroom::parse_vroom(&vroom).expect("VROOM example");
 }
+
+#[test]
+fn point_file_flags_reach_the_reader() {
+    let AnalyzeCommand::Matrix(args) = parse_analyze(&[
+        "matrix",
+        "--dataset",
+        "groningen",
+        "--profile",
+        "car.yml",
+        "--origins",
+        "city.gpkg",
+        "--origins-layer",
+        "homes",
+        "--destinations",
+        "city.gpkg",
+        "--destinations-layer",
+        "shops",
+        "--id-column",
+        "name",
+        "--crs",
+        "EPSG:28992",
+    ]) else {
+        panic!("expected analyze matrix command");
+    };
+    let origins = args.points.file(&args.origins, args.origins_layer.as_ref());
+    assert_eq!(origins.layer.as_deref(), Some("homes"));
+    assert_eq!(origins.id_column.as_deref(), Some("name"));
+    assert_eq!(origins.crs.as_deref(), Some("EPSG:28992"));
+    let destinations = args
+        .points
+        .file(&args.destinations, args.destinations_layer.as_ref());
+    assert_eq!(destinations.layer.as_deref(), Some("shops"));
+
+    let AnalyzeCommand::ServiceArea(args) = parse_analyze(&[
+        "service-area",
+        "--dataset",
+        "groningen",
+        "--profile",
+        "car.yml",
+        "--request",
+        "reach.json",
+        "--origins",
+        "stops.geojson",
+    ]) else {
+        panic!("expected analyze service-area command");
+    };
+    assert_eq!(args.origins.as_deref(), Some(Path::new("stops.geojson")));
+    let AnalyzeCommand::Od(args) = parse_analyze(&[
+        "od",
+        "--dataset",
+        "groningen",
+        "--profile",
+        "car.yml",
+        "--pairs",
+        "trips.gpkg",
+        "--pairs-layer",
+        "trips",
+    ]) else {
+        panic!("expected analyze od command");
+    };
+    assert_eq!(args.pairs_layer.as_deref(), Some("trips"));
+}
+
+#[test]
+fn gis_readers_give_points_and_pairs_of_a_geojson_file() {
+    let folder = std::env::temp_dir().join(format!("netweevil-cli-points-{}", std::process::id()));
+    fs::create_dir_all(&folder).unwrap();
+    let path = folder.join("city.geojson");
+    let document = serde_json::json!({"type": "FeatureCollection", "features": [
+        {"type": "Feature", "properties": {"name": "home"},
+         "geometry": {"type": "Point", "coordinates": [6.55, 53.21]}},
+        {"type": "Feature", "properties": {"name": "commute"},
+         "geometry": {"type": "LineString", "coordinates": [[6.55, 53.21], [6.57, 53.22]]}}
+    ]});
+    fs::write(&path, document.to_string()).unwrap();
+    let reference = netweevil_query::PointFileReference {
+        id_column: Some("name".into()),
+        ..netweevil_query::PointFileReference::new(&path)
+    };
+    let points = (GIS_POINT_FILE_READERS.points)(&reference).unwrap();
+    assert_eq!(points.len(), 2);
+    assert_eq!((points[0].id.as_str(), points[0].lon), ("home", 6.55));
+    let pairs = (GIS_POINT_FILE_READERS.pairs)(&reference).unwrap();
+    assert_eq!(pairs.len(), 1);
+    assert_eq!(pairs[0].pair_id, "commute");
+    assert_eq!(pairs[0].origin.id, "commute:source");
+    assert_eq!(
+        (pairs[0].destination.lon, pairs[0].destination.lat),
+        (6.57, 53.22)
+    );
+    let _ = fs::remove_dir_all(&folder);
+}

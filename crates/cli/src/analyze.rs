@@ -20,7 +20,7 @@ use netweevil_query::{
     MatrixResult, OdResult, PreparedRoutingEngine, RouteBatchResult, RouteRequest, RouteResult,
     ScenarioBatchRequest, ScenarioBatchResult, ServiceAreaResult, ServiceAreaSequenceRequest,
     ServiceAreaSequenceResult, TemporalRequestOptions, TripResult, analysis_failure,
-    execute_scenario_batch, load_betweenness_request, load_od_pairs, load_point_set,
+    execute_scenario_batch, load_betweenness_request, load_od_pairs_from, load_point_set_from,
     load_route_batch, load_route_request, load_scenario_batch_request, load_service_area_request,
     load_service_area_sequence_request, load_trip_request, read_request_document,
 };
@@ -278,9 +278,16 @@ pub(crate) struct OdArgs {
     /// Routing profile file (YAML or TOML).
     #[arg(long)]
     profile: PathBuf,
-    /// Origin-destination pairs (JSON, YAML or CSV).
+    /// Origin-destination pairs: a request document (JSON, YAML), a CSV
+    /// table, or a GIS file with one line for each pair (GeoPackage,
+    /// GeoJSON, GeoParquet).
     #[arg(long)]
     pairs: PathBuf,
+    /// Layer of the pairs file, for a GeoPackage with more than one.
+    #[arg(long, value_name = "LAYER")]
+    pairs_layer: Option<String>,
+    #[command(flatten)]
+    points: PointFileArgs,
     #[command(flatten)]
     temporal: TemporalOverrideArgs,
     #[command(flatten)]
@@ -299,12 +306,21 @@ pub(crate) struct MatrixArgs {
     /// Routing profile file (YAML or TOML).
     #[arg(long)]
     profile: PathBuf,
-    /// Origin point set (JSON, YAML or CSV).
+    /// Origin point set: a request document (JSON, YAML), a CSV table, or
+    /// a GIS point file (GeoPackage, GeoJSON, GeoParquet).
     #[arg(long)]
     origins: PathBuf,
-    /// Destination point set (JSON, YAML or CSV).
+    /// Destination point set, in the same formats.
     #[arg(long)]
     destinations: PathBuf,
+    /// Layer of the origins file, for a GeoPackage with more than one.
+    #[arg(long, value_name = "LAYER")]
+    origins_layer: Option<String>,
+    /// Layer of the destinations file, for a GeoPackage with more than one.
+    #[arg(long, value_name = "LAYER")]
+    destinations_layer: Option<String>,
+    #[command(flatten)]
+    points: PointFileArgs,
     #[command(flatten)]
     temporal: TemporalOverrideArgs,
     #[command(flatten)]
@@ -323,13 +339,22 @@ pub(crate) struct AccessibilityArgs {
     /// Routing profile file (YAML or TOML).
     #[arg(long)]
     profile: PathBuf,
-    /// Origin point set (JSON, YAML or CSV).
+    /// Origin point set: a request document (JSON, YAML), a CSV table, or
+    /// a GIS point file (GeoPackage, GeoJSON, GeoParquet).
     #[arg(long)]
     origins: PathBuf,
-    /// Destination category as `category=path` to a point set. Repeat it for
-    /// each category.
+    /// Destination category as `category=path` to a point set, in the same
+    /// formats. Repeat it for each category.
     #[arg(long = "destination")]
     destinations: Vec<String>,
+    /// Layer of the origins file, for a GeoPackage with more than one.
+    #[arg(long, value_name = "LAYER")]
+    origins_layer: Option<String>,
+    /// Layer of the destination files, for GeoPackages with more than one.
+    #[arg(long, value_name = "LAYER")]
+    destinations_layer: Option<String>,
+    #[command(flatten)]
+    points: PointFileArgs,
     /// Travel time thresholds in seconds, separated by commas.
     #[arg(long, value_delimiter = ',', default_values_t = [300.0, 600.0, 900.0, 1200.0])]
     thresholds_s: Vec<f64>,
@@ -368,6 +393,15 @@ pub(crate) struct ServiceAreaArgs {
     /// Request file (JSON or YAML).
     #[arg(long)]
     request: PathBuf,
+    /// Point file with the origins (GeoPackage, GeoJSON, GeoParquet, CSV, or
+    /// a point-set document). They replace the origins of the request.
+    #[arg(long)]
+    origins: Option<PathBuf>,
+    /// Layer of the origins file, for a GeoPackage with more than one.
+    #[arg(long, value_name = "LAYER")]
+    origins_layer: Option<String>,
+    #[command(flatten)]
+    points: PointFileArgs,
     #[command(flatten)]
     temporal: TemporalOverrideArgs,
     #[command(flatten)]
@@ -376,6 +410,33 @@ pub(crate) struct ServiceAreaArgs {
     /// JSON to the runs directory.
     #[arg(long)]
     out: Option<PathBuf>,
+}
+
+/// How the GIS point files of a command are read (GeoPackage, GeoJSON,
+/// GeoParquet, CSV). Request documents (JSON, YAML) do not use these.
+#[derive(Args, Debug, Clone, Default)]
+pub(crate) struct PointFileArgs {
+    /// Attribute with the ids of the points of a GIS point file. Without it
+    /// the ids are the feature ids, the `fid` or `id` attribute, or the row
+    /// numbers.
+    #[arg(long, value_name = "COLUMN")]
+    id_column: Option<String>,
+    /// CRS of a GIS point file that does not declare one, such as
+    /// `EPSG:28992`. A GeoPackage declares its own.
+    #[arg(long, value_name = "CRS")]
+    crs: Option<String>,
+}
+
+impl PointFileArgs {
+    /// The file at `path`, read with these options and `layer`.
+    fn file(&self, path: &Path, layer: Option<&String>) -> netweevil_query::PointFileReference {
+        netweevil_query::PointFileReference {
+            layer: layer.cloned(),
+            id_column: self.id_column.clone(),
+            crs: self.crs.clone(),
+            ..netweevil_query::PointFileReference::new(path)
+        }
+    }
 }
 
 #[derive(Args, Debug)]
@@ -938,7 +999,8 @@ pub(crate) fn analyze_route_batch(paths: &WorkspacePaths, args: RouteBatchArgs) 
 pub(crate) fn analyze_od(paths: &WorkspacePaths, args: OdArgs) -> Result<()> {
     let profile = load_profile(&args.profile)?;
     profile.validate()?;
-    let mut request = load_od_pairs(&args.pairs)?;
+    let pairs = args.points.file(&args.pairs, args.pairs_layer.as_ref());
+    let mut request = load_od_pairs_from(&pairs)?;
     args.temporal.apply_to(&mut request.temporal)?;
     args.cost.apply_to(paths, &mut request.temporal)?;
     if args.out.as_deref().is_some_and(output_needs_geometry)
@@ -980,8 +1042,12 @@ pub(crate) fn analyze_od(paths: &WorkspacePaths, args: OdArgs) -> Result<()> {
 pub(crate) fn analyze_matrix(paths: &WorkspacePaths, args: MatrixArgs) -> Result<()> {
     let profile = load_profile(&args.profile)?;
     profile.validate()?;
-    let mut origins = load_point_set(&args.origins)?;
-    let mut destinations = load_point_set(&args.destinations)?;
+    let origins = args.points.file(&args.origins, args.origins_layer.as_ref());
+    let mut origins = load_point_set_from(&origins)?;
+    let destinations = args
+        .points
+        .file(&args.destinations, args.destinations_layer.as_ref());
+    let mut destinations = load_point_set_from(&destinations)?;
     apply_matrix_temporal_overrides(&args.temporal, &mut origins, &mut destinations)?;
     args.cost.apply_to(paths, &mut origins.temporal)?;
     inline_cost_model_layers(paths, destinations.temporal.cost_model.as_mut())?;
@@ -1031,10 +1097,13 @@ pub(crate) fn analyze_matrix(paths: &WorkspacePaths, args: MatrixArgs) -> Result
 pub(crate) fn analyze_accessibility(paths: &WorkspacePaths, args: AccessibilityArgs) -> Result<()> {
     let profile = load_profile(&args.profile)?;
     profile.validate()?;
-    let mut origins = load_point_set(&args.origins)?;
+    let origins = args.points.file(&args.origins, args.origins_layer.as_ref());
+    let mut origins = load_point_set_from(&origins)?;
     args.temporal.apply_to(&mut origins.temporal)?;
     args.cost.apply_to(paths, &mut origins.temporal)?;
-    let categories = load_accessibility_categories(&args.destinations)?;
+    let categories = load_accessibility_categories(&args.destinations, |path| {
+        args.points.file(path, args.destinations_layer.as_ref())
+    })?;
     let request = AccessibilityRequest {
         impedance: match args.impedance {
             ImpedanceArg::TravelTime => netweevil_query::AccessibilityImpedance::TravelTime,
@@ -1085,7 +1154,14 @@ pub(crate) fn analyze_accessibility(paths: &WorkspacePaths, args: AccessibilityA
 pub(crate) fn analyze_service_area(paths: &WorkspacePaths, args: ServiceAreaArgs) -> Result<()> {
     let profile = load_profile(&args.profile)?;
     profile.validate()?;
-    let mut request = load_service_area_request(&args.request)?;
+    let mut request = match &args.origins {
+        Some(origins) => {
+            let origins = args.points.file(origins, args.origins_layer.as_ref());
+            let origins = load_point_set_from(&origins)?.points;
+            netweevil_query::load_service_area_request_with_origins(&args.request, origins)?
+        }
+        None => load_service_area_request(&args.request)?,
+    };
     args.temporal.apply_to(&mut request.temporal)?;
     args.cost.apply_to(paths, &mut request.temporal)?;
     if args.out.as_deref().is_some_and(output_needs_geometry) {
@@ -1907,7 +1983,10 @@ pub(crate) fn run_matrix_analysis(
     )
 }
 
-fn load_accessibility_categories(specs: &[String]) -> Result<Vec<AccessibilityCategoryRequest>> {
+fn load_accessibility_categories(
+    specs: &[String],
+    file: impl Fn(&Path) -> netweevil_query::PointFileReference,
+) -> Result<Vec<AccessibilityCategoryRequest>> {
     if specs.is_empty() {
         anyhow::bail!(
             "at least one --destination category=path argument is required for accessibility analysis"
@@ -1924,7 +2003,7 @@ fn load_accessibility_categories(specs: &[String]) -> Result<Vec<AccessibilityCa
                 anyhow::bail!("destination spec '{spec}' has an empty category");
             }
             let path = PathBuf::from(path.trim());
-            let destinations = load_point_set(&path).with_context(|| {
+            let destinations = load_point_set_from(&file(&path)).with_context(|| {
                 format!("loading accessibility destinations {}", path.display())
             })?;
             Ok(AccessibilityCategoryRequest {
@@ -2917,6 +2996,7 @@ mod barebones;
 mod location_allocation;
 mod point_file;
 pub(crate) use location_allocation::analyze_location_allocation;
+pub(crate) use point_file::GIS_READERS as GIS_POINT_FILE_READERS;
 mod vrp;
 pub(crate) use vrp::{analyze_vrp, read_fleet};
 
