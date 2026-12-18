@@ -6,6 +6,8 @@
 use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
+// Only the Unix-only CLI reference test runs a command.
+#[cfg(unix)]
 use std::process::Command;
 
 fn repository() -> PathBuf {
