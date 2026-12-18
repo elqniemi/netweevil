@@ -533,6 +533,8 @@ async fn tool_errors_say_what_to_change() {
 
 #[tokio::test]
 async fn files_outside_the_workspace_are_refused() {
+    // Only the Unix symlink check below uses `workspace`.
+    #[cfg_attr(not(unix), allow(unused_variables))]
     let (server, workspace) = server();
     let outside =
         std::env::temp_dir().join(format!("netweevil-mcp-outside-{}.csv", std::process::id()));
