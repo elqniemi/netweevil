@@ -57,7 +57,7 @@ pub fn read_traffic_manifest(paths: &WorkspacePaths, traffic_id: &str) -> Result
     if !path.exists() {
         bail!("unknown traffic set '{traffic_id}'; import it with `netweevil traffic import`");
     }
-    read_json(path)
+    read_json(path).map(|manifest| relocated(paths, manifest))
 }
 
 pub fn read_traffic_manifests(paths: &WorkspacePaths) -> Result<Vec<TrafficManifest>> {
@@ -65,7 +65,15 @@ pub fn read_traffic_manifests(paths: &WorkspacePaths) -> Result<Vec<TrafficManif
     if !dir.exists() {
         return Ok(Vec::new());
     }
-    list_json_files(dir)?.into_iter().map(read_json).collect()
+    list_json_files(dir)?
+        .into_iter()
+        .map(|path| read_json(path).map(|manifest| relocated(paths, manifest)))
+        .collect()
+}
+
+fn relocated(paths: &WorkspacePaths, mut manifest: TrafficManifest) -> TrafficManifest {
+    crate::relocate_bundle_path(paths, &mut manifest.bundle.path);
+    manifest
 }
 
 #[derive(Serialize, Deserialize)]

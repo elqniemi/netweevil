@@ -519,6 +519,8 @@ fn round_trips_compiled_profile_bundle_with_turn_costs() {
         time_downward_weight: weights.clone().into(),
         distance_upward_weight: weights.clone().into(),
         distance_downward_weight: weights.clone().into(),
+        lower_bound_upward_weight: Default::default(),
+        lower_bound_downward_weight: Default::default(),
     });
     write_compiled_profile_bundle(file.path(), &bundle).expect("fixed-point bundle serializes");
     let read = read_compiled_profile_bundle(file.path()).expect("fixed-point bundle reads");
@@ -541,6 +543,39 @@ fn round_trips_compiled_profile_bundle_with_turn_costs() {
     }
     assert_eq!(read.edge_metrics[0].travel_time_s(), Some(12.0));
     assert_eq!(read.edge_metrics[0].generalized_cost(), Some(18.0));
+    // A bundle without lower-bound weights reads as one without them.
+    assert!(acceleration.lower_bound_upward_weight.is_empty());
+    assert!(acceleration.lower_bound_downward_weight.is_empty());
+
+    // Lower-bound weights follow everything else, so the file of a profile
+    // that stores them starts with the file of the same profile without
+    // them, which is all that a reader from before they existed looks at.
+    let without = std::fs::read(file.path()).expect("bundle bytes");
+    let lower_bounds = vec![0, 12344, 7, CCH_WEIGHT_INFINITY];
+    let compiled = bundle.acceleration.as_mut().expect("acceleration");
+    compiled.lower_bound_upward_weight = lower_bounds.clone().into();
+    compiled.lower_bound_downward_weight = lower_bounds.clone().into();
+    write_compiled_profile_bundle(file.path(), &bundle).expect("bundle with lower bounds");
+    let with = std::fs::read(file.path()).expect("bundle bytes");
+    assert!(with.len() > without.len());
+    assert_eq!(&with[..without.len()], &without[..]);
+    let read = read_compiled_profile_bundle(file.path()).expect("bundle with lower bounds reads");
+    let acceleration = read.acceleration.expect("acceleration retained");
+    for actual in [
+        &acceleration.lower_bound_upward_weight,
+        &acceleration.lower_bound_downward_weight,
+    ] {
+        assert!(actual.is_shared());
+        assert_eq!(actual, &lower_bounds);
+    }
+    assert_eq!(acceleration.upward_weight, weights);
+
+    // Sets of another length than the cost weights are not written.
+    let compiled = bundle.acceleration.as_mut().expect("acceleration");
+    compiled.lower_bound_downward_weight = vec![1, 2].into();
+    let error = write_compiled_profile_bundle(file.path(), &bundle)
+        .expect_err("inconsistent lower bounds are rejected");
+    assert!(error.to_string().contains("lower-bound downward weights"));
 }
 
 #[test]
@@ -701,6 +736,119 @@ fn dataset_manifests_without_compaction_still_parse_and_write_unchanged() {
     assert!(written["compaction"].get("shape_point_count").is_none());
     let read: DatasetManifest = serde_json::from_value(written).expect("manifest parses");
     assert_eq!(read.compaction, manifest.compaction);
+}
+
+/// A workspace that was prepared in one place and copied to another reads
+/// its bundles from the copy, and `cache prune` keeps them.
+#[test]
+fn a_copied_workspace_reads_its_bundles_from_the_copy() {
+    use crate::manifest::{BundleRef, CompiledProfileManifest, DatasetManifest};
+
+    let unique = format!(
+        "{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("system clock should be after unix epoch")
+            .as_nanos()
+    );
+    let prepared_root = std::env::temp_dir().join(format!("netweevil-prepared-{unique}"));
+    let copied_root = std::env::temp_dir().join(format!("netweevil-copied-{unique}"));
+    let prepared = super::WorkspacePaths::discover(&prepared_root).expect("workspace");
+    let bundle = |dir: &Path, name: &str| {
+        let path = dir.join(name);
+        std::fs::write(&path, b"NWSECB09").expect("bundle written");
+        BundleRef {
+            bundle_id: CacheBundleId::new(name),
+            path: path.display().to_string(),
+        }
+    };
+    let topology = bundle(&prepared.topology_bundles_dir, "topology-a.bin");
+    let mut dataset: DatasetManifest = serde_json::from_value(serde_json::json!({
+        "dataset_id": "city",
+        "label": "city",
+        "source_path": "city.osm.pbf",
+        "source_size_bytes": 1,
+        "imported_at": "2026-01-01T00:00:00Z",
+        "build_stage": "topology_ready",
+    }))
+    .expect("dataset manifest");
+    dataset.topology_bundle = Some(topology.clone());
+    dataset.acceleration_bundle = Some(bundle(
+        &prepared.acceleration_bundles_dir,
+        "acceleration-a.bin",
+    ));
+    // A bundle that is in no copy keeps the path the manifest gives.
+    dataset.elevation_bundle = Some(BundleRef {
+        bundle_id: CacheBundleId::new("elevation-a.bin"),
+        path: prepared
+            .elevation_bundles_dir
+            .join("elevation-a.bin")
+            .display()
+            .to_string(),
+    });
+    super::write_dataset_manifest(&prepared, &dataset).expect("dataset manifest");
+    let compiled = CompiledProfileManifest {
+        compile_id: "city-car".to_string(),
+        dataset_id: netweevil_core::DatasetId::new("city"),
+        profile_id: "car".to_string(),
+        profile: serde_json::from_value(serde_json::json!({
+            "profile": {"id": "car", "label": "Car", "mode": "car", "defaults_pack": "test"}
+        }))
+        .expect("profile document"),
+        defaults_pack: "test".to_string(),
+        mode: TravelMode::Car,
+        created_at: "2026-01-01T00:00:00Z".to_string(),
+        topology_bundle_id: Some(topology.bundle_id.clone()),
+        edge_count: None,
+        bundle: bundle(&prepared.metric_bundles_dir, "metric-a.bin"),
+    };
+    super::write_compiled_profile_manifest(&prepared, &compiled).expect("compiled manifest");
+
+    // In the place of the import the stored paths are used as they are.
+    let read = super::read_dataset_manifest(&prepared, "city").expect("manifest");
+    assert_eq!(read.topology_bundle, dataset.topology_bundle);
+    assert_eq!(read.elevation_bundle, dataset.elevation_bundle);
+
+    std::fs::rename(&prepared_root, &copied_root).expect("workspace moved");
+    let copied = super::WorkspacePaths::discover(&copied_root).expect("workspace");
+    let here = |dir: &Path, name: &str| dir.join(name).display().to_string();
+    for read in [
+        super::read_dataset_manifest(&copied, "city").expect("manifest"),
+        super::read_dataset_manifests(&copied)
+            .expect("manifests")
+            .remove(0),
+    ] {
+        assert_eq!(
+            read.topology_bundle.expect("topology").path,
+            here(&copied.topology_bundles_dir, "topology-a.bin")
+        );
+        assert_eq!(
+            read.acceleration_bundle.expect("acceleration").path,
+            here(&copied.acceleration_bundles_dir, "acceleration-a.bin")
+        );
+        assert_eq!(read.elevation_bundle, dataset.elevation_bundle);
+    }
+    let read = super::read_compiled_profile_manifests(&copied).expect("manifests");
+    assert_eq!(
+        read[0].bundle.path,
+        here(&copied.metric_bundles_dir, "metric-a.bin")
+    );
+    let preview = super::prune_bundle_cache(&copied, true).expect("dry run");
+    assert!(preview.compiled_manifests.is_empty());
+    assert!(preview.bundle_files.is_empty());
+
+    // A path of another system resolves by the names below the state
+    // directory.
+    let mut path = r"C:\Users\someone\work\.netweevil\bundles\metrics\metric-a.bin".to_string();
+    super::relocate_bundle_path(&copied, &mut path);
+    assert_eq!(path, here(&copied.metric_bundles_dir, "metric-a.bin"));
+    // A path outside any workspace is left alone.
+    let mut path = "/elsewhere/metric-a.bin".to_string();
+    super::relocate_bundle_path(&copied, &mut path);
+    assert_eq!(path, "/elsewhere/metric-a.bin");
+
+    std::fs::remove_dir_all(copied_root).expect("temporary workspace removed");
 }
 
 /// A compiled profile with its search arrays reads back as views of the
