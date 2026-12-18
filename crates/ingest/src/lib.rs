@@ -21,6 +21,7 @@ mod import;
 pub mod indoor;
 mod mapping;
 mod memory;
+mod memory_check;
 pub mod network_edit;
 mod opening_hours;
 mod osm_change;
@@ -59,6 +60,11 @@ pub use mapping::{
 pub use memory::{
     BuiltNetwork, MEMORY_TOPOLOGY_BUNDLE_ID, NetworkBuildOptions, build_network_from_pbf_bytes,
 };
+pub use memory_check::{
+    MemoryEstimate, check_compile_memory, check_import_memory, estimate_compile_memory,
+    estimate_import_memory, memory_check, set_memory_check,
+};
+pub use netweevil_core::{MemoryLimit, memory_limit};
 pub use opening_hours::parse_access_schedule;
 pub use osm_features::{
     OsmFeature, OsmFeatureGeometry, OsmFeatureQuery, OsmFeatureScan, OsmTagFilter,

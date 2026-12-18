@@ -111,6 +111,10 @@ default mode in two ways:
   `returns.geometry`. Otherwise `geometry_wkt` holds the straight line
   between the two points. The default mode puts the route line in every CSV
   row, which is most of the memory and most of the file of a large matrix.
+- The times and costs are those of the `.json` result. The default CSV adds
+  them up along the route line, so its values can differ from them in the
+  last digits. The largest difference in a 150 × 150 matrix of Groningen was
+  5 parts in 10^15.
 
 ## What the budget counts
 
@@ -252,6 +256,8 @@ process is stopped for lack of memory, the result does not fit: write a
 ## Related pages
 
 - [Batch analysis](batch-analysis.md) for the commands and their inputs.
+- [Continent-scale routing](continent-scale.md) for a data set whose files
+  are larger than memory.
 - [Service areas](service-areas.md).
 - [Progress and cancellation](progress.md).
 - [HTTP API reference](../api/reference.md) for the request fields.

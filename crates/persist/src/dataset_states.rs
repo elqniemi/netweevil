@@ -43,7 +43,12 @@ pub fn dataset_states(paths: &WorkspacePaths, dataset_id: &str) -> Result<Vec<Da
     }
     let mut states = crate::list_json_files(&directory)?
         .into_iter()
-        .map(read_json::<DatasetState>)
+        .map(|path| {
+            read_json::<DatasetState>(path).map(|mut state| {
+                state.manifest = crate::relocated_dataset(paths, state.manifest);
+                state
+            })
+        })
         .collect::<Result<Vec<_>>>()?;
     states.sort_by_key(|state| state.state);
     Ok(states)

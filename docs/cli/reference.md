@@ -132,6 +132,9 @@ Options:
           
           [default: 1]
 
+      --skip-memory-check
+          Import an OSM extract even when it is estimated to need more memory than this machine has. Without this flag such an import stops before it starts and reports both numbers
+
   -h, --help
           Print help (see a summary with '-h')
 ```
@@ -2471,6 +2474,7 @@ Options:
       --output <OUTPUT>      Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
       --profile <PROFILE>    Routing profile file (YAML or TOML)
       --progress <PROGRESS>  Progress line of long analyses on stderr: `auto` shows it on a terminal, `on` always [default: auto] [possible values: auto, on, off]
+      --skip-memory-check    Compile even when the compile is estimated to need more memory than this machine has. Without this flag such a compile stops before it starts and reports both numbers
   -h, --help                 Print help
 ```
 

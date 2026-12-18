@@ -164,6 +164,8 @@ pub(crate) fn clear_acceleration_weights(metrics: &mut CompiledProfileBundle) {
             &mut acceleration.time_downward_weight,
             &mut acceleration.distance_upward_weight,
             &mut acceleration.distance_downward_weight,
+            &mut acceleration.lower_bound_upward_weight,
+            &mut acceleration.lower_bound_downward_weight,
         ] {
             *weights = Default::default();
         }

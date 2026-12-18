@@ -599,6 +599,10 @@ pub(crate) fn build_routing_graph_with_weights(
     } else {
         metrics.routing_graph().cloned()
     };
+    // Stored lower-bound weights belong to the stored arrays and to the
+    // cost weights of the bundle: a graph with other transitions or other
+    // weights customizes its own.
+    let stored_lower_bounds = stored.is_some() && weights.is_none();
     let arrays = match stored {
         Some(arrays) => {
             arrays
@@ -643,7 +647,15 @@ pub(crate) fn build_routing_graph_with_weights(
         acceleration: if options.include_temporal_materialized_directions {
             None
         } else {
-            build_acceleration_graph(metrics, weights, acceleration, edge_count)?.map(Arc::new)
+            build_acceleration_graph(metrics, weights, acceleration, edge_count)?.map(|graph| {
+                if stored_lower_bounds
+                    && let Some(bounds) = LowerBoundWeights::stored(&graph.metrics, &graph.source)
+                {
+                    // The lock is new, so nothing is in it yet.
+                    let _ = graph.lower_bounds.set(Some(bounds));
+                }
+                Arc::new(graph)
+            })
         },
         acceleration_includes_failure_penalties: false,
         automaton: Arc::new(RestrictionAutomaton::build(&restrictions.sequences)),
@@ -1133,7 +1145,7 @@ impl AccelerationGraph {
         ranked: RankedCch,
     ) -> Self {
         Self {
-            unpack: UnpackTable::new(source.upward_head.len(), source.downward_tail.len()),
+            unpack: UnpackTable::new(&source),
             source,
             metrics,
             ranked,
@@ -1189,10 +1201,7 @@ impl AccelerationGraph {
             ranked,
             deferred_metric_weights: None,
             patched_from: None,
-            unpack: UnpackTable::new(
-                self.source.upward_head.len(),
-                self.source.downward_tail.len(),
-            ),
+            unpack: UnpackTable::new(&self.source),
             lower_bounds: std::sync::OnceLock::new(),
             temporal_bounds: std::sync::OnceLock::new(),
         })
@@ -1403,12 +1412,12 @@ pub(crate) fn build_acceleration_graph(
         );
     }
     Ok(Some(AccelerationGraph {
+        unpack: UnpackTable::new(&topology_source),
         source: topology_source,
         metrics,
         ranked,
         deferred_metric_weights: None,
         patched_from: None,
-        unpack: UnpackTable::new(upward_len, downward_len),
         lower_bounds: std::sync::OnceLock::new(),
         temporal_bounds: std::sync::OnceLock::new(),
     }))

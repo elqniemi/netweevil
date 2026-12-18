@@ -18,12 +18,18 @@ use crate::*;
 /// plus one. Ranks stay below `u32::MAX`, so the encoding holds for any arc
 /// count. The other two words are the positions of the triangle's downward
 /// and upward child arcs, so unpacking a known arc reads one entry instead
-/// of searching two adjacency rows. Arc positions index `u32` offset arrays
-/// and therefore fit a word. The arrays are zero-allocated, so only pages of
-/// arcs that some route has unpacked are ever committed.
+/// of searching two adjacency rows. The arrays are zero-allocated, so only
+/// pages of arcs that some route has unpacked are ever committed.
+///
+/// The arrays hold twelve bytes per arc and keep every page a route ever
+/// touched, and their words hold arc positions below 2^32 only. A hierarchy
+/// that is large ([`sparse_unpack`]) therefore has empty arrays and keeps its
+/// witnesses in an [`UnpackCache`] of bounded size. A witness is a function
+/// of the hierarchy and its weights, so both forms name the same triangles.
 pub(crate) struct UnpackTable {
     upward: Box<[AtomicU32]>,
     downward: Box<[AtomicU32]>,
+    cache: Option<UnpackCache>,
 }
 
 const UNPACK_UNKNOWN: u32 = 0;
@@ -31,14 +37,33 @@ const UNPACK_BASE_ARC: u32 = u32::MAX;
 const UNPACK_ENTRY_WIDTH: usize = 3;
 
 impl UnpackTable {
-    pub(crate) fn new(upward_len: usize, downward_len: usize) -> Self {
+    /// The empty table of the hierarchy `source`.
+    pub(crate) fn new(source: &DatasetAccelerationBundle) -> Self {
+        let (upward_len, downward_len) = (source.upward_head.len(), source.downward_tail.len());
+        Self::with_form(
+            upward_len,
+            downward_len,
+            sparse_unpack(source.state_count(), upward_len.max(downward_len)),
+        )
+    }
+
+    fn with_form(upward_len: usize, downward_len: usize, sparse: bool) -> Self {
+        if sparse {
+            return Self {
+                upward: Box::default(),
+                downward: Box::default(),
+                cache: Some(UnpackCache::default()),
+            };
+        }
         Self {
             upward: bytemuck::zeroed_slice_box(upward_len * UNPACK_ENTRY_WIDTH),
             downward: bytemuck::zeroed_slice_box(downward_len * UNPACK_ENTRY_WIDTH),
+            cache: None,
         }
     }
 
-    /// The witness word and the two child positions of one arc.
+    /// The witness word and the two child positions of one arc. Only for a
+    /// table without a cache.
     fn entry(&self, arc: HierarchyArc) -> &[AtomicU32] {
         let words = if arc.is_upward() {
             &self.upward
@@ -47,6 +72,75 @@ impl UnpackTable {
         };
         let start = arc.position * UNPACK_ENTRY_WIDTH;
         &words[start..start + UNPACK_ENTRY_WIDTH]
+    }
+}
+
+/// Shards of an [`UnpackCache`]; a power of two.
+const UNPACK_CACHE_SHARDS: usize = 64;
+
+/// Witnesses one shard holds before it is emptied. With 40 bytes for an
+/// entry, a cache holds at most about 40 MiB.
+const UNPACK_CACHE_SHARD_ENTRIES: usize = 1 << 14;
+
+/// Middle rank and child arc positions of a triangle, or `None` for a base
+/// arc.
+type Triangle = Option<(u32, u64, u64)>;
+
+/// The witnesses of the arcs unpacked lately, for a hierarchy too large for
+/// one table entry per arc. A full shard is emptied; its witnesses are found
+/// again when a route next needs them.
+struct UnpackCache {
+    shards: Box<[std::sync::Mutex<rustc_hash::FxHashMap<u64, Triangle>>]>,
+}
+
+impl Default for UnpackCache {
+    fn default() -> Self {
+        Self {
+            shards: (0..UNPACK_CACHE_SHARDS)
+                .map(|_| std::sync::Mutex::default())
+                .collect(),
+        }
+    }
+}
+
+impl UnpackCache {
+    /// The shard and key of an arc: its position and direction.
+    fn slot(
+        &self,
+        arc: HierarchyArc,
+    ) -> (&std::sync::Mutex<rustc_hash::FxHashMap<u64, Triangle>>, u64) {
+        let key = (arc.position as u64) << 1 | u64::from(arc.is_upward());
+        let shard = key.wrapping_mul(0x9e37_79b9_7f4a_7c15) >> (64 - UNPACK_CACHE_SHARDS.ilog2());
+        (&self.shards[shard as usize], key)
+    }
+
+    fn get(&self, arc: HierarchyArc) -> Option<Triangle> {
+        let (shard, key) = self.slot(arc);
+        shard
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get(&key)
+            .copied()
+    }
+
+    fn insert(&self, arc: HierarchyArc, triangle: Triangle) {
+        let (shard, key) = self.slot(arc);
+        let mut shard = shard
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if shard.len() >= UNPACK_CACHE_SHARD_ENTRIES {
+            shard.clear();
+        }
+        shard.insert(key, triangle);
+    }
+
+    /// Witnesses held; for tests.
+    #[cfg(test)]
+    fn len(&self) -> usize {
+        self.shards
+            .iter()
+            .map(|shard| shard.lock().expect("shard").len())
+            .sum()
     }
 }
 
@@ -143,12 +237,32 @@ pub(crate) fn push_unpacked_arc(
     arc: HierarchyArc,
     edge_indexes: &mut Vec<usize>,
 ) {
+    // The form of the table is tested once for a path and not once for each
+    // of its arcs, so the loop over a table without a cache is the loop it
+    // was before there was a cache.
+    if acceleration.unpack.cache.is_some() {
+        push_unpacked_arc_with(acceleration, stack, arc, edge_indexes, cached_children);
+    } else {
+        push_unpacked_arc_with(acceleration, stack, arc, edge_indexes, table_children);
+    }
+}
+
+/// [`push_unpacked_arc`] with the function that reads the children of an
+/// arc.
+#[inline(always)]
+fn push_unpacked_arc_with(
+    acceleration: &AccelerationGraph,
+    stack: &mut UnpackStack,
+    arc: HierarchyArc,
+    edge_indexes: &mut Vec<usize>,
+    children: impl Fn(&AccelerationGraph, HierarchyArc) -> Option<(HierarchyArc, HierarchyArc)>,
+) {
     let source = acceleration.source.as_ref();
     let stack = &mut stack.0;
     debug_assert!(stack.is_empty());
     stack.push(arc);
     while let Some(arc) = stack.pop() {
-        let Some((left, right)) = unpack_children(acceleration, arc) else {
+        let Some((left, right)) = children(acceleration, arc) else {
             edge_indexes.push(arc.head_edge(source) as usize);
             continue;
         };
@@ -165,7 +279,11 @@ pub(crate) fn push_unpacked_arc(
 /// is a base transition. Every unpacking path reads the same memoized
 /// witness from the graph's [`UnpackTable`], so summaries and explicit
 /// paths agree on the chosen decomposition.
+#[inline]
 pub(crate) fn unpack_witness(acceleration: &AccelerationGraph, arc: HierarchyArc) -> Option<u32> {
+    if acceleration.unpack.cache.is_some() {
+        return cached_unpack_triangle(acceleration, arc, &mut [0; 2]);
+    }
     unpack_triangle(acceleration, arc).map(|(middle, _, _)| middle)
 }
 
@@ -173,21 +291,70 @@ pub(crate) fn unpack_witness(acceleration: &AccelerationGraph, arc: HierarchyArc
 /// downward, then `middle -> head` upward. Equal to
 /// [`HierarchyArc::children`] of the witness, read from the memoized
 /// positions.
+#[inline]
 pub(crate) fn unpack_children(
     acceleration: &AccelerationGraph,
     arc: HierarchyArc,
 ) -> Option<(HierarchyArc, HierarchyArc)> {
+    if acceleration.unpack.cache.is_some() {
+        return cached_children(acceleration, arc);
+    }
+    table_children(acceleration, arc)
+}
+
+/// [`unpack_children`] from a table without a cache.
+#[inline]
+fn table_children(
+    acceleration: &AccelerationGraph,
+    arc: HierarchyArc,
+) -> Option<(HierarchyArc, HierarchyArc)> {
     let (middle, left, right) = unpack_triangle(acceleration, arc)?;
+    Some(triangle_children(
+        acceleration,
+        arc,
+        middle,
+        left as usize,
+        right as usize,
+    ))
+}
+
+/// [`unpack_children`] from the cache.
+#[inline]
+fn cached_children(
+    acceleration: &AccelerationGraph,
+    arc: HierarchyArc,
+) -> Option<(HierarchyArc, HierarchyArc)> {
+    let mut positions = [0; 2];
+    let middle = cached_unpack_triangle(acceleration, arc, &mut positions)?;
+    Some(triangle_children(
+        acceleration,
+        arc,
+        middle,
+        positions[0],
+        positions[1],
+    ))
+}
+
+/// The child arcs of `arc` over `middle`, at the positions `left` and
+/// `right`.
+#[inline]
+fn triangle_children(
+    acceleration: &AccelerationGraph,
+    arc: HierarchyArc,
+    middle: u32,
+    left: usize,
+    right: usize,
+) -> (HierarchyArc, HierarchyArc) {
     let children = (
         HierarchyArc {
             tail: arc.tail,
             head: middle,
-            position: left as usize,
+            position: left,
         },
         HierarchyArc {
             tail: middle,
             head: arc.head,
-            position: right as usize,
+            position: right,
         },
     );
     debug_assert_eq!(
@@ -195,11 +362,15 @@ pub(crate) fn unpack_children(
         arc.children(acceleration.source.as_ref(), middle),
         "memoized child positions name the witness triangle"
     );
-    Some(children)
+    children
 }
 
-/// Middle rank and child arc positions of an arc's memoized triangle.
-#[inline]
+/// Middle rank and child arc positions of an arc's memoized triangle, in a
+/// table without a cache: its arc positions fit a word (see
+/// [`sparse_unpack`]). Out of line, so that its callers are small enough to
+/// be inlined into the loops that unpack, and the triangle comes back in
+/// registers.
+#[inline(never)]
 fn unpack_triangle(acceleration: &AccelerationGraph, arc: HierarchyArc) -> Option<(u32, u32, u32)> {
     let entry = acceleration.unpack.entry(arc);
     // The witness word is published last with `Release`, so an `Acquire`
@@ -224,6 +395,31 @@ fn unpack_triangle(acceleration: &AccelerationGraph, arc: HierarchyArc) -> Optio
             entry[2].load(AtomicOrdering::Relaxed),
         )
     })
+}
+
+/// The middle rank of an arc's triangle in a table that keeps its witnesses
+/// in the cache, with the positions of the two child arcs in `positions`.
+/// The positions have any width, so they come back through memory. That
+/// memory belongs to this form alone: a caller that also reads a table
+/// without a cache keeps the values of that table in registers.
+#[inline(never)]
+fn cached_unpack_triangle(
+    acceleration: &AccelerationGraph,
+    arc: HierarchyArc,
+    positions: &mut [usize; 2],
+) -> Option<u32> {
+    let Some(cache) = acceleration.unpack.cache.as_ref() else {
+        panic!("hierarchy arc {} is outside the unpack table", arc.position);
+    };
+    let triangle = cache.get(arc).unwrap_or_else(|| {
+        let found = find_unpack_witness(acceleration, arc)
+            .map(|(middle, left, right)| (middle, left as u64, right as u64));
+        cache.insert(arc, found);
+        found
+    });
+    let (middle, left, right) = triangle?;
+    *positions = [left as usize, right as usize];
+    Some(middle)
 }
 
 /// Witness middle rank with the positions of its downward and upward child

@@ -468,6 +468,11 @@ impl<'a> SectionReader<'a> {
         Ok(reader)
     }
 
+    /// Whether every section was read.
+    pub(crate) fn is_at_end(&self) -> bool {
+        self.sections.len() == 0
+    }
+
     fn next_section(&mut self) -> Result<Cow<'a, [u8]>> {
         match self
             .sections
@@ -1164,6 +1169,25 @@ fn encode_compiled_profile(
     if let Some(arrays) = routing_graph {
         write_routing_graph(writer, arrays)?;
     }
+    // The lower-bound weight sets close the file when the profile has them.
+    // A bundle without them ends here, as every bundle did before they
+    // existed, so both kinds are read by one reader.
+    if let Some(acceleration) = &bundle.acceleration
+        && !acceleration.lower_bound_upward_weight.is_empty()
+    {
+        ensure_len(
+            "lower-bound upward weights",
+            acceleration.lower_bound_upward_weight.len(),
+            acceleration.upward_weight.len(),
+        )?;
+        ensure_len(
+            "lower-bound downward weights",
+            acceleration.lower_bound_downward_weight.len(),
+            acceleration.downward_weight.len(),
+        )?;
+        writer.write_raw::<u32>(&acceleration.lower_bound_upward_weight)?;
+        writer.write_raw::<u32>(&acceleration.lower_bound_downward_weight)?;
+    }
     Ok(())
 }
 
@@ -1239,6 +1263,8 @@ pub(crate) fn read_compiled_profile_sectioned(
                 time_downward_weight: reader.read_raw()?,
                 distance_upward_weight: reader.read_raw()?,
                 distance_downward_weight: reader.read_raw()?,
+                lower_bound_upward_weight: Column::new(),
+                lower_bound_downward_weight: Column::new(),
                 cost_weights_overflow: Some(acceleration.cost_weights_overflow),
             })
         })
@@ -1247,6 +1273,23 @@ pub(crate) fn read_compiled_profile_sectioned(
         .routing_graph
         .map(|graph| read_routing_graph(&mut reader, graph))
         .transpose()?;
+    let mut acceleration = acceleration;
+    if let Some(acceleration) = acceleration.as_mut()
+        && !reader.is_at_end()
+    {
+        acceleration.lower_bound_upward_weight = reader.read_raw()?;
+        acceleration.lower_bound_downward_weight = reader.read_raw()?;
+        ensure_len(
+            "lower-bound upward weights",
+            acceleration.lower_bound_upward_weight.len(),
+            acceleration.upward_weight.len(),
+        )?;
+        ensure_len(
+            "lower-bound downward weights",
+            acceleration.lower_bound_downward_weight.len(),
+            acceleration.downward_weight.len(),
+        )?;
+    }
 
     let mut bundle = CompiledProfileBundle {
         schema_version: header.schema_version,

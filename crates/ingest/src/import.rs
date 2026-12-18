@@ -17,6 +17,7 @@ use crate::acceleration::{RoadStates, build_dataset_acceleration_bundle_with_pro
 use crate::compact::CompactionOptions;
 use crate::dem::DemRaster;
 use crate::heap::release_freed;
+use crate::memory_check::{check_import_memory, estimate_import_memory};
 use crate::topology::{BuiltTopology, EnrichmentInputs, SnapshotTarget, build_topology_bundle};
 
 #[derive(Debug, Clone, Default)]
@@ -155,6 +156,21 @@ where
         .iter()
         .map(|path| source_size(path))
         .sum::<Result<u64>>()?;
+    // An import that cannot fit stops here, with the two numbers, and not
+    // later when the operating system kills the process.
+    let compaction_mode = options.compaction.map(|compaction| compaction.mode);
+    if crate::memory_check::memory_check()
+        && let Some(estimate) = estimate_import_memory(size, source_format, compaction_mode)
+        && let Some(limit) = netweevil_core::memory_limit()
+        && let Some(warning) = check_import_memory(estimate, limit, compaction_mode)?
+    {
+        emit_progress(
+            &mut progress,
+            DatasetImportStage::ScanRoutableObjects,
+            None,
+            format!("Warning: {warning}"),
+        );
+    }
     let enrichment = EnrichmentInputs {
         admin_boundaries: options.admin_boundaries.clone(),
         dem: options.dem.clone(),

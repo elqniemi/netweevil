@@ -809,6 +809,22 @@ fn load_or_compile_profile(
             )
         })?;
         netweevil_query::compile_routing_graph(topology.as_ref(), &mut compiled_bundle)?;
+        // A large network stores its lower-bound weights in the compiled
+        // profile, as `profile compile` does. For other networks the bundle
+        // comes back as it is.
+        if let Some(hierarchy) = dataset_acceleration.as_ref() {
+            compiled_bundle = netweevil_query::compile_lower_bound_weights(
+                topology.as_ref(),
+                compiled_bundle,
+                hierarchy.as_ref(),
+            )
+            .with_context(|| {
+                format!(
+                    "customizing the lower bounds of profile '{}' for dataset '{}'",
+                    document.profile.id, dataset_manifest.dataset_id.0
+                )
+            })?;
+        }
         let compile_id = format!("{}-{}", dataset_manifest.dataset_id.0, document.profile.id);
         let bundle_path = paths
             .metric_bundles_dir
