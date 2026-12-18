@@ -27,6 +27,7 @@ use matrix::{
     write_matrix_csv, write_matrix_geojson, write_matrix_geoparquet, write_matrix_gpkg,
     write_matrix_parquet,
 };
+pub use od::OdCsvStream;
 use od::{write_od_csv, write_od_geojson, write_od_geoparquet, write_od_gpkg, write_od_parquet};
 use route::{
     write_route_csv, write_route_geojson, write_route_geoparquet, write_route_gpkg,

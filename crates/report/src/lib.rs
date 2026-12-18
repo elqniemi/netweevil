@@ -18,7 +18,7 @@ use netweevil_query::{
 use serde::Serialize;
 
 pub use output::{
-    MatrixCsvStream, write_betweenness_result, write_matrix_result, write_od_result,
+    MatrixCsvStream, OdCsvStream, write_betweenness_result, write_matrix_result, write_od_result,
     write_route_batch_result, write_route_result, write_service_area_result,
     write_service_area_sequence_result,
 };

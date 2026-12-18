@@ -1,9 +1,10 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File};
-use std::path::Path;
+use std::io::{BufWriter, Write};
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, bail};
 use arrow_array::{ArrayRef, RecordBatch};
 use arrow_schema::{Field, Schema};
 use netweevil_query::{AnalysisOutcome, BatchItemStatus};
@@ -29,6 +30,113 @@ pub(super) fn write_csv<S: AsRef<str>>(
         push_csv_row(&mut output, &row);
     }
     fs::write(path, output).with_context(|| format!("writing {}", path.display()))
+}
+
+/// Rows a [`CsvRowStream`] holds at most while it waits for a routed one.
+const HELD_ROWS_LIMIT: usize = 65_536;
+
+/// Writes the rows of a batch result to a CSV file as they arrive, so the
+/// file never exists as one string in memory.
+///
+/// The component columns are those of the first routed row: every routed
+/// item of one request has the same cost components, and an item without a
+/// route has none. Rows that arrive before a routed one are held, up to
+/// [`HELD_ROWS_LIMIT`]; a result that starts with more unrouted rows than
+/// that gets no component columns.
+pub(super) struct CsvRowStream {
+    path: PathBuf,
+    output: BufWriter<File>,
+    fixed_header: Vec<String>,
+    /// Set once the header is written.
+    component_columns: Option<Vec<ComponentColumn>>,
+    held: Vec<Vec<String>>,
+    line: String,
+}
+
+impl CsvRowStream {
+    pub(super) fn create(path: &Path, fixed_header: &[&str]) -> Result<Self> {
+        ensure_parent_dir(path)?;
+        let output = File::create(path).with_context(|| format!("writing {}", path.display()))?;
+        Ok(Self {
+            path: path.to_path_buf(),
+            output: BufWriter::new(output),
+            fixed_header: fixed_header.iter().map(|name| name.to_string()).collect(),
+            component_columns: None,
+            held: Vec::new(),
+            line: String::new(),
+        })
+    }
+
+    /// Appends one row: its fixed columns and its cost components. `routed`
+    /// says that the item has a route; `label` names the item in an error.
+    pub(super) fn push(
+        &mut self,
+        row: Vec<String>,
+        components: &BTreeMap<String, f64>,
+        routed: bool,
+        label: impl FnOnce() -> String,
+    ) -> Result<()> {
+        if self.component_columns.is_none() {
+            if !routed && self.held.len() < HELD_ROWS_LIMIT {
+                self.held.push(row);
+                return Ok(());
+            }
+            self.start(component_columns([components]))?;
+        }
+        self.write_row(row, components, label)
+    }
+
+    /// Writes what is held and flushes the file.
+    pub(super) fn finish(mut self) -> Result<()> {
+        if self.component_columns.is_none() {
+            self.start(Vec::new())?;
+        }
+        self.output
+            .flush()
+            .with_context(|| format!("writing {}", self.path.display()))
+    }
+
+    fn start(&mut self, columns: Vec<ComponentColumn>) -> Result<()> {
+        let mut header = self.fixed_header.clone();
+        header.extend(columns.iter().map(|column| column.column_name.clone()));
+        self.component_columns = Some(columns);
+        self.write_line(&header)?;
+        let unrouted = BTreeMap::new();
+        for row in std::mem::take(&mut self.held) {
+            self.write_row(row, &unrouted, String::new)?;
+        }
+        Ok(())
+    }
+
+    fn write_row(
+        &mut self,
+        mut row: Vec<String>,
+        components: &BTreeMap<String, f64>,
+        label: impl FnOnce() -> String,
+    ) -> Result<()> {
+        let Some(columns) = self.component_columns.as_deref() else {
+            bail!("the CSV file has no header yet");
+        };
+        if let Some(unknown) = components
+            .keys()
+            .find(|name| !columns.iter().any(|column| &column.component_name == *name))
+        {
+            bail!(
+                "{} has the cost component '{unknown}', which earlier rows did not have",
+                label()
+            );
+        }
+        row.extend(component_csv_values(components, columns));
+        self.write_line(&row)
+    }
+
+    fn write_line(&mut self, row: &[String]) -> Result<()> {
+        self.line.clear();
+        push_csv_row(&mut self.line, row);
+        self.output
+            .write_all(self.line.as_bytes())
+            .with_context(|| format!("writing {}", self.path.display()))
+    }
 }
 
 /// A stable mapping from a profile component name to its flat export column.

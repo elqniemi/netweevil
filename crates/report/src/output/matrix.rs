@@ -1,14 +1,12 @@
 use std::collections::BTreeMap;
-use std::fs::File;
-use std::io::{BufWriter, Write};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::Arc;
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result};
 use arrow_array::{ArrayRef, BinaryArray, Float64Array, StringArray, UInt64Array};
 use arrow_schema::{DataType, Field, Schema};
 use netweevil_query::{
-    LabeledPoint, MatrixBlock, MatrixCellResult, MatrixResult, PointSetDocument,
+    BatchItemStatus, LabeledPoint, MatrixBlock, MatrixCellResult, MatrixResult, PointSetDocument,
 };
 use serde_json::json;
 
@@ -55,38 +53,38 @@ pub(super) fn write_matrix_csv(
     write_csv(path, &header, rows)
 }
 
+/// The fixed columns of a matrix CSV; one column per cost component follows.
+const MATRIX_CSV_COLUMNS: [&str; 25] = [
+    "origin_id",
+    "destination_id",
+    "source_lon",
+    "source_lat",
+    "target_lon",
+    "target_lat",
+    "status",
+    "outcome",
+    "fallback_used",
+    "origin_component_id",
+    "destination_component_id",
+    "origin_hop_distance_m",
+    "destination_hop_distance_m",
+    "origin_snap_distance_m",
+    "destination_snap_distance_m",
+    "total_distance_m",
+    "total_travel_time_s",
+    "total_generalized_cost",
+    "illegal_movement_penalty_s",
+    "illegal_movement_penalty_cost",
+    "violation_count",
+    "violation_types_json",
+    "error",
+    "diagnostics_json",
+    "geometry_wkt",
+];
+
 /// The columns of a matrix CSV: the fixed ones, then one per cost component.
 fn matrix_csv_header(component_columns: &[ComponentColumn]) -> Vec<String> {
-    let mut header = vec![
-        "origin_id",
-        "destination_id",
-        "source_lon",
-        "source_lat",
-        "target_lon",
-        "target_lat",
-        "status",
-        "outcome",
-        "fallback_used",
-        "origin_component_id",
-        "destination_component_id",
-        "origin_hop_distance_m",
-        "destination_hop_distance_m",
-        "origin_snap_distance_m",
-        "destination_snap_distance_m",
-        "total_distance_m",
-        "total_travel_time_s",
-        "total_generalized_cost",
-        "illegal_movement_penalty_s",
-        "illegal_movement_penalty_cost",
-        "violation_count",
-        "violation_types_json",
-        "error",
-        "diagnostics_json",
-        "geometry_wkt",
-    ]
-    .into_iter()
-    .map(str::to_string)
-    .collect::<Vec<_>>();
+    let mut header = MATRIX_CSV_COLUMNS.map(str::to_string).to_vec();
     header.extend(
         component_columns
             .iter()
@@ -132,19 +130,12 @@ fn matrix_csv_row(
 }
 
 /// Writes a matrix as CSV block by block, in the columns of the one-piece
-/// writer. The rows come in the order of the blocks, not in request order.
-///
-/// The component columns are those of the first cell that has components;
-/// cells before it are held until then. Every routed cell of one request
-/// has the same components.
+/// writer. The rows come in the order of the blocks, not in request order;
+/// every row names its origin and destination.
 pub struct MatrixCsvStream<'a> {
-    path: PathBuf,
-    output: BufWriter<File>,
+    rows: CsvRowStream,
     origins: &'a PointSetDocument,
     destinations: &'a PointSetDocument,
-    /// Set once the header is written.
-    component_columns: Option<Vec<ComponentColumn>>,
-    held: Vec<MatrixBlock>,
 }
 
 impl<'a> MatrixCsvStream<'a> {
@@ -153,60 +144,16 @@ impl<'a> MatrixCsvStream<'a> {
         origins: &'a PointSetDocument,
         destinations: &'a PointSetDocument,
     ) -> Result<Self> {
-        let path = path.as_ref().to_path_buf();
-        ensure_parent_dir(&path)?;
-        let output = File::create(&path).with_context(|| format!("writing {}", path.display()))?;
         Ok(Self {
-            path,
-            output: BufWriter::new(output),
+            rows: CsvRowStream::create(path.as_ref(), &MATRIX_CSV_COLUMNS)?,
             origins,
             destinations,
-            component_columns: None,
-            held: Vec::new(),
         })
     }
 
     /// Appends the cells of one block.
     pub fn write_block(&mut self, block: MatrixBlock) -> Result<()> {
-        if self.component_columns.is_none() {
-            if block.cells.iter().all(|cell| cell.components.is_empty()) {
-                self.held.push(block);
-                return Ok(());
-            }
-            let columns = component_columns(block.cells.iter().map(|cell| &cell.components));
-            self.start(columns)?;
-        }
-        self.write_cells(&block)
-    }
-
-    /// Writes what is held and flushes the file.
-    pub fn finish(mut self) -> Result<()> {
-        if self.component_columns.is_none() {
-            self.start(Vec::new())?;
-        }
-        self.output
-            .flush()
-            .with_context(|| format!("writing {}", self.path.display()))
-    }
-
-    fn start(&mut self, columns: Vec<ComponentColumn>) -> Result<()> {
-        let mut line = String::new();
-        push_csv_row(&mut line, &matrix_csv_header(&columns));
-        self.write(&line)?;
-        self.component_columns = Some(columns);
-        for block in std::mem::take(&mut self.held) {
-            self.write_cells(&block)?;
-        }
-        Ok(())
-    }
-
-    fn write_cells(&mut self, block: &MatrixBlock) -> Result<()> {
-        let columns = self
-            .component_columns
-            .as_deref()
-            .context("the matrix CSV has no header yet")?;
         let width = block.destination_indices.len().max(1);
-        let mut lines = String::new();
         for (index, cell) in block.cells.iter().enumerate() {
             let origin = block
                 .origin_indices
@@ -218,28 +165,19 @@ impl<'a> MatrixCsvStream<'a> {
                 .get(index % width)
                 .and_then(|&destination| self.destinations.points.get(destination))
                 .context("a matrix block names a destination outside the request")?;
-            if let Some(unknown) = cell
-                .components
-                .keys()
-                .find(|name| !columns.iter().any(|column| &column.component_name == *name))
-            {
-                bail!(
-                    "matrix cell {} -> {} has the cost component '{unknown}', which earlier cells did not have",
-                    cell.origin_id,
-                    cell.destination_id
-                );
-            }
-            let mut row = matrix_csv_row(cell, origin, destination);
-            row.extend(component_csv_values(&cell.components, columns));
-            push_csv_row(&mut lines, &row);
+            self.rows.push(
+                matrix_csv_row(cell, origin, destination),
+                &cell.components,
+                matches!(cell.status, BatchItemStatus::Succeeded),
+                || format!("matrix cell {} -> {}", cell.origin_id, cell.destination_id),
+            )?;
         }
-        self.write(&lines)
+        Ok(())
     }
 
-    fn write(&mut self, text: &str) -> Result<()> {
-        self.output
-            .write_all(text.as_bytes())
-            .with_context(|| format!("writing {}", self.path.display()))
+    /// Writes what is held and flushes the file.
+    pub fn finish(self) -> Result<()> {
+        self.rows.finish()
     }
 }
 
@@ -933,3 +871,6 @@ fn point_lookup(document: &PointSetDocument) -> BTreeMap<&str, &netweevil_query:
         .map(|point| (point.id.as_str(), point))
         .collect()
 }
+
+#[cfg(test)]
+mod tests;
