@@ -17,8 +17,11 @@ fn repository() -> PathBuf {
         .expect("the workspace root exists")
 }
 
+/// The file with LF line endings, also from a Windows checkout with CRLF.
 fn read(path: &Path) -> String {
-    fs::read_to_string(path).unwrap_or_else(|error| panic!("reading {}: {error}", path.display()))
+    fs::read_to_string(path)
+        .unwrap_or_else(|error| panic!("reading {}: {error}", path.display()))
+        .replace("\r\n", "\n")
 }
 
 /// Directory names under `crates/` that hold a `Cargo.toml`.
