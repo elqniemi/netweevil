@@ -782,6 +782,47 @@ fn counts_the_origins_that_reach_each_service_area_span() {
     );
 }
 
+/// Without bands the same request gives one segment for each counted piece,
+/// and the segment has the count of its piece.
+#[test]
+fn unbanded_count_segments_have_the_count_of_their_piece() {
+    let mut request = service_area(
+        "service-area-count-segments",
+        vec![point("origin_a", 6.0, 53.0), point("origin_b", 6.001, 53.0)],
+        vec![travel_time_threshold("fifteen_s", 15.0)],
+    );
+    request.multi_origin_mode = ServiceAreaMultiOriginMode::Count;
+    request.band_mode = ServiceAreaBandMode::Unbanded;
+
+    let result = linear_service_area(&request);
+
+    let mut pieces = result
+        .features
+        .iter()
+        .map(|feature| {
+            assert_eq!(
+                feature.geometry_type,
+                crate::ServiceAreaGeometryType::Segment
+            );
+            (
+                feature.facilities_reachable,
+                feature.segment_distance_m.map(f64::round),
+                feature.start_fraction,
+                feature.end_fraction,
+            )
+        })
+        .collect::<Vec<_>>();
+    pieces.sort_by(|left, right| left.partial_cmp(right).expect("no NaN"));
+    assert_eq!(
+        pieces,
+        vec![
+            (Some(1), Some(100.0), Some(0.0), Some(1.0)),
+            (Some(1), Some(100.0), Some(0.25), Some(0.75)),
+            (Some(2), Some(50.0), Some(0.0), Some(0.25)),
+        ]
+    );
+}
+
 #[test]
 fn emits_service_area_polygon_output() {
     let mut request = service_area(

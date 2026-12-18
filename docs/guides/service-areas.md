@@ -99,7 +99,10 @@ combines the reachable spans:
   and makes one band for each number of origins that reach a piece. The
   number is in `facilities_reachable`. Bands with `1` are the parts that
   only one origin reaches. A piece takes the lowest cost of its origins and
-  has no component vectors. Segments of `band_mode: none` have no count.
+  has no component vectors. With `band_mode: ring` each ring is counted on
+  its own: the number is how many origins have the piece in that ring. With
+  `band_mode: none` each segment feature has the count of its piece; the
+  list of `returns.segments` has no count.
 
 See `examples/requests/service_area_multi_origin.json`.
 

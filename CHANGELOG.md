@@ -75,6 +75,7 @@ All notable changes to NetWeevil are in this file.
   in the new `facilities_reachable` column. Parts that only one facility
   reaches show which facilities cannot close without leaving a gap. The QGIS
   Service Area tab offers it as "Count" and colours the areas by that number.
+  Contributed by Jan Köper (#9).
 
 - Run scenario plans and read their results from the Python package. The QGIS
   Python console can start a plan, check its job and load a comparison layer.

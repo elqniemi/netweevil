@@ -163,6 +163,35 @@ class FileTests(unittest.TestCase):
         self.assertEqual(many, json.loads(path.read_text()))
         self.assertEqual(2, len(calls))
 
+    def test_a_counted_service_area_has_its_reach_counts(self):
+        def band(count, kind):
+            return {
+                "type": "Feature",
+                "geometry": {"type": "Point", "coordinates": [6.5, 53.2]},
+                "properties": {
+                    "origin_id": None,
+                    "facilities_reachable": count,
+                    "threshold_limit": 600,
+                    "threshold_metric": "travel_time_s",
+                    "band_start_limit": None,
+                    "geometry_type": kind,
+                },
+            }
+
+        document = {
+            "type": "FeatureCollection",
+            "features": [band(2, "polygon"), band(1, "polygon"), band(3, "polygon"), band(1, "network")],
+            "metadata": {"analysis_id": "count"},
+        }
+        layers = rd.service_area_layers(document, "count", self.folder / "temp").layers
+        self.assertEqual(
+            [("polygon", [], [1, 2, 3]), ("network", [], [1])],
+            [(layer.geometry_type, layer.origin_ids, layer.reach_counts) for layer in layers],
+        )
+        # A result of another mode has no counts.
+        layers = rd.service_area_layers(service_area_geojson(), "area", self.folder / "temp").layers
+        self.assertEqual([[], [], []], [layer.reach_counts for layer in layers])
+
     def test_write_geojson_makes_a_missing_folder(self):
         path = self.folder / "gone" / "layers" / "a.geojson"
         rd.write_geojson(path, {"type": "FeatureCollection", "features": []})

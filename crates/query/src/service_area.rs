@@ -2282,7 +2282,12 @@ fn build_service_area_features(
                 features.extend(
                     service_area_segments_for_band(topology, metrics, request, band)
                         .into_iter()
-                        .map(service_area_segment_feature),
+                        .map(|segment| ServiceAreaFeature {
+                            // A band of the count mode has the count of
+                            // every one of its segments.
+                            facilities_reachable: band.facilities_reachable,
+                            ..service_area_segment_feature(segment)
+                        }),
                 );
             }
             continue;
