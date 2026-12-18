@@ -6,6 +6,7 @@
 use std::sync::Arc;
 
 use anyhow::Result;
+use netweevil_core::progress;
 use rayon::prelude::*;
 
 use crate::*;
@@ -149,25 +150,24 @@ impl PreparedRoutingEngine {
             None => None,
         };
         let started = std::time::Instant::now();
+        let snap_stage = progress::stage(
+            SNAP_STAGE,
+            (request.rows.len() + request.columns.len()) as u64,
+        );
         let snap = |points: &[LabeledPoint], is_origin: bool| {
-            intern_candidate_sets(
-                points
-                    .par_iter()
-                    .map(|point| {
-                        snap_candidates_with_options(
-                            topology,
-                            graph,
-                            point,
-                            &request.snap,
-                            is_origin,
-                        )
-                        .map_err(|_| route_snap_failure(point, request.snap.max_distance_m))
-                    })
-                    .collect(),
+            presnap_points_parallel(
+                topology,
+                graph,
+                points,
+                &request.snap,
+                is_origin,
+                &snap_stage,
             )
+            .map(intern_candidate_sets)
         };
-        let (row_refs, row_sets) = snap(request.rows, request.rows_are_origins);
-        let (column_refs, column_sets) = snap(request.columns, !request.rows_are_origins);
+        let (row_refs, row_sets) = snap(request.rows, request.rows_are_origins)?;
+        let (column_refs, column_sets) = snap(request.columns, !request.rows_are_origins)?;
+        drop(snap_stage);
         let snap_ms = started.elapsed().as_secs_f64() * 1000.0;
         let unsnapped = |refs: &[std::result::Result<usize, AnalysisFailure>]| {
             refs.iter()
@@ -203,7 +203,7 @@ impl PreparedRoutingEngine {
                 ..kernel
             }),
             None => sparse_many_to_many_totals(&kernel),
-        };
+        }?;
         let Some(mut totals) = totals else {
             return self.sparse_from_dense(request, &limits);
         };
@@ -333,6 +333,9 @@ impl PreparedRoutingEngine {
         // own paths; give up on a metric where a sample shows it is not.
         // A quarter of the sample rows is enough to see that.
         let check_rows = sample(&sample_rows, SAMPLE_ROWS / 4);
+        // The two samples are small runs of the kernel. A stage without a
+        // total covers each, so the stages of the kernel count nothing.
+        let sampling = progress::stage("time limit sample", 0);
         let Some(checked) = sparse_many_to_many_totals(&SparseTotalsRequest {
             metrics: time_engine.metrics.as_ref(),
             routing_graph: &time_engine.default_routing_graph,
@@ -345,9 +348,11 @@ impl PreparedRoutingEngine {
                 max_distance_m: f64::INFINITY,
             },
             ..*kernel
-        }) else {
+        })?
+        else {
             return Ok(None);
         };
+        drop(sampling);
         let is_lower_bound = checked.rows.par_iter().all(|cells| {
             cells
                 .iter()
@@ -366,10 +371,12 @@ impl PreparedRoutingEngine {
             column_sets: kernel.column_sets,
             rows_are_origins: kernel.rows_are_origins,
             max_cost: limits.max_time_s + slack,
-        }) else {
+        })?
+        else {
             return Ok(None);
         };
 
+        let sampling = progress::stage("time limit sample", 0);
         let sampled = sparse_many_to_many_totals(&SparseTotalsRequest {
             row_sets: &sample_rows,
             column_sets: &sample_columns,
@@ -379,7 +386,8 @@ impl PreparedRoutingEngine {
                 max_distance_m: f64::INFINITY,
             },
             ..*kernel
-        });
+        })?;
+        drop(sampling);
         let largest = sampled
             .iter()
             .flat_map(|sampled| sampled.rows.iter().flatten())
@@ -411,7 +419,11 @@ impl PreparedRoutingEngine {
         let block = (BLOCK_CELLS / request.columns.len().max(1)).max(1);
         let mut rows = Vec::with_capacity(request.rows.len());
         let mut has_money = false;
+        // The stages of the dense blocks open inside this one and count
+        // nothing.
+        let stage = progress::stage("matrix rows", request.rows.len() as u64);
         for chunk in request.rows.chunks(block) {
+            stage.check()?;
             let (origins, destinations) = if request.rows_are_origins {
                 (chunk, request.columns)
             } else {
@@ -457,6 +469,7 @@ impl PreparedRoutingEngine {
                 }
                 rows.push(entries);
             }
+            stage.advance(chunk.len() as u64);
         }
         Ok(assemble(
             request.rows.len(),

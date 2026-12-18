@@ -10,10 +10,10 @@ use super::fixtures::*;
 const GRID: u32 = 9;
 const STEP_DEG: f64 = 0.001;
 
-struct Lcg(u64);
+pub(super) struct Lcg(pub(super) u64);
 
 impl Lcg {
-    fn next(&mut self) -> f64 {
+    pub(super) fn next(&mut self) -> f64 {
         self.0 = self
             .0
             .wrapping_mul(6364136223846793005)
@@ -25,7 +25,7 @@ impl Lcg {
 /// A 9x9 street grid with varied travel times and turn penalties, where
 /// every fifth block is one-way, plus a one-way spur that can only be left,
 /// one that can only be entered, and a two-node island.
-fn grid() -> (TopologyBundle, CompiledProfileBundle) {
+pub(super) fn grid() -> (TopologyBundle, CompiledProfileBundle) {
     grid_with_island(2)
 }
 
@@ -84,11 +84,11 @@ fn grid_with_island(island_nodes: u32) -> (TopologyBundle, CompiledProfileBundle
     (topology("sparse-grid", &nodes, &edges), metrics)
 }
 
-fn grid_point(id: &str, x: f64, y: f64) -> LabeledPoint {
+pub(super) fn grid_point(id: &str, x: f64, y: f64) -> LabeledPoint {
     point(id, 6.0 + x * STEP_DEG, 53.0 + y * STEP_DEG)
 }
 
-fn points(random: &mut Lcg, prefix: &str, count: usize) -> Vec<LabeledPoint> {
+pub(super) fn points(random: &mut Lcg, prefix: &str, count: usize) -> Vec<LabeledPoint> {
     let span = f64::from(GRID - 1);
     let mut points = (0..count)
         .map(|index| {

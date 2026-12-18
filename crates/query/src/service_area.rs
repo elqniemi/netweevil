@@ -1,6 +1,7 @@
 use std::collections::{BTreeMap, BinaryHeap, HashMap};
 
 use anyhow::{Context, Result, bail};
+use netweevil_core::progress;
 use netweevil_core::{CompiledProfileBundle, TopologyBundle};
 
 use crate::*;
@@ -172,20 +173,21 @@ pub(crate) fn execute_service_area_with_graph(
         max_distance_m: search_distance_m,
         ..request.snap.clone()
     };
-    let origin_candidate_sets = request
-        .origins
-        .iter()
-        .map(|origin| {
-            cached_snap_candidates(
-                &mut snap_cache,
-                topology,
-                routing_graph,
-                origin,
-                &search_snap,
-                !inbound,
-            )
-        })
-        .collect::<Vec<_>>();
+    let snap_stage = progress::stage(SNAP_STAGE, request.origins.len() as u64);
+    let mut origin_candidate_sets = Vec::with_capacity(request.origins.len());
+    for origin in &request.origins {
+        snap_stage.check()?;
+        origin_candidate_sets.push(cached_snap_candidates(
+            &mut snap_cache,
+            topology,
+            routing_graph,
+            origin,
+            &search_snap,
+            !inbound,
+        ));
+        snap_stage.advance(1);
+    }
+    drop(snap_stage);
     let (origin_refs, unique_origin_candidates) = intern_candidate_sets(origin_candidate_sets);
 
     // Expansions are independent per unique (origin, metric) pair; build
@@ -208,12 +210,23 @@ pub(crate) fn execute_service_area_with_graph(
             }
         }
     }
+    let expansion_stage = progress::stage("service areas", expansion_jobs.len() as u64);
     let expansion_cache: HashMap<
         (usize, ServiceAreaMetricKind),
         std::result::Result<std::sync::Arc<ServiceAreaOriginExpansion>, AnalysisFailure>,
     > = expansion_jobs
         .into_par_iter()
         .map(|((origin_set_id, metric_kind), (origin, max_threshold))| {
+            // A cancelled run drops the expansions; the failure is a
+            // stand-in.
+            if expansion_stage.is_cancelled() {
+                let cancelled = AnalysisFailure::new(
+                    progress::Cancelled.to_string(),
+                    AnalysisOutcome::Unreachable,
+                    Vec::new(),
+                );
+                return ((origin_set_id, metric_kind), Err(cancelled));
+            }
             let expansion = if let Some((context, departure)) = temporal_runtime.as_ref() {
                 build_temporal_service_area_expansion(
                     topology,
@@ -262,9 +275,12 @@ pub(crate) fn execute_service_area_with_graph(
                     )
                 })
             });
+            expansion_stage.advance(1);
             ((origin_set_id, metric_kind), expansion)
         })
         .collect();
+    expansion_stage.check()?;
+    drop(expansion_stage);
     let mut diagnostics = Vec::new();
     let mut warnings = Vec::new();
     let mut threshold_summaries = Vec::new();
@@ -273,7 +289,10 @@ pub(crate) fn execute_service_area_with_graph(
     let mut skipped_origin_count = 0_usize;
     let mut fallback_origin_count = 0_usize;
 
+    let bands_stage = progress::stage("service area bands", request.origins.len() as u64);
     for (origin, origin_ref) in request.origins.iter().zip(&origin_refs) {
+        bands_stage.check()?;
+        let _origin_done = UnitDone(&bands_stage);
         let origin_set_id = match origin_ref {
             Ok(origin_set_id) => *origin_set_id,
             Err(error) => {
@@ -446,6 +465,7 @@ pub(crate) fn execute_service_area_with_graph(
             skipped_origin_count += 1;
         }
     }
+    drop(bands_stage);
 
     let origin_bands = match request.multi_origin_mode {
         ServiceAreaMultiOriginMode::Overlap => origin_bands,
@@ -472,7 +492,7 @@ pub(crate) fn execute_service_area_with_graph(
         };
 
     let features = if request.returns.geometry || request.returns.attributes {
-        build_service_area_features(topology, metrics, request, &origin_bands)
+        build_service_area_features(topology, metrics, request, &origin_bands)?
     } else {
         Vec::new()
     };
@@ -2117,9 +2137,12 @@ fn build_service_area_features(
     metrics: &CompiledProfileBundle,
     request: &ServiceAreaRequest,
     bands: &[ServiceAreaOriginBand],
-) -> Vec<ServiceAreaFeature> {
+) -> std::result::Result<Vec<ServiceAreaFeature>, progress::Cancelled> {
     let mut features = Vec::new();
+    let stage = progress::stage("service area features", bands.len() as u64);
     for band in bands {
+        stage.check()?;
+        let _band_done = UnitDone(&stage);
         if matches!(request.band_mode, ServiceAreaBandMode::Unbanded) {
             if matches!(
                 request.output_mode,
@@ -2210,7 +2233,7 @@ fn build_service_area_features(
         }
     }
 
-    features
+    Ok(features)
 }
 
 fn build_service_area_segments(

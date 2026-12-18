@@ -19,6 +19,7 @@
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, OnceLock};
 
+use netweevil_core::progress::{self, Cancelled, Stage};
 use netweevil_core::{CompiledProfileBundle, TopologyBundle};
 use netweevil_profile::ReturnConfig;
 use rayon::prelude::*;
@@ -705,9 +706,15 @@ impl SpaceTable {
         })
     }
 
-    fn prebuild(&self, routing_graph: &RoutingGraph, ids: &[usize]) {
+    /// Builds the spaces of `ids` in parallel, one unit of `stage` each. A
+    /// cancelled stage leaves the rest unbuilt.
+    fn prebuild(&self, routing_graph: &RoutingGraph, ids: &[usize], stage: &Stage) {
         ids.par_iter().for_each(|&id| {
+            if stage.is_cancelled() {
+                return;
+            }
             self.get(routing_graph, id);
+            stage.advance(1);
         });
     }
 }
@@ -718,7 +725,7 @@ fn with_cell_shared<R>(
     request: &ManyToManyRequest<'_>,
     rows: &[(usize, Vec<usize>)],
     body: impl FnOnce(&CellShared<'_, '_>, &[bool], &SharedArcSummaries) -> R,
-) -> R {
+) -> std::result::Result<R, Cancelled> {
     let routing_graph = request.routing_graph;
     let (forward_table, origin_ids, forward_primary) = SpaceTable::new(
         routing_graph,
@@ -733,8 +740,14 @@ fn with_cell_shared<R>(
             .flat_map(|(_, destinations)| destinations.iter().copied()),
         false,
     );
-    forward_table.prebuild(routing_graph, &forward_primary);
-    backward_table.prebuild(routing_graph, &backward_primary);
+    let searches = progress::stage(
+        "endpoint searches",
+        (forward_primary.len() + backward_primary.len()) as u64,
+    );
+    forward_table.prebuild(routing_graph, &forward_primary, &searches);
+    backward_table.prebuild(routing_graph, &backward_primary, &searches);
+    searches.check()?;
+    drop(searches);
 
     // Bucket scans cost one pass over a forward space per origin candidate;
     // they pay off when a row needs a sizeable share of the targets.
@@ -777,22 +790,24 @@ fn with_cell_shared<R>(
             .collect(),
         summaries: summaries.as_ref(),
     };
-    body(&shared, &row_uses_buckets, &shared_summaries)
+    Ok(body(&shared, &row_uses_buckets, &shared_summaries))
 }
 
 /// Routes every `(origin set, destination set)` pair of `rows` and returns
-/// results aligned with each row's destination list.
+/// results aligned with each row's destination list. `unit` names one pair
+/// in the progress stage.
 pub(crate) fn many_to_many_routes(
     request: &ManyToManyRequest<'_>,
     rows: &[(usize, Vec<usize>)],
-) -> Vec<Vec<CellResult>> {
+    unit: &str,
+) -> std::result::Result<Vec<Vec<CellResult>>, Cancelled> {
     with_cell_shared(
         request,
         rows,
         |shared, row_uses_buckets, shared_summaries| {
-            route_cells(shared, rows, row_uses_buckets, shared_summaries)
+            route_cells(shared, rows, row_uses_buckets, shared_summaries, unit)
         },
-    )
+    )?
 }
 
 fn route_cells(
@@ -800,7 +815,8 @@ fn route_cells(
     rows: &[(usize, Vec<usize>)],
     row_uses_buckets: &[bool],
     shared_summaries: &SharedArcSummaries,
-) -> Vec<Vec<CellResult>> {
+    unit: &str,
+) -> std::result::Result<Vec<Vec<CellResult>>, Cancelled> {
     // Cells, not rows, are the unit of parallel work: restriction fallbacks
     // cluster on a few origins and would otherwise serialize on one worker.
     // Row-major chunks keep each chunk on few origins, so per-chunk caches
@@ -830,19 +846,34 @@ fn route_cells(
     // and would otherwise serialize one chunk.
     let threads = rayon::current_num_threads().max(1);
     let chunk = cells.len().div_ceil(threads * 2).max(1);
+    // Both passes count in one stage: a cell is a unit when it is answered,
+    // in pass 1 or, for a deferred cell, in pass 2.
+    let stage = progress::stage(unit, cells.len() as u64);
     let mut results = cells
         .par_chunks(chunk)
         .flat_map_iter(|chunk| {
             let mut worker = CellWorker::new(shared_summaries, true);
+            let mut ticks = StageTicks::new(&stage);
             chunk
                 .iter()
-                .map(|&cell| match route(&mut worker, cell) {
-                    Err(error) if error.is::<RestrictedCellDeferred>() => None,
-                    result => Some(result.map_err(into_failure)),
+                .map(|&cell| {
+                    // A cancelled run leaves the rest of the chunk
+                    // unanswered; the check after the pass drops it all.
+                    if stage.is_cancelled() {
+                        return None;
+                    }
+                    match route(&mut worker, cell) {
+                        Err(error) if error.is::<RestrictedCellDeferred>() => None,
+                        result => {
+                            ticks.tick();
+                            Some(result.map_err(into_failure))
+                        }
+                    }
                 })
                 .collect::<Vec<_>>()
         })
         .collect::<Vec<_>>();
+    stage.check()?;
     // Pass 2 resolves deferred cells one by one across all workers.
     let deferred = results
         .iter()
@@ -853,18 +884,25 @@ fn route_cells(
         .par_iter()
         .map_init(
             || CellWorker::new(shared_summaries, false),
-            |worker, &index| route(worker, cells[index]).map_err(into_failure),
+            |worker, &index| {
+                stage.check().ok()?;
+                let result = route(worker, cells[index]).map_err(into_failure);
+                stage.advance(1);
+                Some(result)
+            },
         )
         .collect::<Vec<_>>();
+    stage.check()?;
     for (index, result) in deferred.into_iter().zip(resolved) {
-        results[index] = Some(result);
+        results[index] = result;
     }
     let mut results = results
         .into_iter()
         .map(|result| result.expect("every cell resolved"));
-    rows.iter()
+    Ok(rows
+        .iter()
         .map(|(_, destinations)| results.by_ref().take(destinations.len()).collect())
-        .collect()
+        .collect())
 }
 
 /// Totals of one best path: the optimized cost, travel time, distance and
@@ -1113,13 +1151,19 @@ pub(crate) fn many_to_many_totals(
     request: &ManyToManyRequest<'_>,
     rows: &[(usize, Vec<usize>)],
     component: Option<usize>,
-) -> Option<Vec<Vec<Option<PathTotals>>>> {
+) -> std::result::Result<Option<Vec<Vec<Option<PathTotals>>>>, Cancelled> {
     with_cell_shared(
         request,
         rows,
         |shared, row_uses_buckets, shared_summaries| {
-            let context = shared.summaries?;
+            let Some(context) = shared.summaries else {
+                return Ok(None);
+            };
             let routing_graph = request.routing_graph;
+            let totals_stage = progress::stage(
+                "endpoint totals",
+                (shared.forward_table.seeds.len() + shared.backward_table.seeds.len()) as u64,
+            );
             let all_totals = |table: &SpaceTable, points: Vec<Option<&SnappedPoint>>| {
                 points
                     .par_iter()
@@ -1127,7 +1171,10 @@ pub(crate) fn many_to_many_totals(
                     .map_init(
                         || ArcSummaryCache::new(shared_summaries),
                         |cache, (id, point)| {
-                            point.map_or_else(Vec::new, |point| {
+                            if totals_stage.is_cancelled() {
+                                return Vec::new();
+                            }
+                            let totals = point.map_or_else(Vec::new, |point| {
                                 space_totals(
                                     context,
                                     cache,
@@ -1136,7 +1183,9 @@ pub(crate) fn many_to_many_totals(
                                     table.forward,
                                     component,
                                 )
-                            })
+                            });
+                            totals_stage.advance(1);
+                            totals
                         },
                     )
                     .collect::<Vec<_>>()
@@ -1157,11 +1206,18 @@ pub(crate) fn many_to_many_totals(
                     shared.backward_table.seeds.len(),
                 ),
             );
+            totals_stage.check()?;
+            drop(totals_stage);
+            let rows_stage = progress::stage("matrix rows", rows.len() as u64);
             let mut results = rows
                 .par_iter()
                 .zip(row_uses_buckets)
                 .map(|((origin_set, destinations), &use_buckets)| {
-                    destinations
+                    // A cancelled run drops the rows; this one stays empty.
+                    if rows_stage.is_cancelled() {
+                        return Vec::new();
+                    }
+                    let cells = destinations
                         .iter()
                         .map(|&destination_set| {
                             shared.totals_cell(
@@ -1172,9 +1228,13 @@ pub(crate) fn many_to_many_totals(
                                 destination_set,
                             )
                         })
-                        .collect::<Vec<_>>()
+                        .collect::<Vec<_>>();
+                    rows_stage.advance(1);
+                    cells
                 })
                 .collect::<Vec<_>>();
+            rows_stage.check()?;
+            drop(rows_stage);
             // Cells within one edge or over restriction edges take the route
             // path, which checks and repairs restricted hierarchy paths.
             let explicit = results
@@ -1190,11 +1250,18 @@ pub(crate) fn many_to_many_totals(
                 .collect::<Vec<_>>();
             let component_name =
                 component.map(|index| request.metrics.components[index].name.as_str());
+            // Without such cells the rows stay the last stage of the run.
+            let explicit_stage = if explicit.is_empty() {
+                Stage::none()
+            } else {
+                progress::stage("matrix cells", explicit.len() as u64)
+            };
             let routed = explicit
                 .par_iter()
                 .map_init(
                     || CellWorker::new(shared_summaries, false),
                     |worker, &(row, column)| {
+                        explicit_stage.check().ok()?;
                         let (origin_set, destinations) = &rows[row];
                         let route = shared
                             .route_cell(
@@ -1204,7 +1271,9 @@ pub(crate) fn many_to_many_totals(
                                 destinations[column],
                             )
                             .ok()
-                            .filter(|route| !matches!(route.outcome, AnalysisOutcome::Partial))?;
+                            .filter(|route| !matches!(route.outcome, AnalysisOutcome::Partial));
+                        explicit_stage.advance(1);
+                        let route = route?;
                         Some(PathTotals {
                             cost: route.summary.total_generalized_cost,
                             time_s: route.summary.total_travel_time_s,
@@ -1217,10 +1286,11 @@ pub(crate) fn many_to_many_totals(
                     },
                 )
                 .collect::<Vec<_>>();
+            explicit_stage.check()?;
             for ((row, column), totals) in explicit.into_iter().zip(routed) {
                 results[row][column] = totals.map_or(TotalsCell::Unreachable, TotalsCell::Path);
             }
-            Some(
+            Ok(Some(
                 results
                     .into_iter()
                     .map(|cells| {
@@ -1233,9 +1303,9 @@ pub(crate) fn many_to_many_totals(
                             .collect()
                     })
                     .collect(),
-            )
+            ))
         },
-    )
+    )?
 }
 
 /// Edge states reachable from `origin`, sorted, when there are at most

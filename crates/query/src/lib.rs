@@ -38,6 +38,7 @@ mod scenario_batch;
 mod service_area;
 mod service_area_sequence;
 mod snapping;
+mod stage_ticks;
 mod temporal;
 mod trace_matching;
 mod traffic;
@@ -87,6 +88,7 @@ pub use service_area::*;
 pub use service_area_sequence::*;
 pub(crate) use snapping::*;
 pub use snapping::{edge_share_nearest_point, with_tail_frame_snap_projection};
+pub(crate) use stage_ticks::{StageTicks, UnitDone};
 pub use temporal::{
     HolidayCalendarDocument, ScenarioFeatureOverride, ScenarioOverlay, TemporalContext,
     TemporalOverlayDocument, TemporalOverlayRow, TemporalOverlaySeries, everyday_mask,

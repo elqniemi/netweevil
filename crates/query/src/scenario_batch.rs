@@ -3,6 +3,7 @@ use std::fs;
 use std::path::Path;
 
 use anyhow::{Context, Result, bail};
+use netweevil_core::progress::{self, Cancelled, Stage};
 use serde::{Deserialize, Deserializer, Serialize, de::Error as _};
 
 use crate::{
@@ -278,13 +279,24 @@ pub fn execute_scenario_batch(
         .iter()
         .map(|scenario| resolve_scenario_overlay(engine, scenario))
         .collect::<Result<Vec<_>>>()?;
-    let baseline = execute_snapshot(engine, request, None);
+    // The stages of the analyses open inside this one and count nothing.
+    let analyses_per_snapshot = request.routes.len()
+        + request.service_areas.len()
+        + request.accessibility.len()
+        + request.od.len()
+        + request.matrices.len()
+        + request.betweenness.len();
+    let stage = progress::stage(
+        "scenario analyses",
+        (analyses_per_snapshot * (1 + request.scenarios.len())) as u64,
+    );
+    let baseline = execute_snapshot(engine, request, None, &stage)?;
     let scenarios = request
         .scenarios
         .iter()
         .zip(&resolved_scenarios)
         .map(|(scenario, resolved)| {
-            let analyses = execute_snapshot(engine, request, Some(&resolved.overlay));
+            let analyses = execute_snapshot(engine, request, Some(&resolved.overlay), &stage)?;
             let diff = diff_snapshots(&baseline, &analyses);
             Ok(ScenarioBatchCaseResult {
                 scenario_id: scenario.id.clone(),
@@ -613,11 +625,21 @@ fn validate_unique_ids<'a>(label: &str, ids: impl IntoIterator<Item = &'a str>) 
     Ok(())
 }
 
+/// Counts one analysis of the batch. An analysis that was cancelled reports
+/// that as its own error; the batch then stops instead of keeping it.
+fn analysis_done(stage: &Stage) -> std::result::Result<(), Cancelled> {
+    stage.advance(1);
+    stage.check()
+}
+
+/// Runs every analysis of the batch, in the baseline or under `scenario`.
+/// Each analysis is one unit of `stage`.
 fn execute_snapshot(
     engine: &PreparedRoutingEngine,
     batch: &ScenarioBatchRequest,
     scenario: Option<&ScenarioOverlay>,
-) -> ScenarioAnalysisSnapshot {
+    stage: &Stage,
+) -> std::result::Result<ScenarioAnalysisSnapshot, Cancelled> {
     let routes = batch
         .routes
         .iter()
@@ -628,7 +650,7 @@ fn execute_snapshot(
                 batch.departure_time.as_deref(),
                 scenario,
             );
-            match engine.execute_route(&request) {
+            let execution = match engine.execute_route(&request) {
                 Ok(result) => ScenarioRouteExecution {
                     route_id: request.route_id,
                     result: Some(result),
@@ -639,9 +661,11 @@ fn execute_snapshot(
                     result: None,
                     error: Some(error.to_string()),
                 },
-            }
+            };
+            analysis_done(stage)?;
+            Ok(execution)
         })
-        .collect();
+        .collect::<std::result::Result<_, Cancelled>>()?;
     let service_areas = batch
         .service_areas
         .iter()
@@ -652,7 +676,7 @@ fn execute_snapshot(
                 batch.departure_time.as_deref(),
                 scenario,
             );
-            match engine.execute_service_area(&request) {
+            let execution = match engine.execute_service_area(&request) {
                 Ok(result) => ScenarioServiceAreaExecution {
                     analysis_id: request.analysis_id,
                     result: Some(result),
@@ -663,16 +687,18 @@ fn execute_snapshot(
                     result: None,
                     error: Some(error.to_string()),
                 },
-            }
+            };
+            analysis_done(stage)?;
+            Ok(execution)
         })
-        .collect();
+        .collect::<std::result::Result<_, Cancelled>>()?;
     let accessibility = batch
         .accessibility
         .iter()
         .enumerate()
         .map(|(index, request)| {
             let analysis_id = format!("accessibility_{}", index + 1);
-            match execute_temporal_accessibility(
+            let execution = match execute_temporal_accessibility(
                 engine,
                 request,
                 batch.departure_time.as_deref(),
@@ -688,9 +714,11 @@ fn execute_snapshot(
                     result: None,
                     error: Some(error.to_string()),
                 },
-            }
+            };
+            analysis_done(stage)?;
+            Ok(execution)
         })
-        .collect();
+        .collect::<std::result::Result<_, Cancelled>>()?;
     let od = batch
         .od
         .iter()
@@ -701,7 +729,7 @@ fn execute_snapshot(
                 batch.departure_time.as_deref(),
                 scenario,
             );
-            match engine.execute_od(&request) {
+            let execution = match engine.execute_od(&request) {
                 Ok(result) => ScenarioOdExecution {
                     analysis_id: analysis.analysis_id.clone(),
                     result: Some(result),
@@ -712,9 +740,11 @@ fn execute_snapshot(
                     result: None,
                     error: Some(error.to_string()),
                 },
-            }
+            };
+            analysis_done(stage)?;
+            Ok(execution)
         })
-        .collect();
+        .collect::<std::result::Result<_, Cancelled>>()?;
     let matrices = batch
         .matrices
         .iter()
@@ -727,7 +757,7 @@ fn execute_snapshot(
                 batch.departure_time.as_deref(),
                 scenario,
             );
-            match engine.execute_matrix(&origins, &destinations) {
+            let execution = match engine.execute_matrix(&origins, &destinations) {
                 Ok(result) => ScenarioMatrixExecution {
                     analysis_id: analysis.analysis_id.clone(),
                     result: Some(result),
@@ -738,9 +768,11 @@ fn execute_snapshot(
                     result: None,
                     error: Some(error.to_string()),
                 },
-            }
+            };
+            analysis_done(stage)?;
+            Ok(execution)
         })
-        .collect();
+        .collect::<std::result::Result<_, Cancelled>>()?;
     let betweenness = batch
         .betweenness
         .iter()
@@ -751,7 +783,7 @@ fn execute_snapshot(
                 batch.departure_time.as_deref(),
                 scenario,
             );
-            match engine.execute_betweenness_with_pair_results(&request) {
+            let execution = match engine.execute_betweenness_with_pair_results(&request) {
                 Ok(result) => ScenarioBetweennessExecution {
                     analysis_id: request.analysis_id,
                     result: Some(result),
@@ -762,17 +794,19 @@ fn execute_snapshot(
                     result: None,
                     error: Some(error.to_string()),
                 },
-            }
+            };
+            analysis_done(stage)?;
+            Ok(execution)
         })
-        .collect();
-    ScenarioAnalysisSnapshot {
+        .collect::<std::result::Result<_, Cancelled>>()?;
+    Ok(ScenarioAnalysisSnapshot {
         routes,
         service_areas,
         accessibility,
         od,
         matrices,
         betweenness,
-    }
+    })
 }
 
 fn configure_temporal(

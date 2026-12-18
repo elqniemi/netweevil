@@ -1,6 +1,7 @@
 use std::collections::{BTreeMap, HashMap};
 
 use anyhow::{Context, Result, bail};
+use netweevil_core::progress;
 use netweevil_core::{CompiledProfileBundle, TopologyBundle};
 
 use crate::*;
@@ -76,43 +77,56 @@ pub(crate) fn execute_accessibility_with_graph(
         max_distance_m: search_distance_m,
         ..request.origins.snap.clone()
     };
-    let origin_candidate_sets = request
-        .origins
-        .points
-        .iter()
-        .map(|origin| {
-            cached_snap_candidates(
+    let snap_stage = progress::stage(
+        SNAP_STAGE,
+        (request.origins.points.len()
+            + request
+                .categories
+                .iter()
+                .map(|category| category.destinations.points.len())
+                .sum::<usize>()) as u64,
+    );
+    let mut origin_candidate_sets = Vec::with_capacity(request.origins.points.len());
+    for origin in &request.origins.points {
+        snap_stage.check()?;
+        origin_candidate_sets.push(cached_snap_candidates(
+            &mut snap_cache,
+            topology,
+            routing_graph,
+            origin,
+            &search_snap,
+            true,
+        ));
+        snap_stage.advance(1);
+    }
+    let (origin_refs, unique_origin_candidates) = intern_candidate_sets(origin_candidate_sets);
+
+    let mut destination_sets = Vec::with_capacity(request.categories.len());
+    for category in &request.categories {
+        // One cache per category: the snap options differ between them.
+        let mut snap_cache = HashMap::new();
+        let mut snaps = Vec::with_capacity(category.destinations.points.len());
+        for point in &category.destinations.points {
+            snap_stage.check()?;
+            snaps.push(cached_snap_candidates(
                 &mut snap_cache,
                 topology,
                 routing_graph,
-                origin,
-                &search_snap,
-                true,
-            )
-        })
-        .collect::<Vec<_>>();
-    let (origin_refs, unique_origin_candidates) = intern_candidate_sets(origin_candidate_sets);
-
-    let destination_sets = request
-        .categories
-        .iter()
-        .map(|category| {
-            let snaps = presnap_point_set(
-                topology,
-                routing_graph,
-                &category.destinations.points,
+                point,
                 &category.destinations.snap,
                 false,
-            );
-            let snapped_count = snaps.iter().filter(|snap| snap.is_ok()).count();
-            CategoryDestinationSnaps {
-                category_id: category.category_id.clone(),
-                points: category.destinations.points.clone(),
-                snaps,
-                snapped_count,
-            }
-        })
-        .collect::<Vec<_>>();
+            ));
+            snap_stage.advance(1);
+        }
+        let snapped_count = snaps.iter().filter(|snap| snap.is_ok()).count();
+        destination_sets.push(CategoryDestinationSnaps {
+            category_id: category.category_id.clone(),
+            points: category.destinations.points.clone(),
+            snaps,
+            snapped_count,
+        });
+    }
+    drop(snap_stage);
 
     // Expansions are independent per unique snapped origin; build them in
     // parallel up front and share them afterwards instead of cloning the
@@ -127,12 +141,23 @@ pub(crate) fn execute_accessibility_with_graph(
             expansion_jobs.push((*origin_set_id, origin));
         }
     }
+    let expansion_stage = progress::stage("accessibility origins", expansion_jobs.len() as u64);
     let expansion_cache: HashMap<
         usize,
         std::result::Result<std::sync::Arc<ServiceAreaOriginExpansion>, AnalysisFailure>,
     > = expansion_jobs
         .into_par_iter()
         .map(|(origin_set_id, origin)| {
+            // A cancelled run drops the expansions; the failure is a
+            // stand-in.
+            if expansion_stage.is_cancelled() {
+                let cancelled = AnalysisFailure::new(
+                    progress::Cancelled.to_string(),
+                    AnalysisOutcome::Unreachable,
+                    Vec::new(),
+                );
+                return (origin_set_id, Err(cancelled));
+            }
             let expansion = if let Some((context, departure)) = temporal_runtime.as_ref() {
                 build_temporal_service_area_expansion(
                     topology,
@@ -169,15 +194,21 @@ pub(crate) fn execute_accessibility_with_graph(
                     )
                 })
             });
+            expansion_stage.advance(1);
             (origin_set_id, expansion)
         })
         .collect();
+    expansion_stage.check()?;
+    drop(expansion_stage);
     let mut rows = Vec::new();
     let mut diagnostics = Vec::new();
     let mut warnings = Vec::new();
     let mut skipped_origin_count = 0_usize;
 
+    let rows_stage = progress::stage("accessibility rows", request.origins.points.len() as u64);
     for (origin, origin_ref) in request.origins.points.iter().zip(&origin_refs) {
+        rows_stage.check()?;
+        let _origin_done = UnitDone(&rows_stage);
         let origin_set_id = match origin_ref {
             Ok(origin_set_id) => *origin_set_id,
             Err(error) => {

@@ -207,5 +207,5 @@ pub(crate) fn execute_seeded_service_area_with_graph(
     ensure_service_area_output_limits(&request, &bands)?;
     Ok(build_service_area_features(
         topology, metrics, &request, &bands,
-    ))
+    )?)
 }

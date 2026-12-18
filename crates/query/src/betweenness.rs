@@ -1,4 +1,5 @@
 use anyhow::{Result, bail};
+use netweevil_core::progress;
 use netweevil_core::{CompiledProfileBundle, TopologyBundle};
 use netweevil_profile::{ReturnConfig, ReturnGeometry};
 use serde::{Deserialize, Serialize};
@@ -147,6 +148,9 @@ pub(crate) fn execute_betweenness_with_graph(
     };
     let use_pairwise =
         request.temporal.requires_exact_labels() || routing_graph.has_restriction_sequences();
+    // Both ways route origin by origin. The pairwise one checks for a
+    // cancel before each pair: one origin can hold many routes.
+    let stage = progress::stage("betweenness origins", request.origins.len() as u64);
 
     if use_pairwise {
         let snapped_origins = request
@@ -164,7 +168,9 @@ pub(crate) fn execute_betweenness_with_graph(
             })
             .collect::<Vec<_>>();
         for (origin_index, origin) in request.origins.iter().enumerate() {
+            let _origin_done = UnitDone(&stage);
             for (destination_index, destination) in request.destinations.iter().enumerate() {
+                stage.check()?;
                 let demand = origin.weight * destination.weight;
                 if demand == 0.0 {
                     continue;
@@ -255,6 +261,8 @@ pub(crate) fn execute_betweenness_with_graph(
             .collect::<Vec<_>>();
 
         for (origin_index, origin) in request.origins.iter().enumerate() {
+            stage.check()?;
+            let _origin_done = UnitDone(&stage);
             let origin_point = origin.labeled();
             let origin_candidates = match nearest_snap_candidates(
                 topology,
@@ -357,6 +365,7 @@ pub(crate) fn execute_betweenness_with_graph(
             }
         }
     }
+    drop(stage);
 
     let edges = (0..topology.edge_count())
         .filter(|edge_index| request.include_zero || scores[*edge_index] > 0.0)

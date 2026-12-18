@@ -25,29 +25,6 @@ struct SnapConstraintCacheKey {
     street_side_tolerance: u64,
 }
 
-pub(crate) fn presnap_point_set(
-    topology: &TopologyBundle,
-    routing_graph: &RoutingGraph,
-    points: &[LabeledPoint],
-    options: &SnapOptions,
-    is_origin: bool,
-) -> Vec<std::result::Result<Vec<SnappedPoint>, AnalysisFailure>> {
-    let mut snap_cache = HashMap::new();
-    points
-        .iter()
-        .map(|point| {
-            cached_snap_candidates(
-                &mut snap_cache,
-                topology,
-                routing_graph,
-                point,
-                options,
-                is_origin,
-            )
-        })
-        .collect()
-}
-
 pub(crate) fn cached_snap_candidates(
     cache: &mut HashMap<SnapPointCacheKey, std::result::Result<Vec<SnappedPoint>, AnalysisFailure>>,
     topology: &TopologyBundle,

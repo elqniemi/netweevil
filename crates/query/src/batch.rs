@@ -1,6 +1,7 @@
 use std::collections::{BTreeMap, HashMap};
 
 use anyhow::{Result, bail};
+use netweevil_core::progress::{self, Cancelled, Stage};
 use netweevil_core::{CompiledProfileBundle, TopologyBundle};
 use netweevil_profile::ReturnConfig;
 use rayon::prelude::*;
@@ -36,20 +37,24 @@ pub(crate) fn execute_od_with_graph(
         .iter()
         .map(|pair| pair.destination.clone())
         .collect::<Vec<_>>();
+    let snap_stage = progress::stage(SNAP_STAGE, 2 * document.pairs.len() as u64);
     let origin_snaps = presnap_points_parallel(
         topology,
         routing_graph,
         &origin_points,
         &document.snap,
         true,
-    );
+        &snap_stage,
+    )?;
     let destination_snaps = presnap_points_parallel(
         topology,
         routing_graph,
         &destination_points,
         &document.snap,
         false,
-    );
+        &snap_stage,
+    )?;
+    drop(snap_stage);
     let (origin_refs, unique_origin_candidates) = intern_candidate_sets(origin_snaps);
     let (destination_refs, unique_destination_candidates) =
         intern_candidate_sets(destination_snaps);
@@ -62,6 +67,7 @@ pub(crate) fn execute_od_with_graph(
             unique_origin_candidates.len(),
             count_unique_ok_pairs(&origin_refs, &destination_refs),
         ),
+        unit: "od pairs",
         snap_max_distance_m: document.snap.max_distance_m,
         connectivity: &document.connectivity,
         fallback: &document.fallback,
@@ -75,7 +81,7 @@ pub(crate) fn execute_od_with_graph(
         document.pairs.len(),
         |index| (&origin_refs[index], &destination_refs[index]),
         |index, route| od_pair_result(&document.pairs[index], route),
-    );
+    )?;
     let succeeded_count = pairs
         .iter()
         .filter(|pair| matches!(pair.status, BatchItemStatus::Succeeded))
@@ -187,13 +193,18 @@ pub(crate) fn execute_matrix_with_graph(
     let fallback = merge_point_set_fallback_policy(&origins.fallback, &destinations.fallback);
     let alternatives =
         merge_point_set_alternatives(&origins.alternatives, &destinations.alternatives);
+    let snap_stage = progress::stage(
+        SNAP_STAGE,
+        (origins.points.len() + destinations.points.len()) as u64,
+    );
     let origin_snaps = presnap_points_parallel(
         topology,
         routing_graph,
         &origins.points,
         &origins.snap,
         true,
-    );
+        &snap_stage,
+    )?;
     let (origin_refs, unique_origin_candidates) = intern_candidate_sets(origin_snaps);
     let destination_snaps = presnap_points_parallel(
         topology,
@@ -201,7 +212,9 @@ pub(crate) fn execute_matrix_with_graph(
         &destinations.points,
         &destinations.snap,
         false,
-    );
+        &snap_stage,
+    )?;
+    drop(snap_stage);
     let (destination_refs, unique_destination_candidates) =
         intern_candidate_sets(destination_snaps);
     let context = BatchRouteContext {
@@ -213,6 +226,7 @@ pub(crate) fn execute_matrix_with_graph(
             unique_origin_candidates.len(),
             unique_origin_candidates.len() * unique_destination_candidates.len(),
         ),
+        unit: "matrix cells",
         snap_max_distance_m,
         connectivity: &connectivity,
         fallback: &fallback,
@@ -238,7 +252,7 @@ pub(crate) fn execute_matrix_with_graph(
                 route,
             )
         },
-    );
+    )?;
     let succeeded_count = cells
         .iter()
         .filter(|cell| matches!(cell.status, BatchItemStatus::Succeeded))
@@ -270,22 +284,36 @@ pub(crate) fn execute_matrix_with_graph(
     })
 }
 
+/// Name of the stage that snaps the points of a batch to the network.
+pub(crate) const SNAP_STAGE: &str = "snap points";
+
 /// Snaps every point independently and in parallel; duplicate coordinates
-/// are interned afterwards by candidate identity.
-fn presnap_points_parallel(
+/// are interned afterwards by candidate identity. Each point is one unit of
+/// `stage`.
+pub(crate) fn presnap_points_parallel(
     topology: &TopologyBundle,
     routing_graph: &RoutingGraph,
     points: &[LabeledPoint],
     options: &SnapOptions,
     is_origin: bool,
-) -> Vec<std::result::Result<Vec<SnappedPoint>, AnalysisFailure>> {
-    points
+    stage: &Stage,
+) -> std::result::Result<Vec<std::result::Result<Vec<SnappedPoint>, AnalysisFailure>>, Cancelled> {
+    let snaps = points
         .par_iter()
         .map(|point| {
-            snap_candidates_with_options(topology, routing_graph, point, options, is_origin)
-                .map_err(|_| route_snap_failure(point, options.max_distance_m))
+            // A cancelled batch drops these rows; the failure is a stand-in.
+            if stage.is_cancelled() {
+                return Err(route_snap_failure(point, options.max_distance_m));
+            }
+            let snapped =
+                snap_candidates_with_options(topology, routing_graph, point, options, is_origin)
+                    .map_err(|_| route_snap_failure(point, options.max_distance_m));
+            stage.advance(1);
+            snapped
         })
-        .collect()
+        .collect();
+    stage.check()?;
+    Ok(snaps)
 }
 
 fn od_pair_result(
@@ -451,12 +479,22 @@ fn execute_od_per_pair_exact(
         };
         execute_route_with_graph(topology, metrics, routing_graph, &request, None)
     };
+    let stage = progress::stage("od pairs", document.pairs.len() as u64);
     let routed_pairs = per_pair_blocks(document.pairs.len()).flat_map(|block| {
         let block = &document.pairs[block];
-        let routes = block.par_iter().map(route_pair).collect::<Vec<_>>();
+        let routes = block
+            .par_iter()
+            .map(|pair| {
+                stage.check()?;
+                let route = route_pair(pair);
+                stage.advance(1);
+                route
+            })
+            .collect::<Vec<_>>();
         block.iter().zip(routes)
     });
     for (pair, route) in routed_pairs {
+        stage.check()?;
         match route {
             Ok(route) => {
                 approximated_count += usize::from(
@@ -636,6 +674,7 @@ fn execute_matrix_per_pair_exact(
         execute_route_with_graph(topology, metrics, routing_graph, &request, None)
     };
     let destination_count = destinations.points.len();
+    let stage = progress::stage("matrix cells", requested_cells as u64);
     for block in per_pair_blocks(requested_cells) {
         let block_cells = block
             .map(|cell| {
@@ -647,8 +686,14 @@ fn execute_matrix_per_pair_exact(
             .collect::<Vec<_>>();
         let routes = block_cells
             .par_iter()
-            .map(|(origin, destination)| route_cell(origin, destination))
+            .map(|(origin, destination)| {
+                stage.check()?;
+                let route = route_cell(origin, destination);
+                stage.advance(1);
+                route
+            })
             .collect::<Vec<_>>();
+        stage.check()?;
         for ((origin, destination), route) in block_cells.into_iter().zip(routes) {
             match route {
                 Ok(route) => {
@@ -917,6 +962,9 @@ struct BatchRouteContext<'a> {
     metrics: &'a CompiledProfileBundle,
     routing_graph: &'a RoutingGraph,
     strategy: BatchRouteStrategy,
+    /// What one routed item is called in the progress stage, such as
+    /// "od pairs".
+    unit: &'static str,
     snap_max_distance_m: f64,
     connectivity: &'a ConnectivityPolicy,
     fallback: &'a FallbackPolicy,
@@ -956,55 +1004,71 @@ fn resolve_batch_routes<'a, R: Send>(
     count: usize,
     refs: impl Fn(usize) -> (&'a SnapRef, &'a SnapRef) + Sync,
     build: impl Fn(usize, std::result::Result<&RouteResult, &anyhow::Error>) -> R + Sync,
-) -> Vec<R> {
+) -> std::result::Result<Vec<R>, Cancelled> {
     let use_many_to_many = batchable_request(context.fallback, context.alternatives)
         && matches!(context.strategy, BatchRouteStrategy::AcceleratedManyToMany)
         && context.routing_graph.acceleration.is_some();
     if use_many_to_many {
-        let precomputed = precompute_many_to_many(context, count, &refs);
+        let precomputed = precompute_many_to_many(context, count, &refs)?;
+        let stage = progress::stage("result rows", count as u64);
+        // The row of an item that a cancelled batch no longer builds; the
+        // batch drops every row.
+        let cancelled = anyhow::Error::new(Cancelled);
         let built: Vec<R> = (0..count)
             .into_par_iter()
-            .map(|index| {
-                let route = match refs(index) {
-                    (Ok(origin), Ok(destination)) => precomputed
-                        .get(*origin, *destination)
-                        .as_ref()
-                        .map_err(|error| anyhow::Error::new(error.clone())),
-                    (Err(error), _) | (_, Err(error)) => Err(anyhow::Error::new(error.clone())),
-                };
-                build(index, route.as_ref().map(|route| *route))
-            })
+            .map_init(
+                || StageTicks::new(&stage),
+                |ticks, index| {
+                    if stage.is_cancelled() {
+                        return build(index, Err(&cancelled));
+                    }
+                    let route = match refs(index) {
+                        (Ok(origin), Ok(destination)) => precomputed
+                            .get(*origin, *destination)
+                            .as_ref()
+                            .map_err(|error| anyhow::Error::new(error.clone())),
+                        (Err(error), _) | (_, Err(error)) => Err(anyhow::Error::new(error.clone())),
+                    };
+                    let row = build(index, route.as_ref().map(|route| *route));
+                    ticks.tick();
+                    row
+                },
+            )
             .collect();
         // Freeing the route results of a large batch on one thread takes a
         // visible share of the request.
         precomputed.results.into_par_iter().for_each(drop);
-        return built;
+        stage.check()?;
+        return Ok(built);
     }
 
+    let stage = progress::stage(context.unit, count as u64);
     let mut route_cache = HashMap::new();
     let mut origin_tree_cache = HashMap::new();
-    (0..count)
-        .map(|index| {
-            let route = match refs(index) {
-                (Ok(origin_set_id), Ok(destination_set_id)) => cached_batch_route_result(
-                    &mut route_cache,
-                    &mut origin_tree_cache,
-                    context,
-                    *origin_set_id,
-                    *destination_set_id,
-                ),
-                (Err(error), _) | (_, Err(error)) => Err(anyhow::Error::new(error.clone())),
-            };
-            build(index, route.as_ref())
-        })
-        .collect()
+    let mut built = Vec::with_capacity(count);
+    for index in 0..count {
+        stage.check()?;
+        let route = match refs(index) {
+            (Ok(origin_set_id), Ok(destination_set_id)) => cached_batch_route_result(
+                &mut route_cache,
+                &mut origin_tree_cache,
+                context,
+                *origin_set_id,
+                *destination_set_id,
+            ),
+            (Err(error), _) | (_, Err(error)) => Err(anyhow::Error::new(error.clone())),
+        };
+        built.push(build(index, route.as_ref()));
+        stage.advance(1);
+    }
+    Ok(built)
 }
 
 fn precompute_many_to_many<'a>(
     context: &BatchRouteContext<'_>,
     count: usize,
     refs: &(impl Fn(usize) -> (&'a SnapRef, &'a SnapRef) + Sync),
-) -> PrecomputedRoutes {
+) -> std::result::Result<PrecomputedRoutes, Cancelled> {
     let mut pairs = (0..count)
         .filter_map(|index| match refs(index) {
             (Ok(origin), Ok(destination)) => Some((*origin, *destination)),
@@ -1040,12 +1104,13 @@ fn precompute_many_to_many<'a>(
             destination_sets: context.destination_candidates,
         },
         &rows,
-    );
-    PrecomputedRoutes {
+        context.unit,
+    )?;
+    Ok(PrecomputedRoutes {
         row_of_origin,
         rows,
         results,
-    }
+    })
 }
 
 /// Path totals between every origin and destination, row-major, `None` for
@@ -1073,20 +1138,24 @@ pub(crate) fn matrix_totals_with_graph(
         ),
         None => None,
     };
+    let snap_stage = progress::stage(SNAP_STAGE, (origins.len() + destinations.len()) as u64);
     let (origin_refs, origin_sets) = intern_candidate_sets(presnap_points_parallel(
         topology,
         routing_graph,
         origins,
         snap,
         true,
-    ));
+        &snap_stage,
+    )?);
     let (destination_refs, destination_sets) = intern_candidate_sets(presnap_points_parallel(
         topology,
         routing_graph,
         destinations,
         snap,
         false,
-    ));
+        &snap_stage,
+    )?);
+    drop(snap_stage);
     let mut destination_ids = destination_refs
         .iter()
         .filter_map(|destination| destination.as_ref().ok().copied())
@@ -1124,7 +1193,8 @@ pub(crate) fn matrix_totals_with_graph(
         },
         &rows,
         component,
-    ) else {
+    )?
+    else {
         return Ok(None);
     };
     Ok(Some(
@@ -1602,11 +1672,20 @@ pub(crate) fn route_set_matrix<T: Send>(
     destination_sets: &[Vec<SnappedPoint>],
     snap_max_distance_m: f64,
     reduce: impl Fn(usize, usize, std::result::Result<&RouteResult, &anyhow::Error>) -> T + Sync,
-) -> Vec<Vec<T>> {
+) -> std::result::Result<Vec<Vec<T>>, Cancelled> {
     let columns = destination_sets.len();
     let rows_per_chunk = (SET_MATRIX_CHUNK_CELLS / columns.max(1)).max(1);
     let mut matrix = Vec::with_capacity(origin_sets.len());
+    // A matrix of several chunks counts its rows: the stages of the chunks
+    // open inside this one and count nothing. One chunk shows its own
+    // stages.
+    let stage = if origin_sets.len() > rows_per_chunk {
+        progress::stage("matrix rows", origin_sets.len() as u64)
+    } else {
+        Stage::none()
+    };
     for first_row in (0..origin_sets.len()).step_by(rows_per_chunk) {
+        stage.check()?;
         let rows = first_row..(first_row + rows_per_chunk).min(origin_sets.len());
         let pairs = rows
             .clone()
@@ -1621,18 +1700,21 @@ pub(crate) fn route_set_matrix<T: Send>(
             &pairs,
             snap_max_distance_m,
             &ReturnConfig::default(),
+            "matrix cells",
             |index, route| reduce(pairs[index].0, pairs[index].1, route),
-        )
+        )?
         .into_iter();
+        stage.advance(rows.len() as u64);
         for _ in rows {
             matrix.push(cells.by_ref().take(columns).collect());
         }
     }
-    matrix
+    Ok(matrix)
 }
 
 /// Routes `(origin set, destination set)` index pairs with default policies.
-/// Accelerated graphs always use the parallel many-to-many engine.
+/// Accelerated graphs always use the parallel many-to-many engine. `unit`
+/// names one pair in the progress stage.
 pub(crate) fn route_set_pairs<R: Send>(
     topology: &TopologyBundle,
     metrics: &CompiledProfileBundle,
@@ -1642,8 +1724,9 @@ pub(crate) fn route_set_pairs<R: Send>(
     pairs: &[(usize, usize)],
     snap_max_distance_m: f64,
     returns: &ReturnConfig,
+    unit: &'static str,
     build: impl Fn(usize, std::result::Result<&RouteResult, &anyhow::Error>) -> R + Sync,
-) -> Vec<R> {
+) -> std::result::Result<Vec<R>, Cancelled> {
     let origin_refs = (0..origin_sets.len()).map(Ok).collect::<Vec<SnapRef>>();
     let destination_refs = (0..destination_sets.len())
         .map(Ok)
@@ -1665,6 +1748,7 @@ pub(crate) fn route_set_pairs<R: Send>(
         metrics,
         routing_graph,
         strategy,
+        unit,
         snap_max_distance_m,
         connectivity: &connectivity,
         fallback: &fallback,

@@ -8,6 +8,7 @@ mod cost_timed;
 pub(crate) mod fixtures;
 mod many_to_many;
 mod policies;
+mod progress;
 mod route_components;
 mod routing;
 mod seeded_service_area;
