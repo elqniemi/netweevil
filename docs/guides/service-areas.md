@@ -41,7 +41,7 @@ transit catchments, see [Transit](transit.md#transit-service-areas).
 | `output_mode` | `both` | `network`, `polygon` or `both` |
 | `band_mode` | `cumulative` | `cumulative`, `ring` or `none` |
 | `boundary_mode` | `overlap` | `overlap` or `cut_at_boundary` |
-| `multi_origin_mode` | `merge` | `merge`, `overlap` or `cut` |
+| `multi_origin_mode` | `merge` | `merge`, `overlap`, `cut` or `count` |
 | `direction` | `outbound` | `outbound` or `inbound` |
 | `polygon` | defaults | Polygon options. See [Polygon options](#polygon-options) |
 | `returns` | defaults | Output options. See [Return options](#return-options) |
@@ -95,6 +95,11 @@ combines the reachable spans:
   owning origin or winning path.
 - `overlap` keeps the overlapping paths of each origin.
 - `cut` assigns disjoint spans and keeps labels that belong to one path.
+- `count` splits the spans wherever the reach of one origin starts or ends,
+  and makes one band for each number of origins that reach a piece. The
+  number is in `facilities_reachable`. Bands with `1` are the parts that
+  only one origin reaches. A piece takes the lowest cost of its origins and
+  has no component vectors. Segments of `band_mode: none` have no count.
 
 See `examples/requests/service_area_multi_origin.json`.
 
