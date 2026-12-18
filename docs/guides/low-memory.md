@@ -252,6 +252,8 @@ process is stopped for lack of memory, the result does not fit: write a
 ## Related pages
 
 - [Batch analysis](batch-analysis.md) for the commands and their inputs.
+- [Continent-scale routing](continent-scale.md) for a data set whose files
+  are larger than memory.
 - [Service areas](service-areas.md).
 - [Progress and cancellation](progress.md).
 - [HTTP API reference](../api/reference.md) for the request fields.

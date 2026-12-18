@@ -358,7 +358,10 @@ a service area request with 3 origins (245,042 values) on the Netherlands.
   memory, also when the compiled profile stores the static ones.
 - **Large matrices and large service areas.** Their memory grows with the
   number of origins and with the part of the network that they reach. A
-  service area of a whole country on a continent does not fit.
+  service area of a whole country on a continent does not fit. The
+  [low-memory mode](low-memory.md) works through a large matrix, OD batch,
+  accessibility request or service-area request in blocks. It was not
+  measured together with the `sparse` search memory.
 - **Transit feeds.** The manifest of a transit feed contains absolute paths
   that NetWeevil does not look up in a copied workspace. Import the feeds on
   the laptop.

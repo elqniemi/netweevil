@@ -54,6 +54,28 @@ All notable changes to NetWeevil are in this file.
   1000 × 1000 matrix of the Netherlands took 62 s and 1.9 GB of allocated
   memory with `--memory-budget 1GB`, against 44 s and 5.8 GB in the default
   mode. See the guide "Low-memory mode".
+- Routing on a data set that is much larger than memory. From 2^26 directed
+  edges a search holds its labels in pages that it allocates on first write
+  and frees after the search, and the unpacking of routes keeps its triangles
+  in a cache of at most 40 MB. `NETWEEVIL_SEARCH_MEMORY` (`auto`, `dense`,
+  `sparse`) selects the form for a process. Results do not depend on it. On
+  the Netherlands with `sparse`, 1000 routes used 0.08 GB of heap in place of
+  1.3 GB, and an engine with 7.7 GB of files ran 300 routes under a memory
+  limit of 760 MiB. See the guide "Continent-scale routing".
+- `profile compile` stores the lower-bound weights of the hierarchy in the
+  compiled profile for a network of 2^26 directed edges or more, or with
+  `NETWEEVIL_SEARCH_MEMORY=sparse`. The engine then reads them from the file
+  on the first route that a multi-edge turn restriction blocks. Without them
+  it builds them in memory, as before. The bundle format version is the same.
+- A workspace can be copied or moved to another machine. When the absolute
+  path of a bundle in a manifest names no file, the bundle is read from the
+  same place below the `.netweevil` directory of the current workspace.
+- `dataset import` of an OSM extract and `profile compile` estimate their
+  peak memory before they start and compare it with the memory of the machine
+  or of its control group (Linux). They stop with both numbers when the low
+  estimate does not fit, and warn when only the high estimate does not fit.
+  `--skip-memory-check` or `NETWEEVIL_MEMORY_CHECK=off` turns the check off.
+  Imports through the API make the same check.
 - `execute_matrix_blocks` and `execute_od_blocks` hand finished blocks of a
   matrix or OD batch to a sink. `netweevil_report::MatrixCsvStream` and
   `OdCsvStream` write them as CSV.
