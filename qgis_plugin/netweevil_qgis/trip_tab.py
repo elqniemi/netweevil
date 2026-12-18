@@ -159,7 +159,7 @@ class TripTabMixin:
         save_request_button = QPushButton("Save Request")
         save_request_button.setToolTip("Write the request JSON to disk without running it.")
         save_request_button.clicked.connect(self.write_trip_request)
-        run_trip_button = QPushButton("Run Trip")
+        run_trip_button = self.register_run_button(QPushButton("Run Trip"))
         run_trip_button.clicked.connect(self.run_trip)
         button_row.addWidget(save_request_button)
         button_row.addStretch(1)
@@ -563,8 +563,9 @@ class TripTabMixin:
         self.save_settings()
 
     def run_trip(self):
-        if not self.ensure_service():
-            return
+        self.with_service(self._run_trip)
+
+    def _run_trip(self):
         try:
             payload = {"request": self.build_trip_request()}
         except ValueError as exc:
@@ -582,13 +583,17 @@ class TripTabMixin:
                 payload["request"]["mode"],
             )
         )
-        if self.execute_api_request(
+
+        def succeeded():
+            if self.trip_auto_increment_check.isChecked():
+                self.prepare_next_trip_defaults()
+
+        self.start_api_request(
             endpoint="/v1/trip",
             payload=payload,
             output_path=self.trip_output_path_edit.text(),
             layer_name=payload["request"]["trip_id"] or "netweevil_trip",
             analysis_kind="trip",
             response_format_override=ResponseFormat.JSON,
-        ):
-            if self.trip_auto_increment_check.isChecked():
-                self.prepare_next_trip_defaults()
+            on_success=succeeded,
+        )

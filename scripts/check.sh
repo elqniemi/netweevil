@@ -36,6 +36,8 @@ check_python() {
   else
     echo "numpy or GDAL is not installed: skipping the Hong Kong script tests"
     (cd scripts && run python3 -m unittest test_repo_policy)
+    # The QGIS plugin tests need neither. Those that need Qt skip without it.
+    run python3 -m unittest discover -s scripts -p 'test_qgis_*.py'
   fi
   run scripts/package_qgis_plugin.sh
 }

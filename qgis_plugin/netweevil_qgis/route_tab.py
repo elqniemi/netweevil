@@ -175,7 +175,7 @@ class RouteTabMixin:
         save_request_button = QPushButton("Save Request")
         save_request_button.setToolTip("Write the request JSON to disk without running it.")
         save_request_button.clicked.connect(self.write_route_request)
-        run_route_button = QPushButton("Run Route")
+        run_route_button = self.register_run_button(QPushButton("Run Route"))
         run_route_button.clicked.connect(self.run_route)
         button_row.addWidget(save_request_button)
         button_row.addStretch(1)
@@ -355,8 +355,9 @@ class RouteTabMixin:
         self.save_settings()
 
     def run_route(self):
-        if not self.ensure_service():
-            return
+        self.with_service(self._run_route)
+
+    def _run_route(self):
         try:
             payload = {"request": self.build_route_request()}
         except ValueError as exc:
@@ -380,13 +381,17 @@ class RouteTabMixin:
             self.log(
                 "Route requests use JSON internally so segmented rows, hops, violations, and breakdown tables remain available."
             )
-        if self.execute_api_request(
+
+        def succeeded():
+            if self.route_auto_increment_check.isChecked():
+                self.prepare_next_route_defaults()
+
+        self.start_api_request(
             endpoint="/v1/route",
             payload=payload,
             output_path=self.route_output_path_edit.text(),
             layer_name=payload["request"]["route_id"] or "netweevil_route",
             analysis_kind="route",
             response_format_override=ResponseFormat.JSON,
-        ):
-            if self.route_auto_increment_check.isChecked():
-                self.prepare_next_route_defaults()
+            on_success=succeeded,
+        )

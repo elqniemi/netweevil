@@ -1,9 +1,6 @@
 """Connection bar, settings tab, service discovery, and HTTP client."""
 
 import json
-import shutil
-import urllib.error
-import urllib.request
 from pathlib import Path
 
 from qgis.PyQt.QtWidgets import (
@@ -20,9 +17,10 @@ from qgis.core import QgsCoordinateTransform, QgsPointXY, QgsProject
 
 from .compat import MSG_INFO, MSG_WARNING
 from .constants import ResponseFormat
+from .request_runner import RequestRunner, json_body
 
-# Service discovery should fail fast so an unreachable API never freezes the
-# UI for the full analysis timeout.
+# Service discovery should fail fast, so a Run button does not wait the full
+# analysis timeout for an API that is not there.
 SERVICE_PROBE_TIMEOUT_S = 4.0
 
 
@@ -93,7 +91,9 @@ class ConnectionMixin:
         )
         self.timeout_seconds_edit = QLineEdit("30")
         self.timeout_seconds_edit.setToolTip(
-            "Maximum seconds to wait for an analysis result."
+            "Longest time without a sign of life from the server. An analysis "
+            "that reports progress can run longer than this. A server that "
+            "reports no progress has this long to answer."
         )
 
         self.response_format_combo = QComboBox()
@@ -145,50 +145,96 @@ class ConnectionMixin:
         layout.addStretch(1)
         return tab
 
-    def ensure_service(self):
-        """Connect lazily so a freshly started API works without manual steps."""
-        if self.service_info is None:
-            self.refresh_service(manual=False)
-        if self.service_info is None:
-            self.alert(
-                "Not connected to the netweevil API at {}. Start it with "
-                "'netweevil api serve ...' and press Connect.".format(
-                    self.api_base_url() or "the configured URL"
-                )
-            )
-            return False
-        return True
+    def with_service(self, action):
+        """Call `action` once the service is known. Connects first when needed.
 
-    def refresh_service(self, manual=False):
-        try:
-            service = self.http_get_json(
-                self.service_url("/v1/service"),
-                timeout=min(self.timeout_seconds(), SERVICE_PROBE_TIMEOUT_S),
-            )
-        except Exception as exc:
-            self.service_info = None
-            self.dataset_id_edit.setText("")
-            self.default_profile_edit.setText("")
-            self.loaded_transit_feeds_edit.setText("")
-            self.dataset_bounds_edit.setText("")
-            self.profile_combo.clear()
-            self.profile_combo.addItem("Connect to load profiles", "")
-            if hasattr(self, "transit_feed_combo"):
-                self.transit_feed_combo.clear()
-                self.transit_feed_combo.addItem("No transit feeds loaded", "")
-            self._set_connection_status(
-                False,
-                "Not connected to {}. Start the API with 'netweevil api serve ...' "
-                "and press Connect.".format(self.api_base_url() or "the configured URL"),
-            )
-            if manual:
-                self.log("Failed to connect: {}".format(exc), MSG_WARNING)
-            else:
-                self.log(
-                    "netweevil API not reachable yet: {}".format(exc), MSG_INFO
-                )
+        A freshly started API then works without pressing Connect.
+        """
+        if self.service_info is not None:
+            action()
             return
 
+        def connected():
+            if self.service_info is None:
+                self.alert(
+                    "Not connected to the netweevil API at {}. Start it with "
+                    "'netweevil api serve ...' and press Connect.".format(
+                        self.api_base_url() or "the configured URL"
+                    )
+                )
+                return
+            action()
+
+        self.refresh_service(manual=False, on_done=connected)
+
+    def refresh_service(self, manual=False, on_done=None):
+        """Read the service description on a worker thread.
+
+        `on_done()` is called on the GUI thread after the answer or the
+        failure is applied. `self.service_info` is None after a failure.
+        """
+        if on_done is not None:
+            self._service_waiters.append(on_done)
+        if self._service_probe is not None:
+            # The answer of the running probe serves this call too.
+            return
+        runner = RequestRunner(
+            self.service_url("/v1/service"),
+            accept="application/json",
+            timeout_s=min(self.timeout_seconds(), SERVICE_PROBE_TIMEOUT_S),
+            postprocess=json_body,
+        )
+        self._service_probe = runner
+        self.start_request(
+            "Connect",
+            runner,
+            lambda result: self._service_answered(runner, result, manual),
+            # A probe beside a running analysis must not take its progress row.
+            background=self.request_running(),
+        )
+
+    def _service_answered(self, runner, result, manual):
+        self._service_probe = None
+        if runner.url != self.service_url("/v1/service"):
+            # The address changed while the probe ran. Ask the new address.
+            self.refresh_service(manual=manual)
+            return
+        if result.cancelled:
+            if manual:
+                self.log("Connecting was cancelled.")
+        elif result.ok and isinstance(result.value, dict):
+            self._apply_service(result.value)
+        else:
+            self._apply_service_failure(
+                result.error or "the answer is not a service description", manual
+            )
+        waiters = self._service_waiters
+        self._service_waiters = []
+        for waiter in waiters:
+            waiter()
+
+    def _apply_service_failure(self, exc, manual):
+        self.service_info = None
+        self.dataset_id_edit.setText("")
+        self.default_profile_edit.setText("")
+        self.loaded_transit_feeds_edit.setText("")
+        self.dataset_bounds_edit.setText("")
+        self.profile_combo.clear()
+        self.profile_combo.addItem("Connect to load profiles", "")
+        if hasattr(self, "transit_feed_combo"):
+            self.transit_feed_combo.clear()
+            self.transit_feed_combo.addItem("No transit feeds loaded", "")
+        self._set_connection_status(
+            False,
+            "Not connected to {}. Start the API with 'netweevil api serve ...' "
+            "and press Connect.".format(self.api_base_url() or "the configured URL"),
+        )
+        if manual:
+            self.log("Failed to connect: {}".format(exc), MSG_WARNING)
+        else:
+            self.log("netweevil API not reachable yet: {}".format(exc), MSG_INFO)
+
+    def _apply_service(self, service):
         self.service_info = service
         dataset = service.get("dataset", {})
         bounds = dataset.get("topology_bounds") or {}
@@ -276,8 +322,9 @@ class ConnectionMixin:
         )
 
     def zoom_to_dataset_bounds(self):
-        if not self.ensure_service():
-            return
+        self.with_service(self._zoom_to_dataset_bounds)
+
+    def _zoom_to_dataset_bounds(self):
         dataset = self.service_info.get("dataset", {})
         bounds = dataset.get("topology_bounds") or {}
         if not bounds:
@@ -312,82 +359,22 @@ class ConnectionMixin:
         with path.open("r", encoding="utf-8") as handle:
             return json.load(handle)
 
+    # The two calls below block the calling thread. They are for scripts in
+    # the QGIS Python console (`run_plan`, `plan_job`, `load_plan_result`).
+    # The dock itself sends its requests with `start_request`.
+
     def http_get_json(self, url, timeout=None):
-        request = urllib.request.Request(url, headers={"Accept": "application/json"})
-        with urllib.request.urlopen(
-            request, timeout=timeout or self.timeout_seconds()
-        ) as response:
-            body = response.read().decode("utf-8")
-            return json.loads(body)
+        result = RequestRunner(
+            url, accept="application/json", timeout_s=timeout or self.timeout_seconds()
+        ).run()
+        if not result.ok:
+            raise result.error
+        return result.json()
 
     def http_post_json(self, url, payload):
-        body = json.dumps(payload).encode("utf-8")
-        request = urllib.request.Request(
-            url,
-            data=body,
-            headers={
-                "Content-Type": "application/json",
-                "Accept": "application/geo+json, application/json",
-            },
-            method="POST",
-        )
-        try:
-            with urllib.request.urlopen(request, timeout=self.timeout_seconds()) as response:
-                return response.headers.get_content_type(), response.read()
-        except urllib.error.HTTPError as exc:
-            self.raise_http_error(exc)
-
-    def http_post_json_to_file(self, url, payload, output_path):
-        body = json.dumps(payload).encode("utf-8")
-        request = urllib.request.Request(
-            url,
-            data=body,
-            headers={
-                "Content-Type": "application/json",
-                "Accept": "application/geo+json, application/json",
-            },
-            method="POST",
-        )
-        try:
-            with urllib.request.urlopen(request, timeout=self.timeout_seconds()) as response:
-                content_type = response.headers.get_content_type()
-                saved_path = self.response_output_path(output_path, content_type)
-                saved_path.parent.mkdir(parents=True, exist_ok=True)
-                with saved_path.open("wb") as target:
-                    shutil.copyfileobj(response, target, length=1024 * 1024)
-                return content_type, saved_path
-        except urllib.error.HTTPError as exc:
-            self.raise_http_error(exc)
-
-    def raise_http_error(self, exc):
-        error_body = exc.read().decode("utf-8", errors="replace")
-        try:
-            parsed = json.loads(error_body)
-            message = parsed.get("error") or error_body
-            diagnostics = parsed.get("diagnostics") or []
-            if diagnostics:
-                detail_lines = []
-                for diagnostic in diagnostics:
-                    detail_lines.append(
-                        "{}: {}".format(
-                            diagnostic.get("code", "diagnostic"),
-                            diagnostic.get("message", ""),
-                        ).strip()
-                    )
-                    for action in diagnostic.get("suggested_actions") or []:
-                        detail_lines.append("next: {}".format(action))
-                message = "{}\n{}".format(message, "\n".join(detail_lines))
-        except Exception:
-            message = error_body or str(exc)
-        raise RuntimeError(message)
-
-    def response_output_path(self, output_path, content_type):
-        output_path = Path(output_path)
-        if "geo+json" in content_type:
-            if output_path.suffix.lower() != ".geojson":
-                return output_path.with_suffix(".geojson")
-            return output_path
-
-        if output_path.suffix.lower() != ".json":
-            return output_path.with_suffix(".json")
-        return output_path
+        result = RequestRunner(
+            url, payload=payload, timeout_s=self.timeout_seconds()
+        ).run()
+        if not result.ok:
+            raise result.error
+        return result.content_type, result.body

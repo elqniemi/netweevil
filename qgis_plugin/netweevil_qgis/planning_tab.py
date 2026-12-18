@@ -1,13 +1,13 @@
 """Vehicle routing and location-allocation tabs.
 
-Both analyses run as jobs: the request is sent with `async`, the job is
-polled until it ends, and the result becomes memory layers in a group.
+Both analyses run as jobs: the request is sent with `async`, a worker thread
+polls the job until it ends, and the result becomes memory layers in a group.
 """
 
 import json
 import urllib.parse
 
-from qgis.PyQt.QtCore import QSettings, QTimer
+from qgis.PyQt.QtCore import QSettings
 from qgis.PyQt.QtWidgets import (
     QCheckBox,
     QComboBox,
@@ -17,7 +17,6 @@ from qgis.PyQt.QtWidgets import (
     QLabel,
     QLineEdit,
     QPlainTextEdit,
-    QProgressBar,
     QPushButton,
     QVBoxLayout,
     QWidget,
@@ -44,10 +43,11 @@ from qgis.gui import QgsMapLayerComboBox
 from . import planning_model as model
 from .compat import GEOM_POINT, LAYER_FILTER_POINT, MSG_WARNING
 from .constants import SETTINGS_PREFIX
-from .request_errors import request_error_message
+from .request_runner import JobFailed, JobRunner
 
 NO_FIELD = "(none)"
 JOB_POLL_MS = 700
+PLANNING_TITLES = {"vrp": "Vehicle routing", "la": "Location-allocation"}
 
 
 class PlanningTabMixin:
@@ -112,7 +112,7 @@ class PlanningTabMixin:
         return json.loads(body)
 
     def plan_job(self, job_id):
-        """Read progress without blocking the QGIS event loop until completion."""
+        """Read the state of a job. One short call; it does not wait for the end."""
         path = "/v1/workspace/jobs/" + urllib.parse.quote(job_id, safe="")
         return self.http_get_json(self.service_url(path))
 
@@ -129,68 +129,50 @@ class PlanningTabMixin:
         return layer
 
     def start_planning_job(self, kind, endpoint, payload, on_done):
-        """Send a job request and poll it. `kind` is "vrp" or "la"."""
-        if getattr(self, "_planning_job", None) is not None:
-            self.alert("A planning job is running. Wait until it ends.")
-            return False
-        widgets = self._planning_widgets[kind]
-        url = self.service_url(endpoint)
-        self.log("POST {}".format(url))
-        try:
-            _content_type, body = self.http_post_json(url, payload)
-            started = json.loads(body.decode("utf-8"))
-        except Exception as exc:
-            self.alert(request_error_message(exc, self.timeout_seconds()))
-            return False
-        job_id = started.get("job_id") if isinstance(started, dict) else None
-        if not job_id:
-            # The server answered with the result itself.
-            on_done(started)
-            return True
-        self._planning_job = {"kind": kind, "job_id": job_id, "on_done": on_done}
-        widgets["run"].setEnabled(False)
-        widgets["progress"].setRange(0, 0)
-        widgets["progress"].setVisible(True)
-        widgets["status"].setText("Job {} started.".format(job_id))
-        self.planning_job_timer.start(JOB_POLL_MS)
-        return True
+        """Send a job request and follow the job on a worker thread.
 
-    def poll_planning_job(self):
-        job = getattr(self, "_planning_job", None)
-        if job is None:
-            self.planning_job_timer.stop()
-            return
-        widgets = self._planning_widgets[job["kind"]]
-        url = "{}/v1/workspace/jobs/{}".format(
-            self.api_base_url(), urllib.parse.quote(job["job_id"], safe="")
-        )
-        try:
-            record = self.http_get_json(url)
-        except Exception as exc:
-            widgets["status"].setText("Job status could not be read: {}".format(exc))
-            return
-        state = record.get("state")
-        if state == "running":
-            percent = record.get("percent")
-            if isinstance(percent, (int, float)):
-                widgets["progress"].setRange(0, 100)
-                widgets["progress"].setValue(int(max(0, min(100, percent))))
-            else:
-                widgets["progress"].setRange(0, 0)
-            widgets["status"].setText(
-                record.get("message") or record.get("stage") or "Running"
+        `kind` is "vrp" or "la". `on_done(result)` is called on the GUI
+        thread with the result of the job. The shared progress row shows the
+        stage and the percent of the job, and its Cancel button stops it.
+        """
+        widgets = self._planning_widgets[kind]
+        title = PLANNING_TITLES[kind]
+        url = self.service_url(endpoint)
+        base_url = self.api_base_url()
+
+        def job_url(job_id):
+            return "{}/v1/workspace/jobs/{}".format(
+                base_url, urllib.parse.quote(job_id, safe="")
             )
-            return
-        self.planning_job_timer.stop()
-        self._planning_job = None
-        widgets["run"].setEnabled(True)
-        widgets["progress"].setVisible(False)
-        if state == "failed":
-            widgets["status"].setText("The job failed.")
-            self.alert("The job failed: {}".format(record.get("error") or "no reason given"))
-            return
-        widgets["status"].setText("Done.")
-        job["on_done"](record.get("result") or {})
+
+        def finished(result):
+            if result.cancelled:
+                widgets["status"].setText("Cancelled.")
+                self.log("{} cancelled.".format(title))
+                return
+            if not result.ok:
+                if isinstance(result.error, JobFailed):
+                    widgets["status"].setText("The job failed.")
+                    self.alert("The job failed: {}".format(result.error))
+                else:
+                    widgets["status"].setText("The request failed.")
+                    self.alert(result.error_message())
+                return
+            widgets["status"].setText("Done.")
+            on_done(result.value)
+
+        runner = JobRunner(
+            url,
+            payload,
+            job_url,
+            timeout_s=self.timeout_seconds(),
+            poll_interval_s=JOB_POLL_MS / 1000.0,
+        )
+        if not self.start_request(title, runner, finished, finishing="loading the layers"):
+            return False
+        self.log("POST {}".format(url))
+        widgets["status"].setText("Running. The progress row shows the state of the job.")
+        return True
 
     def planning_memory_layer(self, name, geometry, fields, rows):
         """A memory layer in WGS84. `geometry` is "Point" or "LineString"."""
@@ -273,30 +255,24 @@ class PlanningTabMixin:
             self.log("The response could not be saved: {}".format(exc), MSG_WARNING)
 
     def _planning_run_row(self, kind, run_label, run, save_request):
-        """Progress bar, status line and the buttons of a planning tab."""
+        """Status line and the buttons of a planning tab."""
         if not hasattr(self, "_planning_widgets"):
             self._planning_widgets = {}
-            self._planning_job = None
-            self.planning_job_timer = QTimer(self)
-            self.planning_job_timer.timeout.connect(self.poll_planning_job)
         box = QVBoxLayout()
-        progress = QProgressBar()
-        progress.setVisible(False)
         status = QLabel("")
         status.setWordWrap(True)
-        box.addWidget(progress)
         box.addWidget(status)
         row = QHBoxLayout()
         save_button = QPushButton("Save Request")
         save_button.setToolTip("Write the request JSON to disk without running it.")
         save_button.clicked.connect(save_request)
-        run_button = QPushButton(run_label)
+        run_button = self.register_run_button(QPushButton(run_label))
         run_button.clicked.connect(run)
         row.addWidget(save_button)
         row.addStretch(1)
         row.addWidget(run_button)
         box.addLayout(row)
-        self._planning_widgets[kind] = {"progress": progress, "status": status, "run": run_button}
+        self._planning_widgets[kind] = {"status": status, "run": run_button}
         return box
 
     def _planning_advanced(self, placeholder):
@@ -478,8 +454,9 @@ class PlanningTabMixin:
         self.save_settings()
 
     def run_vrp(self):
-        if not self.ensure_service():
-            return
+        self.with_service(self._run_vrp)
+
+    def _run_vrp(self):
         try:
             payload = self.build_vrp_payload()
         except ValueError as exc:
@@ -762,8 +739,9 @@ class PlanningTabMixin:
         self.save_settings()
 
     def run_location_allocation(self):
-        if not self.ensure_service():
-            return
+        self.with_service(self._run_location_allocation)
+
+    def _run_location_allocation(self):
         try:
             payload = self.build_location_allocation_payload()
         except ValueError as exc:

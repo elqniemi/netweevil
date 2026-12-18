@@ -50,7 +50,7 @@ class BatchTabMixin:
                 self.od_output_path_edit, browse_dir=False, save_dialog=True
             ),
         )
-        run_od_button = QPushButton("Run OD")
+        run_od_button = self.register_run_button(QPushButton("Run OD"))
         run_od_button.clicked.connect(self.run_od)
         od_form.addRow(run_od_button)
 
@@ -73,7 +73,7 @@ class BatchTabMixin:
                 self.matrix_output_path_edit, browse_dir=False, save_dialog=True
             ),
         )
-        run_matrix_button = QPushButton("Run Matrix")
+        run_matrix_button = self.register_run_button(QPushButton("Run Matrix"))
         run_matrix_button.clicked.connect(self.run_matrix)
         matrix_form.addRow(run_matrix_button)
         matrix_layout.addLayout(matrix_form)
@@ -165,8 +165,9 @@ class BatchTabMixin:
         return group
 
     def run_od(self):
-        if not self.ensure_service():
-            return
+        self.with_service(self._run_od)
+
+    def _run_od(self):
         try:
             document = self.load_od_document(
                 self.resolve_local_path(self.od_pairs_path_edit.text())
@@ -192,7 +193,7 @@ class BatchTabMixin:
             payload["profile_id"] = profile_id
 
         self.save_settings()
-        self.execute_api_request(
+        self.start_api_request(
             endpoint="/v1/od",
             payload=payload,
             output_path=self.od_output_path_edit.text(),
@@ -201,8 +202,9 @@ class BatchTabMixin:
         )
 
     def run_matrix(self):
-        if not self.ensure_service():
-            return
+        self.with_service(self._run_matrix)
+
+    def _run_matrix(self):
         try:
             origins = self.load_matrix_source(
                 self.matrix_origins_mode_combo,
@@ -245,7 +247,7 @@ class BatchTabMixin:
             payload["profile_id"] = profile_id
 
         self.save_settings()
-        self.execute_api_request(
+        self.start_api_request(
             endpoint="/v1/matrix",
             payload=payload,
             output_path=self.matrix_output_path_edit.text(),

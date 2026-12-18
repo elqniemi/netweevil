@@ -1,8 +1,6 @@
 """Response-to-layer conversion, styling, grouping, and diagnostics logging."""
 
-import json
 import math
-import re
 from itertools import islice
 from pathlib import Path
 
@@ -23,16 +21,30 @@ from qgis.core import (
     QgsWkbTypes,
 )
 
+from . import result_data
 from .compat import (
     GEOM_LINE,
     GEOM_POINT,
     MSG_CRITICAL,
+    MSG_INFO,
     MSG_WARNING,
     vector_temporal_mode_instant,
 )
-from .request_errors import request_error_message
+from .request_runner import RequestRunner, format_elapsed
 
-SERVICE_AREA_DIRECT_LOAD_BYTES = 50 * 1024 * 1024
+ANALYSIS_TITLES = {
+    "route": "Route",
+    "transit_route": "Transit route",
+    "od": "OD",
+    "matrix": "Matrix",
+    "service_area": "Service area",
+    "trip": "Trip",
+}
+MESSAGE_LEVELS = {
+    result_data.INFO: MSG_INFO,
+    result_data.WARNING: MSG_WARNING,
+    result_data.CRITICAL: MSG_CRITICAL,
+}
 TEMPORAL_FIELD_CANDIDATES = (
     "departure_time",
     "frame_datetime",
@@ -44,7 +56,7 @@ TEMPORAL_FIELD_CANDIDATES = (
 
 
 class ResultsMixin:
-    def execute_api_request(
+    def start_api_request(
         self,
         endpoint,
         payload,
@@ -52,132 +64,99 @@ class ResultsMixin:
         layer_name,
         analysis_kind,
         response_format_override=None,
+        on_success=None,
     ):
+        """Send an analysis request on a worker thread and load its result.
+
+        Returns True when the request was started. The worker saves the
+        answer, reads it and writes the layer files. The layers are created
+        on the GUI thread, and `on_success()` is called after that.
+        """
         url = self.service_url(
             endpoint,
             include_format=True,
             response_format=response_format_override,
         )
-        self.log("POST {}".format(url))
-        local_output_path = self.resolve_local_path(output_path)
-        try:
-            content_type, saved_path = self.http_post_json_to_file(
-                url, payload, local_output_path
+        temp_dir = self.temp_layers_dir
+
+        def prepare(download):
+            return result_data.prepare_analysis_result(
+                analysis_kind,
+                download.path,
+                download.content_type,
+                layer_name,
+                temp_dir,
+                download.check_cancelled,
             )
-        except Exception as exc:
-            self.alert(request_error_message(exc, self.timeout_seconds()))
-            return False
 
-        self.log("Saved API response to {}".format(saved_path))
+        runner = RequestRunner(
+            url,
+            payload=payload,
+            output_path=self.resolve_local_path(output_path),
+            progress_url=self.service_url("/v1/progress"),
+            timeout_s=self.timeout_seconds(),
+            postprocess=prepare,
+        )
+        title = ANALYSIS_TITLES.get(analysis_kind, analysis_kind)
+        started = self.start_request(
+            title,
+            runner,
+            lambda result: self.finish_api_request(
+                result, title, analysis_kind, layer_name, on_success
+            ),
+            finishing="loading the layers",
+        )
+        if started:
+            self.log("POST {}".format(url))
+        return started
 
-        if "geo+json" in content_type or saved_path.suffix.lower() == ".geojson":
-            if self.should_direct_load_service_area(analysis_kind, saved_path):
-                loaded_layer = self.load_output_layer(saved_path, layer_name)
-                if loaded_layer is not None:
-                    self.set_last_output_layers([loaded_layer])
-                return True
-
-            try:
-                geojson = json.loads(saved_path.read_text(encoding="utf-8"))
-            except Exception as exc:
-                self.log(
-                    "Failed to parse GeoJSON response for logging; loading the raw layer instead: {}".format(
-                        exc
-                    ),
-                    MSG_WARNING,
+    def finish_api_request(self, result, title, analysis_kind, layer_name, on_success):
+        """The end of an analysis request, on the GUI thread."""
+        if result.path is not None:
+            self.log("Saved API response to {}".format(result.path))
+        if result.cancelled:
+            self.log(
+                "{} request cancelled after {}.".format(
+                    title, format_elapsed(result.elapsed_s)
                 )
-                loaded_layer = self.load_output_layer(saved_path, layer_name)
-                if loaded_layer is not None:
-                    self.set_last_output_layers([loaded_layer])
-                return True
+            )
+            return
+        if not result.ok:
+            if isinstance(result.error, result_data.ResultError):
+                self.alert(str(result.error))
+            else:
+                self.alert(result.error_message())
+            return
+        self.load_prepared_result(result.value, analysis_kind, layer_name)
+        if on_success is not None:
+            on_success()
 
-            self.log_geojson_messages(analysis_kind, geojson)
-            if analysis_kind == "service_area":
-                self.load_service_area_layers(geojson, layer_name)
-                return True
-
-            loaded_layer = self.load_output_layer(saved_path, layer_name)
+    def load_prepared_result(self, prepared, analysis_kind, layer_name):
+        """Create the layers of a result that the worker has read."""
+        self.log_messages(prepared.messages)
+        if prepared.document is not None:
+            self.log_analysis_messages(analysis_kind, prepared.document)
+            if analysis_kind == "route":
+                self.load_route_layers(prepared.document, layer_name)
+            elif analysis_kind == "transit_route":
+                self.load_transit_route_layers(prepared.document, layer_name)
+            else:
+                self.load_trip_layers(prepared.document, layer_name)
+            return
+        if prepared.service_area is not None:
+            self.add_service_area_layers(prepared.service_area)
+            return
+        if prepared.layer_path is not None:
+            loaded_layer = self.load_output_layer(prepared.layer_path, layer_name)
             if loaded_layer is not None:
                 self.set_last_output_layers([loaded_layer])
-            return True
 
-        if self.should_skip_large_service_area_parse(analysis_kind, saved_path):
-            return True
-
-        try:
-            response_json = json.loads(saved_path.read_text(encoding="utf-8"))
-        except Exception as exc:
-            self.alert("Failed to parse API JSON response: {}".format(exc))
-            return False
-
-        self.log_analysis_messages(analysis_kind, response_json)
-
-        if analysis_kind == "route":
-            self.load_route_layers(response_json, layer_name)
-            return True
-
-        if analysis_kind == "transit_route":
-            self.load_transit_route_layers(response_json, layer_name)
-            return True
-
-        if analysis_kind == "trip":
-            self.load_trip_layers(response_json, layer_name)
-            return True
-
-        geojson = self.analysis_json_to_geojson(analysis_kind, response_json)
-        if geojson is None:
-            self.log(
-                "Response saved, but no spatial geometry could be built from the API result.",
-                MSG_WARNING,
-            )
-            return True
-
-        if analysis_kind == "service_area":
-            self.load_service_area_layers(geojson, layer_name)
-            return True
-
-        temp_path = self.write_temp_geojson(layer_name, geojson)
-        loaded_layer = self.load_output_layer(temp_path, layer_name)
-        if loaded_layer is not None:
-            self.set_last_output_layers([loaded_layer])
-        return True
-
-    def should_direct_load_service_area(self, analysis_kind, saved_path):
-        if analysis_kind != "service_area":
-            return False
-        try:
-            size_bytes = Path(saved_path).stat().st_size
-        except OSError:
-            return False
-        if size_bytes <= SERVICE_AREA_DIRECT_LOAD_BYTES:
-            return False
-        self.log(
-            "Service-area GeoJSON is {:.1f} MB; loading it directly to avoid duplicating it in memory.".format(
-                size_bytes / (1024 * 1024)
-            ),
-            MSG_WARNING,
-        )
-        return True
-
-    def should_skip_large_service_area_parse(self, analysis_kind, saved_path):
-        if analysis_kind != "service_area":
-            return False
-        try:
-            size_bytes = Path(saved_path).stat().st_size
-        except OSError:
-            return False
-        if size_bytes <= SERVICE_AREA_DIRECT_LOAD_BYTES:
-            return False
-        self.log(
-            "Service-area JSON is {:.1f} MB; saved it but skipped automatic layer conversion to avoid memory pressure. Use GeoJSON output for direct loading of very large service areas.".format(
-                size_bytes / (1024 * 1024)
-            ),
-            MSG_WARNING,
-        )
-        return True
+    def log_messages(self, messages):
+        for level, message in messages:
+            self.log(message, MESSAGE_LEVELS[level])
 
     def json_text(self, value):
-        return json.dumps(value, sort_keys=True) if value not in [None, ""] else ""
+        return result_data.json_text(value)
 
     def route_summary_feature_collection(self, service, result):
         summary = result.get("summary") or {}
@@ -1034,178 +1013,15 @@ class ResultsMixin:
             self.log("Transit route response had no loadable layers.", MSG_WARNING)
 
     def analysis_json_to_geojson(self, analysis_kind, response_json):
-        service = response_json.get("service", {})
-        result = response_json.get("result", {})
-        if analysis_kind == "route":
-            geometry = result.get("geometry")
-            if not geometry:
-                return None
-            return {
-                "type": "FeatureCollection",
-                "features": [
-                    {
-                        "type": "Feature",
-                        "geometry": {"type": "LineString", "coordinates": geometry},
-                        "properties": {
-                            "dataset_id": service.get("dataset_id"),
-                            "profile_id": service.get("profile_id"),
-                            "route_id": result.get("route_id"),
-                            "outcome": result.get("outcome"),
-                            "fallback_used": result.get("fallback_used"),
-                            "total_distance_m": result.get("summary", {}).get("total_distance_m"),
-                            "total_travel_time_s": result.get("summary", {}).get(
-                                "total_travel_time_s"
-                            ),
-                            "total_generalized_cost": result.get("summary", {}).get(
-                                "total_generalized_cost"
-                            ),
-                            "components_json": self.json_text(
-                                result.get("summary", {}).get("components") or {}
-                            ),
-                            "waiting_time_s": result.get("summary", {}).get(
-                                "waiting_time_s"
-                            ),
-                            "departure_time": result.get("summary", {}).get(
-                                "departure_time"
-                            ),
-                            "arrival_time": result.get("summary", {}).get(
-                                "arrival_time"
-                            ),
-                            "scenario_id": result.get("summary", {}).get(
-                                "scenario_id"
-                            ),
-                            "segment_count": result.get("summary", {}).get("segment_count"),
-                            "origin_point_id": result.get("origin", {}).get("point_id"),
-                            "destination_point_id": result.get("destination", {}).get("point_id"),
-                            "origin_component_id": result.get("origin", {}).get("component_id"),
-                            "destination_component_id": result.get("destination", {}).get(
-                                "component_id"
-                            ),
-                            "origin_snap_distance_m": result.get("origin", {}).get(
-                                "snap_distance_m"
-                            ),
-                            "destination_snap_distance_m": result.get("destination", {}).get(
-                                "snap_distance_m"
-                            ),
-                            "origin_hop_distance_m": result.get("origin_hop_distance_m"),
-                            "destination_hop_distance_m": result.get(
-                                "destination_hop_distance_m"
-                            ),
-                        },
-                    }
-                ],
-            }
-
-        if analysis_kind == "service_area":
-            features = []
-            for feature in result.get("features") or []:
-                features.append(
-                    {
-                        "type": "Feature",
-                        "geometry": feature.get("geometry"),
-                        "properties": {
-                            "dataset_id": service.get("dataset_id"),
-                            "profile_id": service.get("profile_id"),
-                            "analysis_id": result.get("analysis_id"),
-                            "origin_id": feature.get("origin_id"),
-                            "threshold_id": feature.get("threshold_id"),
-                            "band_start_limit": feature.get("band_start_limit"),
-                            "threshold_limit": feature.get("threshold_limit"),
-                            "threshold_metric": feature.get("threshold_metric"),
-                            "geometry_type": feature.get("geometry_type"),
-                            "fallback_used": feature.get("fallback_used"),
-                            "origin_component_id": feature.get("origin_component_id"),
-                            "origin_hop_distance_m": feature.get("origin_hop_distance_m"),
-                            "reachable_network_length_m": feature.get(
-                                "reachable_network_length_m"
-                            ),
-                            "reachable_edge_count": feature.get("reachable_edge_count"),
-                            "departure_time": feature.get("departure_time")
-                            or result.get("departure_time"),
-                            "scenario_id": feature.get("scenario_id")
-                            or result.get("scenario_id"),
-                            "edge_id": feature.get("edge_id"),
-                            "edge_index": feature.get("edge_index"),
-                            "source_way_id": feature.get("source_way_id"),
-                            "from_node_id": feature.get("from_node_id"),
-                            "to_node_id": feature.get("to_node_id"),
-                            "start_fraction": feature.get("start_fraction"),
-                            "end_fraction": feature.get("end_fraction"),
-                            "start_cost": feature.get("start_cost"),
-                            "end_cost": feature.get("end_cost"),
-                            "segment_distance_m": feature.get("segment_distance_m"),
-                            "segment_travel_time_s": feature.get(
-                                "segment_travel_time_s"
-                            ),
-                        },
-                    }
-                )
-            return {
-                "type": "FeatureCollection",
-                "features": features,
-                "metadata": {
-                    "dataset_id": service.get("dataset_id"),
-                    "profile_id": service.get("profile_id"),
-                    "analysis_id": result.get("analysis_id"),
-                    "outcome": result.get("outcome"),
-                    "origin_count": result.get("origin_count"),
-                    "processed_origin_count": result.get("processed_origin_count"),
-                    "skipped_origin_count": result.get("skipped_origin_count"),
-                    "fallback_origin_count": result.get("fallback_origin_count"),
-                    "threshold_count": result.get("threshold_count"),
-                    "direction": result.get("direction"),
-                    "departure_time": result.get("departure_time"),
-                    "scenario_id": result.get("scenario_id"),
-                    "warnings": result.get("warnings") or [],
-                },
-            }
-
-        items = result.get("pairs") if analysis_kind == "od" else result.get("cells")
-        if not isinstance(items, list):
-            return None
-
-        features = []
-        for item in items:
-            features.append(
-                {
-                    "type": "Feature",
-                    "geometry": self.item_geometry(item.get("geometry")),
-                    "properties": {
-                        "dataset_id": service.get("dataset_id"),
-                        "profile_id": service.get("profile_id"),
-                        "pair_id": item.get("pair_id"),
-                        "origin_id": item.get("origin_id"),
-                        "destination_id": item.get("destination_id"),
-                        "status": item.get("status"),
-                        "outcome": item.get("outcome"),
-                        "fallback_used": item.get("fallback_used"),
-                        "origin_component_id": item.get("origin_component_id"),
-                        "destination_component_id": item.get("destination_component_id"),
-                        "origin_hop_distance_m": item.get("origin_hop_distance_m"),
-                        "destination_hop_distance_m": item.get("destination_hop_distance_m"),
-                        "origin_snap_distance_m": item.get("origin_snap_distance_m"),
-                        "destination_snap_distance_m": item.get("destination_snap_distance_m"),
-                        "total_distance_m": item.get("total_distance_m"),
-                        "total_travel_time_s": item.get("total_travel_time_s"),
-                        "total_generalized_cost": item.get("total_generalized_cost"),
-                        "components_json": self.json_text(item.get("components") or {}),
-                        "error": item.get("error"),
-                    },
-                }
-            )
-
-        return {"type": "FeatureCollection", "features": features}
+        return result_data.analysis_json_to_geojson(analysis_kind, response_json)
 
     def item_geometry(self, coordinates):
-        if not coordinates:
-            return None
-        return {"type": "LineString", "coordinates": coordinates}
+        return result_data.item_geometry(coordinates)
 
     def write_temp_geojson(self, layer_name, geojson):
-        safe_name = re.sub(r"[^A-Za-z0-9_.-]+", "_", layer_name).strip("_") or "netweevil_layer"
-        path = self.temp_layers_dir / "{}.geojson".format(safe_name)
-        path.write_text(json.dumps(geojson, separators=(",", ":")), encoding="utf-8")
-        return path
+        return result_data.write_geojson(
+            result_data.layer_file_path(self.temp_layers_dir, layer_name), geojson
+        )
 
     def load_output_layer(self, output_path, layer_name=None):
         output_path = Path(output_path)
@@ -1265,48 +1081,31 @@ class ResultsMixin:
         return True
 
     def load_service_area_layers(self, geojson, layer_name):
-        features = geojson.get("features") or []
-        if not features:
+        self.add_service_area_layers(
+            result_data.service_area_layers(geojson, layer_name, self.temp_layers_dir)
+        )
+
+    def add_service_area_layers(self, service_area):
+        """Load the files of a `result_data.ServiceAreaLayers` as one group."""
+        if not service_area.layers:
             self.log("Service-area response had no spatial features to load.", MSG_WARNING)
             return
-
-        metadata = geojson.get("metadata") or {}
-        analysis_id = metadata.get("analysis_id") or layer_name or "netweevil_service_area"
-        group = self.create_result_group(analysis_id)
-
-        grouped = {}
-        threshold_order = []
-        for feature in features:
-            properties = feature.get("properties") or {}
-            geometry_type = properties.get("geometry_type") or "unknown"
-            threshold_key = self.service_area_threshold_label(properties)
-            key = (threshold_key, geometry_type)
-            if key not in grouped:
-                grouped[key] = []
-                threshold_order.append(key)
-            grouped[key].append(feature)
+        group = self.create_result_group(service_area.analysis_id)
 
         loaded_layers = []
-        for threshold_index, key in enumerate(threshold_order):
-            threshold_label, geometry_type = key
-            sublayer_name = "{} {}".format(geometry_type, threshold_label).strip()
-            temp_geojson = {"type": "FeatureCollection", "features": grouped[key]}
-            temp_path = self.write_temp_geojson(
-                "{}_{}".format(analysis_id, sublayer_name.replace(" ", "_")),
-                temp_geojson,
-            )
-            layer = QgsVectorLayer(str(temp_path), sublayer_name, "ogr")
+        for prepared in service_area.layers:
+            layer = QgsVectorLayer(str(prepared.path), prepared.name, "ogr")
             if not layer.isValid():
-                self.log("Failed to load layer {}".format(temp_path), MSG_WARNING)
+                self.log("Failed to load layer {}".format(prepared.path), MSG_WARNING)
                 continue
-            self.apply_service_area_style(layer, grouped[key], geometry_type, threshold_index)
+            self.apply_service_area_style(layer, prepared)
             self.configure_temporal_layer(layer, "departure_time")
             QgsProject.instance().addMapLayer(layer, False)
             group.addLayer(layer)
             loaded_layers.append(layer)
             self.log(
                 "Loaded service-area layer '{}' with {} feature(s).".format(
-                    sublayer_name, len(grouped[key])
+                    prepared.name, prepared.feature_count
                 )
             )
 
@@ -1314,19 +1113,11 @@ class ResultsMixin:
             self.set_last_output_layers(loaded_layers)
 
     def service_area_threshold_label(self, properties):
-        threshold_id = properties.get("threshold_id")
-        if threshold_id:
-            return str(threshold_id)
-        threshold_limit = properties.get("threshold_limit")
-        metric = properties.get("threshold_metric") or "threshold"
-        if threshold_limit is None:
-            return str(metric)
-        band_start = properties.get("band_start_limit")
-        if band_start is not None:
-            return "{} {}-{}".format(metric, band_start, threshold_limit)
-        return "{} {}".format(metric, threshold_limit)
+        return result_data.service_area_threshold_label(properties)
 
-    def apply_service_area_style(self, layer, features, geometry_type, threshold_index):
+    def apply_service_area_style(self, layer, prepared):
+        geometry_type = prepared.geometry_type
+        threshold_index = prepared.threshold_index
         base_colors = [
             "#0b6e4f",
             "#137547",
@@ -1336,17 +1127,8 @@ class ResultsMixin:
             "#6358d5",
         ]
         base_color = base_colors[threshold_index % len(base_colors)]
-        multiple_origins = sorted(
-            {
-                str((feature.get("properties") or {}).get("origin_id"))
-                for feature in features
-                if (feature.get("properties") or {}).get("origin_id") not in [None, ""]
-            }
-        )
-        ring_band = any(
-            (feature.get("properties") or {}).get("band_start_limit") is not None
-            for feature in features
-        )
+        multiple_origins = prepared.origin_ids
+        ring_band = prepared.ring_band
 
         if len(multiple_origins) > 1:
             categories = []
@@ -1412,130 +1194,16 @@ class ResultsMixin:
         layer.triggerRepaint()
 
     def log_analysis_messages(self, analysis_kind, response_json):
-        result = response_json.get("result") or {}
-        warnings = result.get("warnings") or []
-        for warning in warnings:
-            self.log("{} warning: {}".format(analysis_kind, warning), MSG_WARNING)
-
-        diagnostics = result.get("diagnostics") or []
-        for diagnostic in diagnostics:
-            if not isinstance(diagnostic, dict):
-                self.log(
-                    "{} diagnostic: {}".format(analysis_kind, diagnostic),
-                    MSG_WARNING,
-                )
-                continue
-            level = MSG_WARNING
-            if diagnostic.get("severity") == "error":
-                level = MSG_CRITICAL
-            self.log(
-                "{} diagnostic [{}]: {}".format(
-                    analysis_kind,
-                    diagnostic.get("code", "diagnostic"),
-                    diagnostic.get("message", ""),
-                ),
-                level,
-            )
-            for action in diagnostic.get("suggested_actions") or []:
-                self.log(
-                    "{} next action: {}".format(analysis_kind, action),
-                    MSG_WARNING,
-                )
-
-        if analysis_kind == "route":
-            self.log(
-                "route outcome={} fallback_used={} violations={}.".format(
-                    result.get("outcome", "unknown"),
-                    result.get("fallback_used", False),
-                    len(result.get("violations") or []),
-                )
-            )
-            violations = result.get("violations") or []
-            for violation in violations:
-                self.log(
-                    "route violation [{}]: penalty_s={}".format(
-                        violation.get("violation_type", "unknown"),
-                        violation.get("penalty_s", 0.0),
-                    ),
-                    MSG_WARNING,
-                )
-            self.log_route_annotations(result)
-            return
-
-        if analysis_kind == "trip":
-            self.log_trip_summary(result)
-            return
-
-        if analysis_kind == "service_area":
-            self.log(
-                "service_area outcome={} processed_origins={} skipped_origins={} fallback_origins={} features={}.".format(
-                    result.get("outcome", "unknown"),
-                    result.get("processed_origin_count", 0),
-                    result.get("skipped_origin_count", 0),
-                    result.get("fallback_origin_count", 0),
-                    len(result.get("features") or []),
-                )
-            )
-            return
-
-        if analysis_kind == "transit_route":
-            summary = result.get("summary") or {}
-            self.log(
-                "transit_route outcome={} legs={} boardings={} total_time_s={}.".format(
-                    result.get("outcome", "unknown"),
-                    len(result.get("legs") or []),
-                    summary.get("boarding_count", 0),
-                    summary.get("total_travel_time_s"),
-                )
-            )
-            return
-
-        items = result.get("pairs") if analysis_kind == "od" else result.get("cells")
-        if not isinstance(items, list):
-            return
-        counts = {}
-        outcomes = {}
-        fallback_count = 0
-        for item in items:
-            status = item.get("status", "unknown")
-            counts[status] = counts.get(status, 0) + 1
-            outcome = item.get("outcome", "unknown")
-            outcomes[outcome] = outcomes.get(outcome, 0) + 1
-            if item.get("fallback_used"):
-                fallback_count += 1
-        self.log(
-            "{} summary: statuses={} outcomes={} fallback_items={}.".format(
-                analysis_kind, counts, outcomes, fallback_count
+        self.log_messages(
+            result_data.limit_messages(
+                result_data.analysis_messages(analysis_kind, response_json)
             )
         )
-        for item in items:
-            item_diagnostics = item.get("diagnostics") or []
-            if item_diagnostics:
-                item_id = item.get("pair_id") or "{}->{}".format(
-                    item.get("origin_id", "?"), item.get("destination_id", "?")
-                )
-                for diagnostic in item_diagnostics:
-                    level = MSG_WARNING
-                    if diagnostic.get("severity") == "error":
-                        level = MSG_CRITICAL
-                    self.log(
-                        "{} item {} diagnostic [{}]: {}".format(
-                            analysis_kind,
-                            item_id,
-                            diagnostic.get("code", "diagnostic"),
-                            diagnostic.get("message", ""),
-                        ),
-                        level,
-                    )
-                    for action in diagnostic.get("suggested_actions") or []:
-                        self.log(
-                            "{} item {} next action: {}".format(
-                                analysis_kind,
-                                item_id,
-                                action,
-                            ),
-                            MSG_WARNING,
-                        )
+        result = response_json.get("result") or {}
+        if analysis_kind == "route":
+            self.log_route_annotations(result)
+        elif analysis_kind == "trip":
+            self.log_trip_summary(result)
 
     def log_route_annotations(self, result):
         properties = self.route_annotation_properties(result)
@@ -1865,45 +1533,11 @@ class ResultsMixin:
             self.log("Trip response had no loadable layers.", MSG_WARNING)
 
     def log_geojson_messages(self, analysis_kind, geojson):
-        metadata = geojson.get("metadata") or {}
-        warnings = metadata.get("warnings") or []
-        for warning in warnings:
-            self.log("{} warning: {}".format(analysis_kind, warning), MSG_WARNING)
-        features = geojson.get("features") or []
-        if analysis_kind == "route" and features:
-            properties = features[0].get("properties") or {}
-            self.log(
-                "route outcome={} fallback_used={} violations={}.".format(
-                    properties.get("outcome", "unknown"),
-                    properties.get("fallback_used", False),
-                    properties.get("violation_count", 0),
-                )
+        self.log_messages(
+            result_data.limit_messages(
+                result_data.geojson_messages(analysis_kind, geojson)
             )
-        elif analysis_kind in ["od", "matrix"] and features:
-            status_counts = {}
-            outcome_counts = {}
-            fallback_count = 0
-            for feature in features:
-                properties = feature.get("properties") or {}
-                status = properties.get("status", "unknown")
-                outcome = properties.get("outcome", "unknown")
-                status_counts[status] = status_counts.get(status, 0) + 1
-                outcome_counts[outcome] = outcome_counts.get(outcome, 0) + 1
-                if properties.get("fallback_used"):
-                    fallback_count += 1
-            self.log(
-                "{} summary: statuses={} outcomes={} fallback_items={}.".format(
-                    analysis_kind, status_counts, outcome_counts, fallback_count
-                )
-            )
-        if metadata:
-            summary = ", ".join(
-                "{}={}".format(key, value)
-                for key, value in metadata.items()
-                if key not in ["warnings"] and value not in [None, "", []]
-            )
-            if summary:
-                self.log("{} summary: {}.".format(analysis_kind, summary))
+        )
 
     def remove_existing_result_layer(self, layer_name):
         project = QgsProject.instance()

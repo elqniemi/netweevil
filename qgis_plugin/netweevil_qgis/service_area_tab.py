@@ -353,7 +353,9 @@ class ServiceAreaTabMixin:
         save_request_button.clicked.connect(self.write_service_area_request)
         reuse_last_thresholds_button = QPushButton("Reuse Last Thresholds")
         reuse_last_thresholds_button.clicked.connect(self.reuse_last_service_area_thresholds)
-        run_service_area_button = QPushButton("Run Service Area")
+        run_service_area_button = self.register_run_button(
+            QPushButton("Run Service Area")
+        )
         run_service_area_button.clicked.connect(self.run_service_area)
         button_row.addWidget(save_request_button)
         button_row.addWidget(reuse_last_thresholds_button)
@@ -861,8 +863,9 @@ class ServiceAreaTabMixin:
         self.save_settings()
 
     def run_service_area(self):
-        if not self.ensure_service():
-            return
+        self.with_service(self._run_service_area)
+
+    def _run_service_area(self):
         try:
             request = self.build_service_area_request()
         except ValueError as exc:
@@ -888,7 +891,7 @@ class ServiceAreaTabMixin:
 
         self.remember_service_area_request(request)
         self.save_settings()
-        self.execute_api_request(
+        self.start_api_request(
             endpoint=endpoint,
             payload=payload,
             output_path=self.service_area_output_path_edit.text(),

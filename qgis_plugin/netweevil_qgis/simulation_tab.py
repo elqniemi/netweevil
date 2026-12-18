@@ -2,7 +2,6 @@
 
 import json
 import re
-import urllib.request
 from pathlib import Path
 
 from qgis.PyQt.QtCore import QTimer
@@ -43,6 +42,10 @@ from .compat import (
     LAYER_FILTER_POINT,
     LAYER_FILTER_POLYGON,
 )
+from .request_runner import RequestRunner, format_count, json_body
+
+# How many frames one request for playback asks for.
+SIM_FRAME_BATCH = 40
 
 
 class SimulationTabMixin:
@@ -57,6 +60,9 @@ class SimulationTabMixin:
         self.sim_playing = False
         self.sim_current_frame = 0
         self.sim_agent_layer_id = None
+        # One status poll and one frame request run at a time.
+        self._sim_status_polling = False
+        self._sim_frames_loading = False
         self.sim_status_timer = QTimer(self)
         self.sim_status_timer.setInterval(1500)
         self.sim_status_timer.timeout.connect(self.sim_poll_status)
@@ -229,7 +235,7 @@ class SimulationTabMixin:
         export_button.clicked.connect(self.sim_export_scenario)
         import_button = QPushButton("Import Scenario")
         import_button.clicked.connect(self.sim_import_scenario)
-        run_button = QPushButton("Run Simulation")
+        run_button = self.register_run_button(QPushButton("Run Simulation"))
         run_button.clicked.connect(self.sim_run)
         run_button_row.addWidget(export_button)
         run_button_row.addWidget(import_button)
@@ -304,11 +310,13 @@ class SimulationTabMixin:
         playback_layout.addLayout(playback_options_row)
 
         viz_row = QHBoxLayout()
-        congestion_button = QPushButton("Load Congestion (window)")
+        congestion_button = self.register_run_button(
+            QPushButton("Load Congestion (window)")
+        )
         congestion_button.clicked.connect(self.sim_load_congestion_window)
-        busy_button = QPushButton("Load Busy Segments")
+        busy_button = self.register_run_button(QPushButton("Load Busy Segments"))
         busy_button.clicked.connect(self.sim_load_busy_segments)
-        temporal_button = QPushButton("Load Temporal Layer")
+        temporal_button = self.register_run_button(QPushButton("Load Temporal Layer"))
         temporal_button.clicked.connect(self.sim_load_temporal_layer)
         viz_row.addWidget(congestion_button)
         viz_row.addWidget(busy_button)
@@ -645,21 +653,30 @@ class SimulationTabMixin:
         self.log("Scenario imported from {}".format(path))
 
     def sim_run(self):
-        if not self.ensure_service():
-            return
+        self.with_service(self._sim_run)
+
+    def _sim_run(self):
         try:
             scenario = self.sim_build_scenario()
         except Exception as exc:
             self.alert(str(exc))
             return
-        try:
-            content_type, body = self.http_post_json(
-                self.service_url("/v1/simulation"), {"scenario": scenario}
-            )
-            response = json.loads(body.decode("utf-8"))
-        except Exception as exc:
-            self.alert("Failed to start simulation: {}".format(exc))
+        runner = RequestRunner(
+            self.service_url("/v1/simulation"),
+            payload={"scenario": scenario},
+            timeout_s=self.timeout_seconds(),
+            postprocess=json_body,
+        )
+        self.start_request("Simulation start", runner, self._sim_started)
+
+    def _sim_started(self, result):
+        if result.cancelled:
+            self.log("Starting the simulation was cancelled.")
             return
+        if not result.ok or not isinstance(result.value, dict):
+            self.alert("Failed to start simulation: {}".format(result.error))
+            return
+        response = result.value
         self.sim_id = response.get("simulation_id")
         self.sim_frame_cache = {}
         self.sim_current_frame = 0
@@ -672,14 +689,20 @@ class SimulationTabMixin:
         if not self.sim_id:
             self.alert("No simulation is active.")
             return
-        try:
-            content_type, body = self.http_post_json(
-                self.service_url("/v1/simulation/{}/control".format(self.sim_id)),
-                command,
-            )
-            self.log("Command '{}' sent.".format(command.get("command")))
-        except Exception as exc:
-            self.alert("Control command failed: {}".format(exc))
+        runner = RequestRunner(
+            self.service_url("/v1/simulation/{}/control".format(self.sim_id)),
+            payload=command,
+            timeout_s=self.timeout_seconds(),
+        )
+
+        def answered(result):
+            if result.ok:
+                self.log("Command '{}' sent.".format(command.get("command")))
+            elif not result.cancelled:
+                self.alert("Control command failed: {}".format(result.error))
+
+        # A command is short. It runs beside any other request.
+        self.start_request("Simulation command", runner, answered, background=True)
 
     def sim_apply_speed_factor(self):
         try:
@@ -723,16 +746,37 @@ class SimulationTabMixin:
         self.sim_control({"command": "remove_zone", "zone_id": zone["zone_id"]})
 
     def sim_poll_status(self):
+        """The status timer: ask for the state of the simulation off the GUI thread."""
         if not self.sim_id:
             self.sim_status_timer.stop()
             return
-        try:
-            info = self.http_get_json(
-                self.service_url("/v1/simulation/{}".format(self.sim_id))
-            )
-        except Exception as exc:
-            self.sim_status_label.setText("Status poll failed: {}".format(exc))
+        if self._sim_status_polling:
+            # The last poll has no answer yet.
             return
+        sim_id = self.sim_id
+        runner = RequestRunner(
+            self.service_url("/v1/simulation/{}".format(sim_id)),
+            accept="application/json",
+            timeout_s=self.timeout_seconds(),
+            postprocess=json_body,
+        )
+        self._sim_status_polling = True
+        self.start_request(
+            "Simulation status",
+            runner,
+            lambda result: self._sim_status_answered(sim_id, result),
+            background=True,
+        )
+
+    def _sim_status_answered(self, sim_id, result):
+        self._sim_status_polling = False
+        if sim_id != self.sim_id or result.cancelled:
+            # The answer is for a simulation that was replaced since.
+            return
+        if not result.ok or not isinstance(result.value, dict):
+            self.sim_status_label.setText("Status poll failed: {}".format(result.error))
+            return
+        info = result.value
         status = info.get("status") or {}
         self.sim_status = status
         state = status.get("state", "unknown")
@@ -759,10 +803,34 @@ class SimulationTabMixin:
             self.sim_frame_slider.setMaximum(frames_available - 1)
         if state in ["completed", "cancelled", "failed"]:
             self.sim_status_timer.stop()
+            self.clear_ambient_progress("Simulation: {}".format(state))
             if info.get("error"):
                 self.alert("Simulation failed: {}".format(info["error"]))
             else:
                 self.log("Simulation '{}' {}.".format(self.sim_id, state))
+            return
+        self._sim_show_progress(state, status)
+
+    def _sim_show_progress(self, state, status):
+        """The simulated time in the shared progress row."""
+        try:
+            sim_time = float(status.get("sim_time_s") or 0.0)
+            duration = float(status.get("duration_s") or 0.0)
+        except (TypeError, ValueError):
+            sim_time, duration = 0.0, 0.0
+        if duration <= 0.0:
+            self.show_ambient_progress("Simulation: {}".format(state))
+            return
+        fraction = max(0.0, min(1.0, sim_time / duration))
+        self.show_ambient_progress(
+            "Simulation: {}, {} of {} s ({:.1f} %)".format(
+                state,
+                format_count(int(sim_time)),
+                format_count(int(duration)),
+                100.0 * fraction,
+            ),
+            fraction,
+        )
 
     def sim_frame_interval(self):
         if self.sim_status and self.sim_status.get("frame_interval_s"):
@@ -810,6 +878,10 @@ class SimulationTabMixin:
         self.sim_show_frame(value)
 
     def sim_fetch_frames(self, start_index, count):
+        """Ask for frames off the GUI thread and show the current one when they arrive."""
+        if self._sim_frames_loading:
+            return
+        sim_id = self.sim_id
         interval = self.sim_frame_interval()
         start_s = start_index * interval - interval * 0.25
         end_s = (start_index + count) * interval + interval * 0.25
@@ -818,26 +890,47 @@ class SimulationTabMixin:
         except RuntimeError:
             max_agents = 5000
         url = self.service_url(
-            "/v1/simulation/{}/frames".format(self.sim_id)
+            "/v1/simulation/{}/frames".format(sim_id)
         ) + "?start_s={:.3f}&end_s={:.3f}&max_agents={}".format(
             max(0.0, start_s), end_s, max(1, max_agents)
         )
-        response = self.http_get_json(url)
-        for frame in response.get("frames", []):
+        runner = RequestRunner(
+            url,
+            accept="application/json",
+            timeout_s=self.timeout_seconds(),
+            postprocess=json_body,
+        )
+        self._sim_frames_loading = True
+        self.start_request(
+            "Simulation frames",
+            runner,
+            lambda result: self._sim_frames_answered(sim_id, start_index, interval, result),
+            background=True,
+        )
+
+    def _sim_frames_answered(self, sim_id, start_index, interval, result):
+        self._sim_frames_loading = False
+        if sim_id != self.sim_id or result.cancelled:
+            return
+        if not result.ok or not isinstance(result.value, dict):
+            self.log("Frame fetch failed: {}".format(result.error), MSG_WARNING)
+            return
+        for frame in result.value.get("frames", []):
             index = int(round(float(frame["t"]) / interval))
             self.sim_frame_cache[index] = frame
+        current = self.sim_current_frame
+        if current in self.sim_frame_cache:
+            self.sim_show_frame(current)
+        elif not (start_index <= current < start_index + SIM_FRAME_BATCH):
+            # The slider moved on while the frames loaded.
+            self.sim_show_frame(current)
 
     def sim_show_frame(self, index):
         if not self.sim_id:
             return
-        if index not in self.sim_frame_cache:
-            try:
-                self.sim_fetch_frames(index, 40)
-            except Exception as exc:
-                self.log("Frame fetch failed: {}".format(exc), MSG_WARNING)
-                return
         frame = self.sim_frame_cache.get(index)
         if frame is None:
+            self.sim_fetch_frames(index, SIM_FRAME_BATCH)
             return
         self.sim_time_label.setText("t = {:.0f} s".format(float(frame.get("t", 0.0))))
         self.sim_update_agent_layer(frame)
@@ -923,6 +1016,33 @@ class SimulationTabMixin:
             QgsRendererRange(0.60, 1.01, line("#d73027", 1.5), "jammed"),
         ]
 
+    def sim_download_layer(self, title, url, file_prefix, failure, on_saved):
+        """Download GeoJSON of the simulation off the GUI thread.
+
+        `on_saved(path)` is called on the GUI thread once the file is saved.
+        `failure` starts the alert of a failed download.
+        """
+        output_path = self.temp_layers_dir / "{}_{}.geojson".format(
+            file_prefix, re.sub(r"[^A-Za-z0-9_-]", "_", self.sim_id)
+        )
+        runner = RequestRunner(
+            url,
+            accept="application/geo+json",
+            output_path=output_path,
+            suffix_from_type=False,
+            timeout_s=self.timeout_seconds(),
+        )
+
+        def answered(result):
+            if result.cancelled:
+                self.log("{} download cancelled.".format(title))
+            elif not result.ok:
+                self.alert("{}: {}".format(failure, result.error))
+            else:
+                on_saved(result.path)
+
+        self.start_request(title, runner, answered, finishing="loading the layer")
+
     def sim_load_congestion_window(self):
         if not self.sim_id:
             self.alert("Run a simulation first.")
@@ -933,23 +1053,20 @@ class SimulationTabMixin:
         url = self.service_url(
             "/v1/simulation/{}/edges".format(self.sim_id)
         ) + "?start_s={:.0f}&end_s={:.0f}".format(max(0.0, center - window), center + window)
-        try:
-            request = urllib.request.Request(url, headers={"Accept": "application/geo+json"})
-            with urllib.request.urlopen(request, timeout=self.timeout_seconds()) as response:
-                body = response.read()
-        except Exception as exc:
-            self.alert("Failed to load congestion: {}".format(exc))
-            return
-        output_path = self.temp_layers_dir / "sim_congestion_{}.geojson".format(
-            re.sub(r"[^A-Za-z0-9_-]", "_", self.sim_id)
+
+        def saved(output_path):
+            layer = self.load_output_layer(output_path, "simulation congestion")
+            if layer is not None:
+                renderer = QgsGraduatedSymbolRenderer(
+                    "congestion_level", self.sim_congestion_ranges()
+                )
+                layer.setRenderer(renderer)
+                layer.triggerRepaint()
+                self.set_last_output_layers([layer])
+
+        self.sim_download_layer(
+            "Congestion", url, "sim_congestion", "Failed to load congestion", saved
         )
-        output_path.write_bytes(body)
-        layer = self.load_output_layer(output_path, "simulation congestion")
-        if layer is not None:
-            renderer = QgsGraduatedSymbolRenderer("congestion_level", self.sim_congestion_ranges())
-            layer.setRenderer(renderer)
-            layer.triggerRepaint()
-            self.set_last_output_layers([layer])
 
     def sim_load_busy_segments(self):
         if not self.sim_id:
@@ -958,20 +1075,16 @@ class SimulationTabMixin:
         url = self.service_url(
             "/v1/simulation/{}/edges".format(self.sim_id)
         ) + "?mode=summary&min_traversals=1"
-        try:
-            request = urllib.request.Request(url, headers={"Accept": "application/geo+json"})
-            with urllib.request.urlopen(request, timeout=self.timeout_seconds()) as response:
-                body = response.read()
-        except Exception as exc:
-            self.alert(
-                "Failed to load busy segments (only available after completion "
-                "- use congestion window while running): {}".format(exc)
-            )
-            return
-        output_path = self.temp_layers_dir / "sim_busy_{}.geojson".format(
-            re.sub(r"[^A-Za-z0-9_-]", "_", self.sim_id)
+        self.sim_download_layer(
+            "Busy segments",
+            url,
+            "sim_busy",
+            "Failed to load busy segments (only available after completion "
+            "- use congestion window while running)",
+            self._sim_show_busy_segments,
         )
-        output_path.write_bytes(body)
+
+    def _sim_show_busy_segments(self, output_path):
         layer = self.load_output_layer(output_path, "simulation busy segments")
         if layer is None:
             return
@@ -1012,18 +1125,17 @@ class SimulationTabMixin:
         url = self.service_url(
             "/v1/simulation/{}/temporal".format(self.sim_id)
         ) + "?max_agents={}".format(min(max_agents, 2000))
-        try:
-            request = urllib.request.Request(url, headers={"Accept": "application/geo+json"})
-            with urllib.request.urlopen(request, timeout=self.timeout_seconds()) as response:
-                body = response.read()
-        except Exception as exc:
-            self.alert("Failed to load temporal frames: {}".format(exc))
-            return
-        output_path = self.temp_layers_dir / "sim_temporal_{}.geojson".format(
-            re.sub(r"[^A-Za-z0-9_-]", "_", self.sim_id)
+
+        def saved(output_path):
+            layer = self.load_output_layer(output_path, "simulation temporal agents")
+            if layer is not None:
+                self.set_last_output_layers([layer])
+
+        self.sim_download_layer(
+            "Temporal layer", url, "sim_temporal", "Failed to load temporal frames", saved
         )
-        output_path.write_bytes(body)
-        layer = self.load_output_layer(output_path, "simulation temporal agents")
-        if layer is None:
-            return
-        self.set_last_output_layers([layer])
+
+    def sim_reset_requests(self):
+        """Called when the dock drops its running requests."""
+        self._sim_status_polling = False
+        self._sim_frames_loading = False

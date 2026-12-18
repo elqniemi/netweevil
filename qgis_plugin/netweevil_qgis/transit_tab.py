@@ -250,7 +250,7 @@ class TransitTabMixin:
         save_request_button = QPushButton("Save Request")
         save_request_button.setToolTip("Write the request JSON to disk without running it.")
         save_request_button.clicked.connect(self.write_transit_request)
-        run_button = QPushButton("Run Transit Route")
+        run_button = self.register_run_button(QPushButton("Run Transit Route"))
         run_button.clicked.connect(self.run_transit_route)
         button_row.addWidget(save_request_button)
         button_row.addStretch(1)
@@ -577,8 +577,9 @@ class TransitTabMixin:
         self.save_settings()
 
     def run_transit_route(self):
-        if not self.ensure_service():
-            return
+        self.with_service(self._run_transit_route)
+
+    def _run_transit_route(self):
         feed_id = self.selected_transit_feed_id()
         if not feed_id:
             self.alert(
@@ -599,13 +600,17 @@ class TransitTabMixin:
                 return
             payload["pedestrian_profile_id"] = profile_id
         self.save_settings()
-        if self.execute_api_request(
+
+        def succeeded():
+            if self.transit_auto_increment_check.isChecked():
+                self.prepare_next_transit_defaults()
+
+        self.start_api_request(
             endpoint="/v1/transit-route",
             payload=payload,
             output_path=self.transit_output_path_edit.text(),
             layer_name=request["route_id"] or "netweevil_transit",
             analysis_kind="transit_route",
             response_format_override=ResponseFormat.JSON,
-        ):
-            if self.transit_auto_increment_check.isChecked():
-                self.prepare_next_transit_defaults()
+            on_success=succeeded,
+        )
