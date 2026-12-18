@@ -26,7 +26,7 @@ and the load of the dataset. Sizes are in decimal units: 1 GB is 10^9 bytes.
     netweevil dataset fetch europe/poland
     ```
 
-- 3 GB of free memory and 10 GB of disk for the extracts and the dataset.
+- 4 GB of free memory and 10 GB of disk for the extracts and the dataset.
 
 The example files are in `examples/heavy-transport/`.
 
@@ -81,7 +81,7 @@ vehicle:
   weight_t: 60.0
 ```
 
-The compile leaves out every road with an OSM limit that the vehicle passes:
+The compile leaves out every road with an OSM limit that the vehicle is over:
 `maxweight` below 60 t, `maxheight` below 4.20 m, and the access rules for
 heavy goods vehicles. Add `width_m`, `length_m` and `axle_load_t` to use the
 OSM limits for them too. See [Vehicle dimensions](routing.md#vehicle-dimensions-weight-and-hazardous-goods).
@@ -151,9 +151,9 @@ netweevil analyze resilient-route --dataset nl_de_pl \
 | alternative 3 | 1,441 km | 25.5 h | 25 % |
 | alternative 4 | 1,627 km | 27.7 h | 8 % |
 
-The command takes 6 to 8 s for five routes and 2 s for one route. The same
-request to a running API takes 5.2 s for five routes, 2.2 s for three and
-0.02 s for one.
+The command takes 4 to 5 s for five routes and 2 s for one route. The same
+request to a running API takes 2.3 s for five routes, 1.0 s for three and
+0.04 s for one.
 
 The engine finds an alternative with a search in which the roads of the
 routes so far cost more. It keeps the result when it differs enough.
@@ -220,8 +220,8 @@ the time of a rerun is the time of the routes:
 
 | Rerun with the A 12 bridge over the Oder closed | CLI | Running API |
 | --- | --- | --- |
-| Best route | 2.9 s | 0.7 s |
-| Best route and four alternatives | 7 to 9 s | 5.9 s |
+| Best route | 2.4 s | 0.4 to 0.5 s |
+| Best route and four alternatives | 4.6 to 5.1 s | 2.8 to 3.0 s |
 
 The times of the CLI are the same for a closure by way id, structure id,
 name, point, line, area and rule. With the bridge closed the best route takes
@@ -268,15 +268,22 @@ junctions, so the bridges of one section have the same extra time.
 
 | Sweep | Rows | Searches | Time | Peak memory |
 | --- | --- | --- | --- | --- |
-| Best route | 546 | 546 | 4 s (1.8 s for a running API) | 1.7 GB |
-| Best route and four alternatives (`candidates: all_routes`) | 2,346 | 546 | 8 s | 1.8 GB |
-| With scores and `time_per_halving_s: 7200` | 450 | 450 | 65 s | 3.9 GB |
+| Best route | 546 | 546 | 4 s (1.8 s for a running API) | 2.3 GB |
+| Best route and four alternatives (`candidates: all_routes`) | 2,346 | 546 | 6.5 s | 2.4 GB |
+| With the A 12 bridge over the Oder closed | 564 | 564 | 4 s (2.1 s for a running API) | 1.8 GB |
+| With scores and `time_per_halving_s: 7200` | 450 | 450 | 5 s | 2.3 GB |
 
 Each row is the result of a route request with that one closure. A test
 compares each row with such a request and with an exact search on the network
-without the structure. The sweep uses two shortcuts that keep this: a
-structure that the best route does not use leaves the best route as it is,
-and the searches of one pair share the distances to the destination.
+without the structure. The sweep uses three shortcuts that keep this:
+
+- A structure that the best route does not use leaves the best route as it
+  is.
+- The searches of one pair share the distances to the destination.
+- With closures or scores in the request, the sweep first finds the distance
+  from every road to each destination with them applied. A rerun then looks
+  at the roads around its own detour only. This is one search over the
+  network for each destination, and 8 bytes of memory for each edge.
 
 | Field of the request | Default | Meaning |
 | --- | --- | --- |
@@ -290,7 +297,7 @@ and the searches of one pair share the distances to the destination.
 
 The command shows a progress line. `POST /v1/resilience/bottlenecks` takes the
 `X-NetWeevil-Progress` header. See [Progress and cancellation](progress.md).
-A sweep of 15,188 rows that was cancelled after 5 s stopped in less than 0.1 s.
+A sweep of 15,188 rows that was cancelled after 5 s stopped in 0.4 s.
 
 ## Structures
 
@@ -328,7 +335,7 @@ The file loads in QGIS as it is: add it as a vector layer and style it by
 | Field of `select` | Meaning |
 | --- | --- |
 | `scope` | `all` (default), `best_route` or `routes`: on the routes of `route` |
-| `within_m` | Also the structures within this distance of those routes |
+| `within_m` | Also the structures within this distance, in metres, of the best route (with `scope: best_route`) or of every route of the request |
 | `ids`, `way_ids` | These structures |
 | `kinds` | `bridge`, `tunnel` |
 | `road_classes` | For example `motorway`, `trunk` |
@@ -345,10 +352,10 @@ The file loads in QGIS as it is: add it as a vector layer and style it by
 
 | Request | Structures | Time |
 | --- | --- | --- |
-| Every structure of the network | 74,971 (27 MB of GeoJSON) | 2.2 s |
+| Every structure of the network | 74,971 (27 MB of GeoJSON) | 2.0 s |
 | With a height limit below 4.20 m | 536 | 0.5 s |
-| Motorway and trunk, 100 m or more, within 5 km of five routes | 1,260 | 7.4 s |
-| On the best route, with `detour: true` | 546 | 9.1 s |
+| Motorway and trunk, 100 m or more, within 5 km of five routes | 1,260 | 4.9 s |
+| On the best route, with `detour: true` | 546 | 6.1 s |
 
 ## Many pairs
 
@@ -363,16 +370,34 @@ netweevil analyze bottlenecks --dataset nl_de_pl \
 
 | Request | Rows | Time | Peak memory |
 | --- | --- | --- | --- |
-| 6 origins, 6 destinations | 15,188 | 23 s (28 s for a running API) | 1.9 GB |
-| 10 origins, 10 destinations | 37,627 | 47 s | 2.1 GB |
+| 6 origins, 6 destinations | 15,188 | 18 to 25 s (20 to 21 s for a running API) | 3.2 GB |
+| The same, with the A 12 bridge over the Oder closed | 15,947 | 18 s | 3.5 GB |
+| 10 origins, 10 destinations | 42,679 | 36 to 44 s | 3.6 GB |
 
-The table has one row for each pair and structure. `pairs` of the result has
-the routes of each pair, the count of structures that leave no route and the
-worst structure. A request has at most 400 pairs.
+The times vary with the other work of the machine. The table has one row for
+each pair and structure. `pairs` of the result has the routes of each pair,
+the count of structures that leave no route and the worst structure. A
+request has at most 400 pairs.
 
-A pair without a route has the status `no_route` and no rows. In the run of
-10 by 10, the ten pairs to the centre of Lublin have none. `analyze route` finds no
-route for them either. The reason was not looked into.
+A pair without a route has the status `no_route` and no rows.
+
+### A point on a piece of road that is cut off
+
+The roads nearest to a point can be a piece that the vehicle cannot leave: a
+few streets behind a bridge with a weight limit, for example. A route from
+such a road does not exist. The pair then uses the nearest road within
+`snap.max_distance_m` that is not cut off, and the result has a warning with
+the distance:
+
+```text
+the roads nearest to 'lublin' are cut off from the rest of the network for
+this profile; the route uses the nearest road that is not, 567 m from the
+point
+```
+
+In the run of 10 by 10, the centre of Lublin is such a point for this
+vehicle. `analyze resilient-route` does the same. `analyze route` finds no
+route from such a point.
 
 To close a fixed list of structures in turn, use `candidates: selection` with
 `select.ids`.
@@ -469,14 +494,15 @@ The file scores 123 structures of the five routes: most between 0.95 and
 
 Each route of the set is the best one for some value of
 `time_per_halving_s`. The routes share much of their length: they differ
-where the scores differ. The command takes 8 s.
+where the scores differ. The command takes 5 s.
 
 With `time_per_halving_s: 7200` and the default method, the best route takes
 25.3 h with certainty 0.91, in place of 20.8 h with 0.08. With
 `min_score: 0.7` the Oder bridge is closed and the best route takes 23.0 h.
 
 Scores change nothing in the dataset. A rerun with other scores costs what a
-rerun with a closure costs: 7 to 11 s for five routes in the CLI.
+rerun with a closure costs: 5 to 6 s for five routes in the CLI and 3.4 to
+3.8 s in a running API.
 
 ## Use the API
 
@@ -522,7 +548,8 @@ curl -X POST http://127.0.0.1:8080/v1/resilience/closures \
 
 `close` and `reopen` take a closure set. An entry of `reopen` is written as
 it was added. The answer is the current state with a `revision`. The call
-takes 2 ms: it builds nothing. The next request of five routes takes 5.9 s.
+builds nothing: it answers in less than 0.05 s. The next request of five
+routes takes 2.8 to 3.0 s.
 
 `POST /v1/resilience/certainty` takes the `certainty` object and replaces the
 current scores. A request with its own `certainty` uses that in place of
@@ -544,14 +571,21 @@ opens it again and runs the sweep again. See
 - Read [What the data does not know](#what-the-data-does-not-know).
 - The routes use the static cost of the profile. A departure time, traffic
   and a scenario of the planner do not apply to these analyses.
-- A rerun of five routes takes 5 to 9 s. One search for an alternative takes
-  about a second on this network, and the searches run one after another.
-  The best route alone takes 0.02 to 0.7 s in a running API.
+- A rerun of five routes takes 2.3 to 3.0 s in a running API and 4 to 6 s
+  in the CLI. One search for an alternative takes about half a second on
+  this network, and the searches run one after another. The best route alone
+  takes 0.04 to 0.5 s in a running API.
 - The first request after the start of the API takes 2 s more. It builds the
   table of lower bounds that directs the searches. The CLI builds it in each
-  run.
-- A sweep with a trade-off (`time_per_halving_s` above 0) is slow: 65 s for
-  450 structures. The scores make the lower bounds less sharp.
+  run: 1.5 s of each time of the CLI in this guide.
+- A sweep uses every core, and each thread holds an array as long as the
+  network for its large searches. That is the peak memory in the tables: 1.8
+  to 3.6 GB on 16 cores for this network.
+- On a network of more than eight million edges, a sweep with closures or
+  scores does not find the distances to the destinations first. Its reruns
+  then take several times longer. This network has three million edges.
+- A piece of road counts as cut off when it has at most 4,096 edges. A point
+  on a larger piece that the vehicle cannot leave has no route.
 - A closure by point, line or area closes every road that it matches, also
   the road under a bridge.
 - A structure is what OSM tags as `bridge` or `tunnel`. A bridge that is
