@@ -47,6 +47,8 @@ fn graph(source: Arc<DatasetAccelerationBundle>, direct_weight: u32) -> Accelera
             time_downward_weight: vec![].into(),
             distance_upward_weight: vec![].into(),
             distance_downward_weight: vec![].into(),
+            lower_bound_upward_weight: vec![].into(),
+            lower_bound_downward_weight: vec![].into(),
         }),
     });
     build_acceleration_graph(metrics, None, Some(source), 3)

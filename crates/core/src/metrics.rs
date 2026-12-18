@@ -252,6 +252,15 @@ pub struct CompiledAcceleration {
     /// Dijkstra.
     pub distance_upward_weight: Column<u32>,
     pub distance_downward_weight: Column<u32>,
+    /// Weight sets of the lower-bound customization over the same arcs:
+    /// every transition cost rounded down. Restriction-aware searches take
+    /// their potentials from them. Empty when the compiled profile carries
+    /// none, in which case an engine customizes them on first use. Not part
+    /// of the serialized form.
+    #[serde(skip)]
+    pub lower_bound_upward_weight: Column<u32>,
+    #[serde(skip)]
+    pub lower_bound_downward_weight: Column<u32>,
     /// Whether a cost weight is [`CCH_WEIGHT_OVERFLOW`], which makes the
     /// weights unusable. `None` when nobody has looked; bundle writers
     /// record it, so that readers need not scan the weights.

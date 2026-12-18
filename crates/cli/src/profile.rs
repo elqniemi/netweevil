@@ -108,6 +108,24 @@ pub(crate) fn profile_compile(
             profile.profile.id
         )
     })?;
+    if let Some((hierarchy, _)) = &acceleration
+        && netweevil_query::stores_lower_bound_weights(topology.edge_count())
+    {
+        render_profile_compile_message(
+            "Build Search Arrays",
+            "Customizing the lower bounds of restricted routes".to_string(),
+            false,
+            &mut progress_line_len,
+        );
+        compiled_bundle =
+            netweevil_query::compile_lower_bound_weights(&topology, compiled_bundle, hierarchy)
+                .with_context(|| {
+                    format!(
+                        "customizing the lower bounds of profile '{}' for dataset '{dataset}'",
+                        profile.profile.id
+                    )
+                })?;
+    }
     // Writing needs only the compiled metrics.
     drop((topology, acceleration));
     let compile_id = format!("{dataset}-{}", profile.profile.id);

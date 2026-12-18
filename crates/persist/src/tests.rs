@@ -519,6 +519,8 @@ fn round_trips_compiled_profile_bundle_with_turn_costs() {
         time_downward_weight: weights.clone().into(),
         distance_upward_weight: weights.clone().into(),
         distance_downward_weight: weights.clone().into(),
+        lower_bound_upward_weight: Default::default(),
+        lower_bound_downward_weight: Default::default(),
     });
     write_compiled_profile_bundle(file.path(), &bundle).expect("fixed-point bundle serializes");
     let read = read_compiled_profile_bundle(file.path()).expect("fixed-point bundle reads");
@@ -541,6 +543,39 @@ fn round_trips_compiled_profile_bundle_with_turn_costs() {
     }
     assert_eq!(read.edge_metrics[0].travel_time_s(), Some(12.0));
     assert_eq!(read.edge_metrics[0].generalized_cost(), Some(18.0));
+    // A bundle without lower-bound weights reads as one without them.
+    assert!(acceleration.lower_bound_upward_weight.is_empty());
+    assert!(acceleration.lower_bound_downward_weight.is_empty());
+
+    // Lower-bound weights follow everything else, so the file of a profile
+    // that stores them starts with the file of the same profile without
+    // them, which is all that a reader from before they existed looks at.
+    let without = std::fs::read(file.path()).expect("bundle bytes");
+    let lower_bounds = vec![0, 12344, 7, CCH_WEIGHT_INFINITY];
+    let compiled = bundle.acceleration.as_mut().expect("acceleration");
+    compiled.lower_bound_upward_weight = lower_bounds.clone().into();
+    compiled.lower_bound_downward_weight = lower_bounds.clone().into();
+    write_compiled_profile_bundle(file.path(), &bundle).expect("bundle with lower bounds");
+    let with = std::fs::read(file.path()).expect("bundle bytes");
+    assert!(with.len() > without.len());
+    assert_eq!(&with[..without.len()], &without[..]);
+    let read = read_compiled_profile_bundle(file.path()).expect("bundle with lower bounds reads");
+    let acceleration = read.acceleration.expect("acceleration retained");
+    for actual in [
+        &acceleration.lower_bound_upward_weight,
+        &acceleration.lower_bound_downward_weight,
+    ] {
+        assert!(actual.is_shared());
+        assert_eq!(actual, &lower_bounds);
+    }
+    assert_eq!(acceleration.upward_weight, weights);
+
+    // Sets of another length than the cost weights are not written.
+    let compiled = bundle.acceleration.as_mut().expect("acceleration");
+    compiled.lower_bound_downward_weight = vec![1, 2].into();
+    let error = write_compiled_profile_bundle(file.path(), &bundle)
+        .expect_err("inconsistent lower bounds are rejected");
+    assert!(error.to_string().contains("lower-bound downward weights"));
 }
 
 #[test]

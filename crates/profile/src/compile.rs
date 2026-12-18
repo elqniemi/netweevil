@@ -1603,6 +1603,8 @@ fn compile_acceleration_with_progress(
         time_downward_weight: Column::new(),
         distance_upward_weight: Column::new(),
         distance_downward_weight: Column::new(),
+        lower_bound_upward_weight: Column::new(),
+        lower_bound_downward_weight: Column::new(),
         cost_weights_overflow: None,
     };
     if !customization_shapes_match(bundle, topology, edge_metrics) {

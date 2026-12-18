@@ -13,33 +13,154 @@
 //! CH-potentials.
 
 use std::collections::BinaryHeap;
+use std::sync::Arc;
 
 use anyhow::{Context, Result};
 use netweevil_core::{
-    CCH_WEIGHT_INFINITY, CCH_WEIGHT_OVERFLOW, CCH_WEIGHT_SCALE, CompiledProfileBundle,
-    TopologyBundle, decode_cch_weight,
+    CCH_WEIGHT_INFINITY, CCH_WEIGHT_OVERFLOW, CCH_WEIGHT_SCALE, Column, CompiledProfileBundle,
+    DatasetAccelerationBundle, TopologyBundle, decode_cch_weight,
 };
 use rustc_hash::FxHashMap;
 
 use crate::*;
 
-/// Hierarchy weights whose base arcs round transition costs down.
+/// Hierarchy weights whose base arcs round transition costs down: built in
+/// memory, or the columns of a compiled profile that stores them.
 pub(crate) struct LowerBoundWeights {
-    upward: Vec<u32>,
-    downward: Vec<u32>,
+    upward: Column<u32>,
+    downward: Column<u32>,
 }
 
-/// Lower-bound weights for `routing_graph`, customized on first use (the
-/// first restricted fallback of the graph; concurrent callers wait for the
-/// same customization), so engines that never need them never hold them.
-/// `None` when the graph has no hierarchy or a transition has no hierarchy
-/// arc, in which case callers keep the Dijkstra fallback.
+impl LowerBoundWeights {
+    /// The weights a compiled profile stores for `source`, when it stores
+    /// them.
+    pub(crate) fn stored(
+        metrics: &CompiledProfileBundle,
+        source: &DatasetAccelerationBundle,
+    ) -> Option<Self> {
+        let compiled = metrics.acceleration.as_ref()?;
+        let (upward, downward) = (
+            &compiled.lower_bound_upward_weight,
+            &compiled.lower_bound_downward_weight,
+        );
+        (!upward.is_empty()
+            && upward.len() == source.upward_head.len()
+            && downward.len() == source.downward_tail.len())
+        .then(|| Self {
+            upward: upward.clone(),
+            downward: downward.clone(),
+        })
+    }
+
+    /// The upward and the downward weights.
+    #[cfg(test)]
+    pub(crate) fn arrays(&self) -> (&[u32], &[u32]) {
+        (&self.upward, &self.downward)
+    }
+}
+
+/// Lower-bound weights for `routing_graph`: those its compiled profile
+/// stores, or else customized on first use (the first restricted fallback of
+/// the graph; concurrent callers wait for the same customization), so
+/// engines that never need them never hold them. `None` when the graph has
+/// no hierarchy or a transition has no hierarchy arc, in which case callers
+/// keep the Dijkstra fallback.
+///
+/// The customization holds eight bytes for every pair of hierarchy arcs and
+/// visits every lower triangle. A large network whose profile stores no
+/// weights customizes them only when the machine has the memory
+/// ([`customizes_lower_bounds`]); otherwise it has none.
 pub(crate) fn lower_bound_weights(routing_graph: &RoutingGraph) -> Option<&LowerBoundWeights> {
     let acceleration = routing_graph.acceleration.as_ref()?;
     acceleration
         .lower_bounds
-        .get_or_init(|| build_lower_bound_weights(routing_graph, acceleration, |_| 0.0))
+        .get_or_init(|| {
+            let source = acceleration.source.as_ref();
+            let bytes = (source.upward_head.len() as u64 + source.downward_tail.len() as u64)
+                * std::mem::size_of::<u32>() as u64;
+            let memory = netweevil_core::memory_limit().map(|limit| limit.bytes);
+            if !customizes_lower_bounds(search_memory(), source.state_count(), bytes, memory) {
+                tracing::warn!(
+                    profile = %acceleration.metrics.profile_id,
+                    bytes,
+                    "compiled profile stores no lower-bound weights, and they are not customized \
+                     in memory; routes that a multi-edge restriction blocks use the slower exact \
+                     search. Compile the profile again to store them"
+                );
+                return None;
+            }
+            build_lower_bound_weights(routing_graph, acceleration, |_| 0.0)
+        })
         .as_ref()
+}
+
+/// Whether an engine customizes, in memory, lower-bound weights of `bytes`
+/// that its compiled profile does not store.
+///
+/// A network below [`SPARSE_SEARCH_STATES`] edge states does, as every
+/// network did before profiles stored the weights. A larger one does when
+/// the weights take at most half of the memory of the machine (`memory`,
+/// `None` on a system that does not report it): its profile is from a
+/// version that stored none, and the customization is what that version did.
+/// The sparse setting asks for little memory, so it never does.
+pub(crate) fn customizes_lower_bounds(
+    mode: SearchMemory,
+    states: usize,
+    bytes: u64,
+    memory: Option<u64>,
+) -> bool {
+    match mode {
+        SearchMemory::Dense => true,
+        SearchMemory::Sparse => false,
+        SearchMemory::Auto => {
+            states < SPARSE_SEARCH_STATES || memory.is_none_or(|memory| bytes <= memory / 2)
+        }
+    }
+}
+
+/// Whether `profile compile` stores lower-bound weights for a network of
+/// `edge_count` directed edges (see [`compile_lower_bound_weights`]).
+pub fn stores_lower_bound_weights(edge_count: usize) -> bool {
+    sparse_labels(edge_count)
+}
+
+/// Customizes the lower-bound weights of `metrics` on `hierarchy` and keeps
+/// them in the compiled profile, so that a stored bundle carries them and an
+/// engine reads them from the file. Does this only for networks that search
+/// with sparse memory ([`stores_lower_bound_weights`]); for others, and
+/// when the weights cannot be built, `metrics` comes back as it is and
+/// engines customize on first use as before. Call it after
+/// [`compile_routing_graph`], with the topology and hierarchy of the
+/// compile.
+pub fn compile_lower_bound_weights(
+    topology: &TopologyBundle,
+    metrics: CompiledProfileBundle,
+    hierarchy: &DatasetAccelerationBundle,
+) -> Result<CompiledProfileBundle> {
+    if !stores_lower_bound_weights(topology.edge_count()) || metrics.acceleration.is_none() {
+        return Ok(metrics);
+    }
+    let metrics = Arc::new(metrics);
+    let weights = {
+        let graph = build_routing_graph_with_weights(
+            topology,
+            metrics.clone(),
+            None,
+            Some(Arc::new(hierarchy.clone())),
+            RoutingGraphBuildOptions::default(),
+        )?;
+        graph
+            .acceleration
+            .as_deref()
+            .and_then(|acceleration| build_lower_bound_weights(&graph, acceleration, |_| 0.0))
+    };
+    // The graph is gone, so the bundle has one owner again.
+    let mut metrics = Arc::unwrap_or_clone(metrics);
+    if let (Some(weights), Some(compiled)) = (weights, metrics.acceleration.as_mut()) {
+        compiled.lower_bound_upward_weight = weights.upward;
+        compiled.lower_bound_downward_weight = weights.downward;
+    }
+    Ok(metrics)
 }
 
 /// Lower-bound weights of `acceleration`'s hierarchy for the transitions of
@@ -80,7 +201,10 @@ pub(crate) fn build_lower_bound_weights(
     if upward.contains(&CCH_WEIGHT_OVERFLOW) || downward.contains(&CCH_WEIGHT_OVERFLOW) {
         return None;
     }
-    Some(LowerBoundWeights { upward, downward })
+    Some(LowerBoundWeights {
+        upward: upward.into(),
+        downward: downward.into(),
+    })
 }
 
 #[derive(Default)]

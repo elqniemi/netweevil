@@ -704,6 +704,8 @@ impl TrafficRouter {
                     time_downward_weight: Default::default(),
                     distance_upward_weight: Default::default(),
                     distance_downward_weight: Default::default(),
+                    lower_bound_upward_weight: Default::default(),
+                    lower_bound_downward_weight: Default::default(),
                     cost_weights_overflow: None,
                 }),
             edge_metrics: Column::share(edge_metrics),

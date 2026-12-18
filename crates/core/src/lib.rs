@@ -19,6 +19,7 @@ pub mod guidance;
 pub mod hierarchy_extension;
 pub mod junction;
 pub mod local_frame;
+pub mod memory;
 pub mod metrics;
 mod private_copy;
 pub mod progress;
@@ -67,6 +68,7 @@ pub use junction::{
     SignalPriority, SignalTiming, junction_penalty_s,
 };
 pub use local_frame::LocalFrame;
+pub use memory::{MemoryLimit, memory_limit};
 pub use metrics::{
     CCH_WEIGHT_INFINITY, CCH_WEIGHT_OVERFLOW, CCH_WEIGHT_SCALE,
     COMPILED_ACCELERATION_SCHEMA_VERSION, COMPILED_PROFILE_BUNDLE_SCHEMA_VERSION,

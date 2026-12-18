@@ -909,6 +909,8 @@ pub(crate) fn build_test_cch(
         time_downward_weight,
         distance_upward_weight,
         distance_downward_weight,
+        lower_bound_upward_weight: Default::default(),
+        lower_bound_downward_weight: Default::default(),
     });
     (std::sync::Arc::new(bundle), metrics)
 }

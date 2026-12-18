@@ -45,6 +45,7 @@ pub(crate) use new_states::customize_new_states;
 pub(crate) use radix_heap::*;
 pub(crate) use recustomize::*;
 pub(crate) use restricted_astar::*;
+pub use restricted_astar::{compile_lower_bound_weights, stores_lower_bound_weights};
 pub(crate) use scratch_pool::*;
 pub use search_arrays::compile_routing_graph;
 pub(crate) use search_arrays::*;

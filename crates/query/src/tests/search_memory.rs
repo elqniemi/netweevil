@@ -3,13 +3,16 @@
 
 use serde_json::json;
 
-use netweevil_core::TopologyBundle;
+use std::sync::Arc;
+
+use netweevil_core::{AccessMask, EdgeId, TopologyBundle, TurnRestriction, TurnRestrictionKind};
 
 use super::fixtures::*;
 use crate::engine::with_search_memory;
 use crate::{
-    PreparedRoutingEngine, RouteRequest, SearchMemory, ServiceAreaRequest, ServiceAreaThreshold,
-    ServiceAreaThresholdMetric,
+    EngineMode, PreparedRoutingEngine, RouteRequest, SearchMemory, ServiceAreaRequest,
+    ServiceAreaThreshold, ServiceAreaThresholdMetric, compile_lower_bound_weights,
+    compile_routing_graph,
 };
 
 const GRID: u32 = 12;
@@ -26,6 +29,12 @@ fn grid_point(id: &str, x: u32, y: u32) -> crate::LabeledPoint {
 /// A `GRID` x `GRID` street grid with two directed edges per block and
 /// uneven lengths and costs, so that routes have turns and unique optima.
 fn grid() -> (TopologyBundle, Vec<f64>) {
+    let (topology, costs, _) = grid_with_ends();
+    (topology, costs)
+}
+
+/// [`grid`] with the end nodes of every edge.
+fn grid_with_ends() -> (TopologyBundle, Vec<f64>, Vec<(u32, u32)>) {
     let nodes = (0..GRID * GRID)
         .map(|id| {
             (
@@ -36,6 +45,7 @@ fn grid() -> (TopologyBundle, Vec<f64>) {
         .collect::<Vec<_>>();
     let mut edges = Vec::new();
     let mut costs = Vec::new();
+    let mut ends = Vec::new();
     let mut block = 0_u32;
     for id in 0..GRID * GRID {
         let neighbours = [
@@ -53,11 +63,48 @@ fn grid() -> (TopologyBundle, Vec<f64>) {
                     60 + block * 37 % 91,
                 ));
                 costs.push(5.0 + f64::from((block * 53 + edge_id * 7) % 29));
+                ends.push((from, to));
             }
             block += 1;
         }
     }
-    (topology("search-memory-grid", &nodes, &edges), costs)
+    (topology("search-memory-grid", &nodes, &edges), costs, ends)
+}
+
+/// The grid where nobody drives three blocks straight on to the east or to
+/// the north: a restriction over three edges for every such run. Most
+/// cheapest paths break one, so their routes need the restricted search.
+/// Every edge cost has its own fraction, which leaves one cheapest route.
+fn restricted_grid() -> (TopologyBundle, Vec<f64>) {
+    let (mut topology, mut costs, ends) = grid_with_ends();
+    for (edge, cost) in costs.iter_mut().enumerate() {
+        *cost += (edge as f64 * 0.618_033_988).fract() * 0.01;
+    }
+    let edge_between = |from: u32, to: u32| {
+        ends.iter()
+            .position(|&ends| ends == (from, to))
+            .map(|edge| EdgeId(edge as u32))
+    };
+    let mut restrictions = Vec::new();
+    for node in 0..GRID * GRID {
+        for step in [1, GRID] {
+            let run =
+                [0, 1, 2].map(|block| edge_between(node + block * step, node + (block + 1) * step));
+            let in_one_row = step == GRID || node % GRID + 3 < GRID;
+            if let ([Some(first), Some(second), Some(third)], true) = (run, in_one_row) {
+                restrictions.push(TurnRestriction {
+                    relation_id: 1_000 + restrictions.len() as i64,
+                    kind: TurnRestrictionKind::NoTurn,
+                    edge_path: vec![first, second, third],
+                    mode_mask: AccessMask::new(AccessMask::CAR),
+                    condition: None,
+                });
+            }
+        }
+    }
+    assert!(restrictions.len() > 100);
+    topology.turn_restrictions = restrictions;
+    (topology, costs)
 }
 
 /// Routes with geometry, an OD list, a matrix and a service area on
@@ -152,5 +199,150 @@ fn sparse_search_memory_gives_the_results_of_dense() {
     with_search_memory(SearchMemory::Auto, || {
         assert_eq!(results(&dense), expected);
         assert_eq!(results(&sparse), expected);
+    });
+}
+
+/// Without stored lower-bound weights, an engine customizes them as it did
+/// before profiles stored them, unless the setting or the memory of the
+/// machine says otherwise.
+#[test]
+fn missing_lower_bounds_are_customized_when_memory_allows() {
+    use crate::engine::customizes_lower_bounds;
+    const GB: u64 = 1 << 30;
+    let large = crate::SPARSE_SEARCH_STATES;
+    // A network below the limit customizes whatever the machine has.
+    assert!(customizes_lower_bounds(
+        SearchMemory::Auto,
+        large - 1,
+        GB,
+        Some(GB)
+    ));
+    // Germany on a laptop: 3 GB of weights and 16 GB of memory.
+    assert!(customizes_lower_bounds(
+        SearchMemory::Auto,
+        large,
+        3 * GB,
+        Some(16 * GB)
+    ));
+    assert!(customizes_lower_bounds(
+        SearchMemory::Auto,
+        large,
+        8 * GB,
+        Some(16 * GB)
+    ));
+    // Europe on a laptop: 20 GB of weights.
+    assert!(!customizes_lower_bounds(
+        SearchMemory::Auto,
+        large,
+        20 * GB,
+        Some(16 * GB)
+    ));
+    assert!(customizes_lower_bounds(
+        SearchMemory::Auto,
+        large,
+        20 * GB,
+        Some(64 * GB)
+    ));
+    // A system that reports no memory keeps the customization.
+    assert!(customizes_lower_bounds(
+        SearchMemory::Auto,
+        large,
+        20 * GB,
+        None
+    ));
+    // The settings decide for every size.
+    assert!(customizes_lower_bounds(
+        SearchMemory::Dense,
+        large,
+        20 * GB,
+        Some(GB)
+    ));
+    assert!(!customizes_lower_bounds(
+        SearchMemory::Sparse,
+        10,
+        1,
+        Some(64 * GB)
+    ));
+}
+
+/// The lower-bound weights that a compile stores are the ones an engine
+/// customizes on its first restricted route, and an engine that reads them
+/// gives the same routes as one that customizes them or has none.
+#[test]
+fn stored_lower_bounds_are_the_weights_an_engine_customizes() {
+    let (topology, costs) = restricted_grid();
+    let (hierarchy, mut compiled) = build_test_cch(&topology, &metrics(&costs));
+    compile_routing_graph(&topology, &mut compiled).expect("search arrays");
+    let lower_bounds = |metrics: &netweevil_core::CompiledProfileBundle| {
+        let acceleration = metrics.acceleration.as_ref().expect("acceleration");
+        (
+            acceleration.lower_bound_upward_weight.to_vec(),
+            acceleration.lower_bound_downward_weight.to_vec(),
+        )
+    };
+
+    // A network of this size stores none unless the setting asks for it.
+    let unchanged = with_search_memory(SearchMemory::Auto, || {
+        compile_lower_bound_weights(&topology, compiled.clone(), &hierarchy)
+    })
+    .expect("compile");
+    assert_eq!(lower_bounds(&unchanged), (vec![], vec![]));
+    let stored = with_search_memory(SearchMemory::Sparse, || {
+        compile_lower_bound_weights(&topology, compiled.clone(), &hierarchy)
+    })
+    .expect("compile");
+    let (stored_upward, stored_downward) = lower_bounds(&stored);
+    assert_eq!(stored_upward.len(), hierarchy.upward_head.len());
+    assert_eq!(stored_downward.len(), hierarchy.downward_tail.len());
+
+    let engine = |metrics: &netweevil_core::CompiledProfileBundle| {
+        PreparedRoutingEngine::new(
+            Arc::new(topology.clone()),
+            Arc::new(metrics.clone()),
+            Some(hierarchy.clone()),
+        )
+        .expect("accelerated engine builds")
+    };
+    let bounds_of = |engine: &PreparedRoutingEngine| {
+        let (graph, _) = engine.routing_graph_for_mode(EngineMode::Auto);
+        assert!(graph.has_restriction_sequences());
+        let acceleration = graph.acceleration.as_ref().expect("accelerated graph");
+        acceleration.lower_bounds.get().map(|bounds| {
+            bounds.as_ref().map(|bounds| {
+                let (upward, downward) = bounds.arrays();
+                (upward.to_vec(), downward.to_vec())
+            })
+        })
+    };
+
+    // An engine without stored weights customizes them on the first route
+    // that needs them.
+    let (customizing, expected) = with_search_memory(SearchMemory::Dense, || {
+        let engine = engine(&compiled);
+        assert_eq!(bounds_of(&engine), None);
+        let results = results(&engine);
+        (engine, results)
+    });
+    assert_eq!(
+        bounds_of(&customizing),
+        Some(Some((stored_upward.clone(), stored_downward.clone())))
+    );
+
+    with_search_memory(SearchMemory::Sparse, || {
+        // Stored weights are there from the start.
+        let reading = engine(&stored);
+        assert_eq!(
+            bounds_of(&reading),
+            Some(Some((stored_upward.clone(), stored_downward.clone())))
+        );
+        assert_eq!(results(&reading), expected);
+        // Without them a large network does not customize: it searches
+        // without potentials.
+        let searching = engine(&compiled);
+        assert_eq!(results(&searching), expected);
+        assert_eq!(bounds_of(&searching), Some(None));
+    });
+    with_search_memory(SearchMemory::Dense, || {
+        assert_eq!(results(&engine(&stored)), expected);
     });
 }
