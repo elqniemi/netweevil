@@ -550,12 +550,13 @@ pub fn list_json_files(dir: impl AsRef<Path>) -> Result<Vec<PathBuf>> {
 pub fn read_dataset_manifests(paths: &WorkspacePaths) -> Result<Vec<DatasetManifest>> {
     list_json_files(&paths.datasets_dir)?
         .into_iter()
-        .map(read_json)
+        .map(|path| read_json(path).map(|manifest| relocated_dataset(paths, manifest)))
         .collect()
 }
 
 pub fn read_dataset_manifest(paths: &WorkspacePaths, dataset_id: &str) -> Result<DatasetManifest> {
     read_json(paths.datasets_dir.join(format!("{dataset_id}.json")))
+        .map(|manifest| relocated_dataset(paths, manifest))
 }
 
 /// The readable compiled-profile manifests. Compiled profiles are a cache,
@@ -566,8 +567,54 @@ pub fn read_compiled_profile_manifests(
 ) -> Result<Vec<CompiledProfileManifest>> {
     Ok(list_json_files(&paths.compiled_profiles_dir)?
         .into_iter()
-        .filter_map(|path| read_json(path).ok())
+        .filter_map(|path| read_json::<CompiledProfileManifest>(path).ok())
+        .map(|mut manifest| {
+            relocate_bundle_path(paths, &mut manifest.bundle.path);
+            manifest
+        })
         .collect())
+}
+
+/// Name of the state directory of a workspace.
+const STATE_DIR_NAME: &str = ".netweevil";
+
+/// Points a stored bundle path at its file in this workspace when the path
+/// names no file.
+///
+/// Manifests hold absolute bundle paths, so a workspace that was moved, or
+/// copied from the machine that prepared it, still names the old place. The
+/// part of a stored path below the state directory is the same in every
+/// copy; when the stored path is gone and that part names a file here, the
+/// bundle is read from here. A path that exists is left as it is.
+pub fn relocate_bundle_path(paths: &WorkspacePaths, path: &mut String) {
+    if Path::new(path.as_str()).exists() {
+        return;
+    }
+    // Either separator, so that a workspace from another system resolves.
+    let mut parts = path.split(['/', '\\']);
+    if !parts.any(|part| part == STATE_DIR_NAME) {
+        return;
+    }
+    let local = parts.fold(paths.state_dir.clone(), |local, part| local.join(part));
+    if local.is_file() {
+        *path = local.display().to_string();
+    }
+}
+
+fn relocated_dataset(paths: &WorkspacePaths, mut manifest: DatasetManifest) -> DatasetManifest {
+    for bundle in [
+        &mut manifest.topology_bundle,
+        &mut manifest.edge_name_bundle,
+        &mut manifest.acceleration_bundle,
+        &mut manifest.elevation_bundle,
+        &mut manifest.source_snapshot_bundle,
+    ]
+    .into_iter()
+    .flatten()
+    {
+        relocate_bundle_path(paths, &mut bundle.path);
+    }
+    manifest
 }
 
 pub fn read_run_manifest(path: impl AsRef<Path>) -> Result<RunManifest> {
@@ -618,7 +665,8 @@ pub fn prune_bundle_cache(paths: &WorkspacePaths, dry_run: bool) -> Result<Cache
     let mut compiled = Vec::new();
     for path in list_json_files(&paths.compiled_profiles_dir)? {
         // Unreadable manifests are left for the user to inspect.
-        if let Ok(manifest) = read_json::<CompiledProfileManifest>(&path) {
+        if let Ok(mut manifest) = read_json::<CompiledProfileManifest>(&path) {
+            relocate_bundle_path(paths, &mut manifest.bundle.path);
             compiled.push((path, manifest));
         }
     }
