@@ -13,11 +13,11 @@ from qgis.PyQt.QtWidgets import (
     QVBoxLayout,
     QWidget,
 )
-from qgis.core import QgsCoordinateTransform, QgsProject, QgsWkbTypes
 from qgis.gui import QgsMapLayerComboBox
 
-from .compat import GEOM_POINT, LAYER_FILTER_POINT
-from .constants import MatrixSourceMode
+from .compat import LAYER_FILTER_GEOMETRY, LAYER_FILTER_LINE
+from .constants import MatrixSourceMode, OdSource
+from .point_data import od_pairs_document
 
 
 class BatchTabMixin:
@@ -26,39 +26,70 @@ class BatchTabMixin:
         layout = QVBoxLayout(tab)
 
         summary = QLabel(
-            "Batch analyses: run origin-destination pairs from a CSV/JSON file, "
-            "or build a full travel matrix from QGIS point layers or files."
+            "Batch analyses: run origin-destination pairs from a CSV/JSON file "
+            "or from the lines of a layer, or build a full travel matrix from "
+            "QGIS layers or files."
         )
         summary.setWordWrap(True)
         layout.addWidget(summary)
 
         od_group = QGroupBox("OD (origin-destination pairs)")
         od_form = QFormLayout(od_group)
+        self.od_source_combo = QComboBox()
+        self.od_source_combo.addItem("Pairs file (CSV or JSON)", OdSource.FILE)
+        self.od_source_combo.addItem("Lines of a layer or file", OdSource.LINES)
+        self.od_source_combo.setToolTip(
+            "A pairs file lists both points of each pair. With lines, each "
+            "line is one pair from its first vertex to its last vertex."
+        )
         self.od_pairs_path_edit = QLineEdit("examples/requests/od_pairs.csv")
         self.od_pairs_path_edit.setToolTip(
             "CSV with columns id, source_lon, source_lat, target_lon, target_lat "
             "or a JSON pairs document."
         )
-        self.od_output_path_edit = QLineEdit(".netweevil/runs/qgis-od.geojson")
-        od_form.addRow(
-            "Pairs file",
-            self._line_with_browse(self.od_pairs_path_edit, browse_dir=False),
+        self.od_pairs_file_label = QLabel("Pairs file")
+        self.od_pairs_file_row = self._line_with_browse(
+            self.od_pairs_path_edit, browse_dir=False
         )
+        self.od_lines_layer_combo = QgsMapLayerComboBox()
+        self.od_lines_layer_combo.setFilters(LAYER_FILTER_LINE)
+        self.od_lines_layer_label = QLabel("Line layer")
+        self.od_lines_layer_row = self.layer_combo_with_file(self.od_lines_layer_combo)
+        self.od_lines_id_field_combo = QComboBox()
+        self.od_lines_id_field_label = QLabel("ID field")
+        self.od_lines_selected_only_check = QCheckBox("Use selected features only")
+        self.od_output_path_edit = QLineEdit(".netweevil/runs/qgis-od.geojson")
+        od_form.addRow("Source", self.od_source_combo)
+        od_form.addRow(self.od_pairs_file_label, self.od_pairs_file_row)
+        od_form.addRow(self.od_lines_layer_label, self.od_lines_layer_row)
+        od_form.addRow(self.od_lines_id_field_label, self.od_lines_id_field_combo)
+        od_form.addRow("", self.od_lines_selected_only_check)
+        self.od_lines_layer_combo.layerChanged.connect(
+            lambda _layer=None: self.populate_id_fields(
+                self.od_lines_layer_combo.currentLayer(), self.od_lines_id_field_combo
+            )
+        )
+        self.od_source_combo.currentIndexChanged.connect(self.update_od_source_visibility)
+        self.populate_id_fields(
+            self.od_lines_layer_combo.currentLayer(), self.od_lines_id_field_combo
+        )
+        self.update_od_source_visibility()
         od_form.addRow(
             "Response path",
             self._line_with_browse(
                 self.od_output_path_edit, browse_dir=False, save_dialog=True
             ),
         )
-        run_od_button = QPushButton("Run OD")
+        run_od_button = self.register_run_button(QPushButton("Run OD"))
         run_od_button.clicked.connect(self.run_od)
         od_form.addRow(run_od_button)
 
         matrix_group = QGroupBox("Matrix")
         matrix_layout = QVBoxLayout(matrix_group)
         matrix_note = QLabel(
-            "Build matrix origins and destinations from point layers already loaded in QGIS, "
-            "or fall back to CSV/JSON files."
+            "Build matrix origins and destinations from layers of the project or "
+            "from files that QGIS reads (File...), or from point-set CSV/JSON "
+            "files. A line or a polygon gives one point on it."
         )
         matrix_note.setWordWrap(True)
         matrix_layout.addWidget(matrix_note)
@@ -73,7 +104,7 @@ class BatchTabMixin:
                 self.matrix_output_path_edit, browse_dir=False, save_dialog=True
             ),
         )
-        run_matrix_button = QPushButton("Run Matrix")
+        run_matrix_button = self.register_run_button(QPushButton("Run Matrix"))
         run_matrix_button.clicked.connect(self.run_matrix)
         matrix_form.addRow(run_matrix_button)
         matrix_layout.addLayout(matrix_form)
@@ -98,11 +129,12 @@ class BatchTabMixin:
         form = QFormLayout(group)
 
         mode_combo = QComboBox()
-        mode_combo.addItem("Loaded point layer", MatrixSourceMode.LAYER)
-        mode_combo.addItem("CSV or JSON file", MatrixSourceMode.FILE)
+        mode_combo.addItem("Layer or file read by QGIS", MatrixSourceMode.LAYER)
+        mode_combo.addItem("Point-set CSV or JSON file", MatrixSourceMode.FILE)
 
         layer_combo = QgsMapLayerComboBox()
-        layer_combo.setFilters(LAYER_FILTER_POINT)
+        layer_combo.setFilters(LAYER_FILTER_GEOMETRY)
+        layer_row = self.layer_combo_with_file(layer_combo)
         id_field_combo = QComboBox()
         selected_only_check = QCheckBox("Use selected features only")
         file_path_edit = QLineEdit(
@@ -111,12 +143,12 @@ class BatchTabMixin:
             else "examples/requests/matrix_destinations.csv"
         )
         file_widget = self._line_with_browse(file_path_edit, browse_dir=False)
-        point_layer_label = QLabel("Point layer")
+        point_layer_label = QLabel("Layer")
         id_field_label = QLabel("ID field")
         file_label = QLabel("File")
 
         form.addRow(QLabel("Source"), mode_combo)
-        form.addRow(point_layer_label, layer_combo)
+        form.addRow(point_layer_label, layer_row)
         form.addRow(id_field_label, id_field_combo)
         form.addRow("", selected_only_check)
         form.addRow(file_label, file_widget)
@@ -124,6 +156,7 @@ class BatchTabMixin:
         if is_origin:
             self.matrix_origins_mode_combo = mode_combo
             self.matrix_origins_layer_combo = layer_combo
+            self.matrix_origins_layer_row = layer_row
             self.matrix_origins_id_field_combo = id_field_combo
             self.matrix_origins_selected_only_check = selected_only_check
             self.matrix_origins_path_edit = file_path_edit
@@ -133,6 +166,7 @@ class BatchTabMixin:
         else:
             self.matrix_destinations_mode_combo = mode_combo
             self.matrix_destinations_layer_combo = layer_combo
+            self.matrix_destinations_layer_row = layer_row
             self.matrix_destinations_id_field_combo = id_field_combo
             self.matrix_destinations_selected_only_check = selected_only_check
             self.matrix_destinations_path_edit = file_path_edit
@@ -146,7 +180,7 @@ class BatchTabMixin:
             )
         )
         mode_combo.currentIndexChanged.connect(
-            lambda _index, combo=mode_combo, layer=layer_combo, layer_label=point_layer_label, field=id_field_combo, field_label=id_field_label, selected=selected_only_check, file_row=file_widget, file_label_widget=file_label: self.update_matrix_source_visibility(
+            lambda _index, combo=mode_combo, layer=layer_row, layer_label=point_layer_label, field=id_field_combo, field_label=id_field_label, selected=selected_only_check, file_row=file_widget, file_label_widget=file_label: self.update_matrix_source_visibility(
                 combo, layer, layer_label, field, field_label, selected, file_row, file_label_widget
             )
         )
@@ -154,7 +188,7 @@ class BatchTabMixin:
         self.populate_id_fields(layer_combo.currentLayer(), id_field_combo)
         self.update_matrix_source_visibility(
             mode_combo,
-            layer_combo,
+            layer_row,
             point_layer_label,
             id_field_combo,
             id_field_label,
@@ -165,12 +199,53 @@ class BatchTabMixin:
         return group
 
     def run_od(self):
-        if not self.ensure_service():
-            return
+        self.with_service(self._run_od)
+
+    def update_od_source_visibility(self, *_args):
+        from_lines = self.od_source_combo.currentData() == OdSource.LINES
+        for widget in [self.od_pairs_file_label, self.od_pairs_file_row]:
+            widget.setVisible(not from_lines)
+        for widget in [
+            self.od_lines_layer_label,
+            self.od_lines_layer_row,
+            self.od_lines_id_field_label,
+            self.od_lines_id_field_combo,
+            self.od_lines_selected_only_check,
+        ]:
+            widget.setVisible(from_lines)
+
+    def load_od_lines(self):
+        """The OD request of a line layer: each line is one pair, start to end."""
+        layer = self.od_lines_layer_combo.currentLayer()
+        loaded = self.read_layer_lines(
+            layer,
+            self.od_lines_id_field_combo.currentText().strip(),
+            self.od_lines_selected_only_check.isChecked(),
+            what="OD pairs",
+        )
+        if loaded.cancelled:
+            raise ValueError("reading the lines was cancelled")
+        if not loaded.points:
+            raise ValueError("layer '{}' has no usable lines".format(loaded.source))
+        document, renamed = od_pairs_document(
+            [
+                (line.raw_id or "{}_{}".format(layer.name(), line.fid), line.start, line.end)
+                for line in loaded.points
+            ]
+        )
+        notes = loaded.notes(renamed)
+        if notes:
+            self.log("OD pairs from '{}': {}".format(loaded.source, " ".join(notes)))
+        return document
+
+    def _run_od(self):
         try:
-            document = self.load_od_document(
-                self.resolve_local_path(self.od_pairs_path_edit.text())
-            )
+            if self.od_source_combo.currentData() == OdSource.LINES:
+                document = self.load_od_lines()
+            else:
+                document = self.load_od_document(
+                    self.resolve_local_path(self.od_pairs_path_edit.text())
+                )
             document["connectivity"] = self.build_connectivity_policy("batch")
             document["fallback"] = self.build_fallback_policy("batch")
             document["alternatives"] = self.build_alternative_options("batch")
@@ -192,7 +267,7 @@ class BatchTabMixin:
             payload["profile_id"] = profile_id
 
         self.save_settings()
-        self.execute_api_request(
+        self.start_api_request(
             endpoint="/v1/od",
             payload=payload,
             output_path=self.od_output_path_edit.text(),
@@ -201,8 +276,9 @@ class BatchTabMixin:
         )
 
     def run_matrix(self):
-        if not self.ensure_service():
-            return
+        self.with_service(self._run_matrix)
+
+    def _run_matrix(self):
         try:
             origins = self.load_matrix_source(
                 self.matrix_origins_mode_combo,
@@ -245,7 +321,7 @@ class BatchTabMixin:
             payload["profile_id"] = profile_id
 
         self.save_settings()
-        self.execute_api_request(
+        self.start_api_request(
             endpoint="/v1/matrix",
             payload=payload,
             output_path=self.matrix_output_path_edit.text(),
@@ -296,49 +372,27 @@ class BatchTabMixin:
         file_widget.setVisible(not using_layer)
 
     def load_point_set_from_layer(self, layer, id_field_name, selected_only):
-        if layer is None:
-            raise ValueError("choose a point layer for the matrix source")
-        if QgsWkbTypes.geometryType(layer.wkbType()) != GEOM_POINT:
-            raise ValueError("matrix source layer '{}' is not a point layer".format(layer.name()))
-
-        if selected_only:
-            feature_iter = layer.getSelectedFeatures()
-        else:
-            feature_iter = layer.getFeatures()
-
-        transform = QgsCoordinateTransform(layer.crs(), self.wgs84, QgsProject.instance())
-        points = []
-        for feature in feature_iter:
-            point = self.feature_point(feature)
-            transformed_point = transform.transform(point)
-            point_id = self.feature_value(feature, id_field_name) or "{}_{}".format(
-                layer.name(), feature.id()
-            )
-            points.append(
-                {
-                    "id": point_id,
-                    "lon": transformed_point.x(),
-                    "lat": transformed_point.y(),
-                }
-            )
-
-        if not points:
+        loaded = self.read_layer_points(
+            layer, id_field_name, selected_only, what="matrix source"
+        )
+        if loaded.cancelled:
+            raise ValueError("reading the matrix source was cancelled")
+        if not loaded.points:
             raise ValueError("matrix source layer '{}' has no usable points".format(layer.name()))
-
+        self.log_point_notes("Matrix points", loaded)
+        points = [
+            {
+                "id": point.raw_id or "{}_{}".format(layer.name(), point.fid),
+                "lon": point.lon,
+                "lat": point.lat,
+            }
+            for point in loaded.points
+        ]
         return {
             "points": points,
             "snap": {"max_distance_m": 500.0},
             "returns": {"geometry": "full"},
         }
-
-    def feature_value(self, feature, field_name):
-        if not field_name or field_name == "(auto)":
-            return ""
-        index = feature.fields().indexFromName(field_name)
-        if index < 0:
-            return ""
-        value = feature.attributes()[index]
-        return str(value).strip() if value is not None else ""
 
     def load_od_document(self, path):
         suffix = path.suffix.lower()

@@ -25,7 +25,7 @@ class RouteTabMixin:
 
         summary = QLabel(
             "Pick a start and end point on the map, or take them from a selected "
-            "point feature."
+            "feature, a layer or a file."
         )
         summary.setWordWrap(True)
         layout.addWidget(summary)
@@ -34,10 +34,19 @@ class RouteTabMixin:
         layout.addWidget(self._build_route_point_group("End", PickTarget.DESTINATION))
 
         point_row = QHBoxLayout()
+        both_button = QPushButton("Start + End From Layer or File...")
+        both_button.setToolTip(
+            "Take both points from one layer or file: the first and the last "
+            "feature, or the two ends of a single line."
+        )
+        both_button.clicked.connect(
+            lambda: self.use_layer_for_point_pair(PickTarget.ORIGIN, PickTarget.DESTINATION)
+        )
         swap_button = QPushButton("Swap Start/End")
         swap_button.clicked.connect(self.swap_route_points)
         clear_button = QPushButton("Clear Points")
         clear_button.clicked.connect(self.clear_route_points)
+        point_row.addWidget(both_button)
         point_row.addWidget(swap_button)
         point_row.addWidget(clear_button)
         point_row.addStretch(1)
@@ -175,7 +184,7 @@ class RouteTabMixin:
         save_request_button = QPushButton("Save Request")
         save_request_button.setToolTip("Write the request JSON to disk without running it.")
         save_request_button.clicked.connect(self.write_route_request)
-        run_route_button = QPushButton("Run Route")
+        run_route_button = self.register_run_button(QPushButton("Run Route"))
         run_route_button.clicked.connect(self.run_route)
         button_row.addWidget(save_request_button)
         button_row.addStretch(1)
@@ -224,11 +233,18 @@ class RouteTabMixin:
         pick_button.clicked.connect(lambda: self.begin_point_pick(target))
         selected_button = QPushButton("From Selected Feature")
         selected_button.setToolTip(
-            "Use the single selected feature of the active point layer."
+            "Use the single selected feature of the active layer. A line or a "
+            "polygon gives a point on it."
         )
         selected_button.clicked.connect(lambda: self.use_selected_feature_for_target(target))
+        source_button = QPushButton("From Layer or File...")
+        source_button.setToolTip(
+            "Use the first feature of a layer of the project, or of a file."
+        )
+        source_button.clicked.connect(lambda: self.use_layer_feature_for_target(target))
         button_row.addWidget(pick_button)
         button_row.addWidget(selected_button)
+        button_row.addWidget(source_button)
         button_row.addStretch(1)
         layout.addLayout(button_row)
         return group
@@ -355,8 +371,9 @@ class RouteTabMixin:
         self.save_settings()
 
     def run_route(self):
-        if not self.ensure_service():
-            return
+        self.with_service(self._run_route)
+
+    def _run_route(self):
         try:
             payload = {"request": self.build_route_request()}
         except ValueError as exc:
@@ -380,13 +397,17 @@ class RouteTabMixin:
             self.log(
                 "Route requests use JSON internally so segmented rows, hops, violations, and breakdown tables remain available."
             )
-        if self.execute_api_request(
+
+        def succeeded():
+            if self.route_auto_increment_check.isChecked():
+                self.prepare_next_route_defaults()
+
+        self.start_api_request(
             endpoint="/v1/route",
             payload=payload,
             output_path=self.route_output_path_edit.text(),
             layer_name=payload["request"]["route_id"] or "netweevil_route",
             analysis_kind="route",
             response_format_override=ResponseFormat.JSON,
-        ):
-            if self.route_auto_increment_check.isChecked():
-                self.prepare_next_route_defaults()
+            on_success=succeeded,
+        )

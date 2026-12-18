@@ -6,6 +6,8 @@
 //!   environment polygons such as parks, water or low-emission zones.
 //! - [`read_features`] reads custom points and polygons from GeoJSON, CSV
 //!   (coordinates or WKT), GeoPackage or GeoParquet.
+//! - [`read_points`] and [`read_pairs`] read the points and the
+//!   origin-destination pairs of an analysis from the same formats.
 //! - [`distribute`] moves feature values onto H3 cells by area share, or
 //!   onto target points (dasymetric), keeping the total.
 //! - [`write`] writes the results in the forms the analyses read: weighted
@@ -14,6 +16,7 @@
 mod distribute;
 mod extract;
 mod geometry;
+mod points;
 mod read;
 pub mod write;
 
@@ -30,6 +33,7 @@ pub use extract::{
     extracted_cells, extracted_points,
 };
 pub use geometry::{Polygon, PolygonIndex, Ring, polygons_from_rings};
+pub use points::{FilePair, FilePoint, PairFile, PointFile, file_points, read_pairs, read_points};
 pub use read::{
     ReadOptions, SourceFormat, csv_features, geojson_features, parse_geopackage_geometry,
     parse_wkb, parse_wkt, read_features, reproject,

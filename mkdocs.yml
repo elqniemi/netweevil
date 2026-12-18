@@ -99,6 +99,8 @@ nav:
       - Street routing:
           - Routing: guides/routing.md
           - Batch analysis: guides/batch-analysis.md
+          - Low-memory mode: guides/low-memory.md
+          - Progress and cancellation: guides/progress.md
           - Scenario planner: guides/scenario-planner.md
           - Service areas: guides/service-areas.md
           - Location-allocation: guides/location-allocation.md
@@ -123,6 +125,7 @@ nav:
           - Datasets: guides/datasets.md
           - H3 cells: guides/h3-cells.md
           - Demand data: guides/demand-data.md
+          - Points from GIS files: guides/point-files.md
       - Research:
           - Python: guides/python.md
           - Benchmarking: guides/benchmarking.md

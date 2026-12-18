@@ -15,6 +15,7 @@
 use std::collections::HashMap;
 
 use anyhow::Result;
+use netweevil_core::progress::{self, Stage};
 use rayon::prelude::*;
 
 use crate::backward::{BackwardStance, BackwardStateKey, BackwardStep};
@@ -199,6 +200,16 @@ fn backward_rides<N: SearchNetwork, P: RidePricing>(
     }
 }
 
+/// Counts one point of the stage when its search ends, whichever way the
+/// search leaves.
+struct PointDone<'a>(&'a Stage);
+
+impl Drop for PointDone<'_> {
+    fn drop(&mut self) {
+        self.0.advance(1);
+    }
+}
+
 fn point_of(index: usize, position: [f64; 2]) -> TransitPoint {
     TransitPoint {
         id: index.to_string(),
@@ -235,6 +246,7 @@ pub fn stop_costs_on<N: SearchNetwork, P: RidePricing>(
         },
     };
     let anchor_s = network.request_time_seconds(&request.time.datetime)?;
+    let stage = progress::stage("transit points", request.points.len() as u64);
     let points = if request.time.arrive_by {
         let egress_modes = request.modes.validated_egress_modes()?;
         let max_egress_distance_m = egress_modes
@@ -250,6 +262,8 @@ pub fn stop_costs_on<N: SearchNetwork, P: RidePricing>(
             .map_init(
                 || (BackwardOriginSearchScratch::default(), Vec::new()),
                 |(scratch, rides), (point_index, position)| {
+                    stage.check()?;
+                    let _done = PointDone(&stage);
                     let output = search_service_area_target(
                         network,
                         &search,
@@ -333,6 +347,8 @@ pub fn stop_costs_on<N: SearchNetwork, P: RidePricing>(
             .map_init(
                 || (OriginSearchScratch::default(), Vec::new()),
                 |(scratch, rides), (point_index, position)| {
+                    stage.check()?;
+                    let _done = PointDone(&stage);
                     let output = search_service_area_origin(
                         network,
                         &search,

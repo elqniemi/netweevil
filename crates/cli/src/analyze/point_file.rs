@@ -1,9 +1,67 @@
-//! Point files (CSV or GeoJSON) as rows of properties and a coordinate.
+//! Point files (CSV or GeoJSON) as rows of properties and a coordinate, and
+//! the reader of GIS point files that request documents and point-set flags
+//! use.
 
 use std::path::Path;
 
 use anyhow::{Context, Result, bail, ensure};
+use netweevil_demand::ReadOptions;
+use netweevil_query::{LabeledPoint, OdPair, PointFileReaders, PointFileReference};
 use serde_json::{Map, Value};
+
+/// Reads GeoJSON, GeoPackage, GeoParquet and CSV point files for
+/// `netweevil_query` (see `set_point_file_readers`).
+pub(crate) const GIS_READERS: PointFileReaders = PointFileReaders {
+    points: gis_points,
+    pairs: gis_pairs,
+};
+
+fn read_options(reference: &PointFileReference) -> ReadOptions {
+    ReadOptions {
+        crs: reference.crs.clone(),
+        table: reference.layer.clone(),
+        id_column: reference.id_column.clone(),
+        ..ReadOptions::default()
+    }
+}
+
+fn warn(reference: &PointFileReference, warnings: &[String]) {
+    for warning in warnings {
+        eprintln!("warning: {}: {warning}", reference.path.display());
+    }
+}
+
+fn labeled(id: String, [lon, lat]: [f64; 2]) -> LabeledPoint {
+    LabeledPoint {
+        id,
+        lon,
+        lat,
+        z: None,
+    }
+}
+
+fn gis_points(reference: &PointFileReference) -> Result<Vec<LabeledPoint>> {
+    let file = netweevil_demand::read_points(&reference.path, &read_options(reference))?;
+    warn(reference, &file.warnings);
+    let points = file.points.into_iter();
+    Ok(points
+        .map(|point| labeled(point.id, [point.lon, point.lat]))
+        .collect())
+}
+
+/// One pair for each line, with the point ids of an OD CSV table.
+fn gis_pairs(reference: &PointFileReference) -> Result<Vec<OdPair>> {
+    let file = netweevil_demand::read_pairs(&reference.path, &read_options(reference))?;
+    warn(reference, &file.warnings);
+    let pairs = file.pairs.into_iter();
+    Ok(pairs
+        .map(|pair| OdPair {
+            origin: labeled(format!("{}:source", pair.id), pair.origin),
+            destination: labeled(format!("{}:target", pair.id), pair.destination),
+            pair_id: pair.id,
+        })
+        .collect())
+}
 
 /// Column value as a JSON number, or nothing when it is not one.
 fn number(text: &str) -> Option<Value> {

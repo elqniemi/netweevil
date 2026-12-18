@@ -121,10 +121,21 @@ class TransitTabMixin:
         )
 
         point_row = QHBoxLayout()
+        both_button = QPushButton("Origin + Destination From Layer or File...")
+        both_button.setToolTip(
+            "Take both points from one layer or file: the first and the last "
+            "feature, or the two ends of a single line."
+        )
+        both_button.clicked.connect(
+            lambda: self.use_layer_for_point_pair(
+                PickTarget.TRANSIT_ORIGIN, PickTarget.TRANSIT_DESTINATION
+            )
+        )
         swap_button = QPushButton("Swap Origin/Destination")
         swap_button.clicked.connect(self.swap_transit_points)
         clear_button = QPushButton("Clear Points")
         clear_button.clicked.connect(self.clear_transit_points)
+        point_row.addWidget(both_button)
         point_row.addWidget(swap_button)
         point_row.addWidget(clear_button)
         point_row.addStretch(1)
@@ -250,7 +261,7 @@ class TransitTabMixin:
         save_request_button = QPushButton("Save Request")
         save_request_button.setToolTip("Write the request JSON to disk without running it.")
         save_request_button.clicked.connect(self.write_transit_request)
-        run_button = QPushButton("Run Transit Route")
+        run_button = self.register_run_button(QPushButton("Run Transit Route"))
         run_button.clicked.connect(self.run_transit_route)
         button_row.addWidget(save_request_button)
         button_row.addStretch(1)
@@ -310,11 +321,18 @@ class TransitTabMixin:
         pick_button.clicked.connect(lambda: self.begin_point_pick(target))
         selected_button = QPushButton("From Selected Feature")
         selected_button.setToolTip(
-            "Use the single selected feature of the active point layer."
+            "Use the single selected feature of the active layer. A line or a "
+            "polygon gives a point on it."
         )
         selected_button.clicked.connect(lambda: self.use_selected_feature_for_target(target))
+        source_button = QPushButton("From Layer or File...")
+        source_button.setToolTip(
+            "Use the first feature of a layer of the project, or of a file."
+        )
+        source_button.clicked.connect(lambda: self.use_layer_feature_for_target(target))
         button_row.addWidget(pick_button)
         button_row.addWidget(selected_button)
+        button_row.addWidget(source_button)
         button_row.addStretch(1)
         layout.addLayout(button_row)
         return group
@@ -577,8 +595,9 @@ class TransitTabMixin:
         self.save_settings()
 
     def run_transit_route(self):
-        if not self.ensure_service():
-            return
+        self.with_service(self._run_transit_route)
+
+    def _run_transit_route(self):
         feed_id = self.selected_transit_feed_id()
         if not feed_id:
             self.alert(
@@ -599,13 +618,17 @@ class TransitTabMixin:
                 return
             payload["pedestrian_profile_id"] = profile_id
         self.save_settings()
-        if self.execute_api_request(
+
+        def succeeded():
+            if self.transit_auto_increment_check.isChecked():
+                self.prepare_next_transit_defaults()
+
+        self.start_api_request(
             endpoint="/v1/transit-route",
             payload=payload,
             output_path=self.transit_output_path_edit.text(),
             layer_name=request["route_id"] or "netweevil_transit",
             analysis_kind="transit_route",
             response_format_override=ResponseFormat.JSON,
-        ):
-            if self.transit_auto_increment_check.isChecked():
-                self.prepare_next_transit_defaults()
+            on_success=succeeded,
+        )

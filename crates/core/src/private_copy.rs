@@ -291,11 +291,12 @@ mod tests {
         assert_eq!(changed.len(), column.len());
         assert_eq!(std::fs::read(&path).unwrap()[..], file[..]);
         // A copy that grows, first into its room and then past it.
+        // Only Unix maps a copy with room; elsewhere it is on the heap.
         let mut grown = column.private_copy_with_room(1000);
-        assert!(grown.is_mapped());
+        assert_eq!(grown.is_mapped(), cfg!(unix));
         let more = (0..9000_u32).collect::<Vec<_>>();
         grown.extend_from_slice(&more[..1000]);
-        assert!(grown.is_mapped());
+        assert_eq!(grown.is_mapped(), cfg!(unix));
         grown[3] = 5;
         grown.extend_from_slice(&more[1000..]);
         let grown = grown.freeze();

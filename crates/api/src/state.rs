@@ -177,6 +177,8 @@ pub(crate) struct Workspace {
     pub(crate) paths: WorkspacePaths,
     runtime: RwLock<Option<Arc<ServiceRuntime>>>,
     pub(crate) jobs: JobRegistry,
+    /// Analysis requests that named a progress token.
+    pub(crate) progress: crate::progress::ProgressRegistry,
     /// Indoor sites, loaded on first use. They belong to the workspace, not to
     /// the loaded street dataset, so they work in setup mode too.
     pub(crate) indoor: netweevil_site::SiteCatalog,
@@ -192,6 +194,7 @@ impl Workspace {
             paths,
             runtime: RwLock::new(runtime.map(Arc::new)),
             jobs: JobRegistry::default(),
+            progress: crate::progress::ProgressRegistry::default(),
         };
         workspace.transit_feeds_changed();
         workspace
@@ -881,6 +884,7 @@ where
         .acquire_owned()
         .await
         .map_err(|error| anyhow::anyhow!("routing worker pool closed: {error}"))?;
+    let job = crate::progress::in_scope(job);
     crate::rt::spawn_blocking(move || {
         let _permit = permit;
         job()
@@ -928,6 +932,7 @@ where
         .map_err(|error| anyhow::anyhow!("routing worker pool closed: {error}"))?;
     #[cfg(not(target_family = "wasm"))]
     {
+        let job = crate::progress::in_scope(job);
         let job = || std::panic::catch_unwind(std::panic::AssertUnwindSafe(job));
         let direct = DirectJob::enter(handle.metrics().num_workers().saturating_sub(1));
         match direct {

@@ -1,5 +1,6 @@
 """Messages for failed API requests. No QGIS imports: the tests load it alone."""
 
+import json
 import socket
 
 
@@ -22,3 +23,29 @@ def request_error_message(exc, timeout_seconds):
             "'Timeout seconds' in the Settings tab and run it again."
         ).format(timeout_seconds)
     return "API request failed: {}".format(exc)
+
+
+def http_error_message(body, fallback):
+    """The message of an API error answer.
+
+    `body` is the text of the answer. The API sends `{"error": "..."}`, with
+    `diagnostics` for some analyses. `fallback` is used for an empty body.
+    """
+    try:
+        parsed = json.loads(body)
+        message = parsed.get("error") or body
+        detail_lines = []
+        for diagnostic in parsed.get("diagnostics") or []:
+            detail_lines.append(
+                "{}: {}".format(
+                    diagnostic.get("code", "diagnostic"),
+                    diagnostic.get("message", ""),
+                ).strip()
+            )
+            for action in diagnostic.get("suggested_actions") or []:
+                detail_lines.append("next: {}".format(action))
+        if detail_lines:
+            message = "{}\n{}".format(message, "\n".join(detail_lines))
+        return message
+    except Exception:
+        return body or fallback

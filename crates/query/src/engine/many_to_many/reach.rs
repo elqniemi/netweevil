@@ -329,9 +329,13 @@ fn bounded_reach(
 
 /// Per row set, the ascending column sets whose cell can cost at most
 /// `max_cost`. `None` without a hierarchy.
-pub(crate) fn cells_within(request: &ReachRequest<'_>) -> Option<Vec<Vec<u32>>> {
+pub(crate) fn cells_within(
+    request: &ReachRequest<'_>,
+) -> std::result::Result<Option<Vec<Vec<u32>>>, Cancelled> {
     let graph = request.routing_graph;
-    graph.acceleration.as_ref()?;
+    if graph.acceleration.is_none() {
+        return Ok(None);
+    }
     let rows_forward = request.rows_are_origins;
     let seeds_of = |point: &SnappedPoint, forward: bool| {
         if forward {
@@ -419,10 +423,14 @@ pub(crate) fn cells_within(request: &ReachRequest<'_>) -> Option<Vec<Vec<u32>>> 
         .map(|&(_, set)| set)
         .collect::<Vec<u32>>();
 
+    let columns_stage = progress::stage("candidate columns", id_points.len() as u64);
     let spaces = id_points
         .par_iter()
         .map(|point| {
             let mut space = Vec::<(u32, f32)>::new();
+            if columns_stage.is_cancelled() {
+                return space;
+            }
             bounded_reach(
                 graph,
                 &seeds_of(point, !rows_forward),
@@ -431,9 +439,12 @@ pub(crate) fn cells_within(request: &ReachRequest<'_>) -> Option<Vec<Vec<u32>>> 
                 // Rounded down, so a join never looks costlier than it is.
                 |state, cost| space.push((state, (cost as f32).next_down())),
             );
+            columns_stage.advance(1);
             space
         })
         .collect::<Vec<_>>();
+    columns_stage.check()?;
+    drop(columns_stage);
     let edge_count = graph.edge_costs.len();
     let (nearest_buckets, all_buckets) = rayon::join(
         || Buckets::build(edge_count, &spaces, |id| id_nearest[id]),
@@ -456,65 +467,75 @@ pub(crate) fn cells_within(request: &ReachRequest<'_>) -> Option<Vec<Vec<u32>>> 
     let id_count = id_points.len();
     let set_count = request.column_sets.len();
     let join_limit = (join_limit as f32).next_up();
-    Some(
-        request
-            .row_sets
-            .par_iter()
-            .enumerate()
-            .map_init(
-                || Worker {
-                    seen: vec![0; id_count],
-                    listed: vec![0; set_count],
-                },
-                |worker, (row, set)| {
-                    let mark = row as u32 + 1;
-                    let mut cells = Vec::<u32>::new();
-                    let decided = row_decided[row];
-                    let buckets = if decided {
-                        &nearest_buckets
-                    } else {
-                        all_buckets.as_ref().expect("built for such rows")
-                    };
-                    for (candidate, point) in set.iter().enumerate() {
-                        // A path may stay within one edge, which no
-                        // hierarchy join describes.
-                        for &column in by_site.get(&site_key(point)).into_iter().flatten() {
-                            if worker.listed[column as usize] != mark {
-                                worker.listed[column as usize] = mark;
-                                cells.push(column);
-                            }
+    let rows_stage = progress::stage("candidate rows", request.row_sets.len() as u64);
+    let rows = request
+        .row_sets
+        .par_iter()
+        .enumerate()
+        .map_init(
+            || {
+                (
+                    Worker {
+                        seen: vec![0; id_count],
+                        listed: vec![0; set_count],
+                    },
+                    StageTicks::new(&rows_stage),
+                )
+            },
+            |(worker, ticks), (row, set)| {
+                let mark = row as u32 + 1;
+                let mut cells = Vec::<u32>::new();
+                if rows_stage.is_cancelled() {
+                    return cells;
+                }
+                let decided = row_decided[row];
+                let buckets = if decided {
+                    &nearest_buckets
+                } else {
+                    all_buckets.as_ref().expect("built for such rows")
+                };
+                for (candidate, point) in set.iter().enumerate() {
+                    // A path may stay within one edge, which no
+                    // hierarchy join describes.
+                    for &column in by_site.get(&site_key(point)).into_iter().flatten() {
+                        if worker.listed[column as usize] != mark {
+                            worker.listed[column as usize] = mark;
+                            cells.push(column);
                         }
-                        if decided && !is_nearest(set, candidate) {
-                            continue;
-                        }
-                        bounded_reach(
-                            graph,
-                            &seeds_of(point, rows_forward),
-                            rows_forward,
-                            row_limit,
-                            |state, cost| {
-                                let cost = (cost as f32).next_down();
-                                for id in buckets.within(state, cost, join_limit) {
-                                    if worker.seen[id as usize] == mark {
-                                        continue;
-                                    }
-                                    worker.seen[id as usize] = mark;
-                                    for &column in &id_sets[id_set_offsets[id as usize] as usize
-                                        ..id_set_offsets[id as usize + 1] as usize]
-                                    {
-                                        if worker.listed[column as usize] != mark {
-                                            worker.listed[column as usize] = mark;
-                                            cells.push(column);
-                                        }
+                    }
+                    if decided && !is_nearest(set, candidate) {
+                        continue;
+                    }
+                    bounded_reach(
+                        graph,
+                        &seeds_of(point, rows_forward),
+                        rows_forward,
+                        row_limit,
+                        |state, cost| {
+                            let cost = (cost as f32).next_down();
+                            for id in buckets.within(state, cost, join_limit) {
+                                if worker.seen[id as usize] == mark {
+                                    continue;
+                                }
+                                worker.seen[id as usize] = mark;
+                                for &column in &id_sets[id_set_offsets[id as usize] as usize
+                                    ..id_set_offsets[id as usize + 1] as usize]
+                                {
+                                    if worker.listed[column as usize] != mark {
+                                        worker.listed[column as usize] = mark;
+                                        cells.push(column);
                                     }
                                 }
-                            },
-                        );
-                    }
-                    cells.sort_unstable();
-                    cells
-                },
-            )
-            .collect(),
-    )
+                            }
+                        },
+                    );
+                }
+                cells.sort_unstable();
+                ticks.tick();
+                cells
+            },
+        )
+        .collect();
+    rows_stage.check()?;
+    Ok(Some(rows))
 }

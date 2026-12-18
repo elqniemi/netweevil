@@ -501,7 +501,7 @@ fn optimize_stop_order(
         with_fraction(1.0),
         with_fraction(0.0),
         request.snap.max_distance_m,
-    );
+    )?;
     let shaped = crate::trip::shape_problem(crate::TripMode::FixedEndpoints, &matrix, None);
     let solution = crate::trip::solver::solve(&shaped.problem, &Default::default());
     ensure!(

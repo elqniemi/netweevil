@@ -28,3 +28,19 @@ fn nested_searches_get_distinct_scratch() {
         pool.with(|second| assert_eq!(second, &[2]));
     });
 }
+
+#[test]
+fn release_drops_idle_scratch_and_keeps_the_one_in_use() {
+    let pool = ScratchPool::<Vec<u32>>::new();
+    pool.with(|outer| {
+        outer.push(1);
+        pool.with(|inner| inner.push(2));
+        // The inner value is idle and goes; the outer one is in use.
+        pool.release();
+        pool.with(|inner| assert!(inner.is_empty()));
+        assert_eq!(outer, &[1]);
+    });
+    pool.with(|scratch| assert_eq!(scratch, &[1]));
+    pool.release();
+    pool.with(|scratch| assert!(scratch.is_empty()));
+}

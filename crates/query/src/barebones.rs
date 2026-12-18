@@ -12,6 +12,7 @@
 
 use anyhow::{Result, bail};
 use netweevil_core::TopologyBundle;
+use netweevil_core::progress;
 use rayon::prelude::*;
 use rustc_hash::FxHashMap;
 use serde::{Deserialize, Serialize};
@@ -148,6 +149,8 @@ impl BarebonesRouteRequest {
         }
         let temporal = TemporalRequestOptions {
             traffic: request.temporal.traffic,
+            // The budget changes how a batch runs, not what a route is.
+            memory_budget: request.temporal.memory_budget,
             ..TemporalRequestOptions::default()
         };
         if request.temporal != temporal {
@@ -237,26 +240,44 @@ impl PreparedRoutingEngine {
             intern_points(request.pairs.iter().map(|pair| [pair[0], pair[1]]));
         let (destination_slots, destination_points) =
             intern_points(request.pairs.iter().map(|pair| [pair[2], pair[3]]));
+        let snap_stage = progress::stage(
+            SNAP_STAGE,
+            (origin_points.len() + destination_points.len()) as u64,
+        );
         let snap_all = |points: &[[f64; 2]], is_origin: bool| {
             points
                 .par_iter()
-                .map(|&point| context.snap(point, is_origin))
+                .map(|&point| {
+                    snap_stage.check()?;
+                    let snapped = context.snap(point, is_origin);
+                    snap_stage.advance(1);
+                    snapped
+                })
                 .collect::<Result<Vec<_>>>()
         };
         let origins = snap_all(&origin_points, true)?;
         let destinations = snap_all(&destination_points, false)?;
+        drop(snap_stage);
+        let routes_stage = progress::stage("routes", request.pairs.len() as u64);
         let routes = origin_slots
             .par_iter()
             .zip(destination_slots.par_iter())
-            .map(
-                |(&origin, &destination)| match (&origins[origin], &destinations[destination]) {
-                    (Ok(origin), Ok(destination)) => context.route(origin, destination),
-                    (Err(status), _) | (_, Err(status)) => {
-                        Ok(BarebonesRoute::without_route(*status))
-                    }
+            .map_init(
+                || StageTicks::new(&routes_stage),
+                |ticks, (&origin, &destination)| {
+                    routes_stage.check()?;
+                    let route = match (&origins[origin], &destinations[destination]) {
+                        (Ok(origin), Ok(destination)) => context.route(origin, destination),
+                        (Err(status), _) | (_, Err(status)) => {
+                            Ok(BarebonesRoute::without_route(*status))
+                        }
+                    };
+                    ticks.tick();
+                    route
                 },
             )
             .collect::<Result<Vec<_>>>()?;
+        drop(routes_stage);
 
         let mut result = BarebonesBatchResult {
             status: Vec::with_capacity(routes.len()),

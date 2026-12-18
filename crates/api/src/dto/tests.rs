@@ -101,3 +101,64 @@ fn transit_route_request_reads_transfer_profile_from_modes() {
         Some("pedestrian_step_free_multilayer")
     );
 }
+
+/// `memory_budget` is a field of the request options that every street
+/// analysis flattens into its document, so the four batch endpoints read
+/// it without code of their own.
+#[test]
+fn batch_requests_read_a_memory_budget() {
+    let budget = Some("512MB".parse::<netweevil_query::MemoryBudget>().unwrap());
+    let points = |budget: serde_json::Value| {
+        serde_json::json!({
+            "points": [{"id": "a", "lon": 6.0, "lat": 53.0}],
+            "memory_budget": budget
+        })
+    };
+
+    let matrix: MatrixExecutionRequest = serde_json::from_value(serde_json::json!({
+        "request": {"origins": points("512MB".into()), "destinations": {"points": []}}
+    }))
+    .expect("matrix request parses");
+    assert_eq!(matrix.request.origins.temporal.memory_budget, budget);
+    assert_eq!(matrix.request.destinations.temporal.memory_budget, None);
+
+    let od: OdExecutionRequest = serde_json::from_value(serde_json::json!({
+        "request": {"pairs": [], "memory_budget": 536_870_912_u64}
+    }))
+    .expect("OD request parses");
+    assert_eq!(od.request.temporal.memory_budget, budget);
+
+    let accessibility: AccessibilityExecutionRequest = serde_json::from_value(serde_json::json!({
+        "request": {
+            "origins": points("512MB".into()),
+            "categories": [],
+            "thresholds_s": [300.0],
+            "max_travel_time_s": 300.0
+        }
+    }))
+    .expect("accessibility request parses");
+    assert_eq!(accessibility.request.origins.temporal.memory_budget, budget);
+
+    let service_area: ServiceAreaExecutionRequest = serde_json::from_value(serde_json::json!({
+        "request": {
+            "analysis_id": "areas",
+            "origins": [{"id": "a", "lon": 6.0, "lat": 53.0}],
+            "thresholds": [{"limit": 600.0, "metric": "travel_time_s"}],
+            "memory_budget": "512MB"
+        }
+    }))
+    .expect("service-area request parses");
+    assert_eq!(service_area.request.temporal.memory_budget, budget);
+
+    // A size that is not one fails the request body.
+    for invalid in [serde_json::json!("plenty"), serde_json::json!(1024)] {
+        let error = serde_json::from_value::<MatrixExecutionRequest>(serde_json::json!({
+            "request": {"origins": points(invalid.clone()), "destinations": {"points": []}}
+        }))
+        .unwrap_err();
+        assert!(
+            error.to_string().contains("memory_budget"),
+            "{invalid}: {error}"
+        );
+    }
+}

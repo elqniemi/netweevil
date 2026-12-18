@@ -63,7 +63,11 @@ pub(crate) fn execute_service_area_sequence_with_graph(
         &temporal_routing_graph
     };
     let mut frames = Vec::with_capacity(departure_times.len());
+    // The stages of each frame's service area open inside this one and
+    // count nothing.
+    let stage = netweevil_core::progress::stage("frames", departure_times.len() as u64);
     for (frame_index, departure_time) in departure_times.into_iter().enumerate() {
+        stage.check()?;
         let mut frame_request = request.request.clone();
         frame_request.temporal.departure_time = Some(departure_time.clone());
         let result =
@@ -80,6 +84,7 @@ pub(crate) fn execute_service_area_sequence_with_graph(
             departure_time,
             result,
         });
+        stage.advance(1);
     }
     Ok(ServiceAreaSequenceResult {
         sequence_id: request.sequence_id.clone(),

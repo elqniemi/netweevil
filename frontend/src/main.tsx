@@ -2,6 +2,9 @@ import { Profiler, StrictMode, type ProfilerOnRenderCallback } from "react";
 import { createRoot } from "react-dom/client";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { App } from "./App";
+import { pointsAsGeojson } from "./api/points";
+import { setFeatureFileReader } from "./editors/SchemaForm";
+import { serverPointReader } from "./ui/PointFileLoad";
 import "./styles.css";
 import "./editors/transit/transit.css";
 // The edit pickers of the transit tools use the timetable editor's styles.
@@ -9,6 +12,10 @@ import "./editors/timetable/timetable.css";
 import "./workspace/navigation.css";
 import "./ui/inputs.css";
 import "./ui/outcomes.css";
+
+// The tables of the request forms (vehicle routing places, location-allocation
+// demand and sites) read GeoPackage and GeoParquet points through the API.
+setFeatureFileReader(async (file) => JSON.stringify(pointsAsGeojson((await serverPointReader(file, {})).points)));
 
 const queryClient = new QueryClient({
   defaultOptions: { queries: { refetchOnWindowFocus: false, retry: 0 } },

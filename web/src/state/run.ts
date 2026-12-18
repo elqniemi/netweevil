@@ -314,10 +314,11 @@ export async function runTool(toolId: ToolId, options: RunOptions = {}): Promise
   const controller = new AbortController();
   activeController = controller;
   const sequence = ++runSequence;
-  setState({ running: true, runProgress: null });
+  const startedAt = Date.now();
+  setState({ running: true, runProgress: { message: "", percent: null, startedAt } });
   const started = performance.now();
   const onProgress = (progress: Progress) => {
-    if (sequence === runSequence) setState({ runProgress: { message: progress.message || progress.stage, percent: progress.percent } });
+    if (sequence === runSequence) setState({ runProgress: { message: progress.message || progress.stage, percent: progress.percent, startedAt } });
   };
   try {
     let record: ResultRecord;

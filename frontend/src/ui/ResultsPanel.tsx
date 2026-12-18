@@ -15,6 +15,7 @@ import { SitingSummary, VrpSummary } from "./PlanSummaries";
 import { fieldLabel, fmtBytes, fmtMs, fmtValue } from "./format";
 import { Icon } from "./icons";
 import { Menu, type MenuItem } from "./Menu";
+import { ProgressBar } from "./ProgressBar";
 import { transitTimeContext, type TransitTimeContext } from "../api/time";
 
 const SUMMARY_KEYS = [
@@ -239,27 +240,22 @@ export function ResultsPanel() {
   const result = useStore((s) => s.result);
   const tab = useStore((s) => s.resultsTab);
   const running = useStore((s) => s.running);
-  const job = useStore((s) => s.jobProgress);
-  // The time a request takes is not known in advance, so the bar shows a share only when a job reports one.
-  const share = job && job.percent !== null ? Math.max(0, Math.min(100, job.percent)) : null;
-  const progress = running ? (
-    <>
-      <div className={`progress${share === null ? " is-indeterminate" : ""}`} role="progressbar" aria-label={job?.label || "Running"} aria-valuemin={share === null ? undefined : 0} aria-valuemax={share === null ? undefined : 100} aria-valuenow={share === null ? undefined : Math.round(share)}>
-        <div className="progress-bar" style={share === null ? undefined : { width: `${share}%` }} />
-      </div>
-      {job && (
-        <p className="results-job" aria-live="polite">
-          {job.message || job.stage || job.label}
-          {share !== null && <span className="muted">{Math.round(share)} %</span>}
-        </p>
-      )}
-    </>
-  ) : null;
+  const run = useStore((s) => s.runProgress);
+  // A thin bar along the top edge; the run bar of the tool panel has the details and Cancel.
+  const progress = running ? <ProgressBar label={run?.label || "Running"} percent={run?.percent ?? null} /> : null;
   if (!result) {
     return (
       <section className="results results-empty" aria-label="Results">
         {progress}
-        {running && !job && <p role="status">Running…</p>}
+        {running && <p role="status">Running…</p>}
+      </section>
+    );
+  }
+  if (result.cancelled) {
+    return (
+      <section className="results results-empty" aria-label="Results">
+        {progress}
+        {!running && <p className="empty-state" role="status">The analysis was cancelled. Change the inputs or run it again.</p>}
       </section>
     );
   }

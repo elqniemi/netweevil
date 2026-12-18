@@ -1,4 +1,5 @@
-import { ApiError, apiRequest, type ApiResponse, type Timing } from "../api/client";
+import { ApiError, apiRequest, joinUrl, type ApiResponse, type Timing } from "../api/client";
+import { CANCELLED_MESSAGE, analysisRequest, isCancelledAnswer, type AnalysisHandle, type ServerProgress } from "../api/progress";
 import type { ApiErrorBody, ServiceInfo } from "../api/types";
 import { PALETTE, cleanFeatures, extractFeatures, ramp, styleFeatures, type Feature, type FeatureCollection } from "../geo/features";
 import { TOOL_BY_ID, requestPath, fieldDefaults, type BuildContext, type ToolDef } from "../tools/registry";
@@ -18,6 +19,7 @@ import {
   subscribe,
   type ResponseFormat,
   type ResultRecord,
+  type RunProgressState,
   type RunRecord,
   type ToolId,
 } from "./store";
@@ -109,6 +111,24 @@ export interface RunOutcome {
   features: FeatureCollection;
   error?: string;
   aborted?: boolean;
+  /** The server ended the analysis because it was cancelled (HTTP 409, or a cancelled job). */
+  cancelled?: boolean;
+}
+
+/** The run in flight: what Cancel stops, and where its progress goes. */
+interface ActiveRun {
+  sequence: number;
+  base: string;
+  controller: AbortController;
+  /** Analysis requests that have been sent and have not settled. */
+  handles: Set<AnalysisHandle>;
+  /** Jobs being followed. */
+  jobs: Set<string>;
+  /** Requests of the run, and how many of them have settled. */
+  count: number;
+  finished: number;
+  /** Cancel was pressed (not replaced by a newer run). */
+  userCancelled: boolean;
 }
 
 interface ExecuteOptions {
@@ -116,15 +136,42 @@ interface ExecuteOptions {
   signal?: AbortSignal;
   runIndex?: number;
   runCount?: number;
+  /** The run the request belongs to: progress and Cancel. */
+  run?: ActiveRun;
 }
+
+const CANCELLED_TEXT = "The analysis was cancelled.";
 
 async function execute(tool: ToolDef, body: unknown, format: ResponseFormat, options: ExecuteOptions = {}): Promise<RunOutcome> {
   const state = getState();
   const path = requestPath(tool, format);
+  const run = options.run;
   try {
-    let response = await apiRequest(state.apiBase, path, { tool: tool.id, body, tag: options.tag, signal: options.signal });
+    let response: ApiResponse;
+    if (run && tool.method === "POST") {
+      // Progress is polled for a run of one request; a run of several counts the requests that settled.
+      let handle: AnalysisHandle | null = null;
+      try {
+        response = await analysisRequest(state.apiBase, path, {
+          tool: tool.id,
+          body,
+          tag: options.tag,
+          signal: options.signal,
+          watch: run.count === 1,
+          onStart: (sent) => {
+            handle = sent;
+            run.handles.add(sent);
+          },
+          onProgress: (report) => reportServerProgress(run, report),
+        });
+      } finally {
+        if (handle) run.handles.delete(handle);
+      }
+    } else {
+      response = await apiRequest(state.apiBase, path, { tool: tool.id, body, tag: options.tag, signal: options.signal });
+    }
     const jobId = (response.data as { job_id?: unknown } | null)?.job_id;
-    if (typeof jobId === "string") response = await followJob(state.apiBase, tool, jobId, response, options.signal);
+    if (typeof jobId === "string") response = await followJob(state.apiBase, tool, jobId, response, options.signal, run);
     const styleCtx = { tool: tool.id, runIndex: options.runIndex ?? 0, runCount: options.runCount ?? 1, mapStyle: getState().mapStyle };
     let features: FeatureCollection;
     if (tool.id === "network") {
@@ -141,17 +188,40 @@ async function execute(tool: ToolDef, body: unknown, format: ResponseFormat, opt
       return { timing: emptyTiming(tool.id, path), data: null, rawText: "", features: { type: "FeatureCollection", features: [] }, aborted: true };
     }
     if (error instanceof ApiError) {
+      if (isCancelledAnswer(error.status, error.message)) {
+        return { timing: error.timing, data: error.body, rawText: "", features: { type: "FeatureCollection", features: [] }, error: CANCELLED_TEXT, cancelled: true };
+      }
       return { timing: error.timing, data: error.body, rawText: "", features: { type: "FeatureCollection", features: [] }, error: error.message };
     }
     throw error;
+  } finally {
+    if (run && !options.signal?.aborted) {
+      run.finished += 1;
+      if (run.count > 1) publishProgress(run, { done: run.finished, total: run.count, percent: (run.finished / run.count) * 100 });
+    }
   }
+}
+
+/** Shows the progress of the run, unless a newer run replaced it. */
+function publishProgress(run: ActiveRun, patch: Partial<RunProgressState>) {
+  if (run.sequence !== runSequence) return;
+  setState((prev) => (prev.runProgress ? { runProgress: { ...prev.runProgress, ...patch } } : {}));
+}
+
+function reportServerProgress(run: ActiveRun, report: ServerProgress) {
+  const percent = typeof report.percent === "number" && Number.isFinite(report.percent) ? Math.max(0, Math.min(100, report.percent)) : null;
+  publishProgress(run, { stage: report.stage, done: report.done, total: report.total, percent, ...(report.cancel_requested ? { cancelling: true } : {}) });
+}
+
+function initialProgress(count: number): RunProgressState {
+  return { startedAt: Date.now(), label: "", stage: "", message: "", done: 0, total: count > 1 ? count : 0, percent: count > 1 ? 0 : null, cancelling: false };
 }
 
 const JOB_POLL_MS = 500;
 
 function sleep(ms: number, signal?: AbortSignal): Promise<void> {
   return new Promise((resolve, reject) => {
-    const timer = window.setTimeout(resolve, ms);
+    const timer = globalThis.setTimeout(resolve, ms);
     signal?.addEventListener("abort", () => {
       clearTimeout(timer);
       reject(new DOMException("Aborted", "AbortError"));
@@ -161,30 +231,46 @@ function sleep(ms: number, signal?: AbortSignal): Promise<void> {
 
 /**
  * Follows a job until it ends and returns its result in place of the
- * response that started it. The timing covers the whole job. An aborted
- * run stops following the job and does not cancel it.
+ * response that started it. The timing covers the whole job. A run that
+ * another run replaces stops following the job; Cancel also asks the job to
+ * stop (`DELETE /v1/workspace/jobs/{id}`).
  */
-async function followJob(base: string, tool: ToolDef, jobId: string, started: ApiResponse, signal?: AbortSignal): Promise<ApiResponse> {
+async function followJob(base: string, tool: ToolDef, jobId: string, started: ApiResponse, signal?: AbortSignal, run?: ActiveRun): Promise<ApiResponse> {
   const t0 = performance.now() - started.timing.totalMs;
   const path = `/v1/workspace/jobs/${encodeURIComponent(jobId)}`;
+  run?.jobs.add(jobId);
   try {
     for (;;) {
       const polled = await apiRequest<JobRecord>(base, path, { tool: tool.id, signal });
       const job = polled.data;
       if (job.state === "running") {
-        setState({ jobProgress: { label: job.label, stage: job.stage, message: job.message, percent: typeof job.percent === "number" ? job.percent : null } });
+        if (run && run.count === 1) {
+          publishProgress(run, { label: job.label, stage: job.stage, message: job.message, percent: typeof job.percent === "number" ? Math.max(0, Math.min(100, job.percent)) : null });
+        }
         await sleep(JOB_POLL_MS, signal);
         continue;
       }
       const timing: Timing = { ...started.timing, totalMs: performance.now() - t0, responseBytes: polled.timing.responseBytes, parseMs: polled.timing.parseMs };
-      if (job.state === "failed" || job.state === "cancelled") {
-        const message = job.error ?? (job.state === "cancelled" ? "The job was cancelled" : "The job failed");
+      if (job.state === "cancelled") {
+        throw new ApiError(CANCELLED_MESSAGE, 409, { error: CANCELLED_MESSAGE } as ApiErrorBody, { ...timing, ok: false, error: CANCELLED_MESSAGE });
+      }
+      if (job.state === "failed") {
+        const message = job.error ?? "The job failed";
         throw new ApiError(message, 0, { error: message } as ApiErrorBody, { ...timing, ok: false, error: message });
       }
       return { data: job.result ?? null, headers: polled.headers, timing, rawText: JSON.stringify(job.result ?? null) };
     }
   } finally {
-    setState({ jobProgress: null });
+    run?.jobs.delete(jobId);
+  }
+}
+
+/** Asks a workspace job to stop. Never throws. */
+async function cancelJob(base: string, jobId: string): Promise<void> {
+  try {
+    await globalThis.fetch(joinUrl(base, `/v1/workspace/jobs/${encodeURIComponent(jobId)}`), { method: "DELETE" });
+  } catch {
+    // The run ends anyway.
   }
 }
 
@@ -204,8 +290,22 @@ async function pooled<T>(tasks: (() => Promise<T>)[], limit: number): Promise<T[
 
 const MAX_IN_FLIGHT = 8;
 
-let activeController: AbortController | null = null;
+let activeRun: ActiveRun | null = null;
 let runSequence = 0;
+
+/**
+ * Ends the run in flight: asks the server to stop its analyses and jobs and
+ * aborts the requests. `byUser` marks it as cancelled, so the results say so;
+ * a run that a newer one replaces ends without a trace.
+ */
+function stopRun(run: ActiveRun, byUser: boolean) {
+  if (run.controller.signal.aborted) return;
+  run.userCancelled = byUser;
+  if (byUser) publishProgress(run, { cancelling: true });
+  for (const handle of run.handles) void handle.cancel();
+  for (const jobId of run.jobs) void cancelJob(run.base, jobId);
+  run.controller.abort();
+}
 
 export interface RunOptions {
   /** Fit the map to the result when it has geometry (Run button behaviour). */
@@ -227,19 +327,27 @@ export async function runTool(toolId: ToolId, options: RunOptions = {}): Promise
     }
     return;
   }
-  activeController?.abort();
+  if (activeRun) stopRun(activeRun, false);
   const controller = new AbortController();
-  activeController = controller;
   const sequence = ++runSequence;
-  setState({ running: true });
+  const run: ActiveRun = { sequence, base: getState().apiBase, controller, handles: new Set(), jobs: new Set(), count: plan.requests.length, finished: 0, userCancelled: false };
+  activeRun = run;
+  setState({ running: true, runProgress: initialProgress(plan.requests.length) });
   const started = performance.now();
   try {
     const outcomes = await pooled(
-      plan.requests.map((request) => () => execute(tool, request.body, format, { signal: controller.signal, runIndex: request.colorIndex, runCount: plan.requests.length })),
+      plan.requests.map((request) => () => execute(tool, request.body, format, { signal: controller.signal, runIndex: request.colorIndex, runCount: plan.requests.length, run })),
       MAX_IN_FLIGHT,
     );
-    if (controller.signal.aborted || outcomes.some((o) => o.aborted)) return;
     const wallMs = performance.now() - started;
+    if (run.userCancelled || (outcomes.length > 0 && outcomes.every((o) => o.cancelled))) {
+      if (sequence === runSequence) {
+        for (const outcome of outcomes) if (!outcome.aborted) pushTiming(outcome.timing);
+        setState({ result: { tool: toolId, path, format, runs: [], features: { type: "FeatureCollection", features: [] }, wallMs, cancelled: true, live: !!options.live }, selectedRun: null, selectedPart: null });
+      }
+      return;
+    }
+    if (controller.signal.aborted || outcomes.some((o) => o.aborted)) return;
     const runs: RunRecord[] = outcomes.map((outcome, index) => {
       pushTiming(outcome.timing);
       return {
@@ -271,8 +379,8 @@ export async function runTool(toolId: ToolId, options: RunOptions = {}): Promise
     if (options.fit && features.features.length) requestFit();
   } finally {
     if (sequence === runSequence) {
-      activeController = null;
-      setState({ running: false });
+      activeRun = null;
+      setState({ running: false, runProgress: null });
     }
   }
 }
@@ -289,10 +397,13 @@ function applyNetworkStyle(features: FeatureCollection, data: unknown): NetworkL
   return styleNetworkFeatures(features, key, meta, { onlyAllowed: form.only_allowed === true, lineScale: state.mapStyle.lineScale, lineOpacity: state.mapStyle.lineOpacity });
 }
 
-/** Cancels the in-flight run, if any. */
-export function abortRun() {
-  activeController?.abort();
+/** Cancels the run in flight, if any: the server is asked to stop, and the results say "cancelled". */
+export function cancelRun() {
+  if (activeRun) stopRun(activeRun, true);
 }
+
+/** Escape and other ways to stop what runs. */
+export const abortRun = cancelRun;
 
 /**
  * Re-applies the current map style to the stored result without new
@@ -342,6 +453,17 @@ function mergeRunFeatures(runs: RunRecord[]): FeatureCollection {
 
 // --- Live updating ---
 
+/** Above this many points or routes a tool runs only from the Run button, not on every change. */
+export const LIVE_INPUT_LIMIT = 2_000;
+
+/** Whether the inputs of a tool are too many to run again on every change (points loaded from a file, for example). */
+export function liveTooLarge(toolId: ToolId): boolean {
+  const state = getState();
+  const tool = TOOL_BY_ID[toolId];
+  if (tool.input === "routes") return state.routes.length > LIVE_INPUT_LIMIT;
+  return tool.slots.reduce((total, slot) => total + (state.points[slot.id]?.length ?? 0), 0) > LIVE_INPUT_LIMIT;
+}
+
 let liveTimer: number | null = null;
 let liveSignature = "";
 let lastInputs: unknown[] = [];
@@ -363,7 +485,7 @@ export function startLiveRunner(delayMs = 120): () => void {
     if (inputs.length === lastInputs.length && inputs.every((v, i) => v === lastInputs[i])) return;
     lastInputs = inputs;
     const tool = TOOL_BY_ID[s.tool];
-    if (!s.live || !tool.live || !s.service) return;
+    if (!s.live || !tool.live || !s.service || liveTooLarge(s.tool)) return;
     const plan = currentPlan(s.tool);
     if (plan.error || !plan.requests.length) return;
     const signature = planSignature(s.tool, s.format, plan);

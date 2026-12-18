@@ -521,9 +521,11 @@ impl Columns<'_> {
 /// without a hierarchy.
 pub(crate) fn sparse_many_to_many_totals(
     request: &SparseTotalsRequest<'_>,
-) -> Option<SparseTotals> {
+) -> std::result::Result<Option<SparseTotals>, Cancelled> {
     let graph = request.routing_graph;
-    let context = SummaryContext::new(request.topology, request.metrics, graph)?;
+    let Some(context) = SummaryContext::new(request.topology, request.metrics, graph) else {
+        return Ok(None);
+    };
     let source = context.acceleration.source.as_ref();
     let shared_summaries = SharedArcSummaries::new();
     let mut stats = SparseMatrixStats::default();
@@ -642,11 +644,21 @@ pub(crate) fn sparse_many_to_many_totals(
     }
     let id_sets = id_set_pairs.iter().map(|&(_, set)| set).collect();
 
+    let columns_stage = progress::stage("matrix columns", id_points.len() as u64);
     let (spaces, totals): (Vec<_>, Vec<_>) = id_points
         .par_iter()
         .map_init(
             || ArcSummaryCache::new(&shared_summaries),
             |cache, point| {
+                // A cancelled run drops the columns; this one stays empty.
+                if columns_stage.is_cancelled() {
+                    return (
+                        CchSearchSpace {
+                            entries: Vec::new(),
+                        },
+                        Vec::new(),
+                    );
+                }
                 let space = bounded_space(
                     graph,
                     &seeds_of(point, !rows_forward),
@@ -661,10 +673,13 @@ pub(crate) fn sparse_many_to_many_totals(
                     !rows_forward,
                     request.component,
                 );
+                columns_stage.advance(1);
                 (space, totals)
             },
         )
         .unzip();
+    columns_stage.check()?;
+    drop(columns_stage);
     let buckets = BackwardBuckets::build(
         graph.edge_costs.len(),
         &spaces.iter().enumerate().collect::<Vec<_>>(),
@@ -685,29 +700,40 @@ pub(crate) fn sparse_many_to_many_totals(
     let started = std::time::Instant::now();
 
     let bucket_count = columns.spaces.len();
+    let rows_stage = progress::stage("matrix rows", request.row_sets.len() as u64);
     let scanned = request
         .row_sets
         .par_iter()
         .enumerate()
         .map_init(
-            || RowWorker {
-                cache: ArcSummaryCache::new(&shared_summaries),
-                best: Vec::new(),
-                touched: Vec::new(),
-                listed: vec![0; columns.sets.len()],
-                wanted: vec![
-                    0;
-                    if request.row_candidates.is_some() {
-                        columns.sets.len()
-                    } else {
-                        0
-                    }
-                ],
-                cells: Vec::new(),
+            || {
+                (
+                    RowWorker {
+                        cache: ArcSummaryCache::new(&shared_summaries),
+                        best: Vec::new(),
+                        touched: Vec::new(),
+                        listed: vec![0; columns.sets.len()],
+                        wanted: vec![
+                            0;
+                            if request.row_candidates.is_some() {
+                                columns.sets.len()
+                            } else {
+                                0
+                            }
+                        ],
+                        cells: Vec::new(),
+                    },
+                    StageTicks::new(&rows_stage),
+                )
             },
-            |worker, (row, set)| {
+            |(worker, ticks), (row, set)| {
+                // A cancelled run drops the rows; this one stays empty.
+                if rows_stage.is_cancelled() {
+                    return (Vec::new(), Vec::new());
+                }
                 let wanted = request.row_candidates.map(|candidates| &candidates[row]);
                 if wanted.is_some_and(|wanted| wanted.is_empty()) {
+                    ticks.tick();
                     return (Vec::new(), Vec::new());
                 }
                 let row_is_regular = row_regular[row];
@@ -818,10 +844,13 @@ pub(crate) fn sparse_many_to_many_totals(
                     }
                     worker.touched[slot].clear();
                 }
+                ticks.tick();
                 (cells, explicit)
             },
         )
         .collect::<Vec<_>>();
+    rows_stage.check()?;
+    drop(rows_stage);
     stats.scan_ms = started.elapsed().as_secs_f64() * 1000.0;
     let started = std::time::Instant::now();
 
@@ -837,7 +866,7 @@ pub(crate) fn sparse_many_to_many_totals(
         &context,
         &shared_summaries,
         &explicit,
-    )) {
+    )?) {
         if let Some(totals) = totals.filter(|totals| request.limits.admits(totals)) {
             rows[*row as usize].push((*column, totals));
         }
@@ -846,7 +875,7 @@ pub(crate) fn sparse_many_to_many_totals(
         .for_each(|cells| cells.sort_unstable_by_key(|cell| cell.0));
     stats.cells = rows.iter().map(Vec::len).sum();
     stats.explicit_ms = started.elapsed().as_secs_f64() * 1000.0;
-    Some(SparseTotals { rows, stats })
+    Ok(Some(SparseTotals { rows, stats }))
 }
 
 enum RegularCell {
@@ -948,9 +977,10 @@ fn explicit_cells(
     context: &SummaryContext<'_>,
     shared_summaries: &SharedArcSummaries,
     cells: &[(u32, u32)],
-) -> Vec<Option<PathTotals>> {
+) -> std::result::Result<Vec<Option<PathTotals>>, Cancelled> {
+    // Without such cells the rows stay the last stage of the run.
     if cells.is_empty() {
-        return Vec::new();
+        return Ok(Vec::new());
     }
     let graph = request.routing_graph;
     let (origin_sets, destination_sets) = if request.rows_are_origins {
@@ -1016,16 +1046,20 @@ fn explicit_cells(
     let component_name = request
         .component
         .map(|index| request.metrics.components[index].name.as_str());
-    cells
+    let stage = progress::stage("matrix cells", cells.len() as u64);
+    let routed = cells
         .par_iter()
         .map_init(
             || CellWorker::new(shared_summaries, false),
             |worker, cell| {
+                stage.check().ok()?;
                 let (origin, destination) = pair(cell);
                 let route = shared
                     .route_cell(worker, false, origin, destination)
                     .ok()
-                    .filter(|route| !matches!(route.outcome, AnalysisOutcome::Partial))?;
+                    .filter(|route| !matches!(route.outcome, AnalysisOutcome::Partial));
+                stage.advance(1);
+                let route = route?;
                 Some(PathTotals {
                     cost: route.summary.total_generalized_cost,
                     time_s: route.summary.total_travel_time_s,
@@ -1037,5 +1071,7 @@ fn explicit_cells(
                 })
             },
         )
-        .collect()
+        .collect();
+    stage.check()?;
+    Ok(routed)
 }

@@ -229,6 +229,45 @@ Other tools show their own point slots. Click the map to add a point to the
 highlighted slot. Tools share slots. For example, matrix origins and
 accessibility origins are the same points.
 
+### Load points from a file
+
+The points of an analysis can come from a file: GeoJSON (`.geojson`,
+`.json`), CSV (`.csv`), GeoPackage (`.gpkg`) or GeoParquet (`.parquet`,
+`.geoparquet`). The console sends the file to the API
+(`POST /v1/points/read`), which returns the points in WGS84. A line or an
+area becomes one point, and a warning says so.
+
+- In a point slot (matrix origins and destinations, service-area origins,
+  accessibility origins and destinations, trip stops, betweenness, locate),
+  click **Load from file** or drop a file on the slot. The points of the file
+  replace the points of the slot. The slot shows one line, for example
+  `100,000 origins from stops.gpkg`, with **Clear**, and the warnings of the
+  API under it. The list shows the first 60 points.
+- A slot that takes one point uses the first point of the file and says so.
+- **File options** sets the layer of a GeoPackage with several tables, the
+  column with the point ids, and the coordinate system of a file that does
+  not name one (for example `EPSG:28992`). **Read again** reads the same file
+  with the new options.
+- For route tools, open **Load routes from files** under the routes. Choose a
+  file of origins and a file of destinations, and match them by id or by the
+  order in the files. Points without a partner are left out, and a note says
+  how many. The routes from the files replace the routes of the list. A tool
+  that sends one request per route (route, directions, waypoints, transit
+  route) takes at most 2,000 routes; OD pairs takes all pairs in one request.
+- In the waypoints tool, a single file gives the stops of the selected route:
+  the first point is the start and the last the destination. A route takes at
+  most 100 stops. With a file of 500 points, the first 100 are used and a note
+  says so.
+- The tables of the vehicle routing and location-allocation forms read
+  GeoPackage and GeoParquet points the same way.
+
+The console keeps large point sets in memory and does not render a row for
+each point. Slots and route lists of more than 5,000 points are not saved in
+the browser, so they are gone after a reload. **Run on change** waits while a
+tool has more than 2,000 points or routes; run it with the button. The
+request editor does not show a request larger than about 1 MB, and **Copy
+JSON** still copies it.
+
 **Run on change** is on by default for route tools. The console sends the
 request again when an input changes, and cancels older requests. **Run** (or Enter) also
 zooms to the result.
@@ -318,10 +357,35 @@ header shows the error, and the diagnostics of the API are listed under it.
 Use the frame button to zoom to the result. **Export** saves the response JSON, the map features as
 GeoJSON, the GeoJSON from the API or the request JSON.
 
-While a request runs, a bar moves along the top edge of the results. Vehicle
-routing and location-allocation run as jobs. For a job, the bar shows the
-share that is done when the API reports it, and a line shows the stage. Before
+While a request runs, a bar moves along the top edge of the results. Before
 the first run, the panel says which input is missing.
+
+### Progress and Cancel
+
+When a run takes longer than about half a second, a progress bar shows above
+the run button. The line under the bar shows the stage, the work done and the
+whole (for example `Matrix rows, 120 of 5,000, 2.4 %`) and the time since the
+start. **Cancel** stops the run.
+
+- For one request, the console asks the API for the progress a few times a
+  second, and less often on a long run. It sends a random token with the
+  request in the `X-NetWeevil-Progress` header and reads
+  `GET /v1/progress/{token}`. These requests are not in the performance
+  readout.
+- For several requests (for example 20 routes), the bar shows how many have
+  finished.
+- Vehicle routing and location-allocation in job mode, and other jobs, show
+  the stage and share of the job.
+- When the API does not report progress (an older server, or a step that
+  does not count its work), the bar slides and the line shows the elapsed
+  time. The run goes on.
+
+**Cancel** (or Escape) asks the API to stop the analysis
+(`DELETE /v1/progress/{token}`, or `DELETE /v1/workspace/jobs/{id}` for a
+job) and stops waiting for the answer. The results then say that the analysis
+was cancelled. An answer of HTTP 409 with `the analysis was cancelled` is shown
+the same way. A step of the analysis without a cancellation check runs to its
+end on the server.
 
 The map corner has these buttons:
 
@@ -335,7 +399,7 @@ The map corner has these buttons:
 | Key | Action |
 |---|---|
 | Enter | Run the request |
-| Escape | Close the open menu, panel or dialog. Without one, cancel the request |
+| Escape | Close the open menu, panel or dialog. Without one, cancel the run |
 | Delete | Remove the last point of the active route |
 
 ### Performance readout

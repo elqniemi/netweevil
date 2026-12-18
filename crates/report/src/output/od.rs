@@ -2,15 +2,78 @@ use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::Arc;
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, bail};
 use arrow_array::{ArrayRef, BinaryArray, Float64Array, StringArray, UInt64Array};
 use arrow_schema::{DataType, Field, Schema};
-use netweevil_query::{OdPairsDocument, OdResult};
+use netweevil_query::{BatchItemStatus, OdBlock, OdPair, OdPairResult, OdPairsDocument, OdResult};
 use serde_json::json;
 
 use super::common::*;
 use super::gpkg::*;
 use super::write_json;
+
+/// The fixed columns of an OD CSV; one column per cost component follows.
+const OD_CSV_COLUMNS: [&str; 26] = [
+    "pair_id",
+    "origin_id",
+    "destination_id",
+    "source_lon",
+    "source_lat",
+    "target_lon",
+    "target_lat",
+    "status",
+    "outcome",
+    "fallback_used",
+    "origin_component_id",
+    "destination_component_id",
+    "origin_hop_distance_m",
+    "destination_hop_distance_m",
+    "origin_snap_distance_m",
+    "destination_snap_distance_m",
+    "total_distance_m",
+    "total_travel_time_s",
+    "total_generalized_cost",
+    "illegal_movement_penalty_s",
+    "illegal_movement_penalty_cost",
+    "violation_count",
+    "violation_types_json",
+    "error",
+    "diagnostics_json",
+    "geometry_wkt",
+];
+
+/// The fixed columns of one pair.
+fn od_csv_row(pair: &OdPairResult, request_pair: &OdPair) -> Vec<String> {
+    let geometry = od_pair_coords(pair, request_pair);
+    vec![
+        pair.pair_id.clone(),
+        pair.origin_id.clone(),
+        pair.destination_id.clone(),
+        request_pair.origin.lon.to_string(),
+        request_pair.origin.lat.to_string(),
+        request_pair.destination.lon.to_string(),
+        request_pair.destination.lat.to_string(),
+        batch_status_name(pair.status).to_string(),
+        outcome_name(pair.outcome).to_string(),
+        pair.fallback_used.to_string(),
+        optional_string(pair.origin_component_id),
+        optional_string(pair.destination_component_id),
+        optional_string(pair.origin_hop_distance_m),
+        optional_string(pair.destination_hop_distance_m),
+        optional_string(pair.origin_snap_distance_m),
+        optional_string(pair.destination_snap_distance_m),
+        optional_string(pair.total_distance_m),
+        optional_string(pair.total_travel_time_s),
+        optional_string(pair.total_generalized_cost),
+        optional_string(pair.illegal_movement_penalty_s),
+        optional_string(pair.illegal_movement_penalty_cost),
+        pair.violation_count.to_string(),
+        diagnostics_json(&pair.violation_types),
+        pair.error.clone().unwrap_or_default(),
+        diagnostics_json(&pair.diagnostics),
+        linestring_wkt_z(&geometry),
+    ]
+}
 
 pub(super) fn write_od_csv(
     path: &Path,
@@ -30,77 +93,62 @@ pub(super) fn write_od_csv(
             let request_pair = request_lookup
                 .get(pair.pair_id.as_str())
                 .with_context(|| format!("OD result references unknown pair '{}'", pair.pair_id))?;
-            let geometry = od_pair_coords(pair, request_pair);
-            let mut row = vec![
-                pair.pair_id.clone(),
-                pair.origin_id.clone(),
-                pair.destination_id.clone(),
-                request_pair.origin.lon.to_string(),
-                request_pair.origin.lat.to_string(),
-                request_pair.destination.lon.to_string(),
-                request_pair.destination.lat.to_string(),
-                batch_status_name(pair.status).to_string(),
-                outcome_name(pair.outcome).to_string(),
-                pair.fallback_used.to_string(),
-                optional_string(pair.origin_component_id),
-                optional_string(pair.destination_component_id),
-                optional_string(pair.origin_hop_distance_m),
-                optional_string(pair.destination_hop_distance_m),
-                optional_string(pair.origin_snap_distance_m),
-                optional_string(pair.destination_snap_distance_m),
-                optional_string(pair.total_distance_m),
-                optional_string(pair.total_travel_time_s),
-                optional_string(pair.total_generalized_cost),
-                optional_string(pair.illegal_movement_penalty_s),
-                optional_string(pair.illegal_movement_penalty_cost),
-                pair.violation_count.to_string(),
-                diagnostics_json(&pair.violation_types),
-                pair.error.clone().unwrap_or_default(),
-                diagnostics_json(&pair.diagnostics),
-                linestring_wkt_z(&geometry),
-            ];
+            let mut row = od_csv_row(pair, request_pair);
             row.extend(component_csv_values(&pair.components, &component_columns));
             Ok(row)
         })
         .collect::<Result<Vec<_>>>()?;
 
-    let mut header = vec![
-        "pair_id",
-        "origin_id",
-        "destination_id",
-        "source_lon",
-        "source_lat",
-        "target_lon",
-        "target_lat",
-        "status",
-        "outcome",
-        "fallback_used",
-        "origin_component_id",
-        "destination_component_id",
-        "origin_hop_distance_m",
-        "destination_hop_distance_m",
-        "origin_snap_distance_m",
-        "destination_snap_distance_m",
-        "total_distance_m",
-        "total_travel_time_s",
-        "total_generalized_cost",
-        "illegal_movement_penalty_s",
-        "illegal_movement_penalty_cost",
-        "violation_count",
-        "violation_types_json",
-        "error",
-        "diagnostics_json",
-        "geometry_wkt",
-    ]
-    .into_iter()
-    .map(str::to_string)
-    .collect::<Vec<_>>();
+    let mut header = OD_CSV_COLUMNS.map(str::to_string).to_vec();
     header.extend(
         component_columns
             .iter()
             .map(|column| column.column_name.clone()),
     );
     write_csv(path, &header, rows)
+}
+
+/// Writes an OD batch as CSV block by block, in the columns of the
+/// one-piece writer. The rows come in the order of the blocks, not in
+/// request order; every row names its pair.
+pub struct OdCsvStream<'a> {
+    rows: CsvRowStream,
+    request: &'a OdPairsDocument,
+}
+
+impl<'a> OdCsvStream<'a> {
+    pub fn create(path: impl AsRef<Path>, request: &'a OdPairsDocument) -> Result<Self> {
+        Ok(Self {
+            rows: CsvRowStream::create(path.as_ref(), &OD_CSV_COLUMNS)?,
+            request,
+        })
+    }
+
+    /// Appends the pairs of one block.
+    pub fn write_block(&mut self, block: OdBlock) -> Result<()> {
+        if block.pair_indices.len() != block.pairs.len() {
+            bail!("an OD block does not name every pair it holds");
+        }
+        for (&index, pair) in block.pair_indices.iter().zip(&block.pairs) {
+            let request_pair = self
+                .request
+                .pairs
+                .get(index)
+                .context("an OD block names a pair outside the request")?;
+            self.rows.push(
+                od_csv_row(pair, request_pair),
+                &pair.components,
+                matches!(pair.status, BatchItemStatus::Succeeded),
+                || format!("OD pair {}", pair.pair_id),
+            )?;
+        }
+        Ok(())
+    }
+
+    /// Writes what is held and flushes the file.
+    pub fn finish(self) -> Result<()> {
+        self.rows.finish()
+    }
 }
 
 pub(super) fn write_od_geojson(

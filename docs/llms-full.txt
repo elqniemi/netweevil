@@ -884,6 +884,7 @@ graph TD
     siting --> query
     siting --> transit
     siting --> transit-network
+    transit --> core
     transit-edits --> ingest
     transit-edits --> profile
     transit-edits --> query
@@ -4724,6 +4725,16 @@ JSON and YAML documents can also carry the same `snap`, `connectivity`,
 as a route request. A CSV file uses the default values. See
 [Routing](routing.md#route-request-fields).
 
+Point sets and OD pairs can also come from a GeoPackage, GeoJSON or
+GeoParquet file, and a request document can name such a file in place of its
+points. See [Points from GIS files](point-files.md).
+
+Long batches show a progress line, and the API reports their progress. See
+[Progress and cancellation](progress.md).
+
+A matrix, an OD batch or an accessibility run that does not fit in memory
+can run with a memory budget. See [Low-memory mode](low-memory.md).
+
 ## Output formats
 
 The `--out` extension selects the format. Without `--out`, the CLI writes
@@ -4829,7 +4840,8 @@ set that names a `vehicle` must name the same vehicle.
 
 !!! warning
     A matrix can have at most 4,000,000 cells (origins × destinations).
-    Split a larger matrix into chunks.
+    Split a larger matrix into chunks, or write it to a CSV file with
+    `--memory-budget`. See [Low-memory mode](low-memory.md).
 
 A successful matrix can contain unreachable cells. The result reports
 succeeded, failed and ignored cell counts.
@@ -5027,8 +5039,410 @@ for the merge rules.
 
 - [Routing](routing.md) for the route request fields.
 - [Service areas](service-areas.md).
+- [Low-memory mode](low-memory.md) for batches that do not fit in memory.
 - [Traffic](traffic.md) for batches with a departure time.
 - [HTTP API reference](../api/reference.md) for the full schema.
+
+<!-- netweevil-docs-page: guides/low-memory.md | Low-memory mode -->
+
+# Low-memory mode
+
+A large matrix, OD batch, accessibility run or service-area request holds
+its whole search state in memory at once. On a machine with little RAM that
+state does not fit. The low-memory mode works through the same request in
+blocks and keeps the state of one block at a time. The values of the result
+are the same.
+
+Use it when an analysis runs out of memory, or when it must share a machine
+with other work. On a machine with enough RAM the default mode is faster.
+
+## Turn it on
+
+Give the analysis a memory budget: a size such as `512MB` or `2GB`. The
+units are binary, so `1GB` is 1,073,741,824 bytes. A bare number is a count
+of bytes. The smallest budget is `64MB`.
+
+=== "CLI"
+
+    ```bash
+    netweevil analyze matrix \
+      --dataset netherlands \
+      --profile examples/profiles/car_research_v3.yml \
+      --origins origins.gpkg \
+      --destinations destinations.gpkg \
+      --memory-budget 1GB \
+      --out matrix.csv
+    ```
+
+    `analyze matrix`, `analyze od`, `analyze accessibility` and
+    `analyze service-area` take `--memory-budget`. The flag overrides the
+    budget of a request document.
+
+=== "Request document"
+
+    ```json
+    {
+      "points": [{"id": "a", "lon": 4.9, "lat": 52.37}],
+      "memory_budget": "1GB"
+    }
+    ```
+
+    `memory_budget` stands at the top level of a point set, an OD pairs
+    document and a service-area request, next to `snap` and `avoid`. When
+    the origins and the destinations of one request both carry a budget,
+    the smaller one applies.
+
+=== "HTTP"
+
+    ```bash
+    curl -X POST http://127.0.0.1:8080/v1/matrix \
+      -H 'content-type: application/json' \
+      --data '{"request": {
+        "origins": {"points": [{"id": "a", "lon": 4.9, "lat": 52.37}], "memory_budget": "1GB"},
+        "destinations": {"points": [{"id": "b", "lon": 4.48, "lat": 51.92}]}
+      }}'
+    ```
+
+    `POST /v1/matrix`, `/v1/od`, `/v1/accessibility` and `/v1/service-area`
+    read the field from their request documents.
+
+=== "Environment"
+
+    ```bash
+    NETWEEVIL_MEMORY_BUDGET=1GB netweevil api serve \
+      --dataset netherlands \
+      --default-profile examples/profiles/car_research_v3.yml
+    ```
+
+    `NETWEEVIL_MEMORY_BUDGET` is the budget of every analysis whose request
+    carries none. It applies to the CLI and to the server.
+
+## What changes
+
+| Analysis | Default mode | Low-memory mode |
+| --- | --- | --- |
+| Matrix | Searches every origin and destination, then holds a route record and a row for every cell | Routes the cells in blocks between a group of origins and a group of destinations. Drops the route records of a block when its rows are built |
+| OD batch | Holds a route record and a row for every pair | Routes the pairs in blocks of neighbouring origins |
+| Accessibility | Holds the reachable network of every origin until all rows are built | Expands a few origins at a time and drops each reachable network when its rows are built |
+| Service areas | Holds the reachable network and the bands of every origin until the result is built | Expands a few origins at a time. With `multi_origin_mode: overlap` it builds the output of each origin and drops its bands. With `merge` it adds the bands of each origin to the union and drops them. With `cut` and `count` it still holds the bands of every origin |
+
+The blocks follow a space-filling curve over the points, so the origins of
+one block lie close together and read the same part of the network files.
+The budget sets the size of a block and the number of worker threads. A
+smaller budget means smaller blocks, fewer threads and a longer run.
+
+The progress stages count the same units as in the default mode: matrix
+cells, OD pairs and origins. An analysis that is cancelled stops between two
+blocks or two origins. See [Progress and cancellation](progress.md).
+
+## Which results are written block by block
+
+Only a result that leaves memory block by block lets a large request run in
+little memory.
+
+| Command | Result file | Written |
+| --- | --- | --- |
+| `analyze matrix`, `analyze od` | `.csv` | Block by block. The matrix can then have more than 4,000,000 cells |
+| `analyze matrix`, `analyze od` | `.json`, `.parquet`, `.geojson`, `.gpkg`, `.geoparquet` | In one piece |
+| `analyze accessibility`, `analyze service-area` | all formats | In one piece |
+| HTTP API | all responses | In one piece |
+
+The CLI prints a note on stderr that says which of the two applies.
+
+A CSV file that is written block by block differs from the CSV file of the
+default mode in two ways:
+
+- The rows come in block order, not in request order. Every row names its
+  origin and destination, or its pair.
+- The rows have route geometry only if the request sets
+  `returns.geometry`. Otherwise `geometry_wkt` holds the straight line
+  between the two points. The default mode puts the route line in every CSV
+  row, which is most of the memory and most of the file of a large matrix.
+
+## What the budget counts
+
+The budget counts what the analysis allocates for its searches: the search
+spaces of the origins and destinations of a block, the route records and
+rows of that block, and the reachable networks that are open at one time.
+Half of the budget is for the block. The other half is for the worker
+threads, 48 MB each for a matrix or an OD batch.
+
+The budget does not count:
+
+- The mapped network files. The operating system reads them on demand and
+  can drop their pages when memory is short. A machine with less RAM than
+  the files reads them from disk again and again and runs much slower.
+- What the engine holds for the dataset whatever the request: its indexes
+  and the cache of unpacked shortcuts, which grows as routes are found.
+  On the Netherlands this is about 1 GB.
+- A result that is built in one piece (see the table above). A matrix row
+  takes about 1 kB.
+- The points of the request and their snapped positions.
+- The union of a service-area request with `multi_origin_mode: merge`. It
+  has one interval for each reached stretch of an edge and each threshold,
+  however many origins reach it.
+- The bands of all origins of a service-area request with
+  `multi_origin_mode: cut` or `count`, which are compared at the end. Use
+  `overlap` or `merge` for a request with many origins.
+- A matrix or OD request with a departure or arrival time, a scenario,
+  overlays, `constraints` or `pareto`. These are searched pair by pair in
+  both modes and do not use blocks.
+- A matrix or OD request with a `cost_model`. Its money is added to the
+  finished result, so the result is built in one piece.
+
+One block always holds at least one cell or one origin. A single search
+that needs more than the budget still runs.
+
+## Measured numbers
+
+These numbers are from version 0.4.0-alpha on a virtual machine with 16
+cores (AMD EPYC Milan) and 62 GB of RAM, in December 2026. The data sets are
+OpenStreetMap extracts: Zuid-Holland with 3.8 million directed edges and the
+Netherlands with 27.6 million. The profile is
+`examples/profiles/car_research_v3.yml`. The points are random points on
+each network.
+
+Every run had its own memory limit: a systemd scope with `MemoryMax` and no
+swap. "Peak memory" is the largest resident set of the process. It includes
+the pages of the mapped network files that were in memory. "Allocated" is
+the largest amount the process had allocated itself, sampled five times a
+second. Both are in MB of 1,048,576 bytes.
+
+### Matrix of 1000 × 1000 points
+
+With a limit of 12 GB both modes have room:
+
+| Data set | Mode | Result file | Time | Peak memory | Allocated |
+| --- | --- | --- | --- | --- | --- |
+| Zuid-Holland | default | `.json` | 12.4 s | 4,539 MB | 3,763 MB |
+| Zuid-Holland | `1GB` | `.json` | 14.5 s | 2,405 MB | 1,663 MB |
+| Zuid-Holland | `256MB` | `.json` | 39.7 s | 1,710 MB | 967 MB |
+| Zuid-Holland | `1GB` | `.csv` | 16.7 s | 2,011 MB | 1,216 MB |
+| Zuid-Holland | `256MB` | `.csv` | 41.2 s | 1,296 MB | 553 MB |
+| Netherlands | default | `.json` | 43.8 s | 10,158 MB | 5,800 MB |
+| Netherlands | `1GB` | `.json` | 62.9 s | 7,082 MB | 2,304 MB |
+| Netherlands | `1GB` | `.csv` | 61.7 s | 6,705 MB | 1,913 MB |
+
+The low-memory results equal the default ones. The `.json` files are the
+same byte for byte. The cells of the `.csv` files have the values of the
+`.json` cells.
+
+What the numbers show:
+
+- The allocated memory is the budget plus what the budget does not count.
+  A `.json` result adds the whole matrix: about 1 kB for each cell.
+- A budget of `1GB` costs 17% to 44% more time than the default mode. A
+  budget of `256MB` leaves two worker threads and takes three times as
+  long.
+- The default mode puts a route line in every row of a `.csv` file. The
+  Zuid-Holland matrix as `.csv` did not fit the 12 GB limit in the default
+  mode.
+
+A matrix of 3000 × 3000 points on Zuid-Holland has 9,000,000 cells, more
+than the default mode takes. With `--memory-budget 1GB` and a `.csv` result
+it took 152 s. The peak memory was 2,432 MB, of which 1,618 MB allocated.
+The file has 9,000,000 rows and 2.1 GB. Nine times the cells of the matrix
+above took a third more allocated memory.
+
+### With less memory than the default mode needs
+
+The Netherlands matrix again, under lower limits. Each of these runs
+started with the network files out of the page cache, as after a restart,
+so that every page it read counted towards its limit.
+
+| Limit | Mode | Result file | Time | Peak memory | Allocated |
+| --- | --- | --- | --- | --- | --- |
+| 8 GB | default | `.json` | 54.8 s | 7,885 MB | 5,822 MB |
+| 8 GB | `1GB` | `.csv` | 69.1 s | 6,705 MB | 1,909 MB |
+| 4 GB | default | `.json` | not finished after 300 s | | |
+| 4 GB | `1GB` | `.csv` | 255 s | 3,476 MB | 1,923 MB |
+
+- The default mode allocates 5.8 GB for this matrix. That fits a limit of
+  8 GB and does not fit one of 4 GB. The amount grows with the number of
+  cells.
+- A run keeps up to 4.8 GB of the Netherlands network files in memory when
+  there is room. Under the 4 GB limit they do not fit next to the
+  allocated memory. The low-memory run still finishes, but it reads the
+  files from disk again and again: 255 s in place of 69 s.
+
+### Accessibility and service areas
+
+Zuid-Holland, limit 12 GB, results as `.json`. The accessibility run has
+2000 origins, 5000 destinations and a longest travel time of 900 s. The
+service-area runs have 500 origins, thresholds of 600 s and 900 s and
+polygon output.
+
+| Analysis | Mode | Time | Peak memory | Allocated |
+| --- | --- | --- | --- | --- |
+| Accessibility | default | 8.8 s | 6,089 MB | 5,804 MB |
+| Accessibility | `1GB` | 11.1 s | 751 MB | 454 MB |
+| Accessibility | `256MB` | 49.0 s | 402 MB | 117 MB |
+| Service areas, `overlap` | default | 28.3 s | 6,573 MB | 6,284 MB |
+| Service areas, `overlap` | `256MB` | 33.6 s | 1,351 MB | 1,075 MB |
+| Service areas, `merge` | default | 20.0 s | 8,272 MB | 7,580 MB |
+| Service areas, `merge` | `256MB` | 34.7 s | 2,833 MB | 2,562 MB |
+
+Each low-memory result file is the same as the default one byte for byte.
+The `overlap` result is an 844 MB file that is built in one piece. The
+`merge` run holds the union of all areas, which covers most of the
+province here.
+
+## Choose a budget
+
+Start with a quarter of the RAM of the machine. The process also needs
+memory for what the budget does not count, and the operating system needs
+the rest for the network files. If the run is slow and the disk is busy,
+the network files do not fit in what is left: lower the budget. If the
+process is stopped for lack of memory, the result does not fit: write a
+`.csv` file.
+
+## Related pages
+
+- [Batch analysis](batch-analysis.md) for the commands and their inputs.
+- [Service areas](service-areas.md).
+- [Progress and cancellation](progress.md).
+- [HTTP API reference](../api/reference.md) for the request fields.
+
+<!-- netweevil-docs-page: guides/progress.md | Progress and cancellation -->
+
+# Progress and cancellation
+
+Long analyses report their progress. A matrix reports its cells, an OD batch
+its pairs, a service-area request its origins. You can read the progress on
+the command line, over HTTP, in the web console and in the QGIS plugin, and
+you can stop an analysis that runs.
+
+## Command line
+
+The commands under `analyze`, `plan` and `experiment` show one progress line
+on stderr while an analysis runs:
+
+```text
+matrix cells: 6250000 of 25000000 (25.0%), 0:30 elapsed, about 1:00 left
+```
+
+The time left comes from the pace of the stage so far. While the command
+loads data, or runs a step without a count, the line shows `working` and the
+elapsed time. The line is removed before the command prints its output.
+
+The global option `--progress` sets when the line shows.
+
+| Value | Behaviour |
+| --- | --- |
+| `auto` (default) | A line that is redrawn in place, when stderr is a terminal. A command that ends within half a second shows nothing. |
+| `on` | Also when stderr is a file or a pipe. Then the command writes a plain line when a stage starts and every 5 seconds. |
+| `off` | No progress. |
+
+Results and `--output json` documents go to stdout and are not changed.
+Press Ctrl+C to stop a command.
+
+## HTTP API
+
+A client makes a token and sends it with the analysis request. It then asks
+for the progress with the same token on a second connection.
+
+1. Make a token of 8 to 64 characters from `A-Z`, `a-z`, `0-9`, `_` and `-`.
+   Use a random value.
+2. Send the analysis request with the header `X-NetWeevil-Progress: <token>`.
+3. While the request runs, call `GET /v1/progress/{token}`.
+
+```bash
+curl -s -X POST http://127.0.0.1:8080/v1/matrix \
+  -H 'content-type: application/json' \
+  -H 'X-NetWeevil-Progress: run-4f2a9c1e' \
+  --data @matrix.json > result.json &
+
+curl -s http://127.0.0.1:8080/v1/progress/run-4f2a9c1e
+```
+
+```json
+{
+  "id": "run-4f2a9c1e",
+  "state": "running",
+  "stage": "matrix cells",
+  "done": 600000,
+  "total": 25000000,
+  "percent": 2.4,
+  "elapsed_s": 3.21,
+  "cancel_requested": false
+}
+```
+
+| Member | Meaning |
+| --- | --- |
+| `state` | `running`, `done`, `failed` or `cancelled`. |
+| `stage` | The loop that counts. Empty before the first stage, for example while the request waits for a worker. |
+| `done`, `total` | Units of the stage. `total` is 0 when the stage cannot tell. |
+| `percent` | The complete share of the stage. `null` without a total. |
+| `elapsed_s` | Seconds since the request arrived, up to its end. |
+
+An analysis can have several stages, one after the other. The count starts
+again with each stage.
+
+### Stages
+
+| Analysis | Stages, in order |
+| --- | --- |
+| Matrix, OD batch | `snap points`, `endpoint searches`, `matrix cells` or `od pairs`, `result rows` |
+| Matrix under a cost model | `endpoint totals`, `matrix rows`, `matrix cells` |
+| Sparse matrix | `matrix columns`, `matrix rows`, `matrix cells`. With a time limit also `time limit sample`, `candidate columns`, `candidate rows` |
+| Accessibility | `accessibility origins`, `accessibility rows` |
+| Service area | `service areas`, `service area bands`, `service area features` |
+| Service-area sequence | `frames` |
+| Betweenness | `betweenness origins` |
+| Barebones route batch | `routes` |
+| Trip | `trip legs` |
+| Scenario batch | `scenario analyses` |
+| Transit service area | `service areas`, `street isochrones` |
+| Transit stop costs, transfer tables | `transit points`, `transfer stops` |
+
+The names are for people. Show them; do not make a program depend on them.
+A single route, a locate request and other short requests report no stage.
+
+The answer is status `404` when the service does not know the token. The
+request has not arrived yet, or it ended more than 60 seconds ago. A service
+older than this feature sends `404` for every token. A client keeps waiting
+for the analysis request in both cases.
+
+### Stop a request
+
+`DELETE /v1/progress/{token}` asks the analysis to stop. The analysis stops
+between two units of its work. Its request then answers with status `409`:
+
+```json
+{"error": "the analysis was cancelled"}
+```
+
+An analysis also stops when the connection of its request closes before the
+answer, if the request named a token. A request without the header runs to
+its end as before.
+
+A step without a check, such as writing a large response, runs to its end.
+
+### Jobs
+
+Imports, plan runs, and vehicle routing and location-allocation with
+`async: true` are jobs. They have their own record with a stage and a
+percentage at `GET /v1/workspace/jobs/{job_id}`. See the
+[HTTP API](../api/index.md).
+
+## Tools
+
+- The [web console](../tools/web-console.md) shows a progress bar with a
+  Cancel button while a request runs.
+- The [QGIS plugin](../tools/qgis-plugin.md) runs requests in the background
+  and shows a progress bar with a Cancel button in its panel.
+- The [browser app](browser-app.md) runs the engine in the page and gets the
+  same stages from it.
+
+## For library users
+
+`netweevil_core::progress` is the handle behind all of this. Make a
+`Progress`, run the analysis inside `progress::scope`, and read
+`Progress::snapshot` from another thread, or pass an observer to
+`Progress::with_observer`. `Progress::cancel` asks the analysis to stop; it
+then returns the error `Cancelled`. Without a `Progress` in scope the engine
+reports nothing and the calls cost one branch.
 
 <!-- netweevil-docs-page: guides/scenario-planner.md | Scenario planner -->
 
@@ -5747,7 +6161,7 @@ transit catchments, see [Transit](transit.md#transit-service-areas).
 | `output_mode` | `both` | `network`, `polygon` or `both` |
 | `band_mode` | `cumulative` | `cumulative`, `ring` or `none` |
 | `boundary_mode` | `overlap` | `overlap` or `cut_at_boundary` |
-| `multi_origin_mode` | `merge` | `merge`, `overlap` or `cut` |
+| `multi_origin_mode` | `merge` | `merge`, `overlap`, `cut` or `count` |
 | `direction` | `outbound` | `outbound` or `inbound` |
 | `polygon` | defaults | Polygon options. See [Polygon options](#polygon-options) |
 | `returns` | defaults | Output options. See [Return options](#return-options) |
@@ -5801,8 +6215,20 @@ combines the reachable spans:
   owning origin or winning path.
 - `overlap` keeps the overlapping paths of each origin.
 - `cut` assigns disjoint spans and keeps labels that belong to one path.
+- `count` splits the spans wherever the reach of one origin starts or ends,
+  and makes one band for each number of origins that reach a piece. The
+  number is in `facilities_reachable`. Bands with `1` are the parts that
+  only one origin reaches. A piece takes the lowest cost of its origins and
+  has no component vectors. With `band_mode: ring` each ring is counted on
+  its own: the number is how many origins have the piece in that ring. With
+  `band_mode: none` each segment feature has the count of its piece; the
+  list of `returns.segments` has no count.
 
 See `examples/requests/service_area_multi_origin.json`.
+
+A request with many origins holds the reachable network of every origin at
+once. With a memory budget the engine works through a few origins at a time.
+See [Low-memory mode](low-memory.md).
 
 ## Component vectors
 
@@ -5916,6 +6342,7 @@ first origin. See [Regions and elevation](regions-and-elevation.md#time-zones).
 
 - [Routing](routing.md).
 - [Batch analysis](batch-analysis.md).
+- [Low-memory mode](low-memory.md) for requests with many origins.
 - [Transit](transit.md#transit-service-areas) for transit catchments.
 - [Traffic](traffic.md) for service areas with traffic speeds.
 - [HTTP API reference](../api/reference.md) for the full schema.
@@ -14060,6 +14487,169 @@ demand:
 - [Simulation](simulation.md)
 - [CLI reference](../cli/reference.md)
 
+<!-- netweevil-docs-page: guides/point-files.md | Points from GIS files -->
+
+# Points from GIS files
+
+This guide shows how to take the origins, destinations, stops and
+origin-destination (OD) pairs of an analysis from a GIS file.
+
+## Formats
+
+| Format | Extensions | Notes |
+| --- | --- | --- |
+| GeoPackage | `.gpkg` | Name the layer when the file has more than one. The layer declares its CRS. |
+| GeoJSON | `.geojson` | WGS84 unless you name a CRS. |
+| GeoParquet | `.parquet`, `.geoparquet` | WKB geometry column. |
+| CSV | `.csv` | Columns `lon`, `lng`, `longitude` or `x` and `lat`, `latitude` or `y`, or a WKT column (`wkt`, `geometry`, `geom`). |
+
+Shapefile, FlatGeobuf and KML are not read directly. Convert them first:
+`ogr2ogr -f GPKG stops.gpkg stops.shp`. The QGIS plugin reads every format
+that QGIS reads.
+
+## How features become points
+
+- A point feature gives one point.
+- A multipoint gives one point for each part. The parts after the first get
+  `:2`, `:3` and so on after the id.
+- A polygon gives its centroid. A line gives the mean of its vertices.
+- A feature without a geometry is skipped.
+
+The reader tells how many features it changed or skipped. The CLI prints
+these lines as warnings. The API sends them in `warnings`.
+
+The id of a point is the value of the id column that you name. Without one,
+the id is the feature id, the `fid` or `id` attribute, or the row number.
+The reader warns when two features have the same id.
+
+Coordinates in a projected CRS are transformed to WGS84. A GeoPackage layer
+declares its CRS. For the other formats, name the CRS when it is not WGS84,
+for example `EPSG:28992`.
+
+## OD pairs from lines
+
+A file of OD pairs holds one line for each pair. The first vertex of the line
+is the origin. The last vertex is the destination. The pair id is the id of
+the feature. The point ids are `<pair id>:source` and `<pair id>:target`, as
+in an OD CSV table.
+
+## Command line
+
+`analyze matrix`, `analyze accessibility` and `analyze od` take a GIS file
+where they take a point set or a pairs file. `analyze service-area` takes the
+origins with `--origins`; they replace the origins of the request file.
+
+```bash
+netweevil analyze matrix \
+  --dataset groningen \
+  --profile examples/profiles/car_research_v1.yml \
+  --origins city.gpkg --origins-layer homes \
+  --destinations city.gpkg --destinations-layer shops \
+  --id-column name \
+  --out matrix.parquet
+
+netweevil analyze service-area \
+  --dataset groningen \
+  --profile examples/profiles/car_research_v1.yml \
+  --request reach.json \
+  --origins stops.geojson
+
+netweevil analyze od \
+  --dataset groningen \
+  --profile examples/profiles/car_research_v1.yml \
+  --pairs trips.gpkg --pairs-layer trips
+```
+
+| Option | Commands | Use |
+| --- | --- | --- |
+| `--origins-layer`, `--destinations-layer` | `matrix`, `accessibility`, `service-area` (origins) | Layer of a GeoPackage with more than one. |
+| `--pairs-layer` | `od` | Layer of a GeoPackage with more than one. |
+| `--id-column` | all four | Attribute with the ids. |
+| `--crs` | all four | CRS of a file that does not declare one. |
+
+A CSV file with the columns `id,lon,lat` is read as before. Any other CSV
+goes to the GIS reader, which also knows `x` and `y`, WKT and `--crs`.
+
+## Request documents
+
+A request file (JSON or YAML) can name a point file in place of a list of
+points. The CLI reads the file and puts its points into the request. Relative
+paths start at the folder of the request file.
+
+| Member | Fills | Value |
+| --- | --- | --- |
+| `points_file` | `points` of a point set | list of `{id, lon, lat}` |
+| `origins_file`, `destinations_file` | `origins`, `destinations` | list of `{id, lon, lat}` |
+| `stops_file`, `waypoints_file` | `stops`, `waypoints` | list of `{point: {id, lon, lat}}` |
+| `origin_file`, `destination_file` | `origin`, `destination` | one point |
+| `pairs_file` | `pairs` | one pair for each line |
+
+The value is a path, or an object with `path` and the optional members
+`layer`, `id_column` and `crs`.
+
+A service-area request with origins from a GeoPackage layer:
+
+```json
+{
+  "analysis_id": "stops-10-min",
+  "origins_file": {"path": "city.gpkg", "layer": "stops", "id_column": "name"},
+  "thresholds": [{"limit": 600, "metric": "travel_time_s"}]
+}
+```
+
+A route between two points of one file. `origin_file` and `destination_file`
+take the one point of a file, or the point with the given `id`:
+
+```json
+{
+  "route_id": "home-to-work",
+  "origin_file": {"path": "places.geojson", "id_column": "name", "id": "home"},
+  "destination_file": {"path": "places.geojson", "id_column": "name", "id": "work"}
+}
+```
+
+A list member and its file member can both be present. The points of the
+file come after the points of the list.
+
+The HTTP API does not open paths that a request names. Requests to the API
+hold the points themselves.
+
+## HTTP API
+
+`POST /v1/points/read` reads a file from the request body and sends its
+points. A client that has a file and cannot read its format uses it; the web
+console does. The service does not keep the file.
+
+```bash
+curl -s -X POST \
+  'http://127.0.0.1:8080/v1/points/read?filename=city.gpkg&layer=stops&id_column=name' \
+  -H 'content-type: application/octet-stream' \
+  --data-binary @city.gpkg
+```
+
+```json
+{
+  "format": "geopackage",
+  "count": 2,
+  "points": [
+    {"id": "grote markt", "lon": 6.5675, "lat": 53.2189, "properties": {"fid": 1, "name": "grote markt"}},
+    {"id": "station", "lon": 6.5631, "lat": 53.2117, "properties": {"fid": 2, "name": "station"}}
+  ],
+  "warnings": []
+}
+```
+
+The query parameters are `filename` (required; its extension selects the
+format), `layer`, `id_column`, `crs` and `properties` (`false` leaves the
+attributes out). The body limit is 256 MB.
+
+## Related
+
+- [Batch analysis](batch-analysis.md) for the analyses that take point sets.
+- [Demand data](demand-data.md) for weighted points and polygons.
+- [QGIS plugin](../tools/qgis-plugin.md) and
+  [Web console](../tools/web-console.md) for loading points in the tools.
+
 <!-- netweevil-docs-page: guides/python.md | Python -->
 
 # Python
@@ -16316,6 +16906,45 @@ Other tools show their own point slots. Click the map to add a point to the
 highlighted slot. Tools share slots. For example, matrix origins and
 accessibility origins are the same points.
 
+### Load points from a file
+
+The points of an analysis can come from a file: GeoJSON (`.geojson`,
+`.json`), CSV (`.csv`), GeoPackage (`.gpkg`) or GeoParquet (`.parquet`,
+`.geoparquet`). The console sends the file to the API
+(`POST /v1/points/read`), which returns the points in WGS84. A line or an
+area becomes one point, and a warning says so.
+
+- In a point slot (matrix origins and destinations, service-area origins,
+  accessibility origins and destinations, trip stops, betweenness, locate),
+  click **Load from file** or drop a file on the slot. The points of the file
+  replace the points of the slot. The slot shows one line, for example
+  `100,000 origins from stops.gpkg`, with **Clear**, and the warnings of the
+  API under it. The list shows the first 60 points.
+- A slot that takes one point uses the first point of the file and says so.
+- **File options** sets the layer of a GeoPackage with several tables, the
+  column with the point ids, and the coordinate system of a file that does
+  not name one (for example `EPSG:28992`). **Read again** reads the same file
+  with the new options.
+- For route tools, open **Load routes from files** under the routes. Choose a
+  file of origins and a file of destinations, and match them by id or by the
+  order in the files. Points without a partner are left out, and a note says
+  how many. The routes from the files replace the routes of the list. A tool
+  that sends one request per route (route, directions, waypoints, transit
+  route) takes at most 2,000 routes; OD pairs takes all pairs in one request.
+- In the waypoints tool, a single file gives the stops of the selected route:
+  the first point is the start and the last the destination. A route takes at
+  most 100 stops. With a file of 500 points, the first 100 are used and a note
+  says so.
+- The tables of the vehicle routing and location-allocation forms read
+  GeoPackage and GeoParquet points the same way.
+
+The console keeps large point sets in memory and does not render a row for
+each point. Slots and route lists of more than 5,000 points are not saved in
+the browser, so they are gone after a reload. **Run on change** waits while a
+tool has more than 2,000 points or routes; run it with the button. The
+request editor does not show a request larger than about 1 MB, and **Copy
+JSON** still copies it.
+
 **Run on change** is on by default for route tools. The console sends the
 request again when an input changes, and cancels older requests. **Run** (or Enter) also
 zooms to the result.
@@ -16405,10 +17034,35 @@ header shows the error, and the diagnostics of the API are listed under it.
 Use the frame button to zoom to the result. **Export** saves the response JSON, the map features as
 GeoJSON, the GeoJSON from the API or the request JSON.
 
-While a request runs, a bar moves along the top edge of the results. Vehicle
-routing and location-allocation run as jobs. For a job, the bar shows the
-share that is done when the API reports it, and a line shows the stage. Before
+While a request runs, a bar moves along the top edge of the results. Before
 the first run, the panel says which input is missing.
+
+### Progress and Cancel
+
+When a run takes longer than about half a second, a progress bar shows above
+the run button. The line under the bar shows the stage, the work done and the
+whole (for example `Matrix rows, 120 of 5,000, 2.4 %`) and the time since the
+start. **Cancel** stops the run.
+
+- For one request, the console asks the API for the progress a few times a
+  second, and less often on a long run. It sends a random token with the
+  request in the `X-NetWeevil-Progress` header and reads
+  `GET /v1/progress/{token}`. These requests are not in the performance
+  readout.
+- For several requests (for example 20 routes), the bar shows how many have
+  finished.
+- Vehicle routing and location-allocation in job mode, and other jobs, show
+  the stage and share of the job.
+- When the API does not report progress (an older server, or a step that
+  does not count its work), the bar slides and the line shows the elapsed
+  time. The run goes on.
+
+**Cancel** (or Escape) asks the API to stop the analysis
+(`DELETE /v1/progress/{token}`, or `DELETE /v1/workspace/jobs/{id}` for a
+job) and stops waiting for the answer. The results then say that the analysis
+was cancelled. An answer of HTTP 409 with `the analysis was cancelled` is shown
+the same way. A step of the analysis without a cancellation check runs to its
+end on the server.
 
 The map corner has these buttons:
 
@@ -16422,7 +17076,7 @@ The map corner has these buttons:
 | Key | Action |
 |---|---|
 | Enter | Run the request |
-| Escape | Close the open menu, panel or dialog. Without one, cancel the request |
+| Escape | Close the open menu, panel or dialog. Without one, cancel the run |
 | Delete | Remove the last point of the active route |
 
 ### Performance readout
@@ -16958,9 +17612,7 @@ folder.
 The connection check uses a short timeout. An API that is not available does
 not stop QGIS for the full analysis timeout.
 
-An analysis that gets no answer within **Timeout seconds** (Settings tab, 30
-by default) fails with a message that names the setting. Raise it for large
-analyses.
+The **Timeout seconds** setting applies to analyses. See [Timeout](#timeout).
 
 ## Tabs
 
@@ -16988,6 +17640,68 @@ them between sessions. They show in red when they are on. The plugin asks for
 confirmation before it sends a request with them. The plugin saves all other
 connection and analysis settings between sessions.
 
+## Progress and Cancel
+
+The plugin sends each request from a background thread. You can use QGIS
+while the API calculates, while the answer downloads and while the plugin
+reads the answer.
+
+The progress row is below the tabs. It has a bar, a text and a **Cancel**
+button.
+
+- While the API calculates, the text shows the analysis, the stage, the
+  amount that is done and the time since the start. An example is
+  `Matrix: matrix rows, 1,200 of 5,000 (24.0 %) · 12 s`.
+- While the answer downloads, the text shows the downloaded size. The bar
+  starts again at zero for the download.
+- Then the text shows `reading the result` and `loading the layers`.
+- After the request, the text shows how the request ended and how long it
+  took.
+
+One analysis runs at a time. The run buttons are off until it ends.
+
+**Cancel** stops the running request. The plugin asks the API to stop the
+analysis and closes the connection. The plugin loads no result.
+
+The plugin also cancels the running request when you close the dock or turn
+off the plugin.
+
+QGIS makes the layers of a result in the window thread. For a large result,
+the window can stop for a short time while the text shows
+`loading the layers`.
+
+A running simulation shows its progress in the same row. Use the controls of
+the Simulation tab to pause or cancel a simulation.
+
+### Older API versions
+
+The plugin works with an API that has no progress endpoint (`/v1/progress`).
+
+- The bar shows that work is in progress, without an amount.
+- The text shows `waiting for the server` and the time since the start.
+- **Cancel** closes the connection. Such an API can continue the analysis to
+  its end.
+
+### Timeout
+
+**Timeout seconds** (Settings tab, 30 by default) is the longest time without
+a sign of life from the API. These are the signs of life:
+
+- The API accepts the connection.
+- A part of the answer arrives.
+- The API answers a progress request with the state of this analysis.
+
+An analysis that reports progress can run longer than the timeout. An API that
+reports no progress has the full timeout to answer. This applies to an older
+API. Raise the value for a long analysis on such an API.
+
+A request that gets no sign of life within the timeout fails with a message
+that names the setting.
+
+Vehicle routing and location-allocation run as jobs on the API. A job can run
+for any length of time. The request fails when the plugin cannot read the
+state of the job for the timeout.
+
 ## Workflows
 
 ### Route
@@ -16995,8 +17709,11 @@ connection and analysis settings between sessions.
 1. In the Route tab, click **Pick On Map** under Start.
 2. Click the map. Click the button again to stop picking.
 3. Do steps 1 and 2 for End.
-4. Optional: click **From Selected Feature** to use a selected point of the
-   active layer.
+4. Optional: click **From Selected Feature** to use the selected feature of
+   the active layer. Click **From Layer or File...** to use the first feature
+   of a layer or file. **Start + End From Layer or File...** sets the two
+   points in one step. See
+   [Points from layers and files](#points-from-layers-and-files).
 5. Click **Run Route**.
 
 The plugin loads the route as a group of layers and tables: the route, segment
@@ -17019,7 +17736,8 @@ Start the API with one or more `--transit-feed <feed_id>` options.
 
 1. In the Transit tab, select a loaded feed.
 2. Type a departure time, for example `2026-05-11T08:30:00+02:00`.
-3. Pick an origin and a destination on the map, or use selected features.
+3. Pick an origin and a destination on the map, or use a selected feature, a
+   layer or a file. The buttons are the same as in the Route tab.
 4. Optional: change the modes and the access and transfer limits in
    **Modes and Limits**.
 5. Click **Run Transit Route**.
@@ -17031,7 +17749,8 @@ different styles.
 ### Service area
 
 1. In the Service Area tab, add origins with **Pick On Map**,
-   **Add Selected Features**, **Use Route Start** or **Use Route Start + End**.
+   **Add Selected Features**, **Add From Layer or File...**,
+   **Use Route Start** or **Use Route Start + End**.
 2. Type the thresholds, for example `300, 600`.
 3. Select the unit: **Distance (m)** or **Travel time (s)**.
 4. Select the street network options, or set **Mode** to **Transit feed**. The
@@ -17042,7 +17761,8 @@ different styles.
 (travel to the origins, static only).
 
 The origin list has no length limit. **Add Selected Features** adds a whole
-selection in one step. **Reuse Last Origins** and the saved settings keep
+selection in one step. **Add From Layer or File...** adds all features of a
+layer or file in one step. **Reuse Last Origins** and the saved settings keep
 lists of up to 2,000 origins; a longer list is used for the run and not kept.
 
 **Max geometry points** is the most geometry points the API may return, for
@@ -17065,8 +17785,11 @@ The plugin loads the result as layers grouped by threshold and geometry type.
 1. In the Trip tab, add 2 to 2000 stops. Use one of these methods:
     - **Pick On Map**. Each click adds a stop until you click the button again.
     - **Add Selected Features**.
+    - **Add From Layer or File...**. The plugin adds nothing if the stops do
+      not all fit in the limit of 2000.
     - **Use Route Start + End**.
-    - Set **Source** to a loaded point layer.
+    - Set **Source** to **Layer or file**. The plugin then reads the stops
+      from the layer for each run.
 2. Select a mode: round trip, fixed start or end, fixed endpoints, or open.
 3. Type a departure time in seconds or as `H:MM[:SS]`.
 4. Type a default service time.
@@ -17088,9 +17811,9 @@ method, proof flags, costs and times.
 
 ### Vehicle routing
 
-1. In the Vehicle Routing tab, select the depot layer and the job layer. Both
-   are point layers of the project. The vehicles start and end at the first
-   depot.
+1. In the Vehicle Routing tab, select the depot layer and the job layer. Each
+   is a layer of the project, or a file that you open with **File...**. The
+   vehicles start and end at the first depot.
 2. Optional: select the fields with the delivery amount, the service time and
    the time window of each job. The plugin selects fields with the names
    `delivery`, `service_s`, `earliest_s` and `latest_s`.
@@ -17115,7 +17838,8 @@ cost need a `cost_model` on each vehicle type.
 ### Location-allocation
 
 1. In the Location-Allocation tab, select the demand layer and its weight
-   field.
+   field. The layer is a layer of the project, or a file that you open with
+   **File...**.
 2. Select the candidate layer, or turn on **Use the demand points as
    candidates**. The capacity and fixed cost fields are optional.
 3. Select the problem: p-median, maximal coverage, p-center, set covering, or
@@ -17142,9 +17866,19 @@ plugin saves the response JSON to the response path of the tab.
 
 ### OD and matrix
 
-- OD: set **Pairs file** to a CSV or JSON pairs document. Click **Run OD**.
-- Matrix: make origins and destinations from loaded point layers or from CSV
-  or JSON files. Click **Run Matrix**.
+- OD: set **Source** to **Pairs file (CSV or JSON)** and set **Pairs file** to
+  a pairs document. Or set **Source** to **Lines of a layer or file** and
+  select a line layer. Click **Run OD**.
+- Matrix: set the **Source** of the origins and of the destinations. **Layer
+  or file read by QGIS** takes a layer of the project or a file that you open
+  with **File...**. **Point-set CSV or JSON file** takes a file in the format
+  below. Click **Run Matrix**.
+
+With **Lines of a layer or file**, each line is one pair. The pair goes from
+the first vertex of the line to the last vertex. The plugin skips features
+that are not lines. **ID field** gives the id of each pair. The plugin does
+not make pairs from two point layers that have the same ids. Use a pairs file
+for such data.
 
 OD CSV files use the columns `id,source_lon,source_lat,target_lon,target_lat`.
 The columns `source_z,target_z` are optional. Point CSV files use `id,lon,lat`.
@@ -17154,7 +17888,9 @@ The plugin reads CSV files and sends their contents to the API as JSON.
 ### Simulation
 
 1. Add one or more fleets: profile, agent count, origin and destination
-   distributions, departure curve and behavior.
+   distributions, departure curve and behavior. The distribution **Weighted
+   points from a layer or file** reads the points of a layer of the project,
+   or of a file that you open with **File...**.
 2. Optional: add polygon zones (no access, speed or capacity factors, high
    traffic, spawn or attract).
 3. Click **Run Simulation**.
@@ -17172,6 +17908,123 @@ The plugin reads CSV files and sends their contents to the API as JSON.
 
 The plugin reads API result JSON, GeoJSON, CLI result JSON and run manifests
 with a status of succeeded.
+
+## Points from layers and files
+
+Each tab that takes points can read them from a layer of the project or from
+a file. QGIS opens the file. The plugin does not add the file to the project
+and does not send the file to the API.
+
+| Tab | Points | Control |
+|---|---|---|
+| Route | Start, End | **From Layer or File...**, **Start + End From Layer or File...** |
+| Transit | Origin, Destination | **From Layer or File...**, **Origin + Destination From Layer or File...** |
+| Service Area | Origins | **Add From Layer or File...** |
+| Trip | Stops | **Add From Layer or File...**, or **Source** set to **Layer or file** |
+| OD / Matrix | Matrix origins and destinations | Layer list with **File...** |
+| OD / Matrix | OD pairs | **Source** set to **Lines of a layer or file** |
+| Vehicle Routing | Depots and jobs | Layer list with **File...** |
+| Location-Allocation | Demand points and candidates | Layer list with **File...** |
+| Simulation | Weighted origin and destination points | Layer list with **File...** |
+
+The Route tab has no input for via points.
+
+### Select the source
+
+A button with the text **From Layer or File...** opens a dialog with these
+inputs:
+
+- **Layer**: a layer of the project that has a geometry. The dialog starts
+  with the active layer.
+- **File...**: opens a file and adds it to the layer list of the dialog.
+- **ID field**: the field with the id of each point. `(auto)` uses the first
+  of the fields `id`, `name`, `label` and `fid` that has a value. Upper case
+  and lower case are the same in these names.
+- **Use selected features only**: this is on when the layer has selected
+  features.
+
+The tabs with a layer list have the same **File...** button next to the list.
+The Simulation tab uses the selected features of a layer that has a selection.
+
+The buttons use the features as follows:
+
+- A route or transit point comes from the first feature.
+- **Start + End From Layer or File...** uses the first feature and the last
+  feature. If the source has only one line, the plugin uses the two ends of
+  the line.
+- **Add From Layer or File...** adds all features to the end of the list.
+- **From Selected Feature** and **Add Selected Features** use the selected
+  features of the active layer without a dialog.
+
+A feature without an id gets an id from its feature number. In the origin
+list, the stop list and the OD pairs, the plugin adds a number to an id that
+is there already, for example `depot_2`.
+
+### File formats
+
+**File...** opens the vector formats that QGIS reads through OGR. Examples are
+GeoPackage, GeoJSON, Shapefile, FlatGeobuf and KML.
+
+- If a file has more than one layer with a geometry, the plugin asks which
+  layer to use.
+- A file layer stays in its layer list until you open a different file in
+  that list. The plugin does not open the file again in the next QGIS
+  session. It saves only the folder of the file.
+
+The plugin reads CSV files (`.csv`, `.tsv`, `.txt`) as follows:
+
+- The first row has the column names.
+- The delimiter is a comma, a semicolon, a tab or a vertical bar.
+- The coordinate columns have the names `lon` and `lat`, `longitude` and
+  `latitude`, `x` and `y`, or `easting` and `northing`. The names `lng`,
+  `long`, `xcoord`, `x_coord`, `ycoord` and `y_coord` are also possible.
+- If there are no coordinate columns, the plugin reads a WKT column with the
+  name `wkt`, `geom`, `geometry`, `the_geom`, `wkt_geom` or `geom_wkt`. All
+  rows must have the same kind of geometry as the first row: points, lines or
+  polygons. The plugin skips the other rows.
+- A number can have a decimal comma if the delimiter is not a comma.
+- The other columns are fields. You can select one of them as the ID field.
+- The plugin skips rows without coordinates that it can read.
+
+### Coordinate reference systems
+
+The plugin transforms the points from the CRS of the layer to WGS84
+(EPSG:4326).
+
+Some files do not name a CRS. An example is a CSV file with the columns `x`
+and `y`.
+
+- If all coordinates fit longitude and latitude in degrees, the plugin reads
+  them as EPSG:4326. The message of the load says so.
+- If not, the plugin asks you for the CRS, for example `EPSG:3067`.
+
+CSV columns with the names `lon`, `lng`, `long` or `longitude` and `lat` or
+`latitude` are always EPSG:4326.
+
+### Lines and polygons
+
+The layer lists show all layers that have a geometry. A feature that is not
+one point gives one point:
+
+- A line or a polygon gives a point that is on it. If QGIS finds no such
+  point, the plugin uses the centroid.
+- A multi-point with more than one point gives its first point.
+
+The plugin tells you how many features it reduced to one point. It also tells
+you how many features it skipped because they have no geometry that it can
+use. The message is in the status text of the tab when you set a point or add
+points to a list. It is in the log when the plugin reads a layer for a run.
+
+### Large layers
+
+The plugin reads the features in the QGIS window thread. For 5,000 features
+or more, it shows a dialog with the progress and a **Cancel** button if the
+read takes longer than a moment. You cannot use the QGIS window during the
+read.
+
+The plugin writes all points to a list in one step. The origin list of the
+Service Area tab has no length limit. The saved settings keep lists of up to
+2,000 origins. A trip has at most 2000 stops.
 
 ## Notes
 
@@ -17293,8 +18146,26 @@ A GTFS feed (`.zip`) is added the same way and enables the transit
 analyses. A GeoPackage network (`.gpkg`) is imported together with its
 mapping file (`.yml`, see [Datasets](datasets.md)); the form asks for it.
 The Detail option of the import form compacts the network
-(`compaction.tolerance_m` of the import request, 1 m or 5 m). Points for a matrix, a service area or vehicle routing can be
-loaded from a CSV or GeoJSON file.
+(`compaction.tolerance_m` of the import request, 1 m or 5 m).
+
+The points of an analysis (matrix origins and destinations, service-area
+and accessibility origins, trip stops and other point lists) can be loaded
+from a CSV, GeoJSON, GeoPackage or GeoParquet file with the **File** button
+of the list. The page reads CSV and GeoJSON itself, at most 50,000 points.
+The engine reads GeoPackage and GeoParquet; an area becomes the centre of
+its outline, and a note says how many. **File options** names the table of a
+GeoPackage and the column with the point ids. A list of one point takes the
+first point of the file. **Load routes from files** under the routes pairs
+a file of origins with a file of destinations, by id or by order, and the
+waypoints tool takes the stops of one route from a file (at most 100).
+
+While an analysis runs, a bar shows above the run button with the time since
+the start, and **Cancel** stops the run. The engine reports the stage of an
+analysis and how far it is; the stages are listed in
+[Progress and cancellation](progress.md#stages). A request that is shared
+among workers shows the report of the worker that spoke last. An analysis
+without stages slides the bar until the answer arrives. Imports, a matrix
+written to a file in parts and a simulation report how far they are.
 
 The link button copies an address that holds the chosen analysis, its
 points and its options. It opens the same view on a computer that has the
@@ -18144,9 +19015,10 @@ Commands:
   help        Print this message or the help of the given subcommand(s)
 
 Options:
-      --output <OUTPUT>  Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
-  -h, --help             Print help
-  -V, --version          Print version
+      --output <OUTPUT>      Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
+      --progress <PROGRESS>  Progress line of long analyses on stderr: `auto` shows it on a terminal, `on` always [default: auto] [possible values: auto, on, off]
+  -h, --help                 Print help
+  -V, --version              Print version
 
 With `--output json`, a command prints one JSON document on stdout when it ends: `ok`, `command`, `messages`, the `files` that it wrote, the `result` when that is a JSON file of at most 1 MB, and `error` with `causes` on failure. Log lines go to stderr. Exit codes: 0 success, 1 failure, 2 wrong arguments.
 ```
@@ -18170,8 +19042,9 @@ Commands:
   help     Print this message or the help of the given subcommand(s)
 
 Options:
-      --output <OUTPUT>  Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
-  -h, --help             Print help
+      --output <OUTPUT>      Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
+      --progress <PROGRESS>  Progress line of long analyses on stderr: `auto` shows it on a terminal, `on` always [default: auto] [possible values: auto, on, off]
+  -h, --help                 Print help
 ```
 
 #### `netweevil dataset import`
@@ -18199,6 +19072,12 @@ Options:
           Source format; detected from the path when omitted
 
           [possible values: osm-pbf, overture, gpkg]
+
+      --progress <PROGRESS>
+          Progress line of long analyses on stderr: `auto` shows it on a terminal, `on` always
+
+          [default: auto]
+          [possible values: auto, on, off]
 
       --mapping <MAPPING>
           GeoPackage field/semantic mapping (YAML or JSON)
@@ -18242,14 +19121,15 @@ Arguments:
   [REGION]  Geofabrik region: a path such as `europe/netherlands` or `europe/germany/berlin`, or a region id or name such as `netherlands` looked up in the Geofabrik index
 
 Options:
-      --output <OUTPUT>  Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
-      --url <URL>        Direct `.osm.pbf` URL to download instead of a Geofabrik region
-      --list [<FILTER>]  Print the Geofabrik region ids (id, name, parent), optionally filtered by a substring of the id or name
-      --out <OUT>        Directory for the downloaded file [default: datasets]
-      --import           Import the downloaded file as a dataset
-      --name <NAME>      Id of the imported dataset; derived from the region or file name when omitted
-      --force            Download again even when the local file is current
-  -h, --help             Print help
+      --output <OUTPUT>      Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
+      --url <URL>            Direct `.osm.pbf` URL to download instead of a Geofabrik region
+      --list [<FILTER>]      Print the Geofabrik region ids (id, name, parent), optionally filtered by a substring of the id or name
+      --progress <PROGRESS>  Progress line of long analyses on stderr: `auto` shows it on a terminal, `on` always [default: auto] [possible values: auto, on, off]
+      --out <OUT>            Directory for the downloaded file [default: datasets]
+      --import               Import the downloaded file as a dataset
+      --name <NAME>          Id of the imported dataset; derived from the region or file name when omitted
+      --force                Download again even when the local file is current
+  -h, --help                 Print help
 ```
 
 #### `netweevil dataset update`
@@ -18273,6 +19153,12 @@ Options:
 
       --diff <DIFF>...
           osmChange file (`.osc` or `.osc.gz`); repeat to apply several in order
+
+      --progress <PROGRESS>
+          Progress line of long analyses on stderr: `auto` shows it on a terminal, `on` always
+
+          [default: auto]
+          [possible values: auto, on, off]
 
       --source <SOURCE>
           A newer `.osm.pbf` extract of the same area, used instead of change files
@@ -18314,6 +19200,12 @@ Options:
           [default: text]
           [possible values: text, json]
 
+      --progress <PROGRESS>
+          Progress line of long analyses on stderr: `auto` shows it on a terminal, `on` always
+
+          [default: auto]
+          [possible values: auto, on, off]
+
       --tolerance-m <TOLERANCE_M>
           Largest distance in metres that the geometry between two kept nodes may move
 
@@ -18346,6 +19238,7 @@ Options:
       --dataset <DATASET>     Id of an imported GeoPackage dataset
       --output <OUTPUT>       Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
       --against <AGAINST>...  Original GeoPackage source(s) to compare against the retained bundle
+      --progress <PROGRESS>   Progress line of long analyses on stderr: `auto` shows it on a terminal, `on` always [default: auto] [possible values: auto, on, off]
       --mapping <MAPPING>     GeoPackage field/semantic mapping (YAML or JSON) used at import
       --json                  Emit the full machine-readable audit report
   -h, --help                  Print help
@@ -18359,8 +19252,9 @@ List the imported datasets
 Usage: netweevil dataset list [OPTIONS]
 
 Options:
-      --output <OUTPUT>  Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
-  -h, --help             Print help
+      --output <OUTPUT>      Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
+      --progress <PROGRESS>  Progress line of long analyses on stderr: `auto` shows it on a terminal, `on` always [default: auto] [possible values: auto, on, off]
+  -h, --help                 Print help
 ```
 
 #### `netweevil dataset states`
@@ -18374,8 +19268,9 @@ Arguments:
   <DATASET>  Id of the dataset
 
 Options:
-      --output <OUTPUT>  Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
-  -h, --help             Print help
+      --output <OUTPUT>      Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
+      --progress <PROGRESS>  Progress line of long analyses on stderr: `auto` shows it on a terminal, `on` always [default: auto] [possible values: auto, on, off]
+  -h, --help                 Print help
 ```
 
 #### `netweevil dataset restore`
@@ -18400,6 +19295,12 @@ Options:
 
       --state <STATE>
           Number of the state, as `dataset states` lists it
+
+      --progress <PROGRESS>
+          Progress line of long analyses on stderr: `auto` shows it on a terminal, `on` always
+
+          [default: auto]
+          [possible values: auto, on, off]
 
   -h, --help
           Print help (see a summary with '-h')
@@ -18427,8 +19328,9 @@ Commands:
   help       Print this message or the help of the given subcommand(s)
 
 Options:
-      --output <OUTPUT>  Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
-  -h, --help             Print help
+      --output <OUTPUT>      Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
+      --progress <PROGRESS>  Progress line of long analyses on stderr: `auto` shows it on a terminal, `on` always [default: auto] [possible values: auto, on, off]
+  -h, --help                 Print help
 ```
 
 #### `netweevil transit catalog`
@@ -18445,8 +19347,9 @@ Commands:
   help    Print this message or the help of the given subcommand(s)
 
 Options:
-      --output <OUTPUT>  Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
-  -h, --help             Print help
+      --output <OUTPUT>      Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
+      --progress <PROGRESS>  Progress line of long analyses on stderr: `auto` shows it on a terminal, `on` always [default: auto] [possible values: auto, on, off]
+  -h, --help                 Print help
 ```
 
 ##### `netweevil transit catalog list`
@@ -18460,14 +19363,15 @@ Arguments:
   [FILTER]  Part of the feed id, the publisher, an operator or the region name
 
 Options:
-      --country <CODE>   Only feeds of this country (ISO 3166-1 code, such as `FI`)
-      --output <OUTPUT>  Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
-      --bbox <W,S,E,N>   Only feeds whose known extent meets this box: `west,south,east,north`
-      --realtime         Only feeds with live data sources
-      --kind <KIND>      Only feeds of this kind: `gtfs`, `gtfs-flex`, `gbfs`, `siri`, `netex`
-      --usable           Only timetables that can be downloaded and imported
-      --json             Print JSON
-  -h, --help             Print help
+      --country <CODE>       Only feeds of this country (ISO 3166-1 code, such as `FI`)
+      --output <OUTPUT>      Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
+      --bbox <W,S,E,N>       Only feeds whose known extent meets this box: `west,south,east,north`
+      --progress <PROGRESS>  Progress line of long analyses on stderr: `auto` shows it on a terminal, `on` always [default: auto] [possible values: auto, on, off]
+      --realtime             Only feeds with live data sources
+      --kind <KIND>          Only feeds of this kind: `gtfs`, `gtfs-flex`, `gbfs`, `siri`, `netex`
+      --usable               Only timetables that can be downloaded and imported
+      --json                 Print JSON
+  -h, --help                 Print help
 ```
 
 ##### `netweevil transit catalog show`
@@ -18481,9 +19385,10 @@ Arguments:
   <FEED>  Feed id, such as `fi/hsl`
 
 Options:
-      --json             Print JSON
-      --output <OUTPUT>  Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
-  -h, --help             Print help
+      --json                 Print JSON
+      --output <OUTPUT>      Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
+      --progress <PROGRESS>  Progress line of long analyses on stderr: `auto` shows it on a terminal, `on` always [default: auto] [possible values: auto, on, off]
+  -h, --help                 Print help
 ```
 
 ##### `netweevil transit catalog update`
@@ -18501,6 +19406,12 @@ Options:
 
           [default: text]
           [possible values: text, json]
+
+      --progress <PROGRESS>
+          Progress line of long analyses on stderr: `auto` shows it on a terminal, `on` always
+
+          [default: auto]
+          [possible values: auto, on, off]
 
   -h, --help
           Print help (see a summary with '-h')
@@ -18531,6 +19442,12 @@ Options:
 
       --dry-run
           Show the feeds, their licences and sizes, and download nothing
+
+      --progress <PROGRESS>
+          Progress line of long analyses on stderr: `auto` shows it on a terminal, `on` always
+
+          [default: auto]
+          [possible values: auto, on, off]
 
       --out <OUT>
           Directory for the zip files
@@ -18645,6 +19562,12 @@ Options:
           [default: text]
           [possible values: text, json]
 
+      --progress <PROGRESS>
+          Progress line of long analyses on stderr: `auto` shows it on a terminal, `on` always
+
+          [default: auto]
+          [possible values: auto, on, off]
+
       --timetable <LAYOUT>
           How to store the timetable. `patterns` is for very large feeds
 
@@ -18729,6 +19652,12 @@ Options:
           [default: text]
           [possible values: text, json]
 
+      --progress <PROGRESS>
+          Progress line of long analyses on stderr: `auto` shows it on a terminal, `on` always
+
+          [default: auto]
+          [possible values: auto, on, off]
+
       --service-start <SERVICE_START>
           First service date to keep (YYYY-MM-DD). Without it, all dates stay
 
@@ -18790,8 +19719,9 @@ Commands:
   help   Print this message or the help of the given subcommand(s)
 
 Options:
-      --output <OUTPUT>  Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
-  -h, --help             Print help
+      --output <OUTPUT>      Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
+      --progress <PROGRESS>  Progress line of long analyses on stderr: `auto` shows it on a terminal, `on` always [default: auto] [possible values: auto, on, off]
+  -h, --help                 Print help
 ```
 
 ##### `netweevil transit bindings apply`
@@ -18820,6 +19750,12 @@ Options:
       --offline
           Never use the network: a `catalog:` feed must be in the workspace, or its file must be downloaded already
 
+      --progress <PROGRESS>
+          Progress line of long analyses on stderr: `auto` shows it on a terminal, `on` always
+
+          [default: auto]
+          [possible values: auto, on, off]
+
   -h, --help
           Print help (see a summary with '-h')
 ```
@@ -18836,8 +19772,9 @@ Commands:
   help   Print this message or the help of the given subcommand(s)
 
 Options:
-      --output <OUTPUT>  Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
-  -h, --help             Print help
+      --output <OUTPUT>      Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
+      --progress <PROGRESS>  Progress line of long analyses on stderr: `auto` shows it on a terminal, `on` always [default: auto] [possible values: auto, on, off]
+  -h, --help                 Print help
 ```
 
 ##### `netweevil transit transfers build`
@@ -18861,6 +19798,12 @@ Options:
 
       --offline
           Never use the network: a `catalog:` feed must be in the workspace, or its file must be downloaded already
+
+      --progress <PROGRESS>
+          Progress line of long analyses on stderr: `auto` shows it on a terminal, `on` always
+
+          [default: auto]
+          [possible values: auto, on, off]
 
       --dataset <DATASET>
           Street/indoor dataset containing the bound stops
@@ -18893,8 +19836,9 @@ List the imported transit feeds
 Usage: netweevil transit list [OPTIONS]
 
 Options:
-      --output <OUTPUT>  Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
-  -h, --help             Print help
+      --output <OUTPUT>      Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
+      --progress <PROGRESS>  Progress line of long analyses on stderr: `auto` shows it on a terminal, `on` always [default: auto] [possible values: auto, on, off]
+  -h, --help                 Print help
 ```
 
 #### `netweevil transit feed-set`
@@ -18911,8 +19855,9 @@ Commands:
   help    Print this message or the help of the given subcommand(s)
 
 Options:
-      --output <OUTPUT>  Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
-  -h, --help             Print help
+      --output <OUTPUT>      Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
+      --progress <PROGRESS>  Progress line of long analyses on stderr: `auto` shows it on a terminal, `on` always [default: auto] [possible values: auto, on, off]
+  -h, --help                 Print help
 ```
 
 ##### `netweevil transit feed-set save`
@@ -18926,10 +19871,11 @@ Arguments:
   <SET>  Name of the set
 
 Options:
-      --feed <FEED>      Id of an imported transit feed, or `catalog:<region>/<name>` or `catalog:<region>`, which are fetched when the set is used; repeatable
-      --output <OUTPUT>  Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
-      --label <LABEL>    Text that describes the set [default: ""]
-  -h, --help             Print help
+      --feed <FEED>          Id of an imported transit feed, or `catalog:<region>/<name>` or `catalog:<region>`, which are fetched when the set is used; repeatable
+      --output <OUTPUT>      Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
+      --label <LABEL>        Text that describes the set [default: ""]
+      --progress <PROGRESS>  Progress line of long analyses on stderr: `auto` shows it on a terminal, `on` always [default: auto] [possible values: auto, on, off]
+  -h, --help                 Print help
 ```
 
 ##### `netweevil transit feed-set remove`
@@ -18943,8 +19889,9 @@ Arguments:
   <SET>  Name of the set
 
 Options:
-      --output <OUTPUT>  Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
-  -h, --help             Print help
+      --output <OUTPUT>      Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
+      --progress <PROGRESS>  Progress line of long analyses on stderr: `auto` shows it on a terminal, `on` always [default: auto] [possible values: auto, on, off]
+  -h, --help                 Print help
 ```
 
 ##### `netweevil transit feed-set list`
@@ -18955,8 +19902,9 @@ List the feed sets
 Usage: netweevil transit feed-set list [OPTIONS]
 
 Options:
-      --output <OUTPUT>  Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
-  -h, --help             Print help
+      --output <OUTPUT>      Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
+      --progress <PROGRESS>  Progress line of long analyses on stderr: `auto` shows it on a terminal, `on` always [default: auto] [possible values: auto, on, off]
+  -h, --help                 Print help
 ```
 
 #### `netweevil transit edit`
@@ -18982,8 +19930,9 @@ Commands:
   help           Print this message or the help of the given subcommand(s)
 
 Options:
-      --output <OUTPUT>  Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
-  -h, --help             Print help
+      --output <OUTPUT>      Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
+      --progress <PROGRESS>  Progress line of long analyses on stderr: `auto` shows it on a terminal, `on` always [default: auto] [possible values: auto, on, off]
+  -h, --help                 Print help
 ```
 
 ##### `netweevil transit edit save`
@@ -19000,6 +19949,7 @@ Options:
       --id <ID>                     Id of the edit, in place of the one in the document
       --output <OUTPUT>             Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
       --expected-version <VERSION>  Version that must be the stored one; 0 for a new edit
+      --progress <PROGRESS>         Progress line of long analyses on stderr: `auto` shows it on a terminal, `on` always [default: auto] [possible values: auto, on, off]
   -h, --help                        Print help
 ```
 
@@ -19011,8 +19961,9 @@ List the stored edits
 Usage: netweevil transit edit list [OPTIONS]
 
 Options:
-      --output <OUTPUT>  Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
-  -h, --help             Print help
+      --output <OUTPUT>      Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
+      --progress <PROGRESS>  Progress line of long analyses on stderr: `auto` shows it on a terminal, `on` always [default: auto] [possible values: auto, on, off]
+  -h, --help                 Print help
 ```
 
 ##### `netweevil transit edit show`
@@ -19026,8 +19977,9 @@ Arguments:
   <EDIT>  Edit, as `<edit>[@<version>]`
 
 Options:
-      --output <OUTPUT>  Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
-  -h, --help             Print help
+      --output <OUTPUT>      Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
+      --progress <PROGRESS>  Progress line of long analyses on stderr: `auto` shows it on a terminal, `on` always [default: auto] [possible values: auto, on, off]
+  -h, --help                 Print help
 ```
 
 ##### `netweevil transit edit remove`
@@ -19041,8 +19993,9 @@ Arguments:
   <EDIT>  Id of the edit
 
 Options:
-      --output <OUTPUT>  Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
-  -h, --help             Print help
+      --output <OUTPUT>      Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
+      --progress <PROGRESS>  Progress line of long analyses on stderr: `auto` shows it on a terminal, `on` always [default: auto] [possible values: auto, on, off]
+  -h, --help                 Print help
 ```
 
 ##### `netweevil transit edit check`
@@ -19059,6 +20012,7 @@ Options:
       --feed <FEED>             Feed to edit, as in the analyses; repeatable [default: the feeds that the edit was made for]
       --output <OUTPUT>         Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
       --feed-set <SET>          Name of a feed set in place of `--feed`
+      --progress <PROGRESS>     Progress line of long analyses on stderr: `auto` shows it on a terminal, `on` always [default: auto] [possible values: auto, on, off]
       --edit-dataset <DATASET>  Dataset whose streets and rail tracks the new lines of an edit follow
       --edit-profile <FILE>     Compiled profile for lines that follow streets, or the foot profile of the transfers at new stops; repeatable
       --offline                 Never use the network: a `catalog:` feed must be in the workspace, or its file must be downloaded already
@@ -19081,6 +20035,7 @@ Options:
       --feed <FEED>             Feed to edit, as in the analyses; repeatable [default: the feeds that the edit was made for]
       --output <OUTPUT>         Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
       --feed-set <SET>          Name of a feed set in place of `--feed`
+      --progress <PROGRESS>     Progress line of long analyses on stderr: `auto` shows it on a terminal, `on` always [default: auto] [possible values: auto, on, off]
       --edit-dataset <DATASET>  Dataset whose streets and rail tracks the new lines of an edit follow
       --edit-profile <FILE>     Compiled profile for lines that follow streets, or the foot profile of the transfers at new stops; repeatable
       --offline                 Never use the network: a `catalog:` feed must be in the workspace, or its file must be downloaded already
@@ -19114,6 +20069,12 @@ Options:
 
       --feed-set <SET>
           Name of a feed set in place of `--feed`
+
+      --progress <PROGRESS>
+          Progress line of long analyses on stderr: `auto` shows it on a terminal, `on` always
+
+          [default: auto]
+          [possible values: auto, on, off]
 
       --edit-dataset <DATASET>
           Dataset whose streets and rail tracks the new lines of an edit follow
@@ -19169,6 +20130,12 @@ Options:
       --feed-set <SET>
           Name of a feed set in place of `--feed`
 
+      --progress <PROGRESS>
+          Progress line of long analyses on stderr: `auto` shows it on a terminal, `on` always
+
+          [default: auto]
+          [possible values: auto, on, off]
+
       --edit-dataset <DATASET>
           Dataset whose streets and rail tracks the new lines of an edit follow
 
@@ -19205,6 +20172,7 @@ Options:
       --below <EDIT>            Edit below this one, as in the analyses; repeatable
       --output <OUTPUT>         Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
       --feed <FEED>             Feed to edit [default: the feeds that the edit was made for]
+      --progress <PROGRESS>     Progress line of long analyses on stderr: `auto` shows it on a terminal, `on` always [default: auto] [possible values: auto, on, off]
       --edit-dataset <DATASET>  Dataset whose streets and rail tracks the new lines of an edit follow
       --edit-profile <FILE>     Compiled profile for lines that follow streets, or the foot profile of the transfers at new stops; repeatable
       --offline                 Never use the network: a `catalog:` feed must be in the workspace, or its file must be downloaded already
@@ -19227,6 +20195,7 @@ Options:
       --out <OUT>            Edit file to write
       --output <OUTPUT>      Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
       --id <ID>              Id of the edit [default: ""]
+      --progress <PROGRESS>  Progress line of long analyses on stderr: `auto` shows it on a terminal, `on` always [default: auto] [possible values: auto, on, off]
       --route <ROUTE>        Compare only this route; repeatable
       --keep-missing-routes  Keep the routes that the changed feed does not have, for a feed with the changed lines only
       --without-paths        Leave out the geometry of changed trips
@@ -19244,9 +20213,10 @@ Arguments:
   <SCENARIO>  Scenario document (JSON)
 
 Options:
-      --out <OUT>        Edit file to write
-      --output <OUTPUT>  Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
-  -h, --help             Print help
+      --out <OUT>            Edit file to write
+      --output <OUTPUT>      Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
+      --progress <PROGRESS>  Progress line of long analyses on stderr: `auto` shows it on a terminal, `on` always [default: auto] [possible values: auto, on, off]
+  -h, --help                 Print help
 ```
 
 ##### `netweevil transit edit tracks`
@@ -19260,8 +20230,9 @@ Arguments:
   <DATASET>  Id of an imported dataset
 
 Options:
-      --output <OUTPUT>  Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
-  -h, --help             Print help
+      --output <OUTPUT>      Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
+      --progress <PROGRESS>  Progress line of long analyses on stderr: `auto` shows it on a terminal, `on` always [default: auto] [possible values: auto, on, off]
+  -h, --help                 Print help
 ```
 
 #### `netweevil transit links`
@@ -19278,8 +20249,9 @@ Commands:
   help     Print this message or the help of the given subcommand(s)
 
 Options:
-      --output <OUTPUT>  Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
-  -h, --help             Print help
+      --output <OUTPUT>      Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
+      --progress <PROGRESS>  Progress line of long analyses on stderr: `auto` shows it on a terminal, `on` always [default: auto] [possible values: auto, on, off]
+  -h, --help                 Print help
 ```
 
 ##### `netweevil transit links list`
@@ -19296,6 +20268,8 @@ Options:
           Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
       --feed-set <SET>
           Name of a feed set in place of `--feed`
+      --progress <PROGRESS>
+          Progress line of long analyses on stderr: `auto` shows it on a terminal, `on` always [default: auto] [possible values: auto, on, off]
       --offline
           Never use the network: a `catalog:` feed must be in the workspace, or its file must be downloaded already
       --max-transfer-distance-m <METRES>
@@ -19329,6 +20303,12 @@ Options:
 
       --feed-set <SET>
           Name of a feed set in place of `--feed`
+
+      --progress <PROGRESS>
+          Progress line of long analyses on stderr: `auto` shows it on a terminal, `on` always
+
+          [default: auto]
+          [possible values: auto, on, off]
 
       --offline
           Never use the network: a `catalog:` feed must be in the workspace, or its file must be downloaded already
@@ -19367,8 +20347,9 @@ Arguments:
   <CORRECTIONS>  Correction file (JSON)
 
 Options:
-      --output <OUTPUT>  Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
-  -h, --help             Print help
+      --output <OUTPUT>      Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
+      --progress <PROGRESS>  Progress line of long analyses on stderr: `auto` shows it on a terminal, `on` always [default: auto] [possible values: auto, on, off]
+  -h, --help                 Print help
 ```
 
 #### `netweevil transit realtime`
@@ -19386,8 +20367,9 @@ Commands:
   help    Print this message or the help of the given subcommand(s)
 
 Options:
-      --output <OUTPUT>  Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
-  -h, --help             Print help
+      --output <OUTPUT>      Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
+      --progress <PROGRESS>  Progress line of long analyses on stderr: `auto` shows it on a terminal, `on` always [default: auto] [possible values: auto, on, off]
+  -h, --help                 Print help
 ```
 
 ##### `netweevil transit realtime add`
@@ -19416,6 +20398,12 @@ Options:
           [default: text]
           [possible values: text, json]
 
+      --progress <PROGRESS>
+          Progress line of long analyses on stderr: `auto` shows it on a terminal, `on` always
+
+          [default: auto]
+          [possible values: auto, on, off]
+
   -h, --help
           Print help (see a summary with '-h')
 ```
@@ -19432,8 +20420,9 @@ Arguments:
   [URL]   Remove only this address
 
 Options:
-      --output <OUTPUT>  Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
-  -h, --help             Print help
+      --output <OUTPUT>      Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
+      --progress <PROGRESS>  Progress line of long analyses on stderr: `auto` shows it on a terminal, `on` always [default: auto] [possible values: auto, on, off]
+  -h, --help                 Print help
 ```
 
 ##### `netweevil transit realtime list`
@@ -19444,8 +20433,9 @@ List the addresses, without keys
 Usage: netweevil transit realtime list [OPTIONS]
 
 Options:
-      --output <OUTPUT>  Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
-  -h, --help             Print help
+      --output <OUTPUT>      Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
+      --progress <PROGRESS>  Progress line of long analyses on stderr: `auto` shows it on a terminal, `on` always [default: auto] [possible values: auto, on, off]
+  -h, --help                 Print help
 ```
 
 ##### `netweevil transit realtime check`
@@ -19459,8 +20449,9 @@ Arguments:
   <FEED>  Id of an imported transit feed
 
 Options:
-      --output <OUTPUT>  Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
-  -h, --help             Print help
+      --output <OUTPUT>      Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
+      --progress <PROGRESS>  Progress line of long analyses on stderr: `auto` shows it on a terminal, `on` always [default: auto] [possible values: auto, on, off]
+  -h, --help                 Print help
 ```
 
 ### `netweevil traffic`
@@ -19478,8 +20469,9 @@ Commands:
   help        Print this message or the help of the given subcommand(s)
 
 Options:
-      --output <OUTPUT>  Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
-  -h, --help             Print help
+      --output <OUTPUT>      Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
+      --progress <PROGRESS>  Progress line of long analyses on stderr: `auto` shows it on a terminal, `on` always [default: auto] [possible values: auto, on, off]
+  -h, --help                 Print help
 ```
 
 #### `netweevil traffic import`
@@ -19508,6 +20500,12 @@ Options:
       --name <NAME>
           Traffic set id; defaults to the source's `traffic_id`
 
+      --progress <PROGRESS>
+          Progress line of long analyses on stderr: `auto` shows it on a terminal, `on` always
+
+          [default: auto]
+          [possible values: auto, on, off]
+
   -h, --help
           Print help (see a summary with '-h')
 ```
@@ -19520,8 +20518,9 @@ List the imported traffic sets
 Usage: netweevil traffic list [OPTIONS]
 
 Options:
-      --output <OUTPUT>  Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
-  -h, --help             Print help
+      --output <OUTPUT>      Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
+      --progress <PROGRESS>  Progress line of long analyses on stderr: `auto` shows it on a terminal, `on` always [default: auto] [possible values: auto, on, off]
+  -h, --help                 Print help
 ```
 
 #### `netweevil traffic synthesize`
@@ -19538,6 +20537,8 @@ Options:
           Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
       --name <NAME>
           Traffic set id written into the source
+      --progress <PROGRESS>
+          Progress line of long analyses on stderr: `auto` shows it on a terminal, `on` always [default: auto] [possible values: auto, on, off]
       --out <OUT>
           Output document (`.yml`); assignments go to `<stem>_assignments.csv`
       --timezone <TIMEZONE>
@@ -19566,6 +20567,8 @@ Options:
           Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
       --profile <PROFILE>
           Routing profile file (YAML or TOML) of a motorized mode
+      --progress <PROGRESS>
+          Progress line of long analyses on stderr: `auto` shows it on a terminal, `on` always [default: auto] [possible values: auto, on, off]
       --scenario <ID_OR_FILE>
           Run on the network of a scenario: the id (`id` or `id@version`) of a stored one, or a scenario file (JSON/YAML)
       --plan <ID_OR_FILE>
@@ -19603,8 +20606,9 @@ Commands:
   help    Print this message or the help of the given subcommand(s)
 
 Options:
-      --output <OUTPUT>  Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
-  -h, --help             Print help
+      --output <OUTPUT>      Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
+      --progress <PROGRESS>  Progress line of long analyses on stderr: `auto` shows it on a terminal, `on` always [default: auto] [possible values: auto, on, off]
+  -h, --help                 Print help
 ```
 
 #### `netweevil indoor import`
@@ -19632,6 +20636,12 @@ Options:
 
       --label <LABEL>
           Display name; defaults to the id
+
+      --progress <PROGRESS>
+          Progress line of long analyses on stderr: `auto` shows it on a terminal, `on` always
+
+          [default: auto]
+          [possible values: auto, on, off]
 
       --anchor <ANCHOR>
           Site origin `lon,lat` for local metre coordinates. For other sources it replaces the centroid as the origin
@@ -19664,8 +20674,9 @@ List the imported indoor sites
 Usage: netweevil indoor list [OPTIONS]
 
 Options:
-      --output <OUTPUT>  Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
-  -h, --help             Print help
+      --output <OUTPUT>      Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
+      --progress <PROGRESS>  Progress line of long analyses on stderr: `auto` shows it on a terminal, `on` always [default: auto] [possible values: auto, on, off]
+  -h, --help                 Print help
 ```
 
 #### `netweevil indoor show`
@@ -19679,8 +20690,9 @@ Arguments:
   <SITE_ID>  Site id
 
 Options:
-      --output <OUTPUT>  Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
-  -h, --help             Print help
+      --output <OUTPUT>      Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
+      --progress <PROGRESS>  Progress line of long analyses on stderr: `auto` shows it on a terminal, `on` always [default: auto] [possible values: auto, on, off]
+  -h, --help                 Print help
 ```
 
 #### `netweevil indoor remove`
@@ -19694,8 +20706,9 @@ Arguments:
   <SITE_ID>  Site id
 
 Options:
-      --output <OUTPUT>  Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
-  -h, --help             Print help
+      --output <OUTPUT>      Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
+      --progress <PROGRESS>  Progress line of long analyses on stderr: `auto` shows it on a terminal, `on` always [default: auto] [possible values: auto, on, off]
+  -h, --help                 Print help
 ```
 
 ### `netweevil h3`
@@ -19718,8 +20731,9 @@ Commands:
   help       Print this message or the help of the given subcommand(s)
 
 Options:
-      --output <OUTPUT>  Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
-  -h, --help             Print help
+      --output <OUTPUT>      Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
+      --progress <PROGRESS>  Progress line of long analyses on stderr: `auto` shows it on a terminal, `on` always [default: auto] [possible values: auto, on, off]
+  -h, --help                 Print help
 ```
 
 #### `netweevil h3 aggregate`
@@ -19749,6 +20763,12 @@ Options:
           Longitude column
 
           [default: lon]
+
+      --progress <PROGRESS>
+          Progress line of long analyses on stderr: `auto` shows it on a terminal, `on` always
+
+          [default: auto]
+          [possible values: auto, on, off]
 
       --lat-column <LAT_COLUMN>
           Latitude column
@@ -19790,6 +20810,12 @@ Options:
           [default: text]
           [possible values: text, json]
 
+      --progress <PROGRESS>
+          Progress line of long analyses on stderr: `auto` shows it on a terminal, `on` always
+
+          [default: auto]
+          [possible values: auto, on, off]
+
       --values <VALUES>
           Tag values to keep, separated by commas; every value without it
 
@@ -19816,6 +20842,7 @@ Usage: netweevil h3 network [OPTIONS] --dataset <DATASET> --resolution <RESOLUTI
 Options:
       --dataset <DATASET>        Id of an imported dataset
       --output <OUTPUT>          Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
+      --progress <PROGRESS>      Progress line of long analyses on stderr: `auto` shows it on a terminal, `on` always [default: auto] [possible values: auto, on, off]
       --resolution <RESOLUTION>  H3 resolution (0 to 15)
       --out <OUT>                Output file: `.csv`, `.geojson` or `.json`
   -h, --help                     Print help
@@ -19832,6 +20859,7 @@ Options:
       --bbox <BBOX>              Bounding box: `min_lon,min_lat,max_lon,max_lat`
       --output <OUTPUT>          Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
       --polygon <POLYGON>        GeoJSON file with a polygon; its outer ring is covered
+      --progress <PROGRESS>      Progress line of long analyses on stderr: `auto` shows it on a terminal, `on` always [default: auto] [possible values: auto, on, off]
       --resolution <RESOLUTION>  H3 resolution (0 to 15)
       --compact                  Replace complete groups of sibling cells by their parent
       --out <OUT>                Output file: `.csv`, `.geojson` or `.json`
@@ -19864,6 +20892,12 @@ Options:
       --out <OUT>
           Output point-set CSV (`id,lon,lat,weight`)
 
+      --progress <PROGRESS>
+          Progress line of long analyses on stderr: `auto` shows it on a terminal, `on` always
+
+          [default: auto]
+          [possible values: auto, on, off]
+
   -h, --help
           Print help (see a summary with '-h')
 ```
@@ -19890,6 +20924,12 @@ Options:
 
       --resolution <RESOLUTION>
           Target H3 resolution (0 to 15)
+
+      --progress <PROGRESS>
+          Progress line of long analyses on stderr: `auto` shows it on a terminal, `on` always
+
+          [default: auto]
+          [possible values: auto, on, off]
 
       --weight-column <WEIGHT_COLUMN>
           Weight column of a CSV table; `weight` when present without it
@@ -19918,8 +20958,9 @@ Commands:
   help    Print this message or the help of the given subcommand(s)
 
 Options:
-      --output <OUTPUT>  Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
-  -h, --help             Print help
+      --output <OUTPUT>      Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
+      --progress <PROGRESS>  Progress line of long analyses on stderr: `auto` shows it on a terminal, `on` always [default: auto] [possible values: auto, on, off]
+  -h, --help                 Print help
 ```
 
 ##### `netweevil h3 layer import`
@@ -19944,6 +20985,12 @@ Options:
 
           [default: text]
           [possible values: text, json]
+
+      --progress <PROGRESS>
+          Progress line of long analyses on stderr: `auto` shows it on a terminal, `on` always
+
+          [default: auto]
+          [possible values: auto, on, off]
 
       --resolution <RESOLUTION>
           Aggregate the rows as points into cells of this resolution
@@ -19979,8 +21026,9 @@ List the stored cell layers
 Usage: netweevil h3 layer list [OPTIONS]
 
 Options:
-      --output <OUTPUT>  Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
-  -h, --help             Print help
+      --output <OUTPUT>      Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
+      --progress <PROGRESS>  Progress line of long analyses on stderr: `auto` shows it on a terminal, `on` always [default: auto] [possible values: auto, on, off]
+  -h, --help                 Print help
 ```
 
 ##### `netweevil h3 layer show`
@@ -19994,8 +21042,9 @@ Arguments:
   <LAYER>  Layer id
 
 Options:
-      --output <OUTPUT>  Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
-  -h, --help             Print help
+      --output <OUTPUT>      Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
+      --progress <PROGRESS>  Progress line of long analyses on stderr: `auto` shows it on a terminal, `on` always [default: auto] [possible values: auto, on, off]
+  -h, --help                 Print help
 ```
 
 ##### `netweevil h3 layer export`
@@ -20009,9 +21058,10 @@ Arguments:
   <LAYER>  Layer id
 
 Options:
-      --out <OUT>        Output file: `.csv`, `.geojson` or `.json`
-      --output <OUTPUT>  Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
-  -h, --help             Print help
+      --out <OUT>            Output file: `.csv`, `.geojson` or `.json`
+      --output <OUTPUT>      Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
+      --progress <PROGRESS>  Progress line of long analyses on stderr: `auto` shows it on a terminal, `on` always [default: auto] [possible values: auto, on, off]
+  -h, --help                 Print help
 ```
 
 ##### `netweevil h3 layer paint`
@@ -20028,6 +21078,7 @@ Options:
       --column <COLUMN>          Column to change
       --output <OUTPUT>          Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
       --op <OP>                  How the value changes the cells [default: set] [possible values: set, add, multiply, clear]
+      --progress <PROGRESS>      Progress line of long analyses on stderr: `auto` shows it on a terminal, `on` always [default: auto] [possible values: auto, on, off]
       --value <VALUE>            Value to paint [default: 0]
       --cells <CELLS>            Cell ids, separated by commas
       --bbox <BBOX>              Paint the cells with their centre in `min_lon,min_lat,max_lon,max_lat`
@@ -20047,8 +21098,9 @@ Arguments:
   <LAYER>  Layer id
 
 Options:
-      --output <OUTPUT>  Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
-  -h, --help             Print help
+      --output <OUTPUT>      Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
+      --progress <PROGRESS>  Progress line of long analyses on stderr: `auto` shows it on a terminal, `on` always [default: auto] [possible values: auto, on, off]
+  -h, --help                 Print help
 ```
 
 #### `netweevil h3 surge`
@@ -20069,6 +21121,12 @@ Options:
 
           [default: text]
           [possible values: text, json]
+
+      --progress <PROGRESS>
+          Progress line of long analyses on stderr: `auto` shows it on a terminal, `on` always
+
+          [default: auto]
+          [possible values: auto, on, off]
 
       --supply <SUPPLY>
           Supply: `layer:column`, or a cell table (`.csv` or `.json`)
@@ -20110,6 +21168,12 @@ Options:
 
       --profile <PROFILE>
           Routing profile file (YAML or TOML)
+
+      --progress <PROGRESS>
+          Progress line of long analyses on stderr: `auto` shows it on a terminal, `on` always
+
+          [default: auto]
+          [possible values: auto, on, off]
 
       --scenario <ID_OR_FILE>
           Run on the network of a scenario: the id (`id` or `id@version`) of a stored one, or a scenario file (JSON/YAML)
@@ -20154,8 +21218,9 @@ Commands:
   help        Print this message or the help of the given subcommand(s)
 
 Options:
-      --output <OUTPUT>  Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
-  -h, --help             Print help
+      --output <OUTPUT>      Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
+      --progress <PROGRESS>  Progress line of long analyses on stderr: `auto` shows it on a terminal, `on` always [default: auto] [possible values: auto, on, off]
+  -h, --help                 Print help
 ```
 
 #### `netweevil demand presets`
@@ -20166,8 +21231,9 @@ List the presets of `demand extract`
 Usage: netweevil demand presets [OPTIONS]
 
 Options:
-      --output <OUTPUT>  Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
-  -h, --help             Print help
+      --output <OUTPUT>      Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
+      --progress <PROGRESS>  Progress line of long analyses on stderr: `auto` shows it on a terminal, `on` always [default: auto] [possible values: auto, on, off]
+  -h, --help                 Print help
 ```
 
 #### `netweevil demand extract`
@@ -20187,6 +21253,8 @@ Options:
           A preset layer; repeat it for several layers. See `demand presets`
       --filter <TAG>
           Tag filter `key` or `key=value1,value2` of a custom layer; repeat it. A feature that matches any filter belongs to the layer
+      --progress <PROGRESS>
+          Progress line of long analyses on stderr: `auto` shows it on a terminal, `on` always [default: auto] [possible values: auto, on, off]
       --name <NAME>
           Name of the custom layer [default: custom]
       --weight <WEIGHT>
@@ -20236,6 +21304,7 @@ Arguments:
 Options:
       --crs <CRS>                      CRS of the data, `EPSG:<code>` or a `+proj=` definition. GeoPackage layers default to their own CRS, other files to WGS84
       --output <OUTPUT>                Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
+      --progress <PROGRESS>            Progress line of long analyses on stderr: `auto` shows it on a terminal, `on` always [default: auto] [possible values: auto, on, off]
       --table <TABLE>                  GeoPackage table, when the file has more than one
       --id-column <ID_COLUMN>          Column used as the feature id
       --lon-column <LON_COLUMN>        CSV longitude column (detected: lon, lng, longitude, x)
@@ -20273,6 +21342,12 @@ Options:
 
           [default: text]
           [possible values: text, json]
+
+      --progress <PROGRESS>
+          Progress line of long analyses on stderr: `auto` shows it on a terminal, `on` always
+
+          [default: auto]
+          [possible values: auto, on, off]
 
       --table <TABLE>
           GeoPackage table, when the file has more than one
@@ -20337,8 +21412,9 @@ Commands:
   help      Print this message or the help of the given subcommand(s)
 
 Options:
-      --output <OUTPUT>  Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
-  -h, --help             Print help
+      --output <OUTPUT>      Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
+      --progress <PROGRESS>  Progress line of long analyses on stderr: `auto` shows it on a terminal, `on` always [default: auto] [possible values: auto, on, off]
+  -h, --help                 Print help
 ```
 
 #### `netweevil profile validate`
@@ -20352,8 +21428,9 @@ Arguments:
   <PROFILE>  Routing profile file (YAML or TOML)
 
 Options:
-      --output <OUTPUT>  Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
-  -h, --help             Print help
+      --output <OUTPUT>      Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
+      --progress <PROGRESS>  Progress line of long analyses on stderr: `auto` shows it on a terminal, `on` always [default: auto] [possible values: auto, on, off]
+  -h, --help                 Print help
 ```
 
 #### `netweevil profile compile`
@@ -20364,10 +21441,11 @@ Compile a routing profile into edge costs for a dataset
 Usage: netweevil profile compile [OPTIONS] --dataset <DATASET> --profile <PROFILE>
 
 Options:
-      --dataset <DATASET>  Id of an imported dataset
-      --output <OUTPUT>    Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
-      --profile <PROFILE>  Routing profile file (YAML or TOML)
-  -h, --help               Print help
+      --dataset <DATASET>    Id of an imported dataset
+      --output <OUTPUT>      Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
+      --profile <PROFILE>    Routing profile file (YAML or TOML)
+      --progress <PROGRESS>  Progress line of long analyses on stderr: `auto` shows it on a terminal, `on` always [default: auto] [possible values: auto, on, off]
+  -h, --help                 Print help
 ```
 
 ### `netweevil analyze`
@@ -20398,8 +21476,9 @@ Commands:
   help                   Print this message or the help of the given subcommand(s)
 
 Options:
-      --output <OUTPUT>  Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
-  -h, --help             Print help
+      --output <OUTPUT>      Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
+      --progress <PROGRESS>  Progress line of long analyses on stderr: `auto` shows it on a terminal, `on` always [default: auto] [possible values: auto, on, off]
+  -h, --help                 Print help
 ```
 
 #### `netweevil analyze route`
@@ -20416,6 +21495,8 @@ Options:
           Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
       --profile <PROFILE>
           Routing profile file (YAML or TOML)
+      --progress <PROGRESS>
+          Progress line of long analyses on stderr: `auto` shows it on a terminal, `on` always [default: auto] [possible values: auto, on, off]
       --request <REQUEST>
           Request file (JSON or YAML)
       --departure-time <DEPARTURE_TIME>
@@ -20454,6 +21535,8 @@ Options:
           Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
       --profile <PROFILE>
           Routing profile file (YAML or TOML)
+      --progress <PROGRESS>
+          Progress line of long analyses on stderr: `auto` shows it on a terminal, `on` always [default: auto] [possible values: auto, on, off]
       --request <REQUEST>
           Route request (.json, .yml or .yaml): a bare route request, or a `/v1/directions` body with `request` and `directions_options`
       --language <LANGUAGE>
@@ -20498,6 +21581,8 @@ Options:
           Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
       --profile <PROFILE>
           Routing profile file (YAML or TOML)
+      --progress <PROGRESS>
+          Progress line of long analyses on stderr: `auto` shows it on a terminal, `on` always [default: auto] [possible values: auto, on, off]
       --requests <REQUESTS>
           Route batch file (JSON or YAML)
       --departure-time <DEPARTURE_TIME>
@@ -20534,8 +21619,16 @@ Options:
           Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
       --profile <PROFILE>
           Routing profile file (YAML or TOML)
+      --progress <PROGRESS>
+          Progress line of long analyses on stderr: `auto` shows it on a terminal, `on` always [default: auto] [possible values: auto, on, off]
       --pairs <PAIRS>
-          Origin-destination pairs (JSON, YAML or CSV)
+          Origin-destination pairs: a request document (JSON, YAML), a CSV table, or a GIS file with one line for each pair (GeoPackage, GeoJSON, GeoParquet)
+      --pairs-layer <LAYER>
+          Layer of the pairs file, for a GeoPackage with more than one
+      --id-column <COLUMN>
+          Attribute with the ids of the points of a GIS point file. Without it the ids are the feature ids, the `fid` or `id` attribute, or the row numbers
+      --crs <CRS>
+          CRS of a GIS point file that does not declare one, such as `EPSG:28992`. A GeoPackage declares its own
       --departure-time <DEPARTURE_TIME>
           Override the request departure time (RFC 3339)
       --scenario <ID_OR_FILE>
@@ -20552,6 +21645,8 @@ Options:
           Route under a cost model file (JSON/YAML): rates, tolls, cost zones and the objective. Replaces the `cost_model` of the request
       --out <OUT>
           Result file. The extension selects the format. Omit it to write JSON to the runs directory
+      --memory-budget <SIZE>
+          Memory the analysis may use for its searches, such as `2GB`. Selects the low-memory mode, which works through the request in blocks and gives the same result
   -h, --help
           Print help
 ```
@@ -20570,10 +21665,20 @@ Options:
           Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
       --profile <PROFILE>
           Routing profile file (YAML or TOML)
+      --progress <PROGRESS>
+          Progress line of long analyses on stderr: `auto` shows it on a terminal, `on` always [default: auto] [possible values: auto, on, off]
       --origins <ORIGINS>
-          Origin point set (JSON, YAML or CSV)
+          Origin point set: a request document (JSON, YAML), a CSV table, or a GIS point file (GeoPackage, GeoJSON, GeoParquet)
       --destinations <DESTINATIONS>
-          Destination point set (JSON, YAML or CSV)
+          Destination point set, in the same formats
+      --origins-layer <LAYER>
+          Layer of the origins file, for a GeoPackage with more than one
+      --destinations-layer <LAYER>
+          Layer of the destinations file, for a GeoPackage with more than one
+      --id-column <COLUMN>
+          Attribute with the ids of the points of a GIS point file. Without it the ids are the feature ids, the `fid` or `id` attribute, or the row numbers
+      --crs <CRS>
+          CRS of a GIS point file that does not declare one, such as `EPSG:28992`. A GeoPackage declares its own
       --departure-time <DEPARTURE_TIME>
           Override the request departure time (RFC 3339)
       --scenario <ID_OR_FILE>
@@ -20590,6 +21695,8 @@ Options:
           Route under a cost model file (JSON/YAML): rates, tolls, cost zones and the objective. Replaces the `cost_model` of the request
       --out <OUT>
           Result file. The extension selects the format. Omit it to write JSON to the runs directory
+      --memory-budget <SIZE>
+          Memory the analysis may use for its searches, such as `2GB`. Selects the low-memory mode, which works through the request in blocks and gives the same result
   -h, --help
           Print help
 ```
@@ -20608,10 +21715,20 @@ Options:
           Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
       --profile <PROFILE>
           Routing profile file (YAML or TOML)
+      --progress <PROGRESS>
+          Progress line of long analyses on stderr: `auto` shows it on a terminal, `on` always [default: auto] [possible values: auto, on, off]
       --origins <ORIGINS>
-          Origin point set (JSON, YAML or CSV)
+          Origin point set: a request document (JSON, YAML), a CSV table, or a GIS point file (GeoPackage, GeoJSON, GeoParquet)
       --destination <DESTINATIONS>
-          Destination category as `category=path` to a point set. Repeat it for each category
+          Destination category as `category=path` to a point set, in the same formats. Repeat it for each category
+      --origins-layer <LAYER>
+          Layer of the origins file, for a GeoPackage with more than one
+      --destinations-layer <LAYER>
+          Layer of the destination files, for GeoPackages with more than one
+      --id-column <COLUMN>
+          Attribute with the ids of the points of a GIS point file. Without it the ids are the feature ids, the `fid` or `id` attribute, or the row numbers
+      --crs <CRS>
+          CRS of a GIS point file that does not declare one, such as `EPSG:28992`. A GeoPackage declares its own
       --thresholds-s <THRESHOLDS_S>
           Travel time thresholds in seconds, separated by commas [default: 300 600 900 1200]
       --max-travel-time-s <MAX_TRAVEL_TIME_S>
@@ -20634,6 +21751,8 @@ Options:
           Route under a cost model file (JSON/YAML): rates, tolls, cost zones and the objective. Replaces the `cost_model` of the request
       --out <OUT>
           Result file. The extension selects the format. Omit it to write JSON to the runs directory
+      --memory-budget <SIZE>
+          Memory the analysis may use for its searches, such as `2GB`. Selects the low-memory mode, which works through the request in blocks and gives the same result
   -h, --help
           Print help
 ```
@@ -20652,8 +21771,18 @@ Options:
           Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
       --profile <PROFILE>
           Routing profile file (YAML or TOML)
+      --progress <PROGRESS>
+          Progress line of long analyses on stderr: `auto` shows it on a terminal, `on` always [default: auto] [possible values: auto, on, off]
       --request <REQUEST>
           Request file (JSON or YAML)
+      --origins <ORIGINS>
+          Point file with the origins (GeoPackage, GeoJSON, GeoParquet, CSV, or a point-set document). They replace the origins of the request
+      --origins-layer <LAYER>
+          Layer of the origins file, for a GeoPackage with more than one
+      --id-column <COLUMN>
+          Attribute with the ids of the points of a GIS point file. Without it the ids are the feature ids, the `fid` or `id` attribute, or the row numbers
+      --crs <CRS>
+          CRS of a GIS point file that does not declare one, such as `EPSG:28992`. A GeoPackage declares its own
       --departure-time <DEPARTURE_TIME>
           Override the request departure time (RFC 3339)
       --scenario <ID_OR_FILE>
@@ -20670,6 +21799,8 @@ Options:
           Route under a cost model file (JSON/YAML): rates, tolls, cost zones and the objective. Replaces the `cost_model` of the request
       --out <OUT>
           Result file. The extension selects the format. Omit it to write JSON to the runs directory
+      --memory-budget <SIZE>
+          Memory the analysis may use for its searches, such as `2GB`. Selects the low-memory mode, which works through the request in blocks and gives the same result
   -h, --help
           Print help
 ```
@@ -20688,6 +21819,8 @@ Options:
           Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
       --profile <PROFILE>
           Routing profile file (YAML or TOML)
+      --progress <PROGRESS>
+          Progress line of long analyses on stderr: `auto` shows it on a terminal, `on` always [default: auto] [possible values: auto, on, off]
       --request <REQUEST>
           Request file (JSON or YAML)
       --departure-time <DEPARTURE_TIME>
@@ -20722,6 +21855,8 @@ Options:
           Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
       --profile <PROFILE>
           Routing profile file (YAML or TOML)
+      --progress <PROGRESS>
+          Progress line of long analyses on stderr: `auto` shows it on a terminal, `on` always [default: auto] [possible values: auto, on, off]
       --request <REQUEST>
           Request file (JSON or YAML)
       --departure-time <DEPARTURE_TIME>
@@ -20752,12 +21887,13 @@ Route one request under each scenario and compare the results
 Usage: netweevil analyze scenario-batch [OPTIONS] --dataset <DATASET> --profile <PROFILE> --request <REQUEST>
 
 Options:
-      --dataset <DATASET>  Id of an imported dataset
-      --output <OUTPUT>    Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
-      --profile <PROFILE>  Routing profile file (YAML or TOML)
-      --request <REQUEST>  Scenario batch request (JSON or YAML)
-      --out <OUT>          Result file (JSON). Omit it to write to the runs directory
-  -h, --help               Print help
+      --dataset <DATASET>    Id of an imported dataset
+      --output <OUTPUT>      Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
+      --profile <PROFILE>    Routing profile file (YAML or TOML)
+      --progress <PROGRESS>  Progress line of long analyses on stderr: `auto` shows it on a terminal, `on` always [default: auto] [possible values: auto, on, off]
+      --request <REQUEST>    Scenario batch request (JSON or YAML)
+      --out <OUT>            Result file (JSON). Omit it to write to the runs directory
+  -h, --help                 Print help
 ```
 
 #### `netweevil analyze transit-route`
@@ -20779,6 +21915,12 @@ Options:
 
       --feed-set <SET>
           Name of a feed set (`transit feed-set save`) in place of `--feed`
+
+      --progress <PROGRESS>
+          Progress line of long analyses on stderr: `auto` shows it on a terminal, `on` always
+
+          [default: auto]
+          [possible values: auto, on, off]
 
       --realtime <MODE>
           Use live data: the sources of the feed catalogue and of `transit realtime add` are read once [default: off]
@@ -20877,6 +22019,12 @@ Options:
       --feed-set <SET>
           Name of a feed set (`transit feed-set save`) in place of `--feed`
 
+      --progress <PROGRESS>
+          Progress line of long analyses on stderr: `auto` shows it on a terminal, `on` always
+
+          [default: auto]
+          [possible values: auto, on, off]
+
       --realtime <MODE>
           Use live data: the sources of the feed catalogue and of `transit realtime add` are read once [default: off]
 
@@ -20960,6 +22108,7 @@ Options:
       --dataset <DATASET>        Id of an imported dataset
       --output <OUTPUT>          Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
       --profile <PROFILE>        Routing profile file (YAML or TOML)
+      --progress <PROGRESS>      Progress line of long analyses on stderr: `auto` shows it on a terminal, `on` always [default: auto] [possible values: auto, on, off]
       --request <REQUEST>        Trip request (.json, .yml or .yaml)
       --scenario <ID_OR_FILE>    Run on the network of a scenario: the id (`id` or `id@version`) of a stored one, or a scenario file (JSON/YAML)
       --plan <ID_OR_FILE>        Run the baseline and each scenario of a plan and compare them: the id of a stored plan, or a plan file (JSON/YAML). Writes JSON
@@ -20987,6 +22136,12 @@ Options:
 
       --profile <PROFILE>
           Routing profile file (YAML or TOML). Repeat it for every street mode; a mode names a profile by its id and the first is the default
+
+      --progress <PROGRESS>
+          Progress line of long analyses on stderr: `auto` shows it on a terminal, `on` always
+
+          [default: auto]
+          [possible values: auto, on, off]
 
       --feed <FEED>
           Id of an imported transit feed. Repeat it for every feed a transit mode uses. `catalog:<region>/<name>` fetches a feed of the catalogue on first use, and `catalog:<region>` all feeds of a region; a mode then names the feed as `fi_hsl` for `fi/hsl`
@@ -21111,6 +22266,12 @@ Options:
       --profile <PROFILE>
           Routing profile file (YAML or TOML). Repeat it for every profile a vehicle type uses; a type names a profile by its id and the first is the default
 
+      --progress <PROGRESS>
+          Progress line of long analyses on stderr: `auto` shows it on a terminal, `on` always
+
+          [default: auto]
+          [possible values: auto, on, off]
+
       --scenario <ID_OR_FILE>
           Run on the network of a scenario: the id (`id` or `id@version`) of a stored one, or a scenario file (JSON/YAML)
 
@@ -21211,10 +22372,11 @@ Route inside an imported indoor site
 Usage: netweevil analyze indoor-route [OPTIONS] --request <REQUEST>
 
 Options:
-      --output <OUTPUT>    Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
-      --request <REQUEST>  Indoor route request (JSON or YAML)
-      --out <OUT>          Result file: `.json` writes the result, `.geojson` one feature per segment. Omit it to write JSON to the runs directory
-  -h, --help               Print help
+      --output <OUTPUT>      Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
+      --request <REQUEST>    Indoor route request (JSON or YAML)
+      --out <OUT>            Result file: `.json` writes the result, `.geojson` one feature per segment. Omit it to write JSON to the runs directory
+      --progress <PROGRESS>  Progress line of long analyses on stderr: `auto` shows it on a terminal, `on` always [default: auto] [possible values: auto, on, off]
+  -h, --help                 Print help
 ```
 
 #### `netweevil analyze door-to-door`
@@ -21225,12 +22387,13 @@ Route from a street point or an indoor point to another, through the best pair o
 Usage: netweevil analyze door-to-door [OPTIONS] --dataset <DATASET> --profile <PROFILE> --request <REQUEST>
 
 Options:
-      --dataset <DATASET>  Id of an imported street dataset
-      --output <OUTPUT>    Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
-      --profile <PROFILE>  Street routing profile file (YAML or TOML), compiled for the dataset
-      --request <REQUEST>  Door-to-door request (JSON or YAML)
-      --out <OUT>          Result file: `.json` writes the result, `.geojson` one feature per leg. Omit it to write JSON to the runs directory
-  -h, --help               Print help
+      --dataset <DATASET>    Id of an imported street dataset
+      --output <OUTPUT>      Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
+      --profile <PROFILE>    Street routing profile file (YAML or TOML), compiled for the dataset
+      --progress <PROGRESS>  Progress line of long analyses on stderr: `auto` shows it on a terminal, `on` always [default: auto] [possible values: auto, on, off]
+      --request <REQUEST>    Door-to-door request (JSON or YAML)
+      --out <OUT>            Result file: `.json` writes the result, `.geojson` one feature per leg. Omit it to write JSON to the runs directory
+  -h, --help                 Print help
 ```
 
 ### `netweevil scenario`
@@ -21253,8 +22416,9 @@ Commands:
   help     Print this message or the help of the given subcommand(s)
 
 Options:
-      --output <OUTPUT>  Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
-  -h, --help             Print help
+      --output <OUTPUT>      Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
+      --progress <PROGRESS>  Progress line of long analyses on stderr: `auto` shows it on a terminal, `on` always [default: auto] [possible values: auto, on, off]
+  -h, --help                 Print help
 ```
 
 #### `netweevil scenario list`
@@ -21265,9 +22429,10 @@ List the stored parts, scenarios, plans and edit logs
 Usage: netweevil scenario list [OPTIONS]
 
 Options:
-      --kind <KIND>      Only documents of this kind [possible values: part, scenario, plan, edits]
-      --output <OUTPUT>  Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
-  -h, --help             Print help
+      --kind <KIND>          Only documents of this kind [possible values: part, scenario, plan, edits]
+      --output <OUTPUT>      Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
+      --progress <PROGRESS>  Progress line of long analyses on stderr: `auto` shows it on a terminal, `on` always [default: auto] [possible values: auto, on, off]
+  -h, --help                 Print help
 ```
 
 #### `netweevil scenario show`
@@ -21281,9 +22446,10 @@ Arguments:
   <ID>  Id of the document (`id` or `id@version`)
 
 Options:
-      --kind <KIND>      [default: scenario] [possible values: part, scenario, plan, edits]
-      --output <OUTPUT>  Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
-  -h, --help             Print help
+      --kind <KIND>          [default: scenario] [possible values: part, scenario, plan, edits]
+      --output <OUTPUT>      Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
+      --progress <PROGRESS>  Progress line of long analyses on stderr: `auto` shows it on a terminal, `on` always [default: auto] [possible values: auto, on, off]
+  -h, --help                 Print help
 ```
 
 #### `netweevil scenario save`
@@ -21303,6 +22469,8 @@ Options:
           Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
       --author <AUTHOR>
           Name of the person who saves this version
+      --progress <PROGRESS>
+          Progress line of long analyses on stderr: `auto` shows it on a terminal, `on` always [default: auto] [possible values: auto, on, off]
       --comment <COMMENT>
           Reason for this version
       --dataset <DATASET>
@@ -21324,10 +22492,11 @@ Arguments:
   <ID>  Id of the document
 
 Options:
-      --kind <KIND>      [default: scenario] [possible values: part, scenario, plan, edits]
-      --output <OUTPUT>  Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
-      --force            Delete it although other documents use it
-  -h, --help             Print help
+      --kind <KIND>          [default: scenario] [possible values: part, scenario, plan, edits]
+      --output <OUTPUT>      Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
+      --force                Delete it although other documents use it
+      --progress <PROGRESS>  Progress line of long analyses on stderr: `auto` shows it on a terminal, `on` always [default: auto] [possible values: auto, on, off]
+  -h, --help                 Print help
 ```
 
 #### `netweevil scenario export`
@@ -21341,10 +22510,11 @@ Arguments:
   <ID>  Id of the document (`id` or `id@version`)
 
 Options:
-      --kind <KIND>      [default: scenario] [possible values: part, scenario, plan, edits]
-      --output <OUTPUT>  Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
-      --out <OUT>        Bundle file (JSON)
-  -h, --help             Print help
+      --kind <KIND>          [default: scenario] [possible values: part, scenario, plan, edits]
+      --output <OUTPUT>      Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
+      --out <OUT>            Bundle file (JSON)
+      --progress <PROGRESS>  Progress line of long analyses on stderr: `auto` shows it on a terminal, `on` always [default: auto] [possible values: auto, on, off]
+  -h, --help                 Print help
 ```
 
 #### `netweevil scenario import`
@@ -21358,8 +22528,9 @@ Arguments:
   <FILE>  Bundle file that `scenario export` wrote
 
 Options:
-      --output <OUTPUT>  Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
-  -h, --help             Print help
+      --output <OUTPUT>      Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
+      --progress <PROGRESS>  Progress line of long analyses on stderr: `auto` shows it on a terminal, `on` always [default: auto] [possible values: auto, on, off]
+  -h, --help                 Print help
 ```
 
 #### `netweevil scenario check`
@@ -21373,13 +22544,14 @@ Arguments:
   <DOCUMENT>  Id of a stored document, or a file
 
 Options:
-      --kind <KIND>        [default: scenario] [possible values: part, scenario, plan, edits]
-      --output <OUTPUT>    Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
-      --dataset <DATASET>  Id of an imported dataset
-      --profile <PROFILE>  Routing profile file (YAML or TOML). Repeat it for more profiles; the first is the default
-      --migrate            Store new versions with the edge ids of the dataset
-      --out <OUT>          Report (JSON). Omit it to print the report
-  -h, --help               Print help
+      --kind <KIND>          [default: scenario] [possible values: part, scenario, plan, edits]
+      --output <OUTPUT>      Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
+      --dataset <DATASET>    Id of an imported dataset
+      --progress <PROGRESS>  Progress line of long analyses on stderr: `auto` shows it on a terminal, `on` always [default: auto] [possible values: auto, on, off]
+      --profile <PROFILE>    Routing profile file (YAML or TOML). Repeat it for more profiles; the first is the default
+      --migrate              Store new versions with the edge ids of the dataset
+      --out <OUT>            Report (JSON). Omit it to print the report
+  -h, --help                 Print help
 ```
 
 #### `netweevil scenario resolve`
@@ -21393,12 +22565,13 @@ Arguments:
   <DOCUMENT>  Id of a stored document, or a file
 
 Options:
-      --kind <KIND>        `scenario` or `plan` [default: scenario] [possible values: part, scenario, plan, edits]
-      --output <OUTPUT>    Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
-      --dataset <DATASET>  Id of an imported dataset
-      --profile <PROFILE>  Routing profile file (YAML or TOML). Repeat it for more profiles; the first is the default
-      --edges              List the ids of the changed edges
-  -h, --help               Print help
+      --kind <KIND>          `scenario` or `plan` [default: scenario] [possible values: part, scenario, plan, edits]
+      --output <OUTPUT>      Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
+      --dataset <DATASET>    Id of an imported dataset
+      --progress <PROGRESS>  Progress line of long analyses on stderr: `auto` shows it on a terminal, `on` always [default: auto] [possible values: auto, on, off]
+      --profile <PROFILE>    Routing profile file (YAML or TOML). Repeat it for more profiles; the first is the default
+      --edges                List the ids of the changed edges
+  -h, --help                 Print help
 ```
 
 #### `netweevil scenario convert`
@@ -21415,6 +22588,7 @@ Options:
       --output <OUTPUT>          Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
       --variant <VARIANTS>       A simulation scenario that becomes a scenario of the plan, with what it changes of the first file. Repeat it for more
       --profile-id <PROFILE_ID>  Profile id for the analyses of a scenario batch
+      --progress <PROGRESS>      Progress line of long analyses on stderr: `auto` shows it on a terminal, `on` always [default: auto] [possible values: auto, on, off]
       --out <OUT>                Planner document (JSON)
   -h, --help                     Print help
 ```
@@ -21433,8 +22607,9 @@ Commands:
   help    Print this message or the help of the given subcommand(s)
 
 Options:
-      --output <OUTPUT>  Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
-  -h, --help             Print help
+      --output <OUTPUT>      Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
+      --progress <PROGRESS>  Progress line of long analyses on stderr: `auto` shows it on a terminal, `on` always [default: auto] [possible values: auto, on, off]
+  -h, --help                 Print help
 ```
 
 #### `netweevil plan run`
@@ -21454,6 +22629,8 @@ Options:
           Go on with a run that stopped: the name of its directory in `.netweevil/runs`. Analyses and simulations that are done stay
       --dataset <DATASET>
           Id of an imported dataset
+      --progress <PROGRESS>
+          Progress line of long analyses on stderr: `auto` shows it on a terminal, `on` always [default: auto] [possible values: auto, on, off]
       --profile <PROFILE>
           Routing profile file (YAML or TOML). Repeat it for more profiles; the first is the default
       --traffic <TRAFFIC>
@@ -21487,9 +22664,10 @@ Arguments:
   <RESULTS>...  Result files (JSON) of `plan run` or of an analysis with `--plan`
 
 Options:
-      --out <OUT>        Report file (HTML)
-      --output <OUTPUT>  Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
-  -h, --help             Print help
+      --out <OUT>            Report file (HTML)
+      --output <OUTPUT>      Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
+      --progress <PROGRESS>  Progress line of long analyses on stderr: `auto` shows it on a terminal, `on` always [default: auto] [possible values: auto, on, off]
+  -h, --help                 Print help
 ```
 
 #### `netweevil plan export`
@@ -21512,6 +22690,12 @@ Options:
 
           [default: text]
           [possible values: text, json]
+
+      --progress <PROGRESS>
+          Progress line of long analyses on stderr: `auto` shows it on a terminal, `on` always
+
+          [default: auto]
+          [possible values: auto, on, off]
 
       --table <TABLE>
           Table for a format that holds one
@@ -21548,8 +22732,9 @@ Commands:
   help     Print this message or the help of the given subcommand(s)
 
 Options:
-      --output <OUTPUT>  Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
-  -h, --help             Print help
+      --output <OUTPUT>      Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
+      --progress <PROGRESS>  Progress line of long analyses on stderr: `auto` shows it on a terminal, `on` always [default: auto] [possible values: auto, on, off]
+  -h, --help                 Print help
 ```
 
 #### `netweevil edits change`
@@ -21569,6 +22754,8 @@ Options:
           Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
       --profile <PROFILE>
           Routing profile file (YAML or TOML). Repeat it for more profiles; the first is the default
+      --progress <PROGRESS>
+          Progress line of long analyses on stderr: `auto` shows it on a terminal, `on` always [default: auto] [possible values: auto, on, off]
       --expected-version <EXPECTED_VERSION>
           Fail when another version than this one is the newest; 0 for a new log
       --author <AUTHOR>
@@ -21600,6 +22787,8 @@ Options:
           Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
       --profile <PROFILE>
           Routing profile file (YAML or TOML). Repeat it for more profiles; the first is the default
+      --progress <PROGRESS>
+          Progress line of long analyses on stderr: `auto` shows it on a terminal, `on` always [default: auto] [possible values: auto, on, off]
       --expected-version <EXPECTED_VERSION>
           Fail when another version than this one is the newest; 0 for a new log
       --author <AUTHOR>
@@ -21629,6 +22818,8 @@ Options:
           Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
       --profile <PROFILE>
           Routing profile file (YAML or TOML). Repeat it for more profiles; the first is the default
+      --progress <PROGRESS>
+          Progress line of long analyses on stderr: `auto` shows it on a terminal, `on` always [default: auto] [possible values: auto, on, off]
       --expected-version <EXPECTED_VERSION>
           Fail when another version than this one is the newest; 0 for a new log
       --author <AUTHOR>
@@ -21658,6 +22849,8 @@ Options:
           Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
       --profile <PROFILE>
           Routing profile file (YAML or TOML). Repeat it for more profiles; the first is the default
+      --progress <PROGRESS>
+          Progress line of long analyses on stderr: `auto` shows it on a terminal, `on` always [default: auto] [possible values: auto, on, off]
       --expected-version <EXPECTED_VERSION>
           Fail when another version than this one is the newest; 0 for a new log
       --author <AUTHOR>
@@ -21689,6 +22882,8 @@ Options:
           Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
       --profile <PROFILE>
           Routing profile file (YAML or TOML). Repeat it for more profiles; the first is the default
+      --progress <PROGRESS>
+          Progress line of long analyses on stderr: `auto` shows it on a terminal, `on` always [default: auto] [possible values: auto, on, off]
       --expected-version <EXPECTED_VERSION>
           Fail when another version than this one is the newest; 0 for a new log
       --author <AUTHOR>
@@ -21716,8 +22911,9 @@ Arguments:
   <ID>  Id of the edit log
 
 Options:
-      --output <OUTPUT>  Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
-  -h, --help             Print help
+      --output <OUTPUT>      Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
+      --progress <PROGRESS>  Progress line of long analyses on stderr: `auto` shows it on a terminal, `on` always [default: auto] [possible values: auto, on, off]
+  -h, --help                 Print help
 ```
 
 #### `netweevil edits show`
@@ -21731,9 +22927,10 @@ Arguments:
   <ID>  Id of the edit log
 
 Options:
-      --output <OUTPUT>  Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
-      --state <STATE>    Version of the log or the name of a state. Omit it for the current state
-  -h, --help             Print help
+      --output <OUTPUT>      Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
+      --state <STATE>        Version of the log or the name of a state. Omit it for the current state
+      --progress <PROGRESS>  Progress line of long analyses on stderr: `auto` shows it on a terminal, `on` always [default: auto] [possible values: auto, on, off]
+  -h, --help                 Print help
 ```
 
 #### `netweevil edits compare`
@@ -21747,13 +22944,14 @@ Arguments:
   <ID>  Id of the edit log
 
 Options:
-      --dataset <DATASET>  Id of an imported dataset
-      --output <OUTPUT>    Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
-      --profile <PROFILE>  Routing profile file (YAML or TOML). Repeat it for more profiles; the first is the default
-      --from <FROM>        Version, name, or `base` for the dataset without edits [default: base]
-      --to <TO>            Version or name. Omit it for the current state
-      --out <OUT>          Report: `.json`, or `.geojson` for a map. Omit it to print the counts
-  -h, --help               Print help
+      --dataset <DATASET>    Id of an imported dataset
+      --output <OUTPUT>      Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
+      --profile <PROFILE>    Routing profile file (YAML or TOML). Repeat it for more profiles; the first is the default
+      --progress <PROGRESS>  Progress line of long analyses on stderr: `auto` shows it on a terminal, `on` always [default: auto] [possible values: auto, on, off]
+      --from <FROM>          Version, name, or `base` for the dataset without edits [default: base]
+      --to <TO>              Version or name. Omit it for the current state
+      --out <OUT>            Report: `.json`, or `.geojson` for a map. Omit it to print the counts
+  -h, --help                 Print help
 ```
 
 #### `netweevil edits export`
@@ -21767,12 +22965,13 @@ Arguments:
   <ID>  Id of the edit log
 
 Options:
-      --dataset <DATASET>  Id of an imported dataset
-      --output <OUTPUT>    Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
-      --profile <PROFILE>  Routing profile file (YAML or TOML). Repeat it for more profiles; the first is the default
-      --state <STATE>      Version or name. Omit it for the current state
-      --out <OUT>          `.osc` for an OSM change file, `.geojson` or `.json` for GeoJSON
-  -h, --help               Print help
+      --dataset <DATASET>    Id of an imported dataset
+      --output <OUTPUT>      Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
+      --profile <PROFILE>    Routing profile file (YAML or TOML). Repeat it for more profiles; the first is the default
+      --progress <PROGRESS>  Progress line of long analyses on stderr: `auto` shows it on a terminal, `on` always [default: auto] [possible values: auto, on, off]
+      --state <STATE>        Version or name. Omit it for the current state
+      --out <OUT>            `.osc` for an OSM change file, `.geojson` or `.json` for GeoJSON
+  -h, --help                 Print help
 ```
 
 #### `netweevil edits import`
@@ -21792,6 +22991,8 @@ Options:
           Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
       --profile <PROFILE>
           Routing profile file (YAML or TOML). Repeat it for more profiles; the first is the default
+      --progress <PROGRESS>
+          Progress line of long analyses on stderr: `auto` shows it on a terminal, `on` always [default: auto] [possible values: auto, on, off]
       --expected-version <EXPECTED_VERSION>
           Fail when another version than this one is the newest; 0 for a new log
       --author <AUTHOR>
@@ -21832,6 +23033,12 @@ Options:
       --profile <PROFILE>
           Routing profile file (YAML or TOML). Repeat it for more profiles; the first is the default
 
+      --progress <PROGRESS>
+          Progress line of long analyses on stderr: `auto` shows it on a terminal, `on` always
+
+          [default: auto]
+          [possible values: auto, on, off]
+
       --author <AUTHOR>
           Name of the person who applies the edits
 
@@ -21854,8 +23061,9 @@ Commands:
   help  Print this message or the help of the given subcommand(s)
 
 Options:
-      --output <OUTPUT>  Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
-  -h, --help             Print help
+      --output <OUTPUT>      Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
+      --progress <PROGRESS>  Progress line of long analyses on stderr: `auto` shows it on a terminal, `on` always [default: auto] [possible values: auto, on, off]
+  -h, --help                 Print help
 ```
 
 #### `netweevil experiment run`
@@ -21869,8 +23077,9 @@ Arguments:
   <STUDY>  Study file (YAML or TOML). Paths in the file are relative to it
 
 Options:
-      --output <OUTPUT>  Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
-  -h, --help             Print help
+      --output <OUTPUT>      Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
+      --progress <PROGRESS>  Progress line of long analyses on stderr: `auto` shows it on a terminal, `on` always [default: auto] [possible values: auto, on, off]
+  -h, --help                 Print help
 ```
 
 ### `netweevil simulate`
@@ -21889,8 +23098,9 @@ Commands:
   help       Print this message or the help of the given subcommand(s)
 
 Options:
-      --output <OUTPUT>  Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
-  -h, --help             Print help
+      --output <OUTPUT>      Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
+      --progress <PROGRESS>  Progress line of long analyses on stderr: `auto` shows it on a terminal, `on` always [default: auto] [possible values: auto, on, off]
+  -h, --help                 Print help
 ```
 
 #### `netweevil simulate validate`
@@ -21904,8 +23114,9 @@ Arguments:
   <SCENARIO>  Scenario file (YAML, TOML or JSON)
 
 Options:
-      --output <OUTPUT>  Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
-  -h, --help             Print help
+      --output <OUTPUT>      Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
+      --progress <PROGRESS>  Progress line of long analyses on stderr: `auto` shows it on a terminal, `on` always [default: auto] [possible values: auto, on, off]
+  -h, --help                 Print help
 ```
 
 #### `netweevil simulate run`
@@ -21931,6 +23142,12 @@ Options:
 
       --profile <PROFILES>
           Profile files; every fleet's profile_id must resolve to one of these (compile them first with `netweevil profile compile`)
+
+      --progress <PROGRESS>
+          Progress line of long analyses on stderr: `auto` shows it on a terminal, `on` always
+
+          [default: auto]
+          [possible values: auto, on, off]
 
       --scenario <ID_OR_FILE>
           Run on the network of a scenario: the id (`id` or `id@version`) of a stored one, or a scenario file (JSON/YAML)
@@ -22042,6 +23259,12 @@ Options:
       --profile <PROFILES>
           Profile files; every fleet's profile_id must resolve to one of these (compile them first with `netweevil profile compile`)
 
+      --progress <PROGRESS>
+          Progress line of long analyses on stderr: `auto` shows it on a terminal, `on` always
+
+          [default: auto]
+          [possible values: auto, on, off]
+
       --export <EXPORTS>
           Files to write next to the result. Repeat the flag for more than one
 
@@ -22095,10 +23318,11 @@ Arguments:
   <OTHER>  Result file of the run to compare with the base
 
 Options:
-      --out <OUT>        Write the comparison as JSON
-      --output <OUTPUT>  Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
-      --edges <EDGES>    Edges with the largest change in traversals to list in the JSON [default: 200]
-  -h, --help             Print help
+      --out <OUT>            Write the comparison as JSON
+      --output <OUTPUT>      Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
+      --edges <EDGES>        Edges with the largest change in traversals to list in the JSON [default: 200]
+      --progress <PROGRESS>  Progress line of long analyses on stderr: `auto` shows it on a terminal, `on` always [default: auto] [possible values: auto, on, off]
+  -h, --help                 Print help
 ```
 
 #### `netweevil simulate calibrate`
@@ -22124,6 +23348,12 @@ Options:
 
       --profile <PROFILES>
           Profile files; every fleet's profile_id must resolve to one of these (compile them first with `netweevil profile compile`)
+
+      --progress <PROGRESS>
+          Progress line of long analyses on stderr: `auto` shows it on a terminal, `on` always
+
+          [default: auto]
+          [possible values: auto, on, off]
 
       --counts <COUNTS>
           Observed link counts: CSV (`edge_id,start_s,end_s,count`), SUMO edge data, or MATSim events (.xml or .xml.gz)
@@ -22169,8 +23399,9 @@ Commands:
   help    Print this message or the help of the given subcommand(s)
 
 Options:
-      --output <OUTPUT>  Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
-  -h, --help             Print help
+      --output <OUTPUT>      Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
+      --progress <PROGRESS>  Progress line of long analyses on stderr: `auto` shows it on a terminal, `on` always [default: auto] [possible values: auto, on, off]
+  -h, --help                 Print help
 ```
 
 #### `netweevil report render`
@@ -22184,9 +23415,10 @@ Arguments:
   <MANIFEST>  Run manifest (JSON) of an analysis or simulation run
 
 Options:
-      --out <OUT>        Output path. Use `.md` for Markdown or `.html` for HTML. Any other path becomes a directory with both reports and the run files. Omit it to print Markdown
-      --output <OUTPUT>  Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
-  -h, --help             Print help
+      --out <OUT>            Output path. Use `.md` for Markdown or `.html` for HTML. Any other path becomes a directory with both reports and the run files. Omit it to print Markdown
+      --output <OUTPUT>      Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
+      --progress <PROGRESS>  Progress line of long analyses on stderr: `auto` shows it on a terminal, `on` always [default: auto] [possible values: auto, on, off]
+  -h, --help                 Print help
 ```
 
 ### `netweevil cache`
@@ -22202,8 +23434,9 @@ Commands:
   help   Print this message or the help of the given subcommand(s)
 
 Options:
-      --output <OUTPUT>  Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
-  -h, --help             Print help
+      --output <OUTPUT>      Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
+      --progress <PROGRESS>  Progress line of long analyses on stderr: `auto` shows it on a terminal, `on` always [default: auto] [possible values: auto, on, off]
+  -h, --help                 Print help
 ```
 
 #### `netweevil cache list`
@@ -22214,8 +23447,9 @@ List datasets, compiled profiles and transit feeds in the workspace
 Usage: netweevil cache list [OPTIONS]
 
 Options:
-      --output <OUTPUT>  Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
-  -h, --help             Print help
+      --output <OUTPUT>      Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
+      --progress <PROGRESS>  Progress line of long analyses on stderr: `auto` shows it on a terminal, `on` always [default: auto] [possible values: auto, on, off]
+  -h, --help                 Print help
 ```
 
 #### `netweevil cache prune`
@@ -22236,6 +23470,12 @@ Options:
 
           [default: text]
           [possible values: text, json]
+
+      --progress <PROGRESS>
+          Progress line of long analyses on stderr: `auto` shows it on a terminal, `on` always
+
+          [default: auto]
+          [possible values: auto, on, off]
 
   -h, --help
           Print help (see a summary with '-h')
@@ -22262,8 +23502,9 @@ Commands:
   help        Print this message or the help of the given subcommand(s)
 
 Options:
-      --output <OUTPUT>  Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
-  -h, --help             Print help
+      --output <OUTPUT>      Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
+      --progress <PROGRESS>  Progress line of long analyses on stderr: `auto` shows it on a terminal, `on` always [default: auto] [possible values: auto, on, off]
+  -h, --help                 Print help
 ```
 
 #### `netweevil bench corpus`
@@ -22287,6 +23528,12 @@ Options:
 
       --profile <PROFILE>
           Routing profile file (YAML or TOML)
+
+      --progress <PROGRESS>
+          Progress line of long analyses on stderr: `auto` shows it on a terminal, `on` always
+
+          [default: auto]
+          [possible values: auto, on, off]
 
       --count <COUNT>
           Number of routes in the corpus
@@ -22327,6 +23574,12 @@ Options:
 
       --profile <PROFILE>
           Routing profile file (YAML or TOML)
+
+      --progress <PROGRESS>
+          Progress line of long analyses on stderr: `auto` shows it on a terminal, `on` always
+
+          [default: auto]
+          [possible values: auto, on, off]
 
       --corpus <CORPUS>
           Route corpus (CSV) from `bench corpus`
@@ -22420,6 +23673,12 @@ Options:
       --corpus <CORPUS>
           Route corpus (CSV) from `bench corpus`
 
+      --progress <PROGRESS>
+          Progress line of long analyses on stderr: `auto` shows it on a terminal, `on` always
+
+          [default: auto]
+          [possible values: auto, on, off]
+
       --backend <BACKEND>
           API that the server provides
 
@@ -22493,6 +23752,7 @@ Options:
       --baseline <BASELINE>    Reference report
       --output <OUTPUT>        Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
       --candidate <CANDIDATE>  Report being judged against the baseline
+      --progress <PROGRESS>    Progress line of long analyses on stderr: `auto` shows it on a terminal, `on` always [default: auto] [possible values: auto, on, off]
   -h, --help                   Print help
 ```
 
@@ -22510,6 +23770,8 @@ Options:
           Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
       --profile <PROFILE>
           Routing profile file (YAML or TOML)
+      --progress <PROGRESS>
+          Progress line of long analyses on stderr: `auto` shows it on a terminal, `on` always [default: auto] [possible values: auto, on, off]
       --corpus <CORPUS>
           Stops are the first N corpus origins
       --sizes <SIZES>
@@ -22545,6 +23807,12 @@ Options:
 
       --feed-set <SET>
           Name of a feed set (`transit feed-set save`) in place of `--feed`
+
+      --progress <PROGRESS>
+          Progress line of long analyses on stderr: `auto` shows it on a terminal, `on` always
+
+          [default: auto]
+          [possible values: auto, on, off]
 
       --realtime <MODE>
           Use live data: the sources of the feed catalogue and of `transit realtime add` are read once [default: off]
@@ -22623,6 +23891,8 @@ Options:
           Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
       --profile <PROFILE>
           Routing profile file (YAML or TOML) of a motorized mode
+      --progress <PROGRESS>
+          Progress line of long analyses on stderr: `auto` shows it on a terminal, `on` always [default: auto] [possible values: auto, on, off]
       --traffic <TRAFFIC>
           Id of an imported historical traffic set
       --corpus <CORPUS>
@@ -22654,6 +23924,7 @@ Options:
       --dataset <DATASET>            Id of an imported dataset
       --output <OUTPUT>              Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
       --profile <PROFILE>            Routing profile file (YAML or TOML)
+      --progress <PROGRESS>          Progress line of long analyses on stderr: `auto` shows it on a terminal, `on` always [default: auto] [possible values: auto, on, off]
       --corpus <CORPUS>              Route corpus (CSV) from `bench corpus`
       --cost-model <COST_MODEL>      Cost model (JSON or YAML) with inline zones
       --matrix-size <MATRIX_SIZE>    Side length of the matrices, over the first corpus origins and destinations [default: 200]
@@ -22684,6 +23955,12 @@ Options:
 
       --corpus <CORPUS>
           Route corpus (CSV) from `bench corpus`; needs at least `size` rows
+
+      --progress <PROGRESS>
+          Progress line of long analyses on stderr: `auto` shows it on a terminal, `on` always
+
+          [default: auto]
+          [possible values: auto, on, off]
 
       --workload <WORKLOAD>
           Kind of request to measure
@@ -22744,8 +24021,9 @@ Commands:
   help           Print this message or the help of the given subcommand(s)
 
 Options:
-      --output <OUTPUT>  Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
-  -h, --help             Print help
+      --output <OUTPUT>      Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
+      --progress <PROGRESS>  Progress line of long analyses on stderr: `auto` shows it on a terminal, `on` always [default: auto] [possible values: auto, on, off]
+  -h, --help                 Print help
 ```
 
 ##### `netweevil bench verify sparse-matrix`
@@ -22762,6 +24040,8 @@ Options:
           Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
       --profile <PROFILE>
           Routing profile file (YAML or TOML)
+      --progress <PROGRESS>
+          Progress line of long analyses on stderr: `auto` shows it on a terminal, `on` always [default: auto] [possible values: auto, on, off]
       --rows <ROWS>
           Number of row points (the streamed side) [default: 20000]
       --columns <COLUMNS>
@@ -22805,6 +24085,12 @@ Options:
 
       --profile <PROFILE>
           Routing profile file (YAML or TOML)
+
+      --progress <PROGRESS>
+          Progress line of long analyses on stderr: `auto` shows it on a terminal, `on` always
+
+          [default: auto]
+          [possible values: auto, on, off]
 
       --traffic <TRAFFIC>
           Id of an imported historical traffic set, for the traffic variants
@@ -22890,6 +24176,7 @@ Options:
       --dataset <DATASET>          Id of an imported dataset
       --output <OUTPUT>            Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
       --profile <PROFILE>          Routing profile file (YAML or TOML)
+      --progress <PROGRESS>        Progress line of long analyses on stderr: `auto` shows it on a terminal, `on` always [default: auto] [possible values: auto, on, off]
       --corpus <CORPUS>            Route corpora (CSV) from `bench corpus`; may be given several times
       --random <RANDOM>            Number of random pairs added to the corpus rows. Both ends are points near uniformly sampled network nodes [default: 3000]
       --jitter-m <JITTER_M>        Largest distance of a random point from its network node, in metres [default: 30]
@@ -22911,6 +24198,7 @@ Options:
       --dataset <DATASET>        Id of an imported dataset
       --output <OUTPUT>          Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
       --profile <PROFILE>        Routing profile file (YAML or TOML)
+      --progress <PROGRESS>      Progress line of long analyses on stderr: `auto` shows it on a terminal, `on` always [default: auto] [possible values: auto, on, off]
       --corpus <CORPUS>          Route corpora (CSV) from `bench corpus`; may be given several times
       --random <RANDOM>          Number of random pairs added to the corpus rows [default: 2000]
       --jitter-m <JITTER_M>      Largest distance of a random point from its network node, in metres [default: 30]
@@ -22933,6 +24221,8 @@ Options:
           Id of the dataset imported with `--compact=junction`
       --output <OUTPUT>
           Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
+      --progress <PROGRESS>
+          Progress line of long analyses on stderr: `auto` shows it on a terminal, `on` always [default: auto] [possible values: auto, on, off]
       --reference <REFERENCE>
           Id of the uncompacted import of the same source
       --profile <PROFILE>
@@ -22973,8 +24263,9 @@ Commands:
   help   Print this message or the help of the given subcommand(s)
 
 Options:
-      --output <OUTPUT>  Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
-  -h, --help             Print help
+      --output <OUTPUT>      Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
+      --progress <PROGRESS>  Progress line of long analyses on stderr: `auto` shows it on a terminal, `on` always [default: auto] [possible values: auto, on, off]
+  -h, --help                 Print help
 ```
 
 #### `netweevil api serve`
@@ -22998,6 +24289,12 @@ Options:
 
       --default-profile <DEFAULT_PROFILE>
           Routing profile file that requests use when they name no profile
+
+      --progress <PROGRESS>
+          Progress line of long analyses on stderr: `auto` shows it on a terminal, `on` always
+
+          [default: auto]
+          [possible values: auto, on, off]
 
       --bind <BIND>
           Address and port to listen on
@@ -23053,8 +24350,9 @@ Commands:
   help   Print this message or the help of the given subcommand(s)
 
 Options:
-      --output <OUTPUT>  Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
-  -h, --help             Print help
+      --output <OUTPUT>      Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
+      --progress <PROGRESS>  Progress line of long analyses on stderr: `auto` shows it on a terminal, `on` always [default: auto] [possible values: auto, on, off]
+  -h, --help                 Print help
 ```
 
 #### `netweevil mcp serve`
@@ -23078,6 +24376,12 @@ Options:
 
       --default-profile <DEFAULT_PROFILE>
           Routing profile file that tools use when a call names no profile
+
+      --progress <PROGRESS>
+          Progress line of long analyses on stderr: `auto` shows it on a terminal, `on` always
+
+          [default: auto]
+          [possible values: auto, on, off]
 
       --profile <PROFILES>
           Additional routing profile file to load; repeatable
@@ -23117,6 +24421,7 @@ Options:
       --bind <BIND>                Address and port to listen on [default: 127.0.0.1:8080]
       --output <OUTPUT>            Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
       --console-dir <CONSOLE_DIR>  Built web console (`frontend/dist`) to serve at `/`; the copy embedded in this binary is used when present
+      --progress <PROGRESS>        Progress line of long analyses on stderr: `auto` shows it on a terminal, `on` always [default: auto] [possible values: auto, on, off]
       --no-open                    Do not open the console in the default browser
   -h, --help                       Print help
 ```
@@ -23170,8 +24475,21 @@ The service also sends its own description:
 - The `/v1/arrow/*` endpoints return bulk results as Arrow IPC streams,
   Parquet files or CSV. See [Arrow tables](arrow.md).
 
+- `POST /v1/points/read` accepts a GIS file as the request body and sends
+  its points. See [Points from GIS files](../guides/point-files.md).
+
 The service allows requests from all origins (CORS). It has no
 authentication. Do not expose it to a network that you do not trust.
+
+The operations that take lists of points accept bodies up to 256 MB. Other
+JSON operations accept 2 MB.
+
+## Progress and cancellation
+
+An analysis request can carry the header `X-NetWeevil-Progress` with a token.
+`GET /v1/progress/{token}` then sends the stage and the count of the running
+analysis, and `DELETE /v1/progress/{token}` stops it. See
+[Progress and cancellation](../guides/progress.md).
 
 ## Request and response envelopes
 

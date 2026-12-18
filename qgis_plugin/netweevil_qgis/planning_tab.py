@@ -1,13 +1,13 @@
 """Vehicle routing and location-allocation tabs.
 
-Both analyses run as jobs: the request is sent with `async`, the job is
-polled until it ends, and the result becomes memory layers in a group.
+Both analyses run as jobs: the request is sent with `async`, a worker thread
+polls the job until it ends, and the result becomes memory layers in a group.
 """
 
 import json
 import urllib.parse
 
-from qgis.PyQt.QtCore import QSettings, QTimer
+from qgis.PyQt.QtCore import QSettings
 from qgis.PyQt.QtWidgets import (
     QCheckBox,
     QComboBox,
@@ -17,14 +17,12 @@ from qgis.PyQt.QtWidgets import (
     QLabel,
     QLineEdit,
     QPlainTextEdit,
-    QProgressBar,
     QPushButton,
     QVBoxLayout,
     QWidget,
 )
 from qgis.core import (
     QgsCategorizedSymbolRenderer,
-    QgsCoordinateTransform,
     QgsFeature,
     QgsGeometry,
     QgsLineSymbol,
@@ -37,17 +35,17 @@ from qgis.core import (
     QgsTextFormat,
     QgsVectorLayer,
     QgsVectorLayerSimpleLabeling,
-    QgsWkbTypes,
 )
 from qgis.gui import QgsMapLayerComboBox
 
 from . import planning_model as model
-from .compat import GEOM_POINT, LAYER_FILTER_POINT, MSG_WARNING
+from .compat import LAYER_FILTER_GEOMETRY, MSG_WARNING
 from .constants import SETTINGS_PREFIX
-from .request_errors import request_error_message
+from .request_runner import JobFailed, JobRunner
 
 NO_FIELD = "(none)"
 JOB_POLL_MS = 700
+PLANNING_TITLES = {"vrp": "Vehicle routing", "la": "Location-allocation"}
 
 
 class PlanningTabMixin:
@@ -72,30 +70,33 @@ class PlanningTabMixin:
                     break
 
     def planning_points(self, layer, id_combo, selected_only, what, extra_fields=None):
-        """Point rows of a project layer in WGS84: id, lon, lat and the extra raw values."""
-        if layer is None:
-            raise ValueError("choose a point layer for the {}".format(what))
-        if QgsWkbTypes.geometryType(layer.wkbType()) != GEOM_POINT:
-            raise ValueError("layer '{}' is not a point layer".format(layer.name()))
-        features = layer.getSelectedFeatures() if selected_only else layer.getFeatures()
-        id_field = id_combo.currentText().strip()
-        transform = QgsCoordinateTransform(layer.crs(), self.wgs84, QgsProject.instance())
+        """Point rows of a layer in WGS84: id, lon, lat and the extra raw values.
+
+        The layer is a layer of the project or a file opened with File. A
+        feature that is not a single point gives one point.
+        """
+        keys = list(extra_fields or {})
+        loaded = self.read_layer_points(
+            layer,
+            id_combo.currentText().strip(),
+            selected_only,
+            [extra_fields[key].currentText().strip() for key in keys],
+            what=what,
+        )
+        if loaded.cancelled:
+            raise ValueError("reading the {} was cancelled".format(what))
+        self.log_point_notes(what.capitalize(), loaded)
         rows = []
         seen = set()
-        for feature in features:
-            point = transform.transform(self.feature_point(feature))
-            point_id = self.feature_value(feature, id_field) or "{}_{}".format(
-                layer.name(), feature.id()
-            )
+        for point in loaded.points:
+            point_id = point.raw_id or "{}_{}".format(layer.name(), point.fid)
             if point_id in seen:
                 raise ValueError(
                     "the {} have two points with the id '{}'".format(what, point_id)
                 )
             seen.add(point_id)
-            row = {"id": point_id, "lon": point.x(), "lat": point.y()}
-            for key, combo in (extra_fields or {}).items():
-                name = combo.currentText().strip()
-                row[key] = self.feature_value(feature, name) if name and name != NO_FIELD else ""
+            row = {"id": point_id, "lon": point.lon, "lat": point.lat}
+            row.update(zip(keys, point.extras))
             rows.append(row)
         return rows
 
@@ -112,7 +113,7 @@ class PlanningTabMixin:
         return json.loads(body)
 
     def plan_job(self, job_id):
-        """Read progress without blocking the QGIS event loop until completion."""
+        """Read the state of a job. One short call; it does not wait for the end."""
         path = "/v1/workspace/jobs/" + urllib.parse.quote(job_id, safe="")
         return self.http_get_json(self.service_url(path))
 
@@ -129,68 +130,50 @@ class PlanningTabMixin:
         return layer
 
     def start_planning_job(self, kind, endpoint, payload, on_done):
-        """Send a job request and poll it. `kind` is "vrp" or "la"."""
-        if getattr(self, "_planning_job", None) is not None:
-            self.alert("A planning job is running. Wait until it ends.")
-            return False
-        widgets = self._planning_widgets[kind]
-        url = self.service_url(endpoint)
-        self.log("POST {}".format(url))
-        try:
-            _content_type, body = self.http_post_json(url, payload)
-            started = json.loads(body.decode("utf-8"))
-        except Exception as exc:
-            self.alert(request_error_message(exc, self.timeout_seconds()))
-            return False
-        job_id = started.get("job_id") if isinstance(started, dict) else None
-        if not job_id:
-            # The server answered with the result itself.
-            on_done(started)
-            return True
-        self._planning_job = {"kind": kind, "job_id": job_id, "on_done": on_done}
-        widgets["run"].setEnabled(False)
-        widgets["progress"].setRange(0, 0)
-        widgets["progress"].setVisible(True)
-        widgets["status"].setText("Job {} started.".format(job_id))
-        self.planning_job_timer.start(JOB_POLL_MS)
-        return True
+        """Send a job request and follow the job on a worker thread.
 
-    def poll_planning_job(self):
-        job = getattr(self, "_planning_job", None)
-        if job is None:
-            self.planning_job_timer.stop()
-            return
-        widgets = self._planning_widgets[job["kind"]]
-        url = "{}/v1/workspace/jobs/{}".format(
-            self.api_base_url(), urllib.parse.quote(job["job_id"], safe="")
-        )
-        try:
-            record = self.http_get_json(url)
-        except Exception as exc:
-            widgets["status"].setText("Job status could not be read: {}".format(exc))
-            return
-        state = record.get("state")
-        if state == "running":
-            percent = record.get("percent")
-            if isinstance(percent, (int, float)):
-                widgets["progress"].setRange(0, 100)
-                widgets["progress"].setValue(int(max(0, min(100, percent))))
-            else:
-                widgets["progress"].setRange(0, 0)
-            widgets["status"].setText(
-                record.get("message") or record.get("stage") or "Running"
+        `kind` is "vrp" or "la". `on_done(result)` is called on the GUI
+        thread with the result of the job. The shared progress row shows the
+        stage and the percent of the job, and its Cancel button stops it.
+        """
+        widgets = self._planning_widgets[kind]
+        title = PLANNING_TITLES[kind]
+        url = self.service_url(endpoint)
+        base_url = self.api_base_url()
+
+        def job_url(job_id):
+            return "{}/v1/workspace/jobs/{}".format(
+                base_url, urllib.parse.quote(job_id, safe="")
             )
-            return
-        self.planning_job_timer.stop()
-        self._planning_job = None
-        widgets["run"].setEnabled(True)
-        widgets["progress"].setVisible(False)
-        if state == "failed":
-            widgets["status"].setText("The job failed.")
-            self.alert("The job failed: {}".format(record.get("error") or "no reason given"))
-            return
-        widgets["status"].setText("Done.")
-        job["on_done"](record.get("result") or {})
+
+        def finished(result):
+            if result.cancelled:
+                widgets["status"].setText("Cancelled.")
+                self.log("{} cancelled.".format(title))
+                return
+            if not result.ok:
+                if isinstance(result.error, JobFailed):
+                    widgets["status"].setText("The job failed.")
+                    self.alert("The job failed: {}".format(result.error))
+                else:
+                    widgets["status"].setText("The request failed.")
+                    self.alert(result.error_message())
+                return
+            widgets["status"].setText("Done.")
+            on_done(result.value)
+
+        runner = JobRunner(
+            url,
+            payload,
+            job_url,
+            timeout_s=self.timeout_seconds(),
+            poll_interval_s=JOB_POLL_MS / 1000.0,
+        )
+        if not self.start_request(title, runner, finished, finishing="loading the layers"):
+            return False
+        self.log("POST {}".format(url))
+        widgets["status"].setText("Running. The progress row shows the state of the job.")
+        return True
 
     def planning_memory_layer(self, name, geometry, fields, rows):
         """A memory layer in WGS84. `geometry` is "Point" or "LineString"."""
@@ -273,30 +256,24 @@ class PlanningTabMixin:
             self.log("The response could not be saved: {}".format(exc), MSG_WARNING)
 
     def _planning_run_row(self, kind, run_label, run, save_request):
-        """Progress bar, status line and the buttons of a planning tab."""
+        """Status line and the buttons of a planning tab."""
         if not hasattr(self, "_planning_widgets"):
             self._planning_widgets = {}
-            self._planning_job = None
-            self.planning_job_timer = QTimer(self)
-            self.planning_job_timer.timeout.connect(self.poll_planning_job)
         box = QVBoxLayout()
-        progress = QProgressBar()
-        progress.setVisible(False)
         status = QLabel("")
         status.setWordWrap(True)
-        box.addWidget(progress)
         box.addWidget(status)
         row = QHBoxLayout()
         save_button = QPushButton("Save Request")
         save_button.setToolTip("Write the request JSON to disk without running it.")
         save_button.clicked.connect(save_request)
-        run_button = QPushButton(run_label)
+        run_button = self.register_run_button(QPushButton(run_label))
         run_button.clicked.connect(run)
         row.addWidget(save_button)
         row.addStretch(1)
         row.addWidget(run_button)
         box.addLayout(row)
-        self._planning_widgets[kind] = {"progress": progress, "status": status, "run": run_button}
+        self._planning_widgets[kind] = {"status": status, "run": run_button}
         return box
 
     def _planning_advanced(self, placeholder):
@@ -321,9 +298,10 @@ class PlanningTabMixin:
         tab = QWidget()
         layout = QVBoxLayout(tab)
         summary = QLabel(
-            "Assign the jobs of a point layer to a fleet and order the stops of each "
+            "Assign the jobs of a layer to a fleet and order the stops of each "
             "route with the selected profile. Times are seconds on your own clock; "
-            "H:MM or H:MM:SS is accepted too."
+            "H:MM or H:MM:SS is accepted too. The layers come from the project "
+            "or from a file (File...); a line or a polygon gives one point on it."
         )
         summary.setWordWrap(True)
         layout.addWidget(summary)
@@ -331,11 +309,11 @@ class PlanningTabMixin:
         points_group = QGroupBox("Depots and jobs")
         points_form = QFormLayout(points_group)
         self.vrp_depot_layer_combo = QgsMapLayerComboBox()
-        self.vrp_depot_layer_combo.setFilters(LAYER_FILTER_POINT)
+        self.vrp_depot_layer_combo.setFilters(LAYER_FILTER_GEOMETRY)
         self.vrp_depot_layer_combo.setToolTip("The vehicles start and end at the first depot.")
         self.vrp_depot_id_combo = QComboBox()
         self.vrp_job_layer_combo = QgsMapLayerComboBox()
-        self.vrp_job_layer_combo.setFilters(LAYER_FILTER_POINT)
+        self.vrp_job_layer_combo.setFilters(LAYER_FILTER_GEOMETRY)
         self.vrp_job_id_combo = QComboBox()
         self.vrp_job_selected_check = QCheckBox("Use selected jobs only")
         self.vrp_delivery_combo = self._planning_field_combo(
@@ -346,9 +324,11 @@ class PlanningTabMixin:
         )
         self.vrp_earliest_combo = self._planning_field_combo("Earliest start of the service.")
         self.vrp_latest_combo = self._planning_field_combo("Latest start of the service.")
-        points_form.addRow("Depot layer", self.vrp_depot_layer_combo)
+        points_form.addRow(
+            "Depot layer", self.layer_combo_with_file(self.vrp_depot_layer_combo)
+        )
         points_form.addRow("Depot ID field", self.vrp_depot_id_combo)
-        points_form.addRow("Job layer", self.vrp_job_layer_combo)
+        points_form.addRow("Job layer", self.layer_combo_with_file(self.vrp_job_layer_combo))
         points_form.addRow("Job ID field", self.vrp_job_id_combo)
         points_form.addRow("", self.vrp_job_selected_check)
         points_form.addRow("Delivery field", self.vrp_delivery_combo)
@@ -478,8 +458,9 @@ class PlanningTabMixin:
         self.save_settings()
 
     def run_vrp(self):
-        if not self.ensure_service():
-            return
+        self.with_service(self._run_vrp)
+
+    def _run_vrp(self):
         try:
             payload = self.build_vrp_payload()
         except ValueError as exc:
@@ -556,7 +537,9 @@ class PlanningTabMixin:
         layout = QVBoxLayout(tab)
         summary = QLabel(
             "Choose sites from the candidate points and allocate the weighted demand "
-            "points to them by travel time with the selected profile."
+            "points to them by travel time with the selected profile. The layers "
+            "come from the project or from a file (File...); a line or a polygon "
+            "gives one point on it."
         )
         summary.setWordWrap(True)
         layout.addWidget(summary)
@@ -564,13 +547,15 @@ class PlanningTabMixin:
         demand_group = QGroupBox("Demand")
         demand_form = QFormLayout(demand_group)
         self.la_demand_layer_combo = QgsMapLayerComboBox()
-        self.la_demand_layer_combo.setFilters(LAYER_FILTER_POINT)
+        self.la_demand_layer_combo.setFilters(LAYER_FILTER_GEOMETRY)
         self.la_demand_id_combo = QComboBox()
         self.la_weight_combo = self._planning_field_combo(
             "Demand at the point; '(none)' gives each point the weight 1."
         )
         self.la_demand_selected_check = QCheckBox("Use selected features only")
-        demand_form.addRow("Demand layer", self.la_demand_layer_combo)
+        demand_form.addRow(
+            "Demand layer", self.layer_combo_with_file(self.la_demand_layer_combo)
+        )
         demand_form.addRow("ID field", self.la_demand_id_combo)
         demand_form.addRow("Weight field", self.la_weight_combo)
         demand_form.addRow("", self.la_demand_selected_check)
@@ -580,7 +565,8 @@ class PlanningTabMixin:
         candidate_form = QFormLayout(candidate_group)
         self.la_from_demand_check = QCheckBox("Use the demand points as candidates")
         self.la_candidate_layer_combo = QgsMapLayerComboBox()
-        self.la_candidate_layer_combo.setFilters(LAYER_FILTER_POINT)
+        self.la_candidate_layer_combo.setFilters(LAYER_FILTER_GEOMETRY)
+        self.la_candidate_layer_row = self.layer_combo_with_file(self.la_candidate_layer_combo)
         self.la_candidate_id_combo = QComboBox()
         self.la_capacity_combo = self._planning_field_combo(
             "Largest demand weight a site can serve; used with 'Obey site capacities'."
@@ -590,7 +576,7 @@ class PlanningTabMixin:
         )
         self.la_candidate_selected_check = QCheckBox("Use selected features only")
         candidate_form.addRow("", self.la_from_demand_check)
-        candidate_form.addRow("Candidate layer", self.la_candidate_layer_combo)
+        candidate_form.addRow("Candidate layer", self.la_candidate_layer_row)
         candidate_form.addRow("ID field", self.la_candidate_id_combo)
         candidate_form.addRow("Capacity field", self.la_capacity_combo)
         candidate_form.addRow("Fixed cost field", self.la_fixed_cost_combo)
@@ -698,7 +684,7 @@ class PlanningTabMixin:
         problem = self.la_problem_combo.currentData()
         from_demand = self.la_from_demand_check.isChecked()
         for widget in [
-            self.la_candidate_layer_combo,
+            self.la_candidate_layer_row,
             self.la_candidate_id_combo,
             self.la_capacity_combo,
             self.la_fixed_cost_combo,
@@ -762,8 +748,9 @@ class PlanningTabMixin:
         self.save_settings()
 
     def run_location_allocation(self):
-        if not self.ensure_service():
-            return
+        self.with_service(self._run_location_allocation)
+
+    def _run_location_allocation(self):
         try:
             payload = self.build_location_allocation_payload()
         except ValueError as exc:

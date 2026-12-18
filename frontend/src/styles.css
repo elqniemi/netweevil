@@ -1188,6 +1188,35 @@ p.error-text {
   gap: var(--space-3);
 }
 
+/* Points from a file: the button, the read options, and one line for the loaded set. */
+.point-file {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  border-radius: var(--radius);
+  outline: 1px dashed transparent;
+  outline-offset: var(--space-1);
+}
+
+.point-file.is-over {
+  outline-color: var(--accent);
+  background: var(--accent-soft);
+}
+
+.point-file-row,
+.point-file-summary {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+}
+
+.point-file-summary > span {
+  flex: 1;
+  min-width: 0;
+  font-size: var(--text-sm);
+  overflow-wrap: anywhere;
+}
+
 .slot-actions {
   display: flex;
   align-items: center;
@@ -1648,6 +1677,35 @@ summary {
   padding-top: 0;
 }
 
+/* A running analysis: the bar, then what runs, how far and for how long, and Cancel. */
+.run-progress {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+}
+
+.run-progress-line {
+  display: flex;
+  align-items: center;
+  gap: var(--space-4);
+  min-height: var(--control-h-sm);
+}
+
+.run-progress-text {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0 var(--space-4);
+  flex: 1;
+  min-width: 0;
+  color: var(--text-2);
+  font-size: var(--text-sm);
+}
+
+.run-progress-text > span:first-child {
+  color: var(--text);
+  overflow-wrap: anywhere;
+}
+
 .run-row {
   display: flex;
   align-items: center;
@@ -1784,17 +1842,6 @@ summary {
   color: var(--text-2);
   font-size: var(--text-sm);
   overflow-wrap: anywhere;
-}
-
-/* The stage of a running job, under the progress bar. */
-.results-job {
-  display: flex;
-  justify-content: space-between;
-  gap: var(--space-4);
-  margin: var(--space-3) 0 var(--space-4);
-  color: var(--text-2);
-  font-size: var(--text-sm);
-  font-variant-numeric: tabular-nums;
 }
 
 .tabs {

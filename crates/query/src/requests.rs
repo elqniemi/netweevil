@@ -97,6 +97,14 @@ pub struct TemporalRequestOptions {
     /// but request-scoped like `avoid`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cost_model: Option<CostModel>,
+    /// Memory the analysis may use for its search state and for results it
+    /// has not handed over yet, such as `"2GB"`. Setting it selects the
+    /// low-memory mode of the batch analyses, which works through the
+    /// request in blocks and returns the same result. Absent (the default)
+    /// the analysis holds its whole state at once. Not temporal, but
+    /// request-scoped like `avoid`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub memory_budget: Option<MemoryBudget>,
 }
 
 /// Permission to return a route that is not the optimum, in exchange for a
@@ -169,6 +177,7 @@ impl Default for TemporalRequestOptions {
             traffic: TrafficMode::Auto,
             approximation: None,
             cost_model: None,
+            memory_budget: None,
         }
     }
 }
@@ -473,6 +482,9 @@ pub enum ServiceAreaMultiOriginMode {
     Merge,
     Overlap,
     Cut,
+    /// One band per number of origins that reach a span, with that number
+    /// in `facilities_reachable`.
+    Count,
 }
 
 /// `outbound` covers what the origins reach; `inbound` covers every position

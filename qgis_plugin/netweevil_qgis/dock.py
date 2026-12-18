@@ -30,6 +30,8 @@ from .connection import ConnectionMixin
 from .constants import SETTINGS_PREFIX
 from .map_points import MapPointsMixin
 from .planning_tab import PlanningTabMixin
+from .point_sources import PointSourcesMixin
+from .request_ui import RequestsMixin
 from .results import ResultsMixin
 from .route_tab import RouteTabMixin
 from .runs_tab import RunsTabMixin
@@ -43,7 +45,9 @@ from .trip_tab import TripTabMixin
 
 class NetweevilDock(
     ConnectionMixin,
+    RequestsMixin,
     MapPointsMixin,
+    PointSourcesMixin,
     AdvancedControlsMixin,
     TemporalControlsMixin,
     RouteTabMixin,
@@ -63,6 +67,10 @@ class NetweevilDock(
         self.iface = iface
         self.action = action
         self.service_info = None
+        # The running request for the service description, and the calls
+        # that wait for its answer.
+        self._service_probe = None
+        self._service_waiters = []
         self.temp_layers_dir = Path(tempfile.gettempdir()) / "netweevil_qgis_layers"
         self.temp_layers_dir.mkdir(parents=True, exist_ok=True)
         self.wgs84 = QgsCoordinateReferenceSystem("EPSG:4326")
@@ -87,6 +95,7 @@ class NetweevilDock(
         self.resize(760, 860)
         self.setAutoFillBackground(True)
 
+        self._init_requests()
         container = self._build_ui()
         container.setAutoFillBackground(True)
         container.setAttribute(qt_widget_attribute("WA_StyledBackground"), True)
@@ -123,6 +132,9 @@ class NetweevilDock(
         self.tabs.addTab(self._wrap_tab_scroll(self._build_runs_tab()), "Runs")
         self.tabs.addTab(self._wrap_tab_scroll(self._build_settings_tab()), "Settings")
         layout.addWidget(self.tabs, stretch=4)
+
+        # One row for the progress of the running request, with Cancel.
+        layout.addWidget(self._build_progress_row())
 
         action_row = QHBoxLayout()
         zoom_output_button = QPushButton("Zoom To Last Output")
@@ -343,13 +355,19 @@ class NetweevilDock(
         self.log(message, MSG_WARNING)
 
     def cleanup(self):
+        """Called when the dock closes and when the plugin unloads."""
         self.finish_point_pick()
+        # Cancel the running requests and stop their timer first. After this
+        # no continuation of a request runs, so none can touch a widget of a
+        # dock that is closed or deleted.
+        self.shutdown_requests()
+        self._service_probe = None
+        self._service_waiters = []
         if hasattr(self, "sim_status_timer"):
             self.sim_status_timer.stop()
+            self.sim_reset_requests()
         if hasattr(self, "sim_playback_timer"):
             self.sim_playback_timer.stop()
-        if hasattr(self, "planning_job_timer"):
-            self.planning_job_timer.stop()
         for marker in [self.origin_marker, self.destination_marker]:
             if marker is not None:
                 marker.hide()

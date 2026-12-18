@@ -6,6 +6,9 @@ All notable changes to NetWeevil are in this file.
 
 ### Fixed
 
+- QGIS plugin: QGIS no longer freezes while an analysis runs (#8). Requests,
+  downloads and the reading of results run on a background thread. One
+  analysis runs at a time and the run buttons are disabled until it ends.
 - Transit routes now prefer fewer transfers at equal door-to-door times.
   When those also tie, depart-after searches prefer a shorter final street
   leg and arrive-by searches prefer a shorter initial street leg.
@@ -18,12 +21,77 @@ All notable changes to NetWeevil are in this file.
 
 ### Added
 
+- Progress and cancellation for long analyses. An analysis request with the
+  header `X-NetWeevil-Progress: <token>` reports its stage, its count and its
+  elapsed time on `GET /v1/progress/{token}`. `DELETE /v1/progress/{token}`
+  asks the analysis to stop; its request then answers with status 409. An
+  analysis with a token also stops when its client closes the connection.
+  The commands under `analyze`, `plan` and `experiment` show a progress line
+  on stderr (`--progress auto`, `on` or `off`). The handle behind both is
+  `netweevil_core::progress`. See the guide "Progress and cancellation".
+- Points of an analysis from GIS files. `analyze od`, `matrix`,
+  `accessibility` and `service-area` read their points from GeoJSON, CSV,
+  GeoPackage and GeoParquet files (`--pairs`, `--origins`, `--destinations`
+  and `--destination`, with `--origins-layer`, `--destinations-layer`,
+  `--pairs-layer`, `--id-column` and `--crs`). Request documents of the
+  command line name a file in place of a point list: `origins_file`,
+  `destinations_file`, `points_file`, `stops_file`, `waypoints_file`,
+  `origin_file`, `destination_file` and `pairs_file`. A file in another
+  coordinate system is reprojected. A line gives a pair from its first to its
+  last vertex; an area gives its centre, with a warning.
+  `POST /v1/points/read` reads an uploaded file and returns its points, for
+  clients that have no GIS reader. See the guide "Points from GIS files".
+- Low-memory mode for the batch analyses. `analyze matrix`, `od`,
+  `accessibility` and `service-area` take `--memory-budget <SIZE>` (`512MB`,
+  `2GB` or a number of bytes, at least `64MB`). Request documents and the
+  HTTP API take the field `memory_budget`, and `NETWEEVIL_MEMORY_BUDGET` sets
+  it for every request that carries none. With a budget the engine works
+  through the request in blocks of neighbouring points and gives the same
+  result. A matrix or OD batch written to a `.csv` file is written block by
+  block, in block order, without route geometry unless the request asks for
+  it; such a matrix can have more than 4,000,000 cells. The budget does not
+  count the mapped network files or a result that is built in one piece. A
+  1000 × 1000 matrix of the Netherlands took 62 s and 1.9 GB of allocated
+  memory with `--memory-budget 1GB`, against 44 s and 5.8 GB in the default
+  mode. See the guide "Low-memory mode".
+- `execute_matrix_blocks` and `execute_od_blocks` hand finished blocks of a
+  matrix or OD batch to a sink. `netweevil_report::MatrixCsvStream` and
+  `OdCsvStream` write them as CSV.
+- QGIS plugin: a progress row below the tabs shows the stage, the amount done,
+  the percentage and the elapsed time of the running analysis, then the
+  download of the answer. **Cancel** stops the request and asks the API to
+  stop the analysis. With an API that has no progress endpoint, the bar shows
+  work in progress without an amount.
+- QGIS plugin: every tab that takes points reads them from a layer of the
+  project or from a file that QGIS opens (GeoPackage, GeoJSON, Shapefile,
+  FlatGeobuf, KML, CSV with coordinate or WKT columns). The file is not added
+  to the project. An ID field can be chosen. Lines and polygons give one point
+  each, and the plugin says how many features it reduced or skipped.
+- QGIS plugin: OD pairs can come from the lines of a layer or file. Each line
+  is one pair from its first vertex to its last vertex.
+- Web console: a progress bar shows the stage, the amount done, the share and
+  the elapsed time of a running analysis. **Cancel** and the Escape key ask
+  the API to stop it. The progress polls are not part of the performance
+  readout.
+- Web console: the analysis forms load their points from GeoJSON, CSV,
+  GeoPackage and GeoParquet files through `POST /v1/points/read`: single
+  points, start and end pairs from two files matched by id or by order, the
+  stops of a route with waypoints, and the tables of the vehicle routing and
+  location-allocation forms.
+- Browser app: points come from GeoPackage and GeoParquet files too, and
+  routes can be loaded from a file.
 - QGIS plugin: the Service Area tab takes any number of origins (the limit of
   500 lines is gone) and has a **Max geometry points** field for
   `returns.max_geometry_points` of road and transit service areas. **Add
   Selected Features** adds a large selection in one step. A request that gets
   no answer in time names the **Timeout seconds** setting. Contributed by
   Jan Köper (#7).
+- Service areas take `multi_origin_mode: count`. The result has one band for
+  each number of origins that reach a part of the network, with that number
+  in the new `facilities_reachable` column. Parts that only one facility
+  reaches show which facilities cannot close without leaving a gap. The QGIS
+  Service Area tab offers it as "Count" and colours the areas by that number.
+  Contributed by Jan Köper (#9).
 
 - Run scenario plans and read their results from the Python package. The QGIS
   Python console can start a plan, check its job and load a comparison layer.
@@ -719,6 +787,19 @@ All notable changes to NetWeevil are in this file.
 
 ### Changed
 
+- The analyses that take point lists accept request bodies up to 256 MB
+  (matrix, OD, service area, accessibility, batches, map matching, vehicle
+  routing, location-allocation and scenario batches). The limit was 2 MB,
+  which a service area of about 30,000 origins reached.
+- QGIS plugin: **Timeout seconds** is now the longest time without a sign of
+  life from the API. An analysis that reports progress can run longer. An API
+  that reports no progress has this long to answer.
+- QGIS plugin: layer lists for points show every layer with a geometry, not
+  only point layers. Ids added to the origin list and the stop list are made
+  unique.
+- QGIS plugin: the log shows at most 500 messages of one result.
+- Browser app: the progress bar shows from the start of a run, with the
+  elapsed time and the stage and amount that the engine reports.
 - `dataset import` from OSM needs about a third of the memory and less time.
   The Netherlands extract peaks at 3.6 GB instead of 11.1 GB and takes 237 s
   instead of 334 s. The bundles are the same. Topology, names and elevation

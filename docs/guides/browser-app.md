@@ -78,8 +78,26 @@ A GTFS feed (`.zip`) is added the same way and enables the transit
 analyses. A GeoPackage network (`.gpkg`) is imported together with its
 mapping file (`.yml`, see [Datasets](datasets.md)); the form asks for it.
 The Detail option of the import form compacts the network
-(`compaction.tolerance_m` of the import request, 1 m or 5 m). Points for a matrix, a service area or vehicle routing can be
-loaded from a CSV or GeoJSON file.
+(`compaction.tolerance_m` of the import request, 1 m or 5 m).
+
+The points of an analysis (matrix origins and destinations, service-area
+and accessibility origins, trip stops and other point lists) can be loaded
+from a CSV, GeoJSON, GeoPackage or GeoParquet file with the **File** button
+of the list. The page reads CSV and GeoJSON itself, at most 50,000 points.
+The engine reads GeoPackage and GeoParquet; an area becomes the centre of
+its outline, and a note says how many. **File options** names the table of a
+GeoPackage and the column with the point ids. A list of one point takes the
+first point of the file. **Load routes from files** under the routes pairs
+a file of origins with a file of destinations, by id or by order, and the
+waypoints tool takes the stops of one route from a file (at most 100).
+
+While an analysis runs, a bar shows above the run button with the time since
+the start, and **Cancel** stops the run. The engine reports the stage of an
+analysis and how far it is; the stages are listed in
+[Progress and cancellation](progress.md#stages). A request that is shared
+among workers shows the report of the worker that spoke last. An analysis
+without stages slides the bar until the answer arrives. Imports, a matrix
+written to a file in parts and a simulation report how far they are.
 
 The link button copies an address that holds the chosen analysis, its
 points and its options. It opens the same view on a computer that has the

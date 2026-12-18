@@ -313,6 +313,20 @@ async fn read_body(request: Request) -> Result<(Parts, Bytes), Box<Response>> {
 }
 
 async fn with_plan(State(planned): State<Arc<Planned>>, request: Request, next: Next) -> Response {
+    match crate::progress::token_of(request.headers()) {
+        Ok(None) => plan_or_pass(planned, request, next).await,
+        Ok(Some(token)) => {
+            let workspace = Arc::clone(&planned.state.workspace);
+            let work = plan_or_pass(planned, request, next);
+            crate::progress::tracked(&workspace, token, work).await
+        }
+        Err(error) => error.into_response(),
+    }
+}
+
+/// Answers a request that names a scenario or a plan, and passes any other
+/// on to its handler.
+async fn plan_or_pass(planned: Arc<Planned>, request: Request, next: Next) -> Response {
     let get = request.method() == Method::GET;
     let asked = if get || planned.analysis.is_arrow() {
         query_members(request.uri())

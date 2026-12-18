@@ -41,6 +41,7 @@ pub(crate) fn line(text: String) {
             .unwrap_or_else(|e| e.into_inner())
             .push(text);
     } else {
+        crate::progress_bar::clear_line();
         std::println!("{text}");
     }
 }

@@ -6,6 +6,8 @@
 use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
+// Only the Unix-only CLI reference test runs a command.
+#[cfg(unix)]
 use std::process::Command;
 
 fn repository() -> PathBuf {
@@ -15,8 +17,11 @@ fn repository() -> PathBuf {
         .expect("the workspace root exists")
 }
 
+/// The file with LF line endings, also from a Windows checkout with CRLF.
 fn read(path: &Path) -> String {
-    fs::read_to_string(path).unwrap_or_else(|error| panic!("reading {}: {error}", path.display()))
+    fs::read_to_string(path)
+        .unwrap_or_else(|error| panic!("reading {}: {error}", path.display()))
+        .replace("\r\n", "\n")
 }
 
 /// Directory names under `crates/` that hold a `Cargo.toml`.

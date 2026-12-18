@@ -21,6 +21,7 @@ pub mod junction;
 pub mod local_frame;
 pub mod metrics;
 mod private_copy;
+pub mod progress;
 pub mod regions;
 pub mod routing_graph;
 pub mod temporal;

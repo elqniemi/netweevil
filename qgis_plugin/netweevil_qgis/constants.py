@@ -18,6 +18,11 @@ class MatrixSourceMode:
     FILE = "file"
 
 
+class OdSource:
+    FILE = "file"
+    LINES = "lines"
+
+
 class PickTarget:
     ORIGIN = "origin"
     DESTINATION = "destination"

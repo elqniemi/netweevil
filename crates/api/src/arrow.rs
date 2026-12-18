@@ -461,7 +461,7 @@ async fn stream_response(
     // One block waits in the channel while the next is computed; a reader
     // that falls behind blocks the producer in `blocking_send`.
     let (sender, mut receiver) = mpsc::channel::<Result<Vec<u8>>>(1);
-    tokio::task::spawn_blocking(move || {
+    tokio::task::spawn_blocking(crate::progress::in_scope(move || {
         let _permit = permit;
         let mut encoder = match IpcStreamEncoder::new(&schema) {
             Ok(encoder) => encoder,
@@ -503,7 +503,7 @@ async fn stream_response(
             }
         }
         let _ = sender.blocking_send(Ok(pending));
-    });
+    }));
     let first = match receiver.recv().await {
         Some(Ok(bytes)) => bytes,
         Some(Err(error)) => {

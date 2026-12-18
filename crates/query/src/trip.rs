@@ -365,7 +365,7 @@ fn trip_stop_matrix(
         origins,
         destinations,
         request.snap.max_distance_m,
-    ))
+    )?)
 }
 
 /// Departure and arrival candidates of a stop, as route requests snap them.
@@ -426,7 +426,7 @@ pub(crate) fn stop_matrix(
     origins: Vec<Vec<SnappedPoint>>,
     destinations: Vec<Vec<SnappedPoint>>,
     snap_max_distance_m: f64,
-) -> StopMatrix {
+) -> std::result::Result<StopMatrix, netweevil_core::progress::Cancelled> {
     let count = origins.len();
     let rows = (0..count)
         .filter(|&stop| !origins[stop].is_empty())
@@ -460,7 +460,7 @@ pub(crate) fn stop_matrix(
                 )
             })
         },
-    );
+    )?;
     let mut cost = vec![f64::INFINITY; count * count];
     let mut time = vec![f64::INFINITY; count * count];
     for stop in 0..count {
@@ -473,14 +473,14 @@ pub(crate) fn stop_matrix(
             time[row * count + column] = cell_time;
         }
     }
-    StopMatrix {
+    Ok(StopMatrix {
         count,
         cost,
         time,
         origins,
         destinations,
         snap_max_distance_m,
-    }
+    })
 }
 
 /// Service times, windows and earliest start, per request stop.
@@ -623,6 +623,7 @@ fn route_trip_legs(
         &pairs,
         matrix.snap_max_distance_m,
         &request.returns,
+        "trip legs",
         |index, route| {
             let (from, to) = pairs[index];
             let mut route = route.cloned().map_err(|error| {
@@ -635,7 +636,7 @@ fn route_trip_legs(
             route.route_id = format!("{}:{index}", request.trip_id);
             Ok(route)
         },
-    )
+    )?
     .into_iter()
     .collect()
 }

@@ -2,6 +2,7 @@
 //! API inside a WebAssembly module this way; native code and tests can use
 //! it to drive the same handlers the HTTP server exposes.
 
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
 
 use anyhow::{Context, Result};
@@ -29,8 +30,16 @@ static JOB_PROGRESS_HOOK: OnceLock<fn(&JobProgress<'_>)> = OnceLock::new();
 /// made. A host that runs jobs in place (one thread) cannot poll
 /// `/v1/workspace/jobs` while a job runs, so it listens here instead. The
 /// first registration wins.
+///
+/// An analysis request with an `X-NetWeevil-Progress` header reports here
+/// too, as a job whose id is the token of the header.
 pub fn set_job_progress_hook(hook: fn(&JobProgress<'_>)) {
     let _ = JOB_PROGRESS_HOOK.set(hook);
+}
+
+/// Whether a host listens to progress reports.
+pub(crate) fn has_job_progress_hook() -> bool {
+    JOB_PROGRESS_HOOK.get().is_some()
 }
 
 pub(crate) fn report_job_progress(progress: &JobProgress<'_>) {
@@ -164,6 +173,16 @@ impl InProcessApi {
         let mut request = Request::builder().method(method).uri(path_and_query);
         if let Some(content_type) = content_type {
             request = request.header(header::CONTENT_TYPE, content_type);
+        }
+        // A host that listens to progress reports gets those of analyses
+        // too: the call names a progress token of its own.
+        if method.eq_ignore_ascii_case("POST") && has_job_progress_hook() {
+            static CALLS: AtomicU64 = AtomicU64::new(0);
+            let call = CALLS.fetch_add(1, Ordering::Relaxed);
+            request = request.header(
+                crate::progress::PROGRESS_HEADER,
+                format!("in-process-{call}"),
+            );
         }
         let request = request
             .body(Body::from(body))

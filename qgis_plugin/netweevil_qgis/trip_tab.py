@@ -15,11 +15,11 @@ from qgis.PyQt.QtWidgets import (
     QVBoxLayout,
     QWidget,
 )
-from qgis.core import QgsCoordinateTransform, QgsProject, QgsWkbTypes
 from qgis.gui import QgsMapLayerComboBox
 
-from .compat import GEOM_POINT, LAYER_FILTER_POINT
+from .compat import LAYER_FILTER_GEOMETRY
 from .constants import PickTarget, ResponseFormat, TripStopSource
+from .point_data import append_points, loaded_message
 
 TRIP_MIN_STOPS = 2
 TRIP_MAX_STOPS = 2000
@@ -159,7 +159,7 @@ class TripTabMixin:
         save_request_button = QPushButton("Save Request")
         save_request_button.setToolTip("Write the request JSON to disk without running it.")
         save_request_button.clicked.connect(self.write_trip_request)
-        run_trip_button = QPushButton("Run Trip")
+        run_trip_button = self.register_run_button(QPushButton("Run Trip"))
         run_trip_button.clicked.connect(self.run_trip)
         button_row.addWidget(save_request_button)
         button_row.addStretch(1)
@@ -179,7 +179,7 @@ class TripTabMixin:
         source_form = QFormLayout()
         self.trip_stop_source_combo = QComboBox()
         self.trip_stop_source_combo.addItem("Stop list", TripStopSource.LIST)
-        self.trip_stop_source_combo.addItem("Loaded point layer", TripStopSource.LAYER)
+        self.trip_stop_source_combo.addItem("Layer or file", TripStopSource.LAYER)
         source_form.addRow("Source", self.trip_stop_source_combo)
         layout.addLayout(source_form)
 
@@ -213,16 +213,24 @@ class TripTabMixin:
         pick_button.clicked.connect(lambda: self.begin_point_pick(PickTarget.TRIP_STOP))
         add_selected_button = QPushButton("Add Selected Features")
         add_selected_button.setToolTip(
-            "Append every selected feature of the active point layer. Fields "
+            "Append every selected feature of the active layer. Fields "
             "named service_s, earliest_s, and latest_s are copied when present."
         )
         add_selected_button.clicked.connect(self.add_trip_stops_from_selected_features)
+        add_source_button = QPushButton("Add From Layer or File...")
+        add_source_button.setToolTip(
+            "Append the features of a layer of the project, or of a file. You "
+            "choose the field with the ids. Fields named service_s, "
+            "earliest_s, and latest_s are copied when present."
+        )
+        add_source_button.clicked.connect(self.add_trip_stops_from_source)
         use_route_button = QPushButton("Use Route Start + End")
         use_route_button.clicked.connect(self.use_route_points_for_trip)
         clear_button = QPushButton("Clear Stops")
         clear_button.clicked.connect(self.clear_trip_stops)
         list_buttons.addWidget(pick_button)
         list_buttons.addWidget(add_selected_button)
+        list_buttons.addWidget(add_source_button)
         list_buttons.addWidget(use_route_button)
         list_buttons.addWidget(clear_button)
         list_buttons.addStretch(1)
@@ -233,7 +241,7 @@ class TripTabMixin:
         layer_form = QFormLayout(self.trip_stop_layer_widget)
         layer_form.setContentsMargins(0, 0, 0, 0)
         self.trip_layer_combo = QgsMapLayerComboBox()
-        self.trip_layer_combo.setFilters(LAYER_FILTER_POINT)
+        self.trip_layer_combo.setFilters(LAYER_FILTER_GEOMETRY)
         self.trip_id_field_combo = QComboBox()
         self.trip_selected_only_check = QCheckBox("Use selected features only")
         self.trip_service_field_combo = QComboBox()
@@ -250,10 +258,10 @@ class TripTabMixin:
         )
         layer_note = QLabel(
             "Stops follow the layer's feature order, which matters for the "
-            "fixed start/end modes."
+            "fixed start/end modes. A line or a polygon gives one point on it."
         )
         layer_note.setWordWrap(True)
-        layer_form.addRow("Point layer", self.trip_layer_combo)
+        layer_form.addRow("Layer", self.layer_combo_with_file(self.trip_layer_combo))
         layer_form.addRow("ID field", self.trip_id_field_combo)
         layer_form.addRow("", self.trip_selected_only_check)
         layer_form.addRow("Service s field", self.trip_service_field_combo)
@@ -354,43 +362,64 @@ class TripTabMixin:
         )
 
     def add_trip_stops_from_selected_features(self):
-        layer = self.iface.activeLayer()
-        if layer is None:
-            self.alert("Select a point layer with one or more selected features first.")
-            return
-        if QgsWkbTypes.geometryType(layer.wkbType()) != GEOM_POINT:
-            self.alert("The active layer must be a point layer.")
-            return
-        if not layer.selectedFeatureIds():
-            self.alert("Select one or more point features in the active layer.")
+        layer = self.active_layer_selection("stops")
+        if layer is not None:
+            self.add_trip_stops_from_layer(layer, "", True)
+
+    def add_trip_stops_from_source(self):
+        source = self.choose_point_source(
+            "Trip stops from a layer or file",
+            "Each feature of the source becomes one stop, in the order of the "
+            "source. Fields named service_s, earliest_s and latest_s are copied.",
+        )
+        if source is not None:
+            self.add_trip_stops_from_layer(source.layer, source.id_field, source.selected_only)
+
+    def add_trip_stops_from_layer(self, layer, id_field, selected_only):
+        """Append the points of a layer to the stop list and say what was added."""
+        if not hasattr(layer, "fields"):
+            self.alert("Choose a layer with a geometry for the stops.")
             return
         field_names = {field.name().lower(): field.name() for field in layer.fields()}
         extra_fields = [
-            next((field_names[name] for name in names if name in field_names), None)
+            next((field_names[name] for name in names if name in field_names), "")
             for names in (
                 TRIP_SERVICE_FIELD_NAMES,
                 TRIP_EARLIEST_FIELD_NAMES,
                 TRIP_LATEST_FIELD_NAMES,
             )
         ]
-        try:
-            transform = QgsCoordinateTransform(layer.crs(), self.wgs84, QgsProject.instance())
-            added = 0
-            for feature in layer.getSelectedFeatures():
-                point = transform.transform(self.feature_point(feature))
-                extras = [
-                    self.feature_value(feature, field_name) if field_name else ""
-                    for field_name in extra_fields
-                ]
-                self.append_trip_stop(
-                    self.feature_label(feature, "stop"), point.x(), point.y(), extras
-                )
-                added += 1
-        except Exception as exc:
-            self.alert("Failed to append selected trip stops: {}".format(exc))
+        # The list holds no more lines than a trip has stops, so a longer
+        # source is not read at all.
+        room = max(0, TRIP_MAX_STOPS - self.trip_stop_line_count())
+        loaded = self.read_points_or_alert(
+            layer, id_field, selected_only, extra_fields, limit=room + 1, what="stops"
+        )
+        if loaded is None:
             return
+        if len(loaded.points) > room:
+            self.alert(
+                "A trip supports at most {} stops. The list has {} and '{}' has "
+                "more than the {} that still fit. Nothing was added.".format(
+                    TRIP_MAX_STOPS, self.trip_stop_line_count(), loaded.source, room
+                )
+            )
+            return
+        # One update for the whole list, as for the service-area origins.
+        text, added, renamed = append_points(
+            self.trip_stops_edit.toPlainText(),
+            [
+                (point.raw_id or "stop_{}".format(point.fid), point.lon, point.lat, point.extras)
+                for point in loaded.points
+            ],
+            "stop",
+        )
+        self.trip_stops_edit.setPlainText(text)
         self.trip_pick_status_label.setText(
-            "Added {} stop(s) from '{}'.".format(added, layer.name())
+            loaded_message(
+                added, "stop", loaded.source, loaded.reduced, loaded.skipped, renamed,
+                loaded.no_crs,
+            )
         )
 
     def parse_trip_clock(self, raw_value, label):
@@ -466,14 +495,6 @@ class TripTabMixin:
 
     def build_trip_stops_from_layer(self):
         layer = self.trip_layer_combo.currentLayer()
-        if layer is None:
-            raise ValueError("choose a point layer for the trip stops")
-        if QgsWkbTypes.geometryType(layer.wkbType()) != GEOM_POINT:
-            raise ValueError("trip stop layer '{}' is not a point layer".format(layer.name()))
-        if self.trip_selected_only_check.isChecked():
-            feature_iter = layer.getSelectedFeatures()
-        else:
-            feature_iter = layer.getFeatures()
         id_field = self.trip_id_field_combo.currentText().strip()
         extra_fields = [
             combo.currentText().strip()
@@ -483,18 +504,30 @@ class TripTabMixin:
                 self.trip_latest_field_combo,
             )
         ]
-        transform = QgsCoordinateTransform(layer.crs(), self.wgs84, QgsProject.instance())
-        stops = []
-        for feature in feature_iter:
-            point = transform.transform(self.feature_point(feature))
-            point_id = self.feature_value(feature, id_field) or "{}_{}".format(
-                layer.name(), feature.id()
+        # One more than a trip takes is enough to see that there are too many.
+        loaded = self.read_layer_points(
+            layer,
+            id_field,
+            self.trip_selected_only_check.isChecked(),
+            extra_fields,
+            limit=TRIP_MAX_STOPS + 1,
+            what="trip stops",
+        )
+        if loaded.cancelled:
+            raise ValueError("reading the trip stops was cancelled")
+        if len(loaded.points) > TRIP_MAX_STOPS:
+            raise ValueError(
+                "A trip supports at most {} stops; '{}' has {}.".format(
+                    TRIP_MAX_STOPS,
+                    loaded.source,
+                    loaded.total if loaded.total > TRIP_MAX_STOPS else "more",
+                )
             )
-            extras = [
-                self.feature_value(feature, name) if name and name != TRIP_NO_FIELD else ""
-                for name in extra_fields
-            ]
-            stops.append(self.build_trip_stop(point_id, point.x(), point.y(), *extras))
+        self.log_point_notes("Trip stops", loaded)
+        stops = []
+        for point in loaded.points:
+            point_id = point.raw_id or "{}_{}".format(layer.name(), point.fid)
+            stops.append(self.build_trip_stop(point_id, point.lon, point.lat, *point.extras))
         return stops
 
     def build_trip_stops(self):
@@ -563,8 +596,9 @@ class TripTabMixin:
         self.save_settings()
 
     def run_trip(self):
-        if not self.ensure_service():
-            return
+        self.with_service(self._run_trip)
+
+    def _run_trip(self):
         try:
             payload = {"request": self.build_trip_request()}
         except ValueError as exc:
@@ -582,13 +616,17 @@ class TripTabMixin:
                 payload["request"]["mode"],
             )
         )
-        if self.execute_api_request(
+
+        def succeeded():
+            if self.trip_auto_increment_check.isChecked():
+                self.prepare_next_trip_defaults()
+
+        self.start_api_request(
             endpoint="/v1/trip",
             payload=payload,
             output_path=self.trip_output_path_edit.text(),
             layer_name=payload["request"]["trip_id"] or "netweevil_trip",
             analysis_kind="trip",
             response_format_override=ResponseFormat.JSON,
-        ):
-            if self.trip_auto_increment_check.isChecked():
-                self.prepare_next_trip_defaults()
+            on_success=succeeded,
+        )

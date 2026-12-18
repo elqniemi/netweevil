@@ -17,6 +17,10 @@ pub enum ServiceAreaGeometryType {
 pub struct ServiceAreaFeature {
     #[serde(default)]
     pub origin_id: Option<String>,
+    /// How many origins reach this feature. Set with
+    /// `multi_origin_mode: count`.
+    #[serde(default)]
+    pub facilities_reachable: Option<u32>,
     #[serde(default)]
     pub band_start_limit: Option<f64>,
     #[serde(default)]

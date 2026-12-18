@@ -3,7 +3,13 @@
 from qgis.PyQt.QtCore import QSettings
 from qgis.core import QgsProject
 
-from .constants import SETTINGS_PREFIX, ResponseFormat, MatrixSourceMode, TripStopSource
+from .constants import (
+    SETTINGS_PREFIX,
+    MatrixSourceMode,
+    OdSource,
+    ResponseFormat,
+    TripStopSource,
+)
 
 
 class SettingsIoMixin:
@@ -78,7 +84,10 @@ class SettingsIoMixin:
             "transit_network_walk_geometry": self.transit_network_walk_geometry_check.isChecked(),
             "transit_include_stops": self.transit_include_stops_check.isChecked(),
             "transit_include_stop_segments": self.transit_include_stop_segments_check.isChecked(),
+            "od_source": self.od_source_combo.currentData(),
             "od_pairs_path": self.od_pairs_path_edit.text().strip(),
+            "od_lines_id_field": self.od_lines_id_field_combo.currentText().strip(),
+            "od_lines_selected_only": self.od_lines_selected_only_check.isChecked(),
             "od_output_path": self.od_output_path_edit.text().strip(),
             "matrix_output_path": self.matrix_output_path_edit.text().strip(),
             "matrix_origins_mode": self.matrix_origins_mode_combo.currentData(),
@@ -171,6 +180,11 @@ class SettingsIoMixin:
             settings.setValue(
                 "{}/trip_layer_id".format(SETTINGS_PREFIX),
                 self.trip_layer_combo.currentLayer().id(),
+            )
+        if self.od_lines_layer_combo.currentLayer() is not None:
+            settings.setValue(
+                "{}/od_lines_layer_id".format(SETTINGS_PREFIX),
+                self.od_lines_layer_combo.currentLayer().id(),
             )
         self.save_planning_settings()
 
@@ -393,6 +407,22 @@ class SettingsIoMixin:
         self.od_pairs_path_edit.setText(
             self.read_setting("od_pairs_path", self.od_pairs_path_edit.text())
         )
+        self.set_combo_by_data(
+            self.od_source_combo, self.read_setting("od_source", OdSource.FILE)
+        )
+        self.restore_layer_selection(
+            self.od_lines_layer_combo, self.read_setting("od_lines_layer_id", "")
+        )
+        self.populate_id_fields(
+            self.od_lines_layer_combo.currentLayer(), self.od_lines_id_field_combo
+        )
+        self.set_combo_by_text(
+            self.od_lines_id_field_combo, self.read_setting("od_lines_id_field", "(auto)")
+        )
+        self.od_lines_selected_only_check.setChecked(
+            self.read_bool_setting("od_lines_selected_only", False)
+        )
+        self.update_od_source_visibility()
         self.od_output_path_edit.setText(
             self.read_setting("od_output_path", self.od_output_path_edit.text())
         )
@@ -586,7 +616,7 @@ class SettingsIoMixin:
         )
         self.update_matrix_source_visibility(
             self.matrix_origins_mode_combo,
-            self.matrix_origins_layer_combo,
+            self.matrix_origins_layer_row,
             self.matrix_origins_point_layer_label,
             self.matrix_origins_id_field_combo,
             self.matrix_origins_id_field_label,
@@ -596,7 +626,7 @@ class SettingsIoMixin:
         )
         self.update_matrix_source_visibility(
             self.matrix_destinations_mode_combo,
-            self.matrix_destinations_layer_combo,
+            self.matrix_destinations_layer_row,
             self.matrix_destinations_point_layer_label,
             self.matrix_destinations_id_field_combo,
             self.matrix_destinations_id_field_label,
