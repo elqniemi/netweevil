@@ -953,3 +953,79 @@ fn gis_readers_give_points_and_pairs_of_a_geojson_file() {
     );
     let _ = fs::remove_dir_all(&folder);
 }
+
+#[test]
+fn batch_commands_take_a_memory_budget() {
+    let budget = Some("512MB".parse::<netweevil_query::MemoryBudget>().unwrap());
+    let common = ["--dataset", "nl", "--profile", "car.yml"];
+    let parse = |subcommand: &[&str]| {
+        let mut args = subcommand.to_vec();
+        args.extend(common);
+        args.extend(["--memory-budget", "512MB"]);
+        parse_analyze(&args)
+    };
+    let AnalyzeCommand::Matrix(args) =
+        parse(&["matrix", "--origins", "o.gpkg", "--destinations", "d.gpkg"])
+    else {
+        panic!("expected the matrix command");
+    };
+    assert_eq!(args.memory_budget, budget);
+    let AnalyzeCommand::Od(args) = parse(&["od", "--pairs", "pairs.csv"]) else {
+        panic!("expected the od command");
+    };
+    assert_eq!(args.memory_budget, budget);
+    let AnalyzeCommand::Accessibility(args) = parse(&[
+        "accessibility",
+        "--origins",
+        "o.gpkg",
+        "--destination",
+        "shops=shops.gpkg",
+    ]) else {
+        panic!("expected the accessibility command");
+    };
+    assert_eq!(args.memory_budget, budget);
+    let AnalyzeCommand::ServiceArea(args) = parse(&["service-area", "--request", "areas.json"])
+    else {
+        panic!("expected the service-area command");
+    };
+    assert_eq!(args.memory_budget, budget);
+
+    // A size that is not one is refused when the command line is read.
+    let error = crate::Cli::try_parse_from([
+        "netweevil",
+        "analyze",
+        "od",
+        "--dataset",
+        "nl",
+        "--profile",
+        "car.yml",
+        "--pairs",
+        "pairs.csv",
+        "--memory-budget",
+        "plenty",
+    ])
+    .unwrap_err();
+    assert!(error.to_string().contains("512MB or 2GB"), "{error}");
+}
+
+#[test]
+fn a_memory_budget_writes_csv_block_by_block_without_forced_geometry() {
+    let budget = Some("512MB".parse::<netweevil_query::MemoryBudget>().unwrap());
+    let (csv, json, gpkg) = (Path::new("m.CSV"), Path::new("m.json"), Path::new("m.gpkg"));
+    // Without a budget a CSV or GIS file makes the request return routes.
+    assert!(output_forces_geometry(Some(csv), None));
+    assert!(output_forces_geometry(Some(gpkg), None));
+    assert!(!output_forces_geometry(Some(json), None));
+    assert!(!output_forces_geometry(None, None));
+    // Under a budget the CSV rows keep the geometry setting of the request.
+    assert!(!output_forces_geometry(Some(csv), budget));
+    assert!(output_forces_geometry(Some(gpkg), budget));
+
+    // Only a CSV file of a request without a cost model is written in blocks.
+    assert_eq!(block_wise_csv(Some(csv), budget, false), Some(csv));
+    assert_eq!(block_wise_csv(Some(csv), budget, true), None);
+    assert_eq!(block_wise_csv(Some(json), budget, false), None);
+    assert_eq!(block_wise_csv(Some(gpkg), budget, false), None);
+    assert_eq!(block_wise_csv(None, budget, false), None);
+    assert_eq!(block_wise_csv(Some(csv), None, false), None);
+}

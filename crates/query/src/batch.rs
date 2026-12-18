@@ -6,13 +6,30 @@ use netweevil_core::{CompiledProfileBundle, TopologyBundle};
 use netweevil_profile::ReturnConfig;
 use rayon::prelude::*;
 
+use crate::low_memory::{MemoryBudget, resolve_budget};
 use crate::*;
+
+mod tiled;
+
+pub use tiled::{MatrixBlock, MatrixSink, OdBlock, OdSink};
 
 pub(crate) fn execute_od_with_graph(
     topology: &TopologyBundle,
     metrics: &CompiledProfileBundle,
     routing_graph: &RoutingGraph,
     document: &OdPairsDocument,
+) -> Result<OdResult> {
+    execute_od_blocks_with_graph(topology, metrics, routing_graph, document, None)
+}
+
+/// An OD batch whose pairs go to `sink` block by block when there is one;
+/// the result then carries the counts and no pairs.
+pub(crate) fn execute_od_blocks_with_graph(
+    topology: &TopologyBundle,
+    metrics: &CompiledProfileBundle,
+    routing_graph: &RoutingGraph,
+    document: &OdPairsDocument,
+    sink: Option<&mut OdSink<'_>>,
 ) -> Result<OdResult> {
     if document.temporal.requires_exact_labels() {
         let temporal_routing_graph;
@@ -25,8 +42,18 @@ pub(crate) fn execute_od_with_graph(
         } else {
             routing_graph
         };
-        return execute_od_per_pair_exact(topology, metrics, routing_graph, document);
+        // Label searches keep no route records between pairs; the batch is
+        // one block.
+        let mut result = execute_od_per_pair_exact(topology, metrics, routing_graph, document)?;
+        if let Some(sink) = sink {
+            sink(OdBlock {
+                pair_indices: (0..result.pairs.len()).collect(),
+                pairs: std::mem::take(&mut result.pairs),
+            })?;
+        }
+        return Ok(result);
     }
+    let budget = resolve_budget([document.temporal.memory_budget])?;
     let origin_points = document
         .pairs
         .iter()
@@ -76,29 +103,43 @@ pub(crate) fn execute_od_with_graph(
         origin_candidates: &unique_origin_candidates,
         destination_candidates: &unique_destination_candidates,
     };
-    let pairs = resolve_batch_routes(
-        &context,
-        document.pairs.len(),
-        |index| (&origin_refs[index], &destination_refs[index]),
-        |index, route| od_pair_result(&document.pairs[index], route),
-    )?;
-    let succeeded_count = pairs
-        .iter()
-        .filter(|pair| matches!(pair.status, BatchItemStatus::Succeeded))
-        .count();
-    let ignored_count = pairs
-        .iter()
-        .filter(|pair| matches!(pair.status, BatchItemStatus::Ignored))
-        .count();
+    let (pairs, succeeded_count, ignored_count) = if budget.is_some() || sink.is_some() {
+        let tiled = tiled::od_pairs(
+            &context,
+            document,
+            &origin_refs,
+            &destination_refs,
+            budget.unwrap_or(MemoryBudget::DEFAULT_FOR_BLOCKS),
+            sink,
+        )?;
+        (tiled.rows, tiled.succeeded, tiled.ignored)
+    } else {
+        let pairs = resolve_batch_routes(
+            &context,
+            document.pairs.len(),
+            |index| (&origin_refs[index], &destination_refs[index]),
+            |index, route| od_pair_result(&document.pairs[index], route),
+        )?;
+        let succeeded_count = pairs
+            .iter()
+            .filter(|pair| matches!(pair.status, BatchItemStatus::Succeeded))
+            .count();
+        let ignored_count = pairs
+            .iter()
+            .filter(|pair| matches!(pair.status, BatchItemStatus::Ignored))
+            .count();
+        (pairs, succeeded_count, ignored_count)
+    };
+    let pair_count = document.pairs.len();
 
     let provenance = temporal_result_provenance(&document.temporal)?;
     Ok(OdResult {
         departure_time: provenance.departure_time,
         arrive_by: provenance.arrive_by,
         scenario_id: provenance.scenario_id,
-        pair_count: pairs.len(),
+        pair_count,
         succeeded_count,
-        failed_count: pairs.len() - succeeded_count - ignored_count,
+        failed_count: pair_count - succeeded_count - ignored_count,
         ignored_count,
         pairs,
         diagnostics: Vec::new(),
@@ -147,6 +188,26 @@ pub(crate) fn execute_matrix_with_graph(
     origins: &PointSetDocument,
     destinations: &PointSetDocument,
 ) -> Result<MatrixResult> {
+    execute_matrix_blocks_with_graph(
+        topology,
+        metrics,
+        routing_graph,
+        origins,
+        destinations,
+        None,
+    )
+}
+
+/// A matrix whose cells go to `sink` block by block when there is one; the
+/// result then carries the counts and no cells.
+pub(crate) fn execute_matrix_blocks_with_graph(
+    topology: &TopologyBundle,
+    metrics: &CompiledProfileBundle,
+    routing_graph: &RoutingGraph,
+    origins: &PointSetDocument,
+    destinations: &PointSetDocument,
+    sink: Option<&mut MatrixSink<'_>>,
+) -> Result<MatrixResult> {
     validate_matrix_point_constraints(origins, destinations)?;
     if origins.temporal.requires_exact_labels() || destinations.temporal.requires_exact_labels() {
         let is_temporal = origins.temporal.is_temporal() || destinations.temporal.is_temporal();
@@ -163,22 +224,32 @@ pub(crate) fn execute_matrix_with_graph(
         } else {
             routing_graph
         };
-        return execute_matrix_per_pair_exact(
-            topology,
-            metrics,
-            routing_graph,
-            origins,
-            destinations,
-        );
+        // Label searches keep no route records between cells; the matrix
+        // is one block.
+        let mut result =
+            execute_matrix_per_pair_exact(topology, metrics, routing_graph, origins, destinations)?;
+        if let Some(sink) = sink {
+            sink(MatrixBlock {
+                origin_indices: (0..origins.points.len()).collect(),
+                destination_indices: (0..destinations.points.len()).collect(),
+                cells: std::mem::take(&mut result.cells),
+            })?;
+        }
+        return Ok(result);
     }
+    let budget = resolve_budget([
+        origins.temporal.memory_budget,
+        destinations.temporal.memory_budget,
+    ])?;
     // Cells are fully materialized in memory; refuse unbounded results
-    // instead of exhausting memory on oversized requests.
+    // instead of exhausting memory on oversized requests. A sink takes the
+    // cells block by block, so nothing accumulates.
     const MAX_MATRIX_CELLS: usize = 4_000_000;
     let requested_cells = origins
         .points
         .len()
         .saturating_mul(destinations.points.len());
-    if requested_cells > MAX_MATRIX_CELLS {
+    if requested_cells > MAX_MATRIX_CELLS && sink.is_none() {
         bail!(
             "matrix request would produce {requested_cells} cells (origins x destinations), above the {MAX_MATRIX_CELLS} safety limit; split the request into chunks"
         );
@@ -236,31 +307,45 @@ pub(crate) fn execute_matrix_with_graph(
         destination_candidates: &unique_destination_candidates,
     };
     let destination_count = destinations.points.len();
-    let cells = resolve_batch_routes(
-        &context,
-        requested_cells,
-        |index| {
-            (
-                &origin_refs[index / destination_count],
-                &destination_refs[index % destination_count],
-            )
-        },
-        |index, route| {
-            matrix_cell_result(
-                &origins.points[index / destination_count].id,
-                &destinations.points[index % destination_count].id,
-                route,
-            )
-        },
-    )?;
-    let succeeded_count = cells
-        .iter()
-        .filter(|cell| matches!(cell.status, BatchItemStatus::Succeeded))
-        .count();
-    let ignored_count = cells
-        .iter()
-        .filter(|cell| matches!(cell.status, BatchItemStatus::Ignored))
-        .count();
+    let (cells, succeeded_count, ignored_count) = if budget.is_some() || sink.is_some() {
+        let tiled = tiled::matrix(
+            &context,
+            origins,
+            destinations,
+            &origin_refs,
+            &destination_refs,
+            budget.unwrap_or(MemoryBudget::DEFAULT_FOR_BLOCKS),
+            sink,
+        )?;
+        (tiled.rows, tiled.succeeded, tiled.ignored)
+    } else {
+        let cells = resolve_batch_routes(
+            &context,
+            requested_cells,
+            |index| {
+                (
+                    &origin_refs[index / destination_count],
+                    &destination_refs[index % destination_count],
+                )
+            },
+            |index, route| {
+                matrix_cell_result(
+                    &origins.points[index / destination_count].id,
+                    &destinations.points[index % destination_count].id,
+                    route,
+                )
+            },
+        )?;
+        let succeeded_count = cells
+            .iter()
+            .filter(|cell| matches!(cell.status, BatchItemStatus::Succeeded))
+            .count();
+        let ignored_count = cells
+            .iter()
+            .filter(|cell| matches!(cell.status, BatchItemStatus::Ignored))
+            .count();
+        (cells, succeeded_count, ignored_count)
+    };
 
     Ok(MatrixResult {
         departure_time: None,
@@ -268,9 +353,9 @@ pub(crate) fn execute_matrix_with_graph(
         scenario_id: None,
         origin_count: origins.points.len(),
         destination_count: destinations.points.len(),
-        cell_count: cells.len(),
+        cell_count: requested_cells,
         succeeded_count,
-        failed_count: cells.len() - succeeded_count - ignored_count,
+        failed_count: requested_cells - succeeded_count - ignored_count,
         ignored_count,
         cells,
         diagnostics: Vec::new(),
@@ -621,7 +706,16 @@ fn execute_matrix_per_pair_exact(
         origins.temporal.requires_exact_labels(),
         destinations.temporal.requires_exact_labels(),
     ) {
-        (true, true) if origins.temporal != destinations.temporal => {
+        // The memory budget is not a temporal option; the smaller one binds.
+        (true, true)
+            if (TemporalRequestOptions {
+                memory_budget: None,
+                ..origins.temporal.clone()
+            }) != (TemporalRequestOptions {
+                memory_budget: None,
+                ..destinations.temporal.clone()
+            }) =>
+        {
             bail!("origin and destination point sets specify conflicting temporal options")
         }
         (true, _) => origins.temporal.clone(),

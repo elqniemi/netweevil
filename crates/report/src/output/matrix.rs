@@ -5,7 +5,9 @@ use std::sync::Arc;
 use anyhow::{Context, Result};
 use arrow_array::{ArrayRef, BinaryArray, Float64Array, StringArray, UInt64Array};
 use arrow_schema::{DataType, Field, Schema};
-use netweevil_query::{MatrixResult, PointSetDocument};
+use netweevil_query::{
+    BatchItemStatus, LabeledPoint, MatrixBlock, MatrixCellResult, MatrixResult, PointSetDocument,
+};
 use serde_json::json;
 
 use super::common::*;
@@ -41,75 +43,142 @@ pub(super) fn write_matrix_csv(
                         cell.destination_id
                     )
                 })?;
-            let geometry = matrix_cell_coords(cell, origin, destination);
-            let mut row = vec![
-                cell.origin_id.clone(),
-                cell.destination_id.clone(),
-                origin.lon.to_string(),
-                origin.lat.to_string(),
-                destination.lon.to_string(),
-                destination.lat.to_string(),
-                batch_status_name(cell.status).to_string(),
-                outcome_name(cell.outcome).to_string(),
-                cell.fallback_used.to_string(),
-                optional_string(cell.origin_component_id),
-                optional_string(cell.destination_component_id),
-                optional_string(cell.origin_hop_distance_m),
-                optional_string(cell.destination_hop_distance_m),
-                optional_string(cell.origin_snap_distance_m),
-                optional_string(cell.destination_snap_distance_m),
-                optional_string(cell.total_distance_m),
-                optional_string(cell.total_travel_time_s),
-                optional_string(cell.total_generalized_cost),
-                optional_string(cell.illegal_movement_penalty_s),
-                optional_string(cell.illegal_movement_penalty_cost),
-                cell.violation_count.to_string(),
-                diagnostics_json(&cell.violation_types),
-                cell.error.clone().unwrap_or_default(),
-                diagnostics_json(&cell.diagnostics),
-                linestring_wkt_z(&geometry),
-            ];
+            let mut row = matrix_csv_row(cell, origin, destination);
             row.extend(component_csv_values(&cell.components, &component_columns));
             Ok(row)
         })
         .collect::<Result<Vec<_>>>()?;
 
-    let mut header = vec![
-        "origin_id",
-        "destination_id",
-        "source_lon",
-        "source_lat",
-        "target_lon",
-        "target_lat",
-        "status",
-        "outcome",
-        "fallback_used",
-        "origin_component_id",
-        "destination_component_id",
-        "origin_hop_distance_m",
-        "destination_hop_distance_m",
-        "origin_snap_distance_m",
-        "destination_snap_distance_m",
-        "total_distance_m",
-        "total_travel_time_s",
-        "total_generalized_cost",
-        "illegal_movement_penalty_s",
-        "illegal_movement_penalty_cost",
-        "violation_count",
-        "violation_types_json",
-        "error",
-        "diagnostics_json",
-        "geometry_wkt",
-    ]
-    .into_iter()
-    .map(str::to_string)
-    .collect::<Vec<_>>();
+    let header = matrix_csv_header(&component_columns);
+    write_csv(path, &header, rows)
+}
+
+/// The fixed columns of a matrix CSV; one column per cost component follows.
+const MATRIX_CSV_COLUMNS: [&str; 25] = [
+    "origin_id",
+    "destination_id",
+    "source_lon",
+    "source_lat",
+    "target_lon",
+    "target_lat",
+    "status",
+    "outcome",
+    "fallback_used",
+    "origin_component_id",
+    "destination_component_id",
+    "origin_hop_distance_m",
+    "destination_hop_distance_m",
+    "origin_snap_distance_m",
+    "destination_snap_distance_m",
+    "total_distance_m",
+    "total_travel_time_s",
+    "total_generalized_cost",
+    "illegal_movement_penalty_s",
+    "illegal_movement_penalty_cost",
+    "violation_count",
+    "violation_types_json",
+    "error",
+    "diagnostics_json",
+    "geometry_wkt",
+];
+
+/// The columns of a matrix CSV: the fixed ones, then one per cost component.
+fn matrix_csv_header(component_columns: &[ComponentColumn]) -> Vec<String> {
+    let mut header = MATRIX_CSV_COLUMNS.map(str::to_string).to_vec();
     header.extend(
         component_columns
             .iter()
             .map(|column| column.column_name.clone()),
     );
-    write_csv(path, &header, rows)
+    header
+}
+
+/// The fixed columns of one cell.
+fn matrix_csv_row(
+    cell: &MatrixCellResult,
+    origin: &LabeledPoint,
+    destination: &LabeledPoint,
+) -> Vec<String> {
+    let geometry = matrix_cell_coords(cell, origin, destination);
+    vec![
+        cell.origin_id.clone(),
+        cell.destination_id.clone(),
+        origin.lon.to_string(),
+        origin.lat.to_string(),
+        destination.lon.to_string(),
+        destination.lat.to_string(),
+        batch_status_name(cell.status).to_string(),
+        outcome_name(cell.outcome).to_string(),
+        cell.fallback_used.to_string(),
+        optional_string(cell.origin_component_id),
+        optional_string(cell.destination_component_id),
+        optional_string(cell.origin_hop_distance_m),
+        optional_string(cell.destination_hop_distance_m),
+        optional_string(cell.origin_snap_distance_m),
+        optional_string(cell.destination_snap_distance_m),
+        optional_string(cell.total_distance_m),
+        optional_string(cell.total_travel_time_s),
+        optional_string(cell.total_generalized_cost),
+        optional_string(cell.illegal_movement_penalty_s),
+        optional_string(cell.illegal_movement_penalty_cost),
+        cell.violation_count.to_string(),
+        diagnostics_json(&cell.violation_types),
+        cell.error.clone().unwrap_or_default(),
+        diagnostics_json(&cell.diagnostics),
+        linestring_wkt_z(&geometry),
+    ]
+}
+
+/// Writes a matrix as CSV block by block, in the columns of the one-piece
+/// writer. The rows come in the order of the blocks, not in request order;
+/// every row names its origin and destination.
+pub struct MatrixCsvStream<'a> {
+    rows: CsvRowStream,
+    origins: &'a PointSetDocument,
+    destinations: &'a PointSetDocument,
+}
+
+impl<'a> MatrixCsvStream<'a> {
+    pub fn create(
+        path: impl AsRef<Path>,
+        origins: &'a PointSetDocument,
+        destinations: &'a PointSetDocument,
+    ) -> Result<Self> {
+        Ok(Self {
+            rows: CsvRowStream::create(path.as_ref(), &MATRIX_CSV_COLUMNS)?,
+            origins,
+            destinations,
+        })
+    }
+
+    /// Appends the cells of one block.
+    pub fn write_block(&mut self, block: MatrixBlock) -> Result<()> {
+        let width = block.destination_indices.len().max(1);
+        for (index, cell) in block.cells.iter().enumerate() {
+            let origin = block
+                .origin_indices
+                .get(index / width)
+                .and_then(|&origin| self.origins.points.get(origin))
+                .context("a matrix block names an origin outside the request")?;
+            let destination = block
+                .destination_indices
+                .get(index % width)
+                .and_then(|&destination| self.destinations.points.get(destination))
+                .context("a matrix block names a destination outside the request")?;
+            self.rows.push(
+                matrix_csv_row(cell, origin, destination),
+                &cell.components,
+                matches!(cell.status, BatchItemStatus::Succeeded),
+                || format!("matrix cell {} -> {}", cell.origin_id, cell.destination_id),
+            )?;
+        }
+        Ok(())
+    }
+
+    /// Writes what is held and flushes the file.
+    pub fn finish(self) -> Result<()> {
+        self.rows.finish()
+    }
 }
 
 pub(super) fn write_matrix_geojson(
@@ -802,3 +871,6 @@ fn point_lookup(document: &PointSetDocument) -> BTreeMap<&str, &netweevil_query:
         .map(|point| (point.id.as_str(), point))
         .collect()
 }
+
+#[cfg(test)]
+mod tests;

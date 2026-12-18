@@ -40,6 +40,9 @@ points. See [Points from GIS files](point-files.md).
 Long batches show a progress line, and the API reports their progress. See
 [Progress and cancellation](progress.md).
 
+A matrix, an OD batch or an accessibility run that does not fit in memory
+can run with a memory budget. See [Low-memory mode](low-memory.md).
+
 ## Output formats
 
 The `--out` extension selects the format. Without `--out`, the CLI writes
@@ -145,7 +148,8 @@ set that names a `vehicle` must name the same vehicle.
 
 !!! warning
     A matrix can have at most 4,000,000 cells (origins × destinations).
-    Split a larger matrix into chunks.
+    Split a larger matrix into chunks, or write it to a CSV file with
+    `--memory-budget`. See [Low-memory mode](low-memory.md).
 
 A successful matrix can contain unreachable cells. The result reports
 succeeded, failed and ignored cell counts.
@@ -343,5 +347,6 @@ for the merge rules.
 
 - [Routing](routing.md) for the route request fields.
 - [Service areas](service-areas.md).
+- [Low-memory mode](low-memory.md) for batches that do not fit in memory.
 - [Traffic](traffic.md) for batches with a departure time.
 - [HTTP API reference](../api/reference.md) for the full schema.

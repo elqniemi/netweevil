@@ -1063,6 +1063,7 @@ fn static_options(temporal: &TemporalRequestOptions) -> TemporalRequestOptions {
         avoid: temporal.avoid.clone(),
         vehicle: temporal.vehicle,
         cost_model: temporal.cost_model.clone(),
+        memory_budget: temporal.memory_budget,
         ..TemporalRequestOptions::default()
     }
 }

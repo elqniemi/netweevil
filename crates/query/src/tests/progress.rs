@@ -77,7 +77,7 @@ fn error_when_cancelled<R>(at: Option<&str>, work: impl FnOnce() -> Result<R>) -
 }
 
 /// Checks the stages of `work`, which must be `expected` in this order.
-fn assert_progress<R: Send>(expected: &[&str], work: impl Fn() -> Result<R> + Sync) {
+pub(super) fn assert_progress<R: Send>(expected: &[&str], work: impl Fn() -> Result<R> + Sync) {
     let (result, stages) = stages_of(&work);
     result.expect("the analysis succeeds under a progress handle");
     assert_eq!(
@@ -106,7 +106,7 @@ fn assert_progress<R: Send>(expected: &[&str], work: impl Fn() -> Result<R> + Sy
     }
 }
 
-fn engines() -> (PreparedRoutingEngine, PreparedRoutingEngine) {
+pub(super) fn engines() -> (PreparedRoutingEngine, PreparedRoutingEngine) {
     let (topology, metrics) = grid();
     (
         cch_engine(topology.clone(), &metrics),
@@ -114,7 +114,7 @@ fn engines() -> (PreparedRoutingEngine, PreparedRoutingEngine) {
     )
 }
 
-fn document(points: Vec<LabeledPoint>) -> PointSetDocument {
+pub(super) fn document(points: Vec<LabeledPoint>) -> PointSetDocument {
     PointSetDocument {
         snap: snap_within(150.0),
         ..point_set(points)
@@ -129,7 +129,10 @@ fn timed() -> TemporalRequestOptions {
 }
 
 /// Every origin to every destination, as an OD batch.
-fn all_pairs(origins: &[LabeledPoint], destinations: &[LabeledPoint]) -> OdPairsDocument {
+pub(super) fn all_pairs(
+    origins: &[LabeledPoint],
+    destinations: &[LabeledPoint],
+) -> OdPairsDocument {
     OdPairsDocument {
         snap: snap_within(150.0),
         ..od_pairs(
@@ -323,7 +326,7 @@ fn accessibility_reports_progress_and_stops_when_cancelled() {
     }
 }
 
-fn service_area(origins: Vec<LabeledPoint>) -> ServiceAreaRequest {
+pub(super) fn service_area(origins: Vec<LabeledPoint>) -> ServiceAreaRequest {
     let mut request: ServiceAreaRequest = serde_json::from_value(json!({
         "analysis_id": "area",
         "thresholds": [
@@ -373,7 +376,7 @@ fn service_area_sequences_count_their_frames() {
     });
 }
 
-fn weighted(points: Vec<LabeledPoint>) -> Vec<WeightedPoint> {
+pub(super) fn weighted(points: Vec<LabeledPoint>) -> Vec<WeightedPoint> {
     points
         .into_iter()
         .map(|point| WeightedPoint {

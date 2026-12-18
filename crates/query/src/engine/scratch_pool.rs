@@ -38,6 +38,15 @@ impl<T: Default> ScratchPool<T> {
             .push(scratch);
         result
     }
+
+    /// Drops the values that no search is using. A pooled label array
+    /// keeps every page that a search has written, so over a long run on a
+    /// large network each value grows towards its full array. The
+    /// low-memory mode calls this between blocks to hand those pages back.
+    pub(crate) fn release(&self) {
+        let free = std::mem::take(&mut *self.free.lock().unwrap_or_else(PoisonError::into_inner));
+        drop(free);
+    }
 }
 
 /// Entries a pooled queue or hash map keeps capacity for between searches.

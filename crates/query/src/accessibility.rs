@@ -128,145 +128,235 @@ pub(crate) fn execute_accessibility_with_graph(
     }
     drop(snap_stage);
 
-    // Expansions are independent per unique snapped origin; build them in
-    // parallel up front and share them afterwards instead of cloning the
-    // per-edge cost arrays per origin.
-    let mut expansion_jobs: Vec<(usize, &LabeledPoint)> = Vec::new();
-    let mut seen_expansions = std::collections::HashSet::new();
-    for (origin, origin_ref) in request.origins.points.iter().zip(&origin_refs) {
-        let Ok(origin_set_id) = origin_ref else {
-            continue;
-        };
-        if seen_expansions.insert(*origin_set_id) {
-            expansion_jobs.push((*origin_set_id, origin));
+    let build_expansion = |origin_set_id: usize, origin: &LabeledPoint| {
+        if let Some((context, departure)) = temporal_runtime.as_ref() {
+            build_temporal_service_area_expansion(
+                topology,
+                metrics,
+                routing_graph,
+                origin,
+                &unique_origin_candidates[origin_set_id],
+                request.origins.snap.max_distance_m,
+                &request.origins.connectivity,
+                *departure,
+                request.max_travel_time_s,
+                context,
+            )
+        } else {
+            build_service_area_expansion(
+                topology,
+                metrics,
+                routing_graph,
+                origin,
+                &unique_origin_candidates[origin_set_id],
+                request.origins.snap.max_distance_m,
+                &request.origins.connectivity,
+                ServiceAreaMetricKind::TravelTimeS,
+                request.max_travel_time_s,
+            )
         }
-    }
-    let expansion_stage = progress::stage("accessibility origins", expansion_jobs.len() as u64);
-    let expansion_cache: HashMap<
-        usize,
-        std::result::Result<std::sync::Arc<ServiceAreaOriginExpansion>, AnalysisFailure>,
-    > = expansion_jobs
-        .into_par_iter()
-        .map(|(origin_set_id, origin)| {
-            // A cancelled run drops the expansions; the failure is a
-            // stand-in.
-            if expansion_stage.is_cancelled() {
-                let cancelled = AnalysisFailure::new(
-                    progress::Cancelled.to_string(),
-                    AnalysisOutcome::Unreachable,
-                    Vec::new(),
-                );
-                return (origin_set_id, Err(cancelled));
-            }
-            let expansion = if let Some((context, departure)) = temporal_runtime.as_ref() {
-                build_temporal_service_area_expansion(
+        .map_err(|error| {
+            analysis_failure(&error).cloned().unwrap_or_else(|| {
+                AnalysisFailure::new(error.to_string(), AnalysisOutcome::Unreachable, Vec::new())
+            })
+        })
+    };
+    let reached_rows = |expansion: &ServiceAreaOriginExpansion| OriginRows {
+        rows: destination_sets
+            .iter()
+            .map(|category| {
+                accessibility_row_for_category(
                     topology,
                     metrics,
                     routing_graph,
-                    origin,
-                    &unique_origin_candidates[origin_set_id],
-                    request.origins.snap.max_distance_m,
-                    &request.origins.connectivity,
-                    *departure,
+                    expansion,
+                    category,
+                    &thresholds,
                     request.max_travel_time_s,
-                    context,
+                    temporal_runtime.as_ref(),
                 )
-            } else {
-                build_service_area_expansion(
-                    topology,
-                    metrics,
-                    routing_graph,
-                    origin,
-                    &unique_origin_candidates[origin_set_id],
-                    request.origins.snap.max_distance_m,
-                    &request.origins.connectivity,
-                    ServiceAreaMetricKind::TravelTimeS,
-                    request.max_travel_time_s,
-                )
-            }
-            .map(std::sync::Arc::new)
-            .map_err(|error| {
-                analysis_failure(&error).cloned().unwrap_or_else(|| {
-                    AnalysisFailure::new(
-                        error.to_string(),
-                        AnalysisOutcome::Unreachable,
-                        Vec::new(),
+            })
+            .collect(),
+        diagnostics: expansion.diagnostics.clone(),
+        warnings: expansion.warnings.clone(),
+        skipped: false,
+    };
+    let failed_rows =
+        |origin: &LabeledPoint, outcome: AnalysisOutcome, error: &AnalysisFailure| OriginRows {
+            rows: destination_sets
+                .iter()
+                .map(|category| {
+                    failed_accessibility_row(
+                        origin,
+                        category,
+                        &thresholds,
+                        outcome,
+                        Some(error.message.clone()),
+                        error.diagnostics.clone(),
                     )
                 })
+                .collect(),
+            diagnostics: error.diagnostics.clone(),
+            warnings: Vec::new(),
+            skipped: true,
+        };
+
+    let budget = crate::low_memory::resolve_budget(
+        std::iter::once(request.origins.temporal.memory_budget).chain(
+            request
+                .categories
+                .iter()
+                .map(|category| category.destinations.temporal.memory_budget),
+        ),
+    )?;
+    let origin_rows = if let Some(budget) = budget {
+        // Low-memory mode: the origins that share a snap are one group. The
+        // groups are worked through in tile order; a group's expansion is
+        // dropped as soon as its rows are built, so the run holds one
+        // expansion per worker instead of one per origin.
+        let mut groups = vec![Vec::new(); unique_origin_candidates.len()];
+        for (index, origin_ref) in origin_refs.iter().enumerate() {
+            if let Ok(origin_set_id) = origin_ref {
+                groups[*origin_set_id].push(index);
+            }
+        }
+        let group_points = groups
+            .iter()
+            .map(|group| {
+                let origin = &request.origins.points[group[0]];
+                (origin.lon, origin.lat)
+            })
+            .collect::<Vec<_>>();
+        let order = crate::low_memory::tile_order(&group_points);
+        let plan = crate::low_memory::BudgetPlan::new(
+            budget,
+            crate::low_memory::expansion_worker_bytes(topology.edge_count()),
+        );
+        let gate = crate::low_memory::ByteGate::new(plan.block_bytes);
+        let stage = progress::stage("accessibility origins", request.origins.points.len() as u64);
+        let built = plan.map_in_order(order.len(), |position| {
+            let origin_set_id = order[position] as usize;
+            let group = &groups[origin_set_id];
+            if stage.is_cancelled() {
+                return Vec::new();
+            }
+            let mut pass = gate.enter();
+            // The first origin of a group stands for it, as in the default
+            // mode.
+            let expansion = build_expansion(origin_set_id, &request.origins.points[group[0]]);
+            if let Ok(expansion) = &expansion {
+                pass.resize(expansion.heap_bytes());
+            }
+            let group_rows = group
+                .iter()
+                .map(|&index| {
+                    let rows = match &expansion {
+                        Ok(expansion) => reached_rows(expansion),
+                        Err(error) => {
+                            failed_rows(&request.origins.points[index], error.outcome, error)
+                        }
+                    };
+                    stage.advance(1);
+                    rows
+                })
+                .collect::<Vec<_>>();
+            if (position + 1).is_multiple_of(crate::low_memory::SCRATCH_RELEASE_INTERVAL) {
+                crate::low_memory::release_search_scratch(topology.edge_count());
+            }
+            group_rows
+        });
+        stage.check()?;
+        let mut by_origin = (0..request.origins.points.len())
+            .map(|_| None)
+            .collect::<Vec<_>>();
+        for (position, group_rows) in built.into_iter().enumerate() {
+            let group = &groups[order[position] as usize];
+            for (&index, rows) in group.iter().zip(group_rows) {
+                by_origin[index] = Some(rows);
+            }
+        }
+        request
+            .origins
+            .points
+            .iter()
+            .zip(&origin_refs)
+            .zip(by_origin)
+            .map(|((origin, origin_ref), rows)| match (origin_ref, rows) {
+                (Err(error), _) => {
+                    stage.advance(1);
+                    failed_rows(origin, AnalysisOutcome::Unreachable, error)
+                }
+                (Ok(_), Some(rows)) => rows,
+                (Ok(_), None) => unreachable!("every snapped origin belongs to a group"),
+            })
+            .collect::<Vec<_>>()
+    } else {
+        // Expansions are independent per unique snapped origin; build them in
+        // parallel up front and share them afterwards instead of cloning the
+        // per-edge cost arrays per origin.
+        let mut expansion_jobs: Vec<(usize, &LabeledPoint)> = Vec::new();
+        let mut seen_expansions = std::collections::HashSet::new();
+        for (origin, origin_ref) in request.origins.points.iter().zip(&origin_refs) {
+            let Ok(origin_set_id) = origin_ref else {
+                continue;
+            };
+            if seen_expansions.insert(*origin_set_id) {
+                expansion_jobs.push((*origin_set_id, origin));
+            }
+        }
+        let expansion_stage = progress::stage("accessibility origins", expansion_jobs.len() as u64);
+        let expansion_cache: HashMap<
+            usize,
+            std::result::Result<ServiceAreaOriginExpansion, AnalysisFailure>,
+        > = expansion_jobs
+            .into_par_iter()
+            .map(|(origin_set_id, origin)| {
+                // A cancelled run drops the expansions; the failure is a
+                // stand-in.
+                if expansion_stage.is_cancelled() {
+                    let cancelled = AnalysisFailure::new(
+                        progress::Cancelled.to_string(),
+                        AnalysisOutcome::Unreachable,
+                        Vec::new(),
+                    );
+                    return (origin_set_id, Err(cancelled));
+                }
+                let expansion = build_expansion(origin_set_id, origin);
+                expansion_stage.advance(1);
+                (origin_set_id, expansion)
+            })
+            .collect();
+        expansion_stage.check()?;
+        drop(expansion_stage);
+
+        let rows_stage = progress::stage("accessibility rows", request.origins.points.len() as u64);
+        let mut origin_rows = Vec::with_capacity(request.origins.points.len());
+        for (origin, origin_ref) in request.origins.points.iter().zip(&origin_refs) {
+            rows_stage.check()?;
+            let _origin_done = UnitDone(&rows_stage);
+            origin_rows.push(match origin_ref {
+                Err(error) => failed_rows(origin, AnalysisOutcome::Unreachable, error),
+                Ok(origin_set_id) => match expansion_cache
+                    .get(origin_set_id)
+                    .expect("expansion precomputed for every snapped origin")
+                {
+                    Ok(expansion) => reached_rows(expansion),
+                    Err(error) => failed_rows(origin, error.outcome, error),
+                },
             });
-            expansion_stage.advance(1);
-            (origin_set_id, expansion)
-        })
-        .collect();
-    expansion_stage.check()?;
-    drop(expansion_stage);
+        }
+        origin_rows
+    };
+
     let mut rows = Vec::new();
     let mut diagnostics = Vec::new();
     let mut warnings = Vec::new();
     let mut skipped_origin_count = 0_usize;
-
-    let rows_stage = progress::stage("accessibility rows", request.origins.points.len() as u64);
-    for (origin, origin_ref) in request.origins.points.iter().zip(&origin_refs) {
-        rows_stage.check()?;
-        let _origin_done = UnitDone(&rows_stage);
-        let origin_set_id = match origin_ref {
-            Ok(origin_set_id) => *origin_set_id,
-            Err(error) => {
-                skipped_origin_count += 1;
-                diagnostics.extend(error.diagnostics.clone());
-                for category in &destination_sets {
-                    rows.push(failed_accessibility_row(
-                        origin,
-                        category,
-                        &thresholds,
-                        AnalysisOutcome::Unreachable,
-                        Some(error.message.clone()),
-                        error.diagnostics.clone(),
-                    ));
-                }
-                continue;
-            }
-        };
-
-        let expansion = expansion_cache
-            .get(&origin_set_id)
-            .expect("expansion precomputed for every snapped origin")
-            .clone();
-
-        let expansion = match expansion {
-            Ok(expansion) => expansion,
-            Err(error) => {
-                skipped_origin_count += 1;
-                diagnostics.extend(error.diagnostics.clone());
-                for category in &destination_sets {
-                    rows.push(failed_accessibility_row(
-                        origin,
-                        category,
-                        &thresholds,
-                        error.outcome,
-                        Some(error.message.clone()),
-                        error.diagnostics.clone(),
-                    ));
-                }
-                continue;
-            }
-        };
-
-        diagnostics.extend(expansion.diagnostics.clone());
-        warnings.extend(expansion.warnings.clone());
-
-        for category in &destination_sets {
-            rows.push(accessibility_row_for_category(
-                topology,
-                metrics,
-                routing_graph,
-                expansion.as_ref(),
-                category,
-                &thresholds,
-                request.max_travel_time_s,
-                temporal_runtime.as_ref(),
-            ));
-        }
+    for origin in origin_rows {
+        skipped_origin_count += usize::from(origin.skipped);
+        rows.extend(origin.rows);
+        diagnostics.extend(origin.diagnostics);
+        warnings.extend(origin.warnings);
     }
 
     let succeeded_count = rows
@@ -302,6 +392,14 @@ pub(crate) fn execute_accessibility_with_graph(
         diagnostics,
         warnings,
     })
+}
+
+/// What one origin adds to the result.
+struct OriginRows {
+    rows: Vec<AccessibilityCategoryResult>,
+    diagnostics: Vec<AnalysisDiagnostic>,
+    warnings: Vec<String>,
+    skipped: bool,
 }
 
 #[derive(Debug, Clone)]
