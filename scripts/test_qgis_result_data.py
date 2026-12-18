@@ -163,6 +163,11 @@ class FileTests(unittest.TestCase):
         self.assertEqual(many, json.loads(path.read_text()))
         self.assertEqual(2, len(calls))
 
+    def test_write_geojson_makes_a_missing_folder(self):
+        path = self.folder / "gone" / "layers" / "a.geojson"
+        rd.write_geojson(path, {"type": "FeatureCollection", "features": []})
+        self.assertEqual({"type": "FeatureCollection", "features": []}, json.loads(path.read_text()))
+
     def test_layer_file_path(self):
         self.assertEqual(
             self.folder / "area_1_polygon_600.geojson",

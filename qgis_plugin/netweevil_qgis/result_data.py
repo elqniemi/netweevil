@@ -121,6 +121,9 @@ def write_geojson(path, geojson, check=None):
     """
     path = Path(path)
     compact = {"separators": (",", ":")}
+    # The folder of temporary layers is in the temp folder of the system,
+    # which a cleaner can empty while QGIS runs.
+    path.parent.mkdir(parents=True, exist_ok=True)
     with path.open("w", encoding="utf-8") as target:
         target.write("{")
         for position, (key, value) in enumerate(geojson.items()):
