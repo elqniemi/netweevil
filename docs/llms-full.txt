@@ -17882,10 +17882,12 @@ a file of origins with a file of destinations, by id or by order, and the
 waypoints tool takes the stops of one route from a file (at most 100).
 
 While an analysis runs, a bar shows above the run button with the time since
-the start, and **Cancel** stops the run. The engine answers one request in
-one call, so most analyses report no share: the bar slides until the answer
-arrives. Imports, a matrix written to a file in parts and a simulation report
-how far they are.
+the start, and **Cancel** stops the run. The engine reports the stage of an
+analysis and how far it is; the stages are listed in
+[Progress and cancellation](progress.md#stages). A request that is shared
+among workers shows the report of the worker that spoke last. An analysis
+without stages slides the bar until the answer arrives. Imports, a matrix
+written to a file in parts and a simulation report how far they are.
 
 The link button copies an address that holds the chosen analysis, its
 points and its options. It opens the same view on a computer that has the

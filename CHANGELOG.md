@@ -777,7 +777,7 @@ All notable changes to NetWeevil are in this file.
   unique.
 - QGIS plugin: the log shows at most 500 messages of one result.
 - Browser app: the progress bar shows from the start of a run, with the
-  elapsed time.
+  elapsed time and the stage and amount that the engine reports.
 - `dataset import` from OSM needs about a third of the memory and less time.
   The Netherlands extract peaks at 3.6 GB instead of 11.1 GB and takes 237 s
   instead of 334 s. The bundles are the same. Topology, names and elevation
