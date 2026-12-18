@@ -112,8 +112,28 @@ fn apply_search_memory_setting() -> Result<()> {
     Ok(())
 }
 
+/// Environment variable that turns the memory checks of imports and profile
+/// compiles `off`, for the imports of an API server as for `dataset import`.
+const MEMORY_CHECK_ENV: &str = "NETWEEVIL_MEMORY_CHECK";
+
+/// Applies [`MEMORY_CHECK_ENV`] to this process.
+fn apply_memory_check_setting() -> Result<()> {
+    match env::var_os(MEMORY_CHECK_ENV)
+        .as_deref()
+        .map(|value| value.to_str().unwrap_or_default())
+    {
+        None | Some("on") => {}
+        Some("off") => netweevil_ingest::set_memory_check(false),
+        Some(other) => {
+            anyhow::bail!("{MEMORY_CHECK_ENV}: '{other}' is not one of on, off")
+        }
+    }
+    Ok(())
+}
+
 fn run(cli: Cli) -> Result<()> {
     apply_search_memory_setting()?;
+    apply_memory_check_setting()?;
     let cwd = env::current_dir().context("resolving current directory")?;
     let paths = WorkspacePaths::discover(cwd)?;
 
@@ -155,7 +175,14 @@ fn run(cli: Cli) -> Result<()> {
         Command::Demand { command } => demand_command(&paths, command),
         Command::Profile { command: profile } => match profile {
             ProfileCommand::Validate { profile } => profile_validate(&profile),
-            ProfileCommand::Compile { dataset, profile } => {
+            ProfileCommand::Compile {
+                dataset,
+                profile,
+                skip_memory_check,
+            } => {
+                if skip_memory_check {
+                    netweevil_ingest::set_memory_check(false);
+                }
                 profile_compile(&paths, &dataset, &profile)
             }
         },

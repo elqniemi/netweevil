@@ -28,6 +28,11 @@ pub(crate) enum ProfileCommand {
         /// Routing profile file (YAML or TOML).
         #[arg(long)]
         profile: PathBuf,
+        /// Compile even when the compile is estimated to need more memory
+        /// than this machine has. Without this flag such a compile stops
+        /// before it starts and reports both numbers.
+        #[arg(long)]
+        skip_memory_check: bool,
     },
 }
 
@@ -81,6 +86,32 @@ pub(crate) fn profile_compile(
                 .map(|bundle| (bundle, bundle_ref.bundle_id.clone()))
         })
         .transpose()?;
+    // A compile that cannot fit stops here, with the two numbers, and not
+    // later when the operating system kills the process.
+    if netweevil_ingest::memory_check()
+        && let Some(limit) = netweevil_ingest::memory_limit()
+    {
+        let file_bytes = |bundle: &BundleRef| {
+            std::fs::metadata(&bundle.path).map_or(0, |metadata| metadata.len())
+        };
+        let estimate = netweevil_ingest::estimate_compile_memory(
+            file_bytes(&topology_ref),
+            dataset_manifest
+                .acceleration_bundle
+                .as_ref()
+                .map_or(0, file_bytes),
+            acceleration.is_some()
+                && netweevil_query::stores_lower_bound_weights(topology.edge_count()),
+        );
+        // The error and the warning start on a line of their own, after the
+        // progress line, and later progress does not overwrite the warning.
+        let warning =
+            netweevil_ingest::check_compile_memory(estimate, limit).inspect_err(|_| eprintln!())?;
+        if let Some(warning) = warning {
+            eprintln!("\nwarning: {warning}");
+            progress_line_len = 0;
+        }
+    }
     let mut compiled_bundle = compile_profile_metrics_with_progress(
         &profile,
         &topology,

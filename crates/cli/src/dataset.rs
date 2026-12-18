@@ -134,6 +134,11 @@ pub(crate) struct DatasetImportArgs {
     /// between two kept nodes.
     #[arg(long, requires = "compact", default_value_t = DEFAULT_COMPACTION_TOLERANCE_M)]
     tolerance_m: f64,
+    /// Import an OSM extract even when it is estimated to need more memory
+    /// than this machine has. Without this flag such an import stops before
+    /// it starts and reports both numbers.
+    #[arg(long)]
+    skip_memory_check: bool,
 }
 
 /// Compaction mode on the command line.
@@ -251,6 +256,9 @@ impl From<SourceFormatArg> for SourceFormat {
 
 pub(crate) fn dataset_import(paths: &WorkspacePaths, args: DatasetImportArgs) -> Result<()> {
     return_freed_memory_early();
+    if args.skip_memory_check {
+        netweevil_ingest::set_memory_check(false);
+    }
     let mut progress_line_len = 0_usize;
     let source_label = args
         .sources
@@ -549,7 +557,9 @@ fn render_import_progress(event: &DatasetImportProgress, last_line_len: &mut usi
     }
     let padding = last_line_len.saturating_sub(line.len());
     eprint!("\r{line}{:padding$}", "");
-    if matches!(event.stage, DatasetImportStage::Complete) {
+    // A warning keeps its line; other progress overwrites the last line.
+    if matches!(event.stage, DatasetImportStage::Complete) || event.message.starts_with("Warning: ")
+    {
         eprintln!();
         *last_line_len = 0;
     } else {
