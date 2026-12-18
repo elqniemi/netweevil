@@ -26,6 +26,7 @@ pub(super) fn write_service_area_csv(
                 optional_string(result.departure_time.clone()),
                 optional_string(result.scenario_id.clone()),
                 optional_string(feature.origin_id.clone()),
+                optional_string(feature.facilities_reachable),
                 optional_string(feature.threshold_id.clone()),
                 optional_string(feature.band_start_limit),
                 feature.threshold_limit.to_string(),
@@ -72,6 +73,7 @@ pub(super) fn write_service_area_csv(
         "departure_time".to_string(),
         "scenario_id".to_string(),
         "origin_id".to_string(),
+        "facilities_reachable".to_string(),
         "threshold_id".to_string(),
         "band_start_limit".to_string(),
         "threshold_limit".to_string(),
@@ -125,6 +127,7 @@ pub(super) fn write_service_area_geojson(
                     "departure_time": result.departure_time,
                     "scenario_id": result.scenario_id,
                     "origin_id": feature.origin_id,
+                    "facilities_reachable": feature.facilities_reachable,
                     "threshold_id": feature.threshold_id,
                     "band_start_limit": feature.band_start_limit,
                     "threshold_limit": feature.threshold_limit,
@@ -235,6 +238,7 @@ fn write_service_area_gpkg_table(
         ("departure_time", "TEXT"),
         ("scenario_id", "TEXT"),
         ("origin_id", "TEXT"),
+        ("facilities_reachable", "INTEGER"),
         ("threshold_id", "TEXT"),
         ("band_start_limit", "REAL"),
         ("threshold_limit", "REAL NOT NULL"),
@@ -287,6 +291,10 @@ fn write_service_area_gpkg_table(
             (
                 "origin_id",
                 SqlValue::NullableText(feature.origin_id.clone()),
+            ),
+            (
+                "facilities_reachable",
+                SqlValue::NullableInteger(optional_u32_as_i64(feature.facilities_reachable)),
             ),
             (
                 "threshold_id",
@@ -397,6 +405,7 @@ pub(super) fn write_service_area_parquet(
         Field::new("departure_time", DataType::Utf8, true),
         Field::new("scenario_id", DataType::Utf8, true),
         Field::new("origin_id", DataType::Utf8, true),
+        Field::new("facilities_reachable", DataType::UInt64, true),
         Field::new("threshold_id", DataType::Utf8, true),
         Field::new("band_start_limit", DataType::Float64, true),
         Field::new("threshold_limit", DataType::Float64, false),
@@ -452,6 +461,13 @@ pub(super) fn write_service_area_parquet(
                 .features
                 .iter()
                 .map(|feature| feature.origin_id.as_deref())
+                .collect::<Vec<_>>(),
+        )),
+        Arc::new(UInt64Array::from(
+            result
+                .features
+                .iter()
+                .map(|feature| feature.facilities_reachable.map(u64::from))
                 .collect::<Vec<_>>(),
         )),
         Arc::new(StringArray::from(
@@ -589,6 +605,7 @@ pub(super) fn write_service_area_geoparquet(
         Field::new("departure_time", DataType::Utf8, true),
         Field::new("scenario_id", DataType::Utf8, true),
         Field::new("origin_id", DataType::Utf8, true),
+        Field::new("facilities_reachable", DataType::UInt64, true),
         Field::new("threshold_id", DataType::Utf8, true),
         Field::new("band_start_limit", DataType::Float64, true),
         Field::new("threshold_limit", DataType::Float64, false),
@@ -637,6 +654,11 @@ pub(super) fn write_service_area_geoparquet(
         Arc::new(StringArray::from(
             rows.iter()
                 .map(|(feature, _, _)| feature.origin_id.as_deref())
+                .collect::<Vec<_>>(),
+        )),
+        Arc::new(UInt64Array::from(
+            rows.iter()
+                .map(|(feature, _, _)| feature.facilities_reachable.map(u64::from))
                 .collect::<Vec<_>>(),
         )),
         Arc::new(StringArray::from(

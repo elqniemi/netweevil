@@ -425,6 +425,7 @@ pub(crate) fn service_area_result_geojson(
                     "departure_time": result.departure_time,
                     "scenario_id": result.scenario_id,
                     "origin_id": feature.origin_id,
+                    "facilities_reachable": feature.facilities_reachable,
                     "threshold_id": feature.threshold_id,
                     "band_start_limit": feature.band_start_limit,
                     "threshold_limit": feature.threshold_limit,

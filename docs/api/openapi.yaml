@@ -11487,8 +11487,11 @@ components:
       allOf:
         - $ref: '#/components/schemas/ServiceAreaThresholdFields'
         - type: object
-          required: [geometry_type, reachable_network_length_m, reachable_edge_count, edge_id, edge_index, source_way_id, from_node_id, to_node_id, start_fraction, end_fraction, start_cost, end_cost, segment_distance_m, segment_travel_time_s, geometry]
+          required: [facilities_reachable, geometry_type, reachable_network_length_m, reachable_edge_count, edge_id, edge_index, source_way_id, from_node_id, to_node_id, start_fraction, end_fraction, start_cost, end_cost, segment_distance_m, segment_travel_time_s, geometry]
           properties:
+            facilities_reachable:
+              type: [integer, 'null']
+              description: How many origins reach this feature, when the result counts them.
             geometry_type:
               type: string
               enum: [network, polygon, segment]
