@@ -8,8 +8,14 @@ import type { ServiceInfo } from "../api/types";
 import { apiRequest, toCurl } from "../api/client";
 import { copyText } from "../geo/export";
 import { routeColor, slotColor } from "../geo/features";
-import { cancelRun, currentPlan, runTool } from "../state/run";
+import { LIVE_INPUT_LIMIT, cancelRun, currentPlan, liveTooLarge, runTool } from "../state/run";
+import { fmtBytes, fmtNumber } from "./format";
+
+/** Above this size the request editor shows a note in place of the text. */
+const MAX_EDITOR_CHARS = 1_000_000;
 import { RunProgress } from "./ProgressBar";
+import { PointFileLoad, serverPointReader } from "./PointFileLoad";
+import { POINT_FILE_ACCEPT } from "../api/points";
 import { selectedModes } from "../state/transitModes";
 import {
   clearRoutes,
@@ -164,6 +170,7 @@ function RoutesEditor({ tool }: { tool: ToolDef }) {
       clear={clearRoutes} color={routeColor(activeRoute)}
       setClickTarget={setClickTarget} releaseClickTarget={releaseClickTarget}
       icon={(name) => <Icon name={name} size={15} />}
+      readFile={serverPointReader} fileAccept={POINT_FILE_ACCEPT} maxRoutes={maxFileRoutes(tool)}
     >
       {showAltitude && active && <div className="altitude-inputs">
         {(["origin", "destination"] as const).map((end) => <label key={end}>{end === "origin" ? "A" : "B"} altitude m<input type="number" step={0.1} placeholder="auto snap" disabled={!active[end]} value={active[end]?.z ?? ""} onChange={(e) => {
@@ -174,6 +181,15 @@ function RoutesEditor({ tool }: { tool: ToolDef }) {
       {showAltitude && active && <p className="style-note">Moving a marker clears its fixed elevation.</p>}
     </RouteEditor>
   );
+}
+
+/**
+ * Most routes a tool takes from files. A tool that sends one request per
+ * route (route, directions, transit) takes as many as "Scatter routes"
+ * adds; OD pairs sends all pairs in one request and takes them all.
+ */
+export function maxFileRoutes(tool: Pick<ToolDef, "buildEach">): number {
+  return tool.buildEach ? 2_000 : Infinity;
 }
 
 // --- Slot points (tools with their own point lists) ---
@@ -219,6 +235,8 @@ function SlotRow({ tool, slot, points, active, hasViewport }: { tool: ToolDef; s
           <div className="muted">{slot.hint ?? (multi ? "Click the map to add points." : "Click the map to set the point.")}</div>
           <PointEntry multiple={multi} hasViewport={hasViewport} getBounds={() => getState().viewport.bbox}
             add={(list) => setPoints(slot.id, [...(multi ? points : []), ...list.map((point) => ({ ...point, id: point.id ?? nextPointId(slot.id) }))])} />
+          {/* Roads of live traffic are looked up from each click; a file has no roads. */}
+          {!slot.ways && <PointFileLoad slot={slot} />}
           {points.length > 0 && (
             <ul className="point-list">
               {points.slice(0, 60).map((p, index) => (
@@ -445,15 +463,19 @@ function RunBar({ tool, service }: { tool: ToolDef; service: ServiceInfo | null 
   const [copied, setCopied] = useState<string | null>(null);
   const plan = currentPlan(tool.id, service);
   const first = plan.requests[0]?.body ?? null;
-  const previewText = raw ?? (first ? JSON.stringify(first, null, 2) : "");
+  // Written only when the editor is open: with 100,000 points the text is megabytes.
+  const requestText = () => raw ?? (first ? JSON.stringify(first, null, 2) : "");
+  const previewText = showJson ? requestText() : "";
+  const tooLarge = raw === null && previewText.length > MAX_EDITOR_CHARS;
   const count = plan.requests.length;
+  const livePaused = live && !!tool.live && liveTooLarge(tool.id);
 
   const run = () => {
     void runTool(tool.id, { fit: true });
   };
 
   const copy = async (what: "json" | "curl") => {
-    const text = what === "json" ? previewText : toCurl(apiBase, tool.supportsGeojson && format === "geojson" ? `${tool.path}?format=geojson` : tool.path, first);
+    const text = what === "json" ? requestText() : toCurl(apiBase, tool.supportsGeojson && format === "geojson" ? `${tool.path}?format=geojson` : tool.path, first);
     if (await copyText(text)) {
       setCopied(what);
       setTimeout(() => setCopied(null), 1200);
@@ -485,13 +507,17 @@ function RunBar({ tool, service }: { tool: ToolDef; service: ServiceInfo | null 
                 </div>
               )}
             </div>
-            <textarea
-              value={previewText}
-              spellCheck={false}
-              onChange={(e) => setState((prev) => ({ raw: { ...prev.raw, [tool.id]: e.target.value } }))}
-              rows={12}
-              aria-label="Request JSON"
-            />
+            {tooLarge ? (
+              <p className="hint-text">The request is {fmtBytes(previewText.length)} and is not shown here. Copy JSON and Copy curl copy all of it.</p>
+            ) : (
+              <textarea
+                value={previewText}
+                spellCheck={false}
+                onChange={(e) => setState((prev) => ({ raw: { ...prev.raw, [tool.id]: e.target.value } }))}
+                rows={12}
+                aria-label="Request JSON"
+              />
+            )}
             <div className="json-editor-actions">
               <span className="muted">{count > 1 ? `First of ${count} requests` : ""}</span>
               <span className="spacer" />
@@ -532,6 +558,7 @@ function RunBar({ tool, service }: { tool: ToolDef; service: ServiceInfo | null 
           <button type="button" className="btn btn-small" onClick={() => setState((prev) => ({ raw: { ...prev.raw, [tool.id]: null } }))}>Use the form</button>
         </div>}
         {service && plan.error && <div role="status" className="hint-text">{plan.error}</div>}
+        {livePaused && !plan.error && <div role="status" className="hint-text">Run on change waits while the tool has more than {fmtNumber(LIVE_INPUT_LIMIT)} points or routes. Run it with the button.</div>}
       </div>
     </>
   );

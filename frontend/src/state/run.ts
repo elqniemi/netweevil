@@ -453,6 +453,17 @@ function mergeRunFeatures(runs: RunRecord[]): FeatureCollection {
 
 // --- Live updating ---
 
+/** Above this many points or routes a tool runs only from the Run button, not on every change. */
+export const LIVE_INPUT_LIMIT = 2_000;
+
+/** Whether the inputs of a tool are too many to run again on every change (points loaded from a file, for example). */
+export function liveTooLarge(toolId: ToolId): boolean {
+  const state = getState();
+  const tool = TOOL_BY_ID[toolId];
+  if (tool.input === "routes") return state.routes.length > LIVE_INPUT_LIMIT;
+  return tool.slots.reduce((total, slot) => total + (state.points[slot.id]?.length ?? 0), 0) > LIVE_INPUT_LIMIT;
+}
+
 let liveTimer: number | null = null;
 let liveSignature = "";
 let lastInputs: unknown[] = [];
@@ -474,7 +485,7 @@ export function startLiveRunner(delayMs = 120): () => void {
     if (inputs.length === lastInputs.length && inputs.every((v, i) => v === lastInputs[i])) return;
     lastInputs = inputs;
     const tool = TOOL_BY_ID[s.tool];
-    if (!s.live || !tool.live || !s.service) return;
+    if (!s.live || !tool.live || !s.service || liveTooLarge(s.tool)) return;
     const plan = currentPlan(s.tool);
     if (plan.error || !plan.requests.length) return;
     const signature = planSignature(s.tool, s.format, plan);

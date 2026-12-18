@@ -1,5 +1,7 @@
 import { useEffect, useId, useState, type ReactNode } from "react";
 import { readCoordinate, readRoutes } from "./coordinates";
+import { PointFileOptions, type FileReadOptions, type PointFileReader } from "./PointFileOptions";
+import { MAX_FILE_STOPS, pairPoints, routeStops, type PairBy } from "./pointFiles";
 
 type Point = { id: string; lon: number; lat: number; kind?: string; z?: number };
 type Route = { id: string; origin: Point | null; destination: Point | null; vias: Point[] };
@@ -23,7 +25,7 @@ interface Props {
     addRoute(): void;
     emptyRoute(): Route;
     setRoutes(routes: Route[], active?: number): void;
-    getState(): { viewport: { bbox: number[] | null } };
+    getState(): { viewport: { bbox: number[] | null }; routes: Route[] };
     removeRoute(index: number): void;
   };
   selectWaypoints(): void;
@@ -33,7 +35,18 @@ interface Props {
   icon(name: "swap" | "pin" | "plus" | "close"): ReactNode;
   color: string;
   children?: ReactNode;
+  /** Reads the points of a file; without it the editor offers no files. */
+  readFile?: PointFileReader;
+  /** The `accept` list of the file inputs. */
+  fileAccept?: string;
+  /** Read options the app applies. */
+  fileOptions?: (keyof FileReadOptions)[];
+  /** Most routes the tool takes from files. */
+  maxRoutes?: number;
 }
+
+/** Above this many routes the route picker is a number field, not a list. */
+const LIST_ROUTES = 300;
 
 function Coordinate({ point, label, apply, remove, pick, icon, children }: {
   point: Point | null;
@@ -92,7 +105,7 @@ function Coordinate({ point, label, apply, remove, pick, icon, children }: {
 }
 
 /** Only the selected route needs a full editor, including for large pasted batches. */
-export function RouteEditor({ routes, index, actions, usesVias, canAddStop, hasViewport, clear, selectWaypoints, color, icon, setClickTarget, releaseClickTarget, children }: Props) {
+export function RouteEditor({ routes, index, actions, usesVias, canAddStop, hasViewport, clear, selectWaypoints, color, icon, setClickTarget, releaseClickTarget, children, readFile, fileAccept, fileOptions, maxRoutes }: Props) {
   const route = routes[index];
   const multi = routes.length > 1;
   const [adding, setAdding] = useState(false);
@@ -129,9 +142,21 @@ export function RouteEditor({ routes, index, actions, usesVias, canAddStop, hasV
     <section className="journey" aria-label="Routes">
       {multi && <div className="journey-select">
         <span style={{ backgroundColor: color }} />
-        <select aria-label="Edit route" value={index} onChange={(event) => actions.setActiveRoute(Number(event.target.value))}>
-          {routes.map((item, i) => <option key={item.id} value={i}>Route {i + 1}{!item.origin || !item.destination ? " (incomplete)" : ""}</option>)}
-        </select>
+        {routes.length > LIST_ROUTES ? (
+          // A list of thousands of options would be slow to open: pick by number.
+          <label className="journey-route-number">Route
+            <input type="number" min={1} max={routes.length} step={1} value={index + 1} aria-label="Edit route number"
+              onChange={(event) => {
+                const next = Math.round(Number(event.target.value));
+                if (Number.isFinite(next) && next >= 1 && next <= routes.length) actions.setActiveRoute(next - 1);
+              }} />
+            of {routes.length.toLocaleString("en-US")}
+          </label>
+        ) : (
+          <select aria-label="Edit route" value={index} onChange={(event) => actions.setActiveRoute(Number(event.target.value))}>
+            {routes.map((item, i) => <option key={item.id} value={i}>Route {i + 1}{!item.origin || !item.destination ? " (incomplete)" : ""}</option>)}
+          </select>
+        )}
         <button type="button" className="icon-btn" onClick={() => actions.removeRoute(index)} aria-label={`Remove route ${index + 1}`}>{icon("close")}</button>
       </div>}
       <div className="journey-fields">
@@ -165,7 +190,104 @@ export function RouteEditor({ routes, index, actions, usesVias, canAddStop, hasV
       </div>
       {children}
       <RouteBatch routes={routes} actions={actions} hasViewport={hasViewport} />
+      {readFile && <RouteFiles actions={actions} index={index} usesVias={!!usesVias} readFile={readFile} accept={fileAccept} fields={fileOptions} maxRoutes={maxRoutes} />}
     </section>
+  );
+}
+
+/**
+ * Routes from files. Two files give start and end pairs, matched by id or
+ * by order; they replace the routes. A tool with stops also takes one file
+ * whose points, in order, become the stops of the selected route.
+ */
+function RouteFiles({ actions, index, usesVias, readFile, accept, fields, maxRoutes }: {
+  actions: Props["actions"];
+  index: number;
+  usesVias: boolean;
+  readFile: PointFileReader;
+  accept?: string;
+  fields?: (keyof FileReadOptions)[];
+  maxRoutes?: number;
+}) {
+  const [origins, setOrigins] = useState<File | null>(null);
+  const [destinations, setDestinations] = useState<File | null>(null);
+  const [stops, setStops] = useState<File | null>(null);
+  const [by, setBy] = useState<PairBy>("id");
+  const [options, setOptions] = useState<FileReadOptions>({});
+  const [busy, setBusy] = useState(false);
+  const [notes, setNotes] = useState<string[]>([]);
+  const [error, setError] = useState("");
+  const work = async (task: () => Promise<string[]>) => {
+    setBusy(true);
+    setError("");
+    setNotes([]);
+    try {
+      setNotes(await task());
+    } catch (cause) {
+      setError((cause as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  };
+  const read = async (file: File) => {
+    try {
+      return await readFile(file, options);
+    } catch (cause) {
+      throw new Error(`${file.name}: ${(cause as Error).message}`);
+    }
+  };
+  const loadPairs = () => work(async () => {
+    const [from, to] = await Promise.all([read(origins!), read(destinations!)]);
+    const { pairs, notes: pairNotes } = pairPoints(from.points, to.points, by, maxRoutes);
+    actions.setRoutes(pairs.map(({ origin, destination }) => ({
+      ...actions.emptyRoute(),
+      origin: { id: origin.id || actions.nextPointId("origin"), lon: origin.lon, lat: origin.lat },
+      destination: { id: destination.id || actions.nextPointId("destination"), lon: destination.lon, lat: destination.lat },
+    })), 0);
+    return [`${pairs.length.toLocaleString("en-US")} ${pairs.length === 1 ? "route" : "routes"} from ${origins!.name} and ${destinations!.name}.`, ...from.warnings, ...to.warnings, ...pairNotes];
+  });
+  const loadStops = () => work(async () => {
+    const answer = await read(stops!);
+    const route = routeStops(answer.points, actions.nextPointId);
+    const routes = actions.getState().routes;
+    const at = Math.min(index, routes.length - 1);
+    actions.setRoutes(routes.map((item, i) => (i === at ? { ...item, origin: route.origin, destination: route.destination, vias: route.vias.map((via) => ({ ...via, kind: "break" })) } : item)), at);
+    return [`${(route.vias.length + 2).toLocaleString("en-US")} stops from ${stops!.name}.`, ...answer.warnings, ...route.notes];
+  });
+  const fileField = (label: string, set: (file: File | null) => void) => (
+    <label className="route-file">{label}
+      <input type="file" accept={accept} disabled={busy} onChange={(event) => set(event.target.files?.[0] ?? null)} />
+    </label>
+  );
+  return (
+    <details className="route-batch route-files">
+      <summary>Load routes from files</summary>
+      {fileField("Origins", setOrigins)}
+      {fileField("Destinations", setDestinations)}
+      <label>Match origins and destinations
+        <select value={by} onChange={(event) => setBy(event.target.value as PairBy)} disabled={busy}>
+          <option value="id">By id</option>
+          <option value="order">By order in the files</option>
+        </select>
+      </label>
+      <button type="button" className="btn btn-small" onClick={() => void loadPairs()} disabled={busy || !origins || !destinations}>{busy ? "Reading…" : "Load routes"}</button>
+      <p className="journey-hint">The routes from the files replace the routes of the list.{maxRoutes !== undefined && Number.isFinite(maxRoutes) ? ` This tool takes at most ${maxRoutes.toLocaleString("en-US")}.` : ""}</p>
+      {usesVias && (
+        <>
+          {fileField("Stops of the selected route", setStops)}
+          <button type="button" className="btn btn-small" onClick={() => void loadStops()} disabled={busy || !stops}>Load stops</button>
+          <p className="journey-hint">The first point is the start and the last the destination. At most {MAX_FILE_STOPS} stops.</p>
+        </>
+      )}
+      <PointFileOptions value={options} onChange={setOptions} fileName={(stops ?? origins ?? destinations)?.name ?? null} fields={fields} />
+      {error && <p role="alert">{error}</p>}
+      {notes.length > 0 && (
+        <ul className="point-file-notes" role="status">
+          {notes.slice(0, 6).map((note, i) => <li key={i}>{note}</li>)}
+          {notes.length > 6 && <li>and {notes.length - 6} more notes</li>}
+        </ul>
+      )}
+    </details>
   );
 }
 

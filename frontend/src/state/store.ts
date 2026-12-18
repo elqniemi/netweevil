@@ -150,6 +150,23 @@ export const DEFAULT_MAP_STYLE: MapStyle = {
   networkTiles: false,
 };
 
+/** Where the points of a slot came from, when they were loaded from a file. */
+export interface PointFileInfo {
+  name: string;
+  /** Points taken from the file. */
+  count: number;
+  format: string;
+  /** Warnings of the server and notes of the console. */
+  notes: string[];
+}
+
+/**
+ * Point slots and route lists longer than this are not saved in the
+ * browser: the saved state is written after every change, and a large list
+ * would make each write slow (and pass the storage limit).
+ */
+export const PERSIST_POINT_LIMIT = 5_000;
+
 /**
  * Progress of the running analysis: from `GET /v1/progress/{token}`, from
  * the job of a request that runs as one, or the count of finished requests
@@ -297,6 +314,8 @@ export interface AppState {
   running: boolean;
   /** Progress of the running analysis; null while nothing runs. */
   runProgress: RunProgressState | null;
+  /** The file the points of a slot were loaded from, by slot id. */
+  pointFiles: Record<string, PointFileInfo>;
   timings: Timing[];
   hudOpen: boolean;
   resultsTab: "summary" | "steps" | "table" | "json";
@@ -371,6 +390,7 @@ const initialState: AppState = {
   selectedPart: null,
   running: false,
   runProgress: null,
+  pointFiles: {},
   timings: [],
   hudOpen: false,
   resultsTab: "summary",
@@ -450,7 +470,8 @@ function schedulePersist() {
   persistTimer = window.setTimeout(() => {
     persistTimer = null;
     try {
-      const { apiBase, tool, profileId, feedId, format, basemap, theme, sidebarWidth, live, mapStyle, compareProfiles, points, activeSlot, routes, activeRoute, activeEnd, form, raw, hudOpen, sidebarOpen, settingsOpen } = state;
+      const { apiBase, tool, profileId, feedId, format, basemap, theme, sidebarWidth, live, mapStyle, compareProfiles, activeSlot, activeEnd, form, raw, hudOpen, sidebarOpen, settingsOpen } = state;
+      const { points, routes, activeRoute } = persistedInputs(state);
       localStorage.setItem(
         PERSIST_KEY,
         JSON.stringify({ apiBase, tool, profileId, feedId, format, basemap, theme, sidebarWidth, live, mapStyle, compareProfiles, points, activeSlot, routes, activeRoute, activeEnd, form, raw, hudOpen, sidebarOpen, settingsOpen, editorScenarioId: state.editor.scenarioId, cells: persistedCells(state.cells) }),
@@ -459,6 +480,14 @@ function schedulePersist() {
       // Storage may be unavailable; the console still works without it.
     }
   }, 250);
+}
+
+/** The points and routes that are saved: large lists from files are left out (`PERSIST_POINT_LIMIT`). */
+export function persistedInputs(s: Pick<AppState, "points" | "routes" | "activeRoute">): Pick<AppState, "points" | "routes" | "activeRoute"> {
+  const points: Record<string, InputPoint[]> = {};
+  for (const [slot, list] of Object.entries(s.points)) if (list.length <= PERSIST_POINT_LIMIT) points[slot] = list;
+  if (s.routes.length <= PERSIST_POINT_LIMIT) return { points, routes: s.routes, activeRoute: s.activeRoute };
+  return { points, routes: [emptyRoute()], activeRoute: 0 };
 }
 
 export const SIDEBAR_WIDTH = { min: 320, max: 720, default: 384 };
@@ -555,6 +584,11 @@ export function setPoints(slot: string, points: InputPoint[]) {
   setState((prev) => ({ points: { ...prev.points, [slot]: points } }));
 }
 
+/** Replaces the points of a slot with the points of a file. */
+export function setFilePoints(slot: string, points: InputPoint[], file: PointFileInfo) {
+  setState((prev) => ({ points: { ...prev.points, [slot]: points }, pointFiles: { ...prev.pointFiles, [slot]: file } }));
+}
+
 export function addPoint(slot: string, point: InputPoint, max?: number) {
   const current = getPoints(slot);
   let next: InputPoint[];
@@ -591,8 +625,12 @@ export function removePoint(slot: string, index: number) {
 export function clearSlots(slots: string[]) {
   setState((prev) => {
     const points = { ...prev.points };
-    for (const slot of slots) delete points[slot];
-    return { points };
+    const pointFiles = { ...prev.pointFiles };
+    for (const slot of slots) {
+      delete points[slot];
+      delete pointFiles[slot];
+    }
+    return { points, pointFiles };
   });
 }
 
@@ -716,7 +754,7 @@ export function clearRoutes() {
 /** Removes every placed point and route, and the current result. */
 export function clearAll() {
   clearMap();
-  setState({ routes: [emptyRoute()], activeRoute: 0, activeEnd: "origin", points: {} });
+  setState({ routes: [emptyRoute()], activeRoute: 0, activeEnd: "origin", points: {}, pointFiles: {} });
 }
 
 /** Removes drawn results and simulation overlays, keeping the placed points. */

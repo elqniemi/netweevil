@@ -8,7 +8,9 @@ import type { ServiceInfo } from "../api/types";
 import { formatBytes } from "../engine/budget";
 import { routeColor } from "../geo/features";
 import { engine } from "../state/engine";
-import { readPointsFile } from "../state/points";
+import { POINT_FILE_ACCEPT, readAnyPointFile } from "../state/points";
+import { PointFileOptions, type FileReadOptions } from "../../../frontend/src/workspace/PointFileOptions";
+import { slotPoints } from "../../../frontend/src/workspace/pointFiles";
 import { abortRun, currentBody, currentPlan, matrixPlanFor, runTool } from "../state/run";
 import {
   clearSlots,
@@ -202,6 +204,7 @@ function RoutesEditor({ tool }: { tool: ToolDef }) {
       clear={() => setRoutes([])} color={routeColor(activeRoute)}
       setClickTarget={setClickTarget} releaseClickTarget={releaseClickTarget}
       icon={(name) => <Icon name={name} size={15} />}
+      readFile={readAnyPointFile} fileAccept={POINT_FILE_ACCEPT} fileOptions={["layer", "idColumn"]} maxRoutes={tool.buildEach ? 2_000 : Infinity}
     >
       <AltitudeFields route={active} index={activeRoute} />
     </RouteEditor>
@@ -215,17 +218,27 @@ function SlotEditor({ tool, slot, active, multiple }: { tool: ToolDef; slot: Slo
   const hasViewport = useStore((s) => s.viewport.bbox !== null);
   const [expanded, setExpanded] = useState(false);
   const [fileError, setFileError] = useState<string | null>(null);
+  const [fileNotes, setFileNotes] = useState<string[]>([]);
+  const [reading, setReading] = useState<string | null>(null);
+  const [layer, setLayer] = useState<FileReadOptions>({});
   const input = useRef<HTMLInputElement | null>(null);
   const shown = expanded ? points.slice(0, 200) : points.slice(0, SHOWN_POINTS);
   const activate = () => setState((prev) => ({ activeSlot: { ...prev.activeSlot, [tool.id]: slot.id } }));
   const load = async (file: File | undefined) => {
-    if (!file) return;
+    if (!file || reading) return;
+    setReading(file.name);
+    setFileError(null);
+    setFileNotes([]);
     try {
-      setPoints(slot.id, await readPointsFile(file, slot.id));
-      setFileError(null);
+      const answer = await readAnyPointFile(file, layer);
+      const read = slotPoints(answer.points, { prefix: slot.id, max: slot.max, weighted: slot.weighted, label: slot.label, nextId: routeActions.nextPointId });
+      setPoints(slot.id, read.points);
+      setFileNotes([`${fmtNumber(read.points.length)} ${slot.label.toLowerCase()} from ${file.name}.`, ...answer.warnings, ...read.notes]);
       activate();
     } catch (error) {
       setFileError((error as Error).message);
+    } finally {
+      setReading(null);
     }
   };
   return (
@@ -240,10 +253,10 @@ function SlotEditor({ tool, slot, active, multiple }: { tool: ToolDef; slot: Slo
           <span className="slot-title">{slot.label}</span>
         )}
         <span className="count">{points.length ? fmtNumber(points.length) : ""}</span>
-        {slot.max !== 1 && (
-          <button type="button" className="btn btn-quiet btn-small" onClick={() => input.current?.click()} title="Load points from a CSV or GeoJSON file">
+        {!slot.ways && (
+          <button type="button" className="btn btn-quiet btn-small" onClick={() => input.current?.click()} disabled={!!reading} title="Load points from a CSV, GeoJSON, GeoPackage or GeoParquet file">
             <Icon name="upload" size={14} />
-            File
+            {reading ? "Reading…" : "File"}
           </button>
         )}
         {points.length > 0 && (
@@ -251,13 +264,20 @@ function SlotEditor({ tool, slot, active, multiple }: { tool: ToolDef; slot: Slo
             <Icon name="trash" size={14} />
           </button>
         )}
-        <input ref={input} type="file" accept=".csv,.geojson,.json" hidden onChange={(event) => void load(event.target.files?.[0]).then(() => (event.target.value = ""))} />
+        <input ref={input} type="file" accept={POINT_FILE_ACCEPT} hidden onChange={(event) => void load(event.target.files?.[0]).then(() => (event.target.value = ""))} />
       </div>
+      {active && !slot.ways && <PointFileOptions value={layer} onChange={setLayer} fileName={null} fields={["layer", "idColumn"]} />}
       {points.length === 0 && <p className="placeholder slot-empty">{active || !multiple ? (slot.max === 1 ? "Click the map to place it." : "Click the map to add points.") : "Select, then click the map."}</p>}
       {slot.hint && points.length === 0 && <p className="hint">{slot.hint}</p>}
       {active && <PointEntry multiple={slot.max !== 1} hasViewport={hasViewport} getBounds={() => getState().viewport.bbox}
         add={(list) => setPoints(slot.id, [...(slot.max === 1 ? [] : points), ...list.map((point) => ({ ...point, id: point.id ?? routeActions.nextPointId(slot.id) }))])} />}
-      {fileError && <p className="hint hint-error">{fileError}</p>}
+      {fileError && <p className="hint hint-error" role="alert">{fileError}</p>}
+      {fileNotes.length > 0 && (
+        <ul className="point-file-notes" role="status">
+          {fileNotes.slice(0, 6).map((note, index) => <li key={index}>{note}</li>)}
+          {fileNotes.length > 6 && <li>and {fileNotes.length - 6} more notes</li>}
+        </ul>
+      )}
       {shown.map((point, index) => (
         <div className={slot.timed ? "point-row timed-point" : "point-row"} key={point.id}>
           <span className="index">{slot.max === 1 ? "" : points.length > 26 ? index + 1 : stopLetter(index)}</span>

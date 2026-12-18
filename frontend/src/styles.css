@@ -1188,6 +1188,35 @@ p.error-text {
   gap: var(--space-3);
 }
 
+/* Points from a file: the button, the read options, and one line for the loaded set. */
+.point-file {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  border-radius: var(--radius);
+  outline: 1px dashed transparent;
+  outline-offset: var(--space-1);
+}
+
+.point-file.is-over {
+  outline-color: var(--accent);
+  background: var(--accent-soft);
+}
+
+.point-file-row,
+.point-file-summary {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+}
+
+.point-file-summary > span {
+  flex: 1;
+  min-width: 0;
+  font-size: var(--text-sm);
+  overflow-wrap: anywhere;
+}
+
 .slot-actions {
   display: flex;
   align-items: center;

@@ -229,6 +229,45 @@ Other tools show their own point slots. Click the map to add a point to the
 highlighted slot. Tools share slots. For example, matrix origins and
 accessibility origins are the same points.
 
+### Load points from a file
+
+The points of an analysis can come from a file: GeoJSON (`.geojson`,
+`.json`), CSV (`.csv`), GeoPackage (`.gpkg`) or GeoParquet (`.parquet`,
+`.geoparquet`). The console sends the file to the API
+(`POST /v1/points/read`), which returns the points in WGS84. A line or an
+area becomes one point, and a warning says so.
+
+- In a point slot (matrix origins and destinations, service-area origins,
+  accessibility origins and destinations, trip stops, betweenness, locate),
+  click **Load from file** or drop a file on the slot. The points of the file
+  replace the points of the slot. The slot shows one line, for example
+  `100,000 origins from stops.gpkg`, with **Clear**, and the warnings of the
+  API under it. The list shows the first 60 points.
+- A slot that takes one point uses the first point of the file and says so.
+- **File options** sets the layer of a GeoPackage with several tables, the
+  column with the point ids, and the coordinate system of a file that does
+  not name one (for example `EPSG:28992`). **Read again** reads the same file
+  with the new options.
+- For route tools, open **Load routes from files** under the routes. Choose a
+  file of origins and a file of destinations, and match them by id or by the
+  order in the files. Points without a partner are left out, and a note says
+  how many. The routes from the files replace the routes of the list. A tool
+  that sends one request per route (route, directions, waypoints, transit
+  route) takes at most 2,000 routes; OD pairs takes all pairs in one request.
+- In the waypoints tool, a single file gives the stops of the selected route:
+  the first point is the start and the last the destination. A route takes at
+  most 100 stops. With a file of 500 points, the first 100 are used and a note
+  says so.
+- The tables of the vehicle routing and location-allocation forms read
+  GeoPackage and GeoParquet points the same way.
+
+The console keeps large point sets in memory and does not render a row for
+each point. Slots and route lists of more than 5,000 points are not saved in
+the browser, so they are gone after a reload. **Run on change** waits while a
+tool has more than 2,000 points or routes; run it with the button. The
+request editor does not show a request larger than about 1 MB, and **Copy
+JSON** still copies it.
+
 **Run on change** is on by default for route tools. The console sends the
 request again when an input changes, and cancels older requests. **Run** (or Enter) also
 zooms to the result.
