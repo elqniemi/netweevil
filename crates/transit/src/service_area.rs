@@ -1,6 +1,7 @@
 use std::collections::{BTreeMap, BinaryHeap};
 
 use anyhow::{Result, bail};
+use netweevil_core::progress::{self, Stage};
 use rayon::prelude::*;
 
 use crate::backward::{
@@ -48,6 +49,9 @@ impl ServiceAreaAnchor {
         }
     }
 }
+
+/// Progress stage of the searches, one unit per origin.
+const ORIGINS_STAGE: &str = "service areas";
 
 pub const STOPS_LIMIT_ADVICE: &str = "disable returns.include_stops, reduce max_travel_time_s/search_window_s, or raise returns.max_stops explicitly";
 const SEGMENTS_LIMIT_ADVICE: &str = "disable returns.include_stop_segments, reduce max_travel_time_s/search_window_s, or raise returns.max_stop_segments explicitly";
@@ -154,6 +158,7 @@ fn search_transit_service_area_with_runtime<N: SearchNetwork>(
     let departure_s = network.request_time_seconds(&request.time.datetime)?;
     let search_end_s = departure_s.saturating_add(request.time.search_window_s);
     let time_limit_s = departure_s.saturating_add(request.max_travel_time_s);
+    let stage = progress::stage(ORIGINS_STAGE, request.origins.len() as u64);
     let origin_outputs = request
         .origins
         .par_iter()
@@ -161,7 +166,8 @@ fn search_transit_service_area_with_runtime<N: SearchNetwork>(
         .map_init(
             OriginSearchScratch::default,
             |scratch, (origin_index, origin)| {
-                search_service_area_origin(
+                stage.check()?;
+                let output = search_service_area_origin(
                     network,
                     request,
                     &access_modes,
@@ -172,10 +178,13 @@ fn search_transit_service_area_with_runtime<N: SearchNetwork>(
                     origin_index,
                     origin,
                     scratch,
-                )
+                );
+                stage.advance(1);
+                output
             },
         )
         .collect::<Result<Vec<_>>>()?;
+    drop(stage);
 
     assemble_transit_service_area_result(
         network,
@@ -201,6 +210,7 @@ fn execute_transit_service_area_arrive_by<N: SearchNetwork>(
     let deadline_s = network.request_time_seconds(&request.time.datetime)?;
     let search_start_s = deadline_s.saturating_sub(request.time.search_window_s);
     let time_floor_s = deadline_s.saturating_sub(request.max_travel_time_s);
+    let stage = progress::stage(ORIGINS_STAGE, request.origins.len() as u64);
     let origin_outputs = request
         .origins
         .par_iter()
@@ -208,7 +218,8 @@ fn execute_transit_service_area_arrive_by<N: SearchNetwork>(
         .map_init(
             BackwardOriginSearchScratch::default,
             |scratch, (origin_index, origin)| {
-                search_service_area_target(
+                stage.check()?;
+                let output = search_service_area_target(
                     network,
                     request,
                     &egress_modes,
@@ -219,10 +230,13 @@ fn execute_transit_service_area_arrive_by<N: SearchNetwork>(
                     origin_index,
                     origin,
                     scratch,
-                )
+                );
+                stage.advance(1);
+                output
             },
         )
         .collect::<Result<Vec<_>>>()?;
+    drop(stage);
 
     assemble_transit_service_area_result(
         network,
@@ -244,7 +258,15 @@ fn assemble_transit_service_area_result<N: SearchNetwork>(
     let mut diagnostics = Vec::new();
     let mut processed_origin_count = 0_usize;
     let mut skipped_origin_count = 0_usize;
+    // Only street isochrones take long here: each origin runs a street
+    // search from every stop it reached.
+    let stage = if request.catchment_mode == TransitCatchmentMode::StreetIsochrone {
+        progress::stage("street isochrones", request.origins.len() as u64)
+    } else {
+        Stage::none()
+    };
     for (origin, output) in request.origins.iter().zip(origin_outputs) {
+        stage.check()?;
         let street_features = if request.catchment_mode == TransitCatchmentMode::StreetIsochrone {
             let stops = output
                 .street_seeds
@@ -258,6 +280,7 @@ fn assemble_transit_service_area_result<N: SearchNetwork>(
         } else {
             Vec::new()
         };
+        stage.advance(1);
         if let Some(diagnostic) = output.skipped_diagnostic {
             diagnostics.push(diagnostic);
             if street_features.is_empty() {
@@ -286,6 +309,7 @@ fn assemble_transit_service_area_result<N: SearchNetwork>(
             all_segment_refs.push(segment_ref);
         }
     }
+    drop(stage);
 
     let all_segments =
         materialize_transit_service_area_segments(network, request, anchor, all_segment_refs)?;

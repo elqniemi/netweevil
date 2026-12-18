@@ -186,3 +186,72 @@ fn street_isochrones_seed_only_legal_stops_even_without_stop_returns() {
         assert!(seeds("no_stops").is_empty());
     }
 }
+
+/// The last stage of `work` under a progress handle, and the error the same
+/// work ends with under a handle that is already cancelled.
+fn progress_and_cancellation<T>(
+    work: impl Fn() -> anyhow::Result<T>,
+) -> ((String, u64, u64), anyhow::Error) {
+    use netweevil_core::progress::{self, Progress};
+
+    let handle = Progress::new();
+    progress::scope(&handle, &work)
+        .map(drop)
+        .expect("the run completes");
+    let snapshot = handle.snapshot();
+    let cancelled = Progress::new();
+    cancelled.cancel();
+    let error = progress::scope(&cancelled, &work)
+        .map(drop)
+        .expect_err("a cancelled run fails");
+    ((snapshot.stage, snapshot.done, snapshot.total), error)
+}
+
+#[test]
+fn service_areas_count_their_origins_and_stop_when_cancelled() {
+    use netweevil_core::progress::Cancelled;
+
+    let bundle = import(line_feed(), 7);
+    for mut request in [morning_area(), area_for(&arrive_by(hm(8, 30)))] {
+        request.origins = (0..5)
+            .map(|index| TransitPoint {
+                id: format!("origin-{index}"),
+                ..request.origins[0].clone()
+            })
+            .collect();
+
+        let (last_stage, error) =
+            progress_and_cancellation(|| execute_transit_service_area(&bundle, &request));
+
+        assert_eq!(last_stage, ("service areas".to_string(), 5, 5));
+        assert!(error.downcast_ref::<Cancelled>().is_some(), "{error:#}");
+    }
+}
+
+#[test]
+fn stop_costs_count_their_points_and_stop_when_cancelled() {
+    use netweevil_core::progress::Cancelled;
+
+    let router = router(import(line_feed(), 7));
+    let modes = TransitModeOptions {
+        max_access_distance_m: 100.0,
+        max_egress_distance_m: 100.0,
+        max_transfer_distance_m: 100.0,
+        ..TransitModeOptions::default()
+    };
+    for (request, lon) in [(depart_at(hm(8, 0)), 6.0), (arrive_by(hm(8, 30)), 6.02)] {
+        let points = [[lon, 53.0]; 4];
+        let request = TransitStopCostRequest {
+            points: &points,
+            time: request.time,
+            modes: &modes,
+            max_travel_time_s: 1800,
+            fares: None,
+        };
+
+        let (last_stage, error) = progress_and_cancellation(|| router.stop_costs(&request));
+
+        assert_eq!(last_stage, ("transit points".to_string(), 4, 4));
+        assert!(error.downcast_ref::<Cancelled>().is_some(), "{error:#}");
+    }
+}

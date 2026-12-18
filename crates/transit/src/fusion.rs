@@ -309,7 +309,9 @@ pub fn build_packed_transfer_table_where(
         profile_id: options.profile_id.clone(),
         max_transfer_distance_m: options.max_transfer_distance_m,
     });
+    let stage = netweevil_core::progress::stage("transfer stops", origins.len() as u64);
     for batch in origins.chunks(TRANSFER_BUILD_BATCH_STOPS) {
+        stage.check()?;
         let routed = batch
             .par_iter()
             .map(|&from_index| {
@@ -331,7 +333,9 @@ pub fn build_packed_transfer_table_where(
                 }),
             )?;
         }
+        stage.advance(batch.len() as u64);
     }
+    drop(stage);
     let table = packer.finish();
     validate_transfer_table_header(&table)?;
     Ok(table)

@@ -179,6 +179,7 @@ graph TD
     siting --> query
     siting --> transit
     siting --> transit-network
+    transit --> core
     transit-edits --> ingest
     transit-edits --> profile
     transit-edits --> query
