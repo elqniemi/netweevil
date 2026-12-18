@@ -590,11 +590,16 @@ impl<'a> OverlaySearch<'a> {
 
         let mut best_cost = upper_bound;
         let mut best_state = None;
+        let mut settled = 0_u32;
         while scratch
             .heap
             .peek()
             .is_some_and(|state| state.score < best_cost)
         {
+            settled = settled.wrapping_add(1);
+            if settled % 16_384 == 0 {
+                netweevil_core::progress::check_cancelled()?;
+            }
             let State {
                 edge_index,
                 automaton_state,

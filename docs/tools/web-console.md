@@ -479,6 +479,33 @@ status line. The **Traffic** option under Time has the values auto,
 historical, exact time-dependent (routes only) and off. It applies to requests
 with a departure time.
 
+### Bottlenecks
+
+The **Bottlenecks** tool runs `POST /v1/resilience/bottlenecks` for the placed
+start and end points. See [Heavy transport](../guides/heavy-transport.md).
+
+1. Place a start and an end. Each more pair of points is one more pair of the
+   sweep.
+2. Set the number of routes and click **Run bottleneck sweep**.
+3. The map shows the best route, the alternatives and the bridges and tunnels
+   of the sweep. A structure is green when it is open, red when it is closed
+   and ochre when the vehicle cannot use it or when no route is left without
+   it. **Colour structures by** changes the colour of open structures to the
+   certainty score or to the extra time.
+4. The result panel lists the routes with time, distance, certainty and the
+   weakest section, and the structures by extra time, longest first.
+5. Click a structure on the map, or **Close** in the table. The console sends
+   `POST /v1/resilience/closures` and runs the sweep again. **Reopen** opens a
+   structure again.
+
+The closures are those of the API: every client of the same API sees them.
+The scores of the form go with the request. Without scores in the form, the
+sweep uses the scores of `POST /v1/resilience/certainty`.
+
+The view does not draw closures by point, line or area and does not edit
+scores on the map. Send those with the API or the CLI. The table shows the
+first 60 rows; the **Table** tab has all of them.
+
 ### Heights
 
 The heights tool reads the DEM of the dataset with `POST /v1/height`. It

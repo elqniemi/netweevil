@@ -280,6 +280,11 @@ Each search attempt is a full route query without acceleration. Long routes
 can need many attempts, so the limit keeps the cost bounded. See
 `examples/requests/route_alternatives.json`.
 
+On a long route these alternatives are slow and often near copies of the best
+route. `analyze resilient-route` and `POST /v1/resilience/routes` find routes
+that share at most a given part of their length, and take closed roads and
+certainty scores. See [Heavy transport](heavy-transport.md#alternatives).
+
 ## Avoid locations, areas and features
 
 Route, directions, waypoints, OD, matrix, accessibility, service-area,

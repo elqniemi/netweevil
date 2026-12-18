@@ -1,0 +1,10 @@
+{
+  "default_score": 1.0,
+  "time_per_halving_s": 7200,
+  "scores": [
+    {"structure_id": "bridge-143581562", "score": 0.6},
+    {"structure_id": "bridge-86553335", "score": 0.75},
+    {"structure_id": "bridge-102783703", "score": 0.8},
+    {"structure_id": "bridge-6814495", "score": 0.85}
+  ]
+}

@@ -80,26 +80,31 @@ pub fn estimate_import_memory(
 /// The share of the memory of a complete import that an import of only
 /// `road_classes` needs, in percent; 100 without a filter.
 ///
-/// The per-class figures are the shares of the directed edges of the
-/// Netherlands, Germany and Poland extracts, rounded up. The floor is for
-/// what does not shrink with the roads: the decode buffers of the scan and
-/// the admin boundaries. `docs/guides/heavy-transport.md` has the measured
-/// import that the floor comes from.
+/// Measured for one choice only: motorway, trunk, primary and secondary
+/// with `--compact=junction`. Above the base, the Netherlands (1.4 GB)
+/// peaks at 0.37 bytes per byte of extract and the Netherlands, Germany and
+/// Poland together (8.4 GB) at 0.21. The floor and the figures of those four
+/// classes sum to 14 percent, which puts both imports between the low and
+/// the high estimate. The figures of the other classes are not measured:
+/// they divide the rest by a rough share of the ways of each class. The
+/// floor is for what does not shrink with the roads, such as the decode
+/// buffers of the scan. `docs/guides/heavy-transport.md` has the measured
+/// imports.
 fn road_class_share_percent(road_classes: &[RoadClass]) -> u128 {
     if road_classes.is_empty() {
         return 100;
     }
     let share = |class: &RoadClass| -> u128 {
         match class {
-            RoadClass::Motorway => 2,
-            RoadClass::Trunk => 2,
-            RoadClass::Primary => 4,
-            RoadClass::Secondary => 7,
-            RoadClass::Tertiary => 9,
-            RoadClass::Residential => 26,
+            RoadClass::Motorway => 1,
+            RoadClass::Trunk => 1,
+            RoadClass::Primary => 2,
+            RoadClass::Secondary => 4,
+            RoadClass::Tertiary => 6,
+            RoadClass::Residential => 28,
             RoadClass::Service => 20,
-            RoadClass::Track => 16,
-            RoadClass::Path => 22,
+            RoadClass::Track => 12,
+            RoadClass::Path => 19,
             RoadClass::Ferry | RoadClass::Unknown => 1,
         }
     };
@@ -113,7 +118,7 @@ fn road_class_share_percent(road_classes: &[RoadClass]) -> u128 {
 }
 
 /// See [`road_class_share_percent`].
-const ROAD_CLASS_FLOOR_PERCENT: u128 = 10;
+const ROAD_CLASS_FLOOR_PERCENT: u128 = 6;
 
 static CHECK: AtomicBool = AtomicBool::new(true);
 
@@ -272,6 +277,62 @@ mod tests {
         for format in [SourceFormat::OvertureParquet, SourceFormat::GeoPackage] {
             assert_eq!(estimate_import_memory(GB, format, None, &[]), None);
         }
+    }
+
+    /// The measured imports of main roads with `--compact=junction` lie
+    /// between the low and the high estimate: 0.72 GB for the Netherlands
+    /// (1.4 GB of extract) and 1.99 GB for the Netherlands, Germany and
+    /// Poland (8.4 GB).
+    #[test]
+    fn the_estimate_follows_a_road_class_filter() {
+        let main_roads = [
+            RoadClass::Motorway,
+            RoadClass::Trunk,
+            RoadClass::Primary,
+            RoadClass::Secondary,
+        ];
+        let estimate = |bytes: u64, classes: &[RoadClass]| {
+            estimate_import_memory(
+                bytes,
+                SourceFormat::OsmPbf,
+                Some(CompactionMode::Junction),
+                classes,
+            )
+            .expect("estimate")
+        };
+        for (source_bytes, peak_bytes) in
+            [(1_400_000_000, 724_492_000), (8_400_000_000, 1_987_044_000)]
+        {
+            let filtered = estimate(source_bytes, &main_roads);
+            assert!(filtered.low_bytes < peak_bytes, "{source_bytes}");
+            assert!(filtered.high_bytes > peak_bytes, "{source_bytes}");
+            let complete = estimate(source_bytes, &[]);
+            assert!(filtered.high_bytes < complete.low_bytes);
+        }
+        // More classes need more memory, a class twice counts once, and
+        // every class together is a complete import.
+        let two = estimate(8 * GB, &main_roads[..2]);
+        assert!(two.low_bytes < estimate(8 * GB, &main_roads).low_bytes);
+        assert_eq!(
+            two,
+            estimate(
+                8 * GB,
+                &[RoadClass::Trunk, RoadClass::Motorway, RoadClass::Trunk]
+            )
+        );
+        let all = [
+            RoadClass::Motorway,
+            RoadClass::Trunk,
+            RoadClass::Primary,
+            RoadClass::Secondary,
+            RoadClass::Tertiary,
+            RoadClass::Residential,
+            RoadClass::Service,
+            RoadClass::Track,
+            RoadClass::Path,
+            RoadClass::Ferry,
+        ];
+        assert_eq!(estimate(8 * GB, &all), estimate(8 * GB, &[]));
     }
 
     #[test]

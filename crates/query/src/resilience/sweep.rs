@@ -256,6 +256,18 @@ pub(crate) enum Rerun {
     NoRoute,
 }
 
+/// What a row of the sweep keeps of its rerun.
+enum RowOutcome {
+    Unaffected,
+    NoRoute,
+    Route {
+        travel_time_s: f64,
+        distance_m: u64,
+        /// Certainty and lowest score, with scores.
+        certainty: Option<(f64, f64)>,
+    },
+}
+
 /// Routes a pair again with the edges of `structure` closed on top of
 /// `overlay`. `pair` is the search of the pair under `overlay` alone and
 /// `best` its best route.
@@ -478,28 +490,37 @@ pub fn execute_bottlenecks(
     drop(stage);
     let baseline_done = Instant::now();
 
-    // The pairs run one after another and the candidates of a pair in
-    // parallel, so that the searches of one pair only are in memory. A
-    // worker thread keeps the search of the pair for its candidates.
-    let task_count = baselines
+    // One task for each pair and candidate, in pair order, so that a worker
+    // thread keeps the search of a pair for a run of tasks. A task keeps the
+    // numbers of its route only: the routes of a large sweep would not fit
+    // in memory.
+    let tasks = baselines
         .iter()
-        .flatten()
-        .map(|baseline| baseline.candidates.len())
-        .sum::<usize>();
+        .enumerate()
+        .flat_map(|(pair, baseline)| {
+            baseline
+                .iter()
+                .flat_map(move |baseline| 0..baseline.candidates.len())
+                .map(move |candidate| (pair, candidate))
+        })
+        .collect::<Vec<_>>();
+    let task_count = tasks.len();
+    let request_progress = progress::current();
     let stage = progress::stage("closure reruns", task_count as u64);
-    let mut reruns = Vec::with_capacity(task_count);
-    for ((_, origin, destination), baseline) in pairs.iter().zip(&baselines) {
-        let Some(baseline) = baseline else {
-            continue;
-        };
-        let of_pair = baseline
-            .candidates
-            .par_iter()
-            .map_init(
-                || None,
-                |state: &mut Option<Option<PairSearch<'_>>>, candidate| -> Result<Rerun> {
-                    stage.check()?;
-                    let structure = context.structures.get(candidate.0);
+    let reruns = tasks
+        .par_iter()
+        .map_init(
+            || None,
+            |state: &mut Option<(usize, Option<PairSearch<'_>>)>,
+             &(pair_index, candidate)|
+             -> Result<RowOutcome> {
+                stage.check()?;
+                // The searches check the progress of their thread, so that a
+                // long one stops when the request is cancelled.
+                let mut task = || -> Result<RowOutcome> {
+                    let (_, origin, destination) = &pairs[pair_index];
+                    let baseline = baselines[pair_index].as_ref().expect("task of a baseline");
+                    let structure = context.structures.get(baseline.candidates[candidate].0);
                     // A structure off the best route needs no search.
                     if !structure
                         .edges
@@ -507,16 +528,17 @@ pub fn execute_bottlenecks(
                         .any(|&edge| baseline.best_edges.contains(&(edge as usize)))
                     {
                         stage.advance(1);
-                        return Ok(Rerun::Unaffected);
+                        return Ok(RowOutcome::Unaffected);
                     }
-                    if state.is_none() {
-                        *state = Some(
+                    if state.as_ref().is_none_or(|(known, _)| *known != pair_index) {
+                        *state = Some((
+                            pair_index,
                             open_pair(context, origin, destination, &request.snap, &overlay, &[])?
                                 .map(|(pair, _)| pair),
-                        );
+                        ));
                     }
-                    let Some(Some(search)) = state.as_mut() else {
-                        return Ok(Rerun::NoRoute);
+                    let Some((_, Some(search))) = state.as_mut() else {
+                        return Ok(RowOutcome::NoRoute);
                     };
                     let rerun = rerun_one(
                         context,
@@ -529,12 +551,27 @@ pub fn execute_bottlenecks(
                         &structure.edges,
                     )?;
                     stage.advance(1);
-                    Ok(rerun)
-                },
-            )
-            .collect::<Result<Vec<_>>>()?;
-        reruns.extend(of_pair);
-    }
+                    Ok(match rerun {
+                        Rerun::Unaffected => RowOutcome::Unaffected,
+                        Rerun::NoRoute => RowOutcome::NoRoute,
+                        Rerun::Route(route) => RowOutcome::Route {
+                            travel_time_s: route.summary.total_travel_time_s,
+                            distance_m: route.summary.total_distance_m,
+                            certainty: overlay.certainty.as_ref().map(|field| {
+                                let (certainty, lowest, _) =
+                                    field.of_path(context, &route.path.edge_indexes);
+                                (certainty, lowest)
+                            }),
+                        },
+                    })
+                };
+                match &request_progress {
+                    Some(progress) => progress::scope(progress, &mut task),
+                    None => task(),
+                }
+            },
+        )
+        .collect::<Result<Vec<_>>>()?;
     drop(stage);
     let rerun_done = Instant::now();
 
@@ -587,31 +624,42 @@ pub fn execute_bottlenecks(
                 lon,
                 lat,
             };
-            let route = match &rerun {
-                Rerun::Unaffected => {
+            let best_certainty = || {
+                overlay.certainty.as_ref().map(|field| {
+                    let (certainty, lowest, _) = field.of_path(context, &best.path.edge_indexes);
+                    (certainty, lowest)
+                })
+            };
+            let numbers = match rerun {
+                RowOutcome::Unaffected => {
                     row.outcome = BottleneckOutcome::Unaffected;
-                    Some(best)
+                    Some((
+                        best.summary.total_travel_time_s,
+                        best.summary.total_distance_m,
+                        best_certainty(),
+                    ))
                 }
-                Rerun::Route(route) => {
+                RowOutcome::Route {
+                    travel_time_s,
+                    distance_m,
+                    certainty,
+                } => {
                     rerun_count += 1;
                     row.outcome = BottleneckOutcome::Detour;
-                    Some(route.as_ref())
+                    Some((travel_time_s, distance_m, certainty))
                 }
-                Rerun::NoRoute => {
+                RowOutcome::NoRoute => {
                     rerun_count += 1;
                     None
                 }
             };
-            if let Some(route) = route {
-                row.travel_time_s = Some(route.summary.total_travel_time_s);
-                row.distance_m = Some(route.summary.total_distance_m);
-                row.extra_time_s =
-                    Some(route.summary.total_travel_time_s - best.summary.total_travel_time_s);
-                row.extra_distance_m = Some(
-                    route.summary.total_distance_m as i64 - best.summary.total_distance_m as i64,
-                );
-                if let Some(field) = &overlay.certainty {
-                    let (certainty, lowest, _) = field.of_path(context, &route.path.edge_indexes);
+            if let Some((travel_time_s, distance_m, certainty)) = numbers {
+                row.travel_time_s = Some(travel_time_s);
+                row.distance_m = Some(distance_m);
+                row.extra_time_s = Some(travel_time_s - best.summary.total_travel_time_s);
+                row.extra_distance_m =
+                    Some(distance_m as i64 - best.summary.total_distance_m as i64);
+                if let Some((certainty, lowest)) = certainty {
                     row.certainty = Some(certainty);
                     row.lowest_score = Some(lowest);
                 }
