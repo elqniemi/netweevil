@@ -4,7 +4,7 @@ site_url: https://elqniemi.github.io/netweevil/
 repo_url: https://github.com/elqniemi/netweevil
 repo_name: elqniemi/netweevil
 edit_uri: edit/main/docs/
-copyright: NetWeevil is available under the MIT or the Apache-2.0 license.
+copyright: Copyright &copy; 2026 Elmeri Niemi. NetWeevil is available under the Common Public Attribution License 1.0.
 
 theme:
   name: material
@@ -147,3 +147,4 @@ nav:
       - Contributing: project/contributing.md
       - Roadmap: project/roadmap.md
       - Changelog: project/changelog.md
+      - Licence: project/license.md

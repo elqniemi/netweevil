@@ -37,7 +37,7 @@ exclude = ["bindings/python"]
 [workspace.package]
 version = "0.4.0-alpha"
 edition = "2024"
-license = "MIT OR Apache-2.0"
+license = "CPAL-1.0"
 rust-version = "1.96.1"
 repository = "https://github.com/elqniemi/netweevil"
 homepage = "https://github.com/elqniemi/netweevil"

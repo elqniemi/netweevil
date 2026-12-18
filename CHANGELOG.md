@@ -809,6 +809,17 @@ All notable changes to NetWeevil are in this file.
 
 ### Changed
 
+- Licence: NetWeevil is now available under the Common Public Attribution
+  License 1.0 (CPAL-1.0) in place of the MIT license or the Apache License
+  2.0. A product or service with a graphical user interface that is built on
+  NetWeevil must show the attribution: "Powered by NetWeevil", "Copyright (c)
+  2026 Elmeri Niemi", the logo and the address of the repository. Changes to
+  the files of NetWeevil stay under the same licence, also when people use
+  them over a network. The QGIS plugin stays under the MIT license. Earlier
+  versions stay available under their licences. See `LICENSE`, `NOTICE` and
+  the page "Licence and attribution".
+- Web console and browser app: the attribution of the map shows the
+  attribution of NetWeevil.
 - The analyses that take point lists accept request bodies up to 256 MB
   (matrix, OD, service area, accessibility, batches, map matching, vehicle
   routing, location-allocation and scenario batches). The limit was 2 MB,

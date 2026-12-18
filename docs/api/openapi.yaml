@@ -97,8 +97,8 @@ info:
     `503 Service Unavailable`. Use `GET /readyz` to see the mode. Use
     `POST /v1/workspace/activate` to load a dataset.
   license:
-    name: MIT OR Apache-2.0
-    identifier: MIT OR Apache-2.0
+    name: Common Public Attribution License 1.0
+    identifier: CPAL-1.0
 security: []
 servers:
   - url: /

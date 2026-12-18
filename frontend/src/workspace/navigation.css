@@ -139,3 +139,10 @@
   .nw-nav button { flex-direction: row; gap: 6px; }
   .nw-nav svg { display: none; }
 }
+/* The logo of the NetWeevil attribution, in the attribution of the map. */
+.maplibregl-ctrl-attrib .nw-attribution-logo {
+  width: 14px;
+  height: 14px;
+  margin-right: 4px;
+  vertical-align: -3px;
+}
