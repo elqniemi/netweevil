@@ -90,6 +90,8 @@ pub struct PreparedRoutingEngine {
     avoid_index: std::sync::OnceLock<Option<crate::edge_spatial_index::EdgeSpatialIndex>>,
     /// How the engine of a network patch was made (see `network_patch`).
     patch: Option<PatchReport>,
+    /// The bridges and tunnels of the topology, found on first use.
+    structures: std::sync::OnceLock<Arc<crate::resilience::StructureIndex>>,
 }
 
 impl PreparedRoutingEngine {
@@ -169,7 +171,19 @@ impl PreparedRoutingEngine {
             customizer: Arc::default(),
             avoid_index: std::sync::OnceLock::new(),
             patch: None,
+            structures: std::sync::OnceLock::new(),
         }
+    }
+
+    /// The bridges and tunnels of the topology of this engine.
+    pub fn structure_index(&self) -> Arc<crate::resilience::StructureIndex> {
+        self.structures
+            .get_or_init(|| {
+                Arc::new(build_detached(|| {
+                    crate::resilience::StructureIndex::build(self.topology())
+                }))
+            })
+            .clone()
     }
 
     /// An engine over the same topology and dataset hierarchy with replaced
@@ -238,6 +252,8 @@ impl PreparedRoutingEngine {
             customizer: self.customizer.clone(),
             avoid_index: std::sync::OnceLock::new(),
             patch: None,
+            // The topology is the same, so the structures are too.
+            structures: self.structures.clone(),
         })
     }
 
