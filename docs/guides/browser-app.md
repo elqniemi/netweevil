@@ -81,6 +81,12 @@ The Detail option of the import form compacts the network
 (`compaction.tolerance_m` of the import request, 1 m or 5 m). Points for a matrix, a service area or vehicle routing can be
 loaded from a CSV or GeoJSON file.
 
+While an analysis runs, a bar shows above the run button with the time since
+the start, and **Cancel** stops the run. The engine answers one request in
+one call, so most analyses report no share: the bar slides until the answer
+arrives. Imports, a matrix written to a file in parts and a simulation report
+how far they are.
+
 The link button copies an address that holds the chosen analysis, its
 points and its options. It opens the same view on a computer that has the
 same dataset imported under the same name. The address does not contain the

@@ -65,6 +65,10 @@ export interface RequestOptions {
   body?: unknown;
   tag?: string;
   signal?: AbortSignal;
+  /** Extra request headers, such as the progress token. */
+  headers?: Record<string, string>;
+  /** Bytes sent as they are (`application/octet-stream`) in place of a JSON body. */
+  rawBody?: Blob | ArrayBuffer | Uint8Array;
 }
 
 /**
@@ -73,9 +77,15 @@ export interface RequestOptions {
  * push it into the performance log.
  */
 export async function apiRequest<T = unknown>(base: string, path: string, options: RequestOptions): Promise<ApiResponse<T>> {
-  const method = options.method ?? (options.body === undefined ? "GET" : "POST");
+  const hasBody = options.body !== undefined || options.rawBody !== undefined;
+  const method = options.method ?? (hasBody ? "POST" : "GET");
   const url = joinUrl(base, path);
   const bodyText = options.body === undefined ? undefined : JSON.stringify(options.body);
+  const raw = options.rawBody;
+  const rawBytes = raw === undefined ? 0 : raw instanceof Blob ? raw.size : raw.byteLength;
+  const headers: Record<string, string> = { ...(options.headers ?? {}) };
+  if (raw !== undefined) headers["content-type"] = "application/octet-stream";
+  else if (bodyText) headers["content-type"] = "application/json";
   const t0 = performance.now();
   const timing: Timing = {
     id: nextTimingId++,
@@ -89,7 +99,7 @@ export async function apiRequest<T = unknown>(base: string, path: string, option
     downloadMs: 0,
     parseMs: 0,
     totalMs: 0,
-    requestBytes: bodyText ? utf8Length(bodyText) : 0,
+    requestBytes: raw !== undefined ? rawBytes : bodyText ? utf8Length(bodyText) : 0,
     responseBytes: 0,
     featureCount: null,
     serverHints: {},
@@ -99,8 +109,8 @@ export async function apiRequest<T = unknown>(base: string, path: string, option
   try {
     response = await fetch(url, {
       method,
-      headers: bodyText ? { "content-type": "application/json" } : undefined,
-      body: bodyText,
+      headers: Object.keys(headers).length ? headers : undefined,
+      body: raw !== undefined ? (raw as BodyInit) : bodyText,
       signal: options.signal,
     });
   } catch (error) {

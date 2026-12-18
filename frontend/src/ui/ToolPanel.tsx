@@ -8,7 +8,8 @@ import type { ServiceInfo } from "../api/types";
 import { apiRequest, toCurl } from "../api/client";
 import { copyText } from "../geo/export";
 import { routeColor, slotColor } from "../geo/features";
-import { currentPlan, runTool } from "../state/run";
+import { cancelRun, currentPlan, runTool } from "../state/run";
+import { RunProgress } from "./ProgressBar";
 import { selectedModes } from "../state/transitModes";
 import {
   clearRoutes,
@@ -426,6 +427,7 @@ function lowerFirst(label: string): string {
 
 function RunBar({ tool, service }: { tool: ToolDef; service: ServiceInfo | null }) {
   const running = useStore((s) => s.running);
+  const progress = useStore((s) => s.runProgress);
   const format = useStore((s) => s.format);
   const live = useStore((s) => s.live);
   const apiBase = useStore((s) => s.apiBase);
@@ -513,6 +515,7 @@ function RunBar({ tool, service }: { tool: ToolDef; service: ServiceInfo | null 
         )}
       </details>
       <div className="run-bar">
+        {running && progress && <RunProgress progress={progress} onCancel={cancelRun} />}
         <div className="run-row">
           <button type="button" className="btn btn-primary" onClick={run} disabled={running || !service || !!plan.error}>
             {running ? "Running…" : count > 1 ? `Run ${count} requests` : tool.id === "route" ? "Calculate route" : (tool.runLabel ?? `Run ${lowerFirst(tool.label)}`)}

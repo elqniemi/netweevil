@@ -8,6 +8,7 @@ import { getState, pushTiming, setState, useStore } from "../state/store";
 import { openProfiles, type ProfileRequest } from "../editors/profile/host";
 import { fmtNumber } from "./format";
 import { Icon } from "./icons";
+import { ProgressBar } from "./ProgressBar";
 
 type Step = "where" | "network" | "profiles" | "transit" | "load";
 
@@ -96,11 +97,7 @@ export function JobProgress({ job }: { job: JobRecord | undefined }) {
         {job.state === "failed" ? <span className="pill pill-error">Failed</span> : <span className="muted">{job.state === "done" ? "Done" : job.state === "cancelled" ? "Cancelled" : "Running"}</span>}
         <span className="muted">{job.stage}</span>
       </div>
-      {job.state === "running" && (
-        <div className={`progress${pct === null ? " is-indeterminate" : ""}`} role="progressbar" aria-label={job.label} aria-valuemin={0} aria-valuemax={100} aria-valuenow={pct ?? undefined}>
-          <div className="progress-bar" style={pct === null ? undefined : { width: `${pct}%` }} />
-        </div>
-      )}
+      {job.state === "running" && <ProgressBar label={job.label} percent={pct} />}
       {job.message && job.state !== "failed" && <div className="muted job-message">{job.message}</div>}
       {job.error && <div className="error-text">{job.error}</div>}
     </div>
@@ -280,11 +277,7 @@ function SourceChooser({ info, accept, kinds, value, onChange }: { info: Workspa
       <label className="field">
         <span>Upload a file</span>
         <input type="file" accept={accept} onChange={(e) => void onFile(e.target.files?.[0])} disabled={progress !== null} />
-        {progress !== null && (
-          <div className="progress" role="progressbar" aria-label="Upload" aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.round(progress * 100)}>
-            <div className="progress-bar" style={{ width: `${Math.round(progress * 100)}%` }} />
-          </div>
-        )}
+        {progress !== null && <ProgressBar label="Upload" percent={progress * 100} />}
         <small className="muted">
           Copied into <code>.netweevil/uploads/</code>. You can keep working while a large file uploads.
         </small>

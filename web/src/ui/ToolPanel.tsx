@@ -30,7 +30,7 @@ import { EDITORS } from "../editors/defs";
 import { EditsPicker, useChoiceFits } from "../editors/timetable/EditsPicker";
 import { listEdits, setEditsLister } from "../editors/timetable/host";
 import type { EditSummary } from "../editors/timetable/model";
-import { fmtNumber } from "./format";
+import { fmtDuration, fmtNumber } from "./format";
 import { StructuredField } from "./StructuredField";
 import { VrpImport, type InstanceSource } from "./VrpImport";
 import { AltitudeFields } from "./MapTools";
@@ -441,14 +441,7 @@ export function ToolPanel() {
         </div>}
         {blocked && <p className="note" role="status">{blocked}</p>}
         {(!service || feedMissing) && <button type="button" className="journey-action" onClick={() => setState({ panel: "data" })}>{feedMissing ? "Add timetable" : "Open data"}</button>}
-        {running && progress && (
-          <div className="run-progress" role="status">
-            <div className="bar">
-              <div className={`bar-fill${progress.percent === null ? " bar-unknown" : ""}`} style={progress.percent === null ? undefined : { width: `${Math.max(2, Math.min(100, progress.percent))}%` }} />
-            </div>
-            <span>{progress.message}</span>
-          </div>
-        )}
+        {running && progress && <RunProgressBar progress={progress} />}
         <div className="run-row">
           {running ? (
             <button type="button" className="btn btn-primary" onClick={abortRun}>
@@ -472,6 +465,32 @@ export function ToolPanel() {
         </div>
       </div>
       )}
+    </div>
+  );
+}
+
+/**
+ * The bar of a running analysis. The engine runs a request in one call, so
+ * most analyses report nothing until they end: the bar then slides and the
+ * line shows the time since the start. It appears after a short delay, so
+ * a quick run does not make the panel jump.
+ */
+function RunProgressBar({ progress }: { progress: { message: string; percent: number | null; startedAt: number } }) {
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    const timer = setInterval(() => setNow(Date.now()), 400);
+    return () => clearInterval(timer);
+  }, []);
+  const elapsedMs = now - progress.startedAt;
+  if (elapsedMs < 400 && progress.percent === null && !progress.message) return null;
+  const share = progress.percent === null ? null : Math.max(0, Math.min(100, progress.percent));
+  const line = [progress.message || "Running", share === null ? null : `${Math.round(share)} %`, fmtDuration(Math.max(0, elapsedMs) / 1000)].filter(Boolean).join(", ");
+  return (
+    <div className="run-progress">
+      <div className="bar" role="progressbar" aria-label="Analysis" aria-valuemin={0} aria-valuemax={100} aria-valuenow={share === null ? undefined : Math.round(share)} aria-valuetext={line}>
+        <div className={`bar-fill${share === null ? " bar-unknown" : ""}`} style={share === null ? undefined : { width: `${Math.max(2, share)}%` }} />
+      </div>
+      <span>{line}</span>
     </div>
   );
 }

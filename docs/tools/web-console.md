@@ -318,10 +318,35 @@ header shows the error, and the diagnostics of the API are listed under it.
 Use the frame button to zoom to the result. **Export** saves the response JSON, the map features as
 GeoJSON, the GeoJSON from the API or the request JSON.
 
-While a request runs, a bar moves along the top edge of the results. Vehicle
-routing and location-allocation run as jobs. For a job, the bar shows the
-share that is done when the API reports it, and a line shows the stage. Before
+While a request runs, a bar moves along the top edge of the results. Before
 the first run, the panel says which input is missing.
+
+### Progress and Cancel
+
+When a run takes longer than about half a second, a progress bar shows above
+the run button. The line under the bar shows the stage, the work done and the
+whole (for example `Matrix rows, 120 of 5,000, 2.4 %`) and the time since the
+start. **Cancel** stops the run.
+
+- For one request, the console asks the API for the progress a few times a
+  second, and less often on a long run. It sends a random token with the
+  request in the `X-NetWeevil-Progress` header and reads
+  `GET /v1/progress/{token}`. These requests are not in the performance
+  readout.
+- For several requests (for example 20 routes), the bar shows how many have
+  finished.
+- Vehicle routing and location-allocation in job mode, and other jobs, show
+  the stage and share of the job.
+- When the API does not report progress (an older server, or a step that
+  does not count its work), the bar slides and the line shows the elapsed
+  time. The run goes on.
+
+**Cancel** (or Escape) asks the API to stop the analysis
+(`DELETE /v1/progress/{token}`, or `DELETE /v1/workspace/jobs/{id}` for a
+job) and stops waiting for the answer. The results then say that the analysis
+was cancelled. An answer of HTTP 409 with `the analysis was cancelled` is shown
+the same way. A step of the analysis without a cancellation check runs to its
+end on the server.
 
 The map corner has these buttons:
 
@@ -335,7 +360,7 @@ The map corner has these buttons:
 | Key | Action |
 |---|---|
 | Enter | Run the request |
-| Escape | Close the open menu, panel or dialog. Without one, cancel the request |
+| Escape | Close the open menu, panel or dialog. Without one, cancel the run |
 | Delete | Remove the last point of the active route |
 
 ### Performance readout

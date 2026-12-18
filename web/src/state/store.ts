@@ -323,7 +323,8 @@ export interface AppState {
   result: ResultRecord | null;
   selectedRun: number | null;
   running: boolean;
-  runProgress: { message: string; percent: number | null } | null;
+  /** What the running analysis reports, and when it started (`Date.now()`). Message and share stay empty when the engine reports nothing. */
+  runProgress: { message: string; percent: number | null; startedAt: number } | null;
   jobs: JobEntry[];
   jobsOpen: boolean;
   resultsOpen: boolean;

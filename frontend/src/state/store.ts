@@ -150,13 +150,26 @@ export const DEFAULT_MAP_STYLE: MapStyle = {
   networkTiles: false,
 };
 
-/** Progress of a request that runs as a job on the server. */
-export interface JobProgressState {
+/**
+ * Progress of the running analysis: from `GET /v1/progress/{token}`, from
+ * the job of a request that runs as one, or the count of finished requests
+ * of a run with several.
+ */
+export interface RunProgressState {
+  /** `Date.now()` when the run started, for the elapsed time. */
+  startedAt: number;
+  /** What runs: the job label, or empty. */
   label: string;
+  /** Stage the server reports, or empty while it reports none. */
   stage: string;
   message: string;
-  /** 0..100 when the job reports a share, else null. */
+  /** Work done and the whole, when the server counts it (total 0 when unknown). */
+  done: number;
+  total: number;
+  /** 0..100 when the share is known, else null. */
   percent: number | null;
+  /** Whether Cancel was pressed and the run is ending. */
+  cancelling: boolean;
 }
 
 export interface ResultRecord {
@@ -170,6 +183,8 @@ export interface ResultRecord {
   wallMs: number;
   /** Set when nothing was sent (request could not be built). */
   error?: string;
+  /** The user cancelled the run, or the server says it was cancelled. */
+  cancelled?: boolean;
   /** Whether the run came from live updating rather than the Run button. */
   live: boolean;
 }
@@ -280,8 +295,8 @@ export interface AppState {
   /** Part of a single result selected in its table: a vehicle route or a chosen site. */
   selectedPart: number | null;
   running: boolean;
-  /** The job of the running request, when it runs as one. */
-  jobProgress: JobProgressState | null;
+  /** Progress of the running analysis; null while nothing runs. */
+  runProgress: RunProgressState | null;
   timings: Timing[];
   hudOpen: boolean;
   resultsTab: "summary" | "steps" | "table" | "json";
@@ -355,7 +370,7 @@ const initialState: AppState = {
   selectedRun: null,
   selectedPart: null,
   running: false,
-  jobProgress: null,
+  runProgress: null,
   timings: [],
   hudOpen: false,
   resultsTab: "summary",
@@ -482,6 +497,7 @@ function loadPersisted(base: AppState): AppState {
         service: null,
         result: null,
         running: false,
+        runProgress: null,
         timings: [],
         profileHover: null,
       };
