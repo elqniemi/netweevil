@@ -10,7 +10,7 @@
 
 <p align="center">
   <a href="https://elqniemi.github.io/netweevil/"><img src="https://img.shields.io/badge/docs-mkdocs-blue" alt="Documentation"></a>
-  <a href="#license"><img src="https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue" alt="License: MIT OR Apache-2.0"></a>
+  <a href="#license"><img src="https://img.shields.io/badge/license-CPAL--1.0-blue" alt="License: CPAL-1.0"></a>
   <img src="https://img.shields.io/badge/MSRV-1.96.1-orange" alt="MSRV 1.96.1">
 </p>
 
@@ -191,12 +191,30 @@ security problems as [SECURITY.md](SECURITY.md) describes. The
 
 ## License
 
-The Rust crates, the CLI and API, scripts, examples, Docker configuration,
-documentation and repository tooling are available under the
-[MIT license](LICENSE-MIT) or the [Apache License 2.0](LICENSE-APACHE), at
-your option.
+NetWeevil is available under the
+[Common Public Attribution License 1.0](LICENSE) (CPAL-1.0). Copyright (c)
+2026 Elmeri Niemi.
+
+You may use, change and distribute NetWeevil, also in commercial products.
+The license has these conditions:
+
+- A product or service with a graphical user interface that is built on
+  NetWeevil shows the attribution: the phrase "Powered by NetWeevil", the
+  notice "Copyright (c) 2026 Elmeri Niemi", the NetWeevil logo and the address
+  <https://github.com/elqniemi/netweevil>. This also applies when NetWeevil is
+  one part of a larger product.
+- Changes to the files of NetWeevil stay under the same license, and their
+  source is available to the people who get the product. A service that
+  people use over a network counts as distribution.
+- The copyright and license notices stay in place.
+
+The [license page](docs/project/license.md) has the details. The file
+[NOTICE](NOTICE) lists the parts under another license.
 
 The QGIS plugin in `qgis_plugin/` is available under the MIT license. The
 plugin package contains its license text.
+
+Versions before this license stay available under the
+[MIT license](LICENSE-MIT) or the [Apache License 2.0](LICENSE-APACHE).
 
 OpenStreetMap data is © OpenStreetMap contributors, available under the ODbL.

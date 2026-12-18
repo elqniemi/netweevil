@@ -76,5 +76,13 @@ Report security problems as [SECURITY.md](https://github.com/elqniemi/netweevil/
 
 ## License of contributions
 
-Your contributions are available under the MIT license and the Apache License
-2.0, the same as the repository. See [LICENSE](https://github.com/elqniemi/netweevil/blob/main/LICENSE).
+NetWeevil is available under the Common Public Attribution License 1.0. The
+QGIS plugin in `qgis_plugin/` is available under the MIT license. See
+[LICENSE](https://github.com/elqniemi/netweevil/blob/main/LICENSE) and
+[NOTICE](https://github.com/elqniemi/netweevil/blob/main/NOTICE).
+
+Unless you state otherwise in the pull request, you license your contribution
+under the MIT license and the Apache License 2.0, at the choice of the
+recipient. A contribution to `qgis_plugin/` is under the MIT license. The
+project distributes your contribution as a part of NetWeevil, under the
+license of the part that it belongs to.

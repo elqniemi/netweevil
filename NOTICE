@@ -1,0 +1,69 @@
+NetWeevil
+Copyright (c) 2026 Elmeri Niemi
+
+The contents of this repository are subject to the Common Public Attribution
+License Version 1.0 (the "License"); you may not use them except in
+compliance with the License. You may obtain a copy of the License in the file
+LICENSE and at https://github.com/elqniemi/netweevil/blob/main/LICENSE. The
+License is based on the Mozilla Public License Version 1.1 but Sections 14
+and 15 have been added to cover use of software over a computer network and
+provide for limited attribution for the Original Developer. In addition,
+Exhibit A has been modified to be consistent with Exhibit B.
+
+Software distributed under the License is distributed on an "AS IS" basis,
+WITHOUT WARRANTY OF ANY KIND, either express or implied. See the License for
+the specific language governing rights and limitations under the License.
+
+The Original Code is NetWeevil.
+The Original Developer is the Initial Developer.
+The Initial Developer of the Original Code is Elmeri Niemi. All portions of
+the code written by Elmeri Niemi are Copyright (c) 2026 Elmeri Niemi. All
+Rights Reserved.
+
+This notice is the notice of Exhibit A of the License. It applies to every
+file of this repository, except the parts that this file lists below. The
+files do not repeat it.
+
+
+Attribution
+-----------
+
+Exhibit B of the License has the Attribution Information:
+
+    Copyright notice:  Copyright (c) 2026 Elmeri Niemi
+    Phrase:            Powered by NetWeevil
+    URL:               https://github.com/elqniemi/netweevil
+    Graphic image:     docs/assets/brand/logo.svg
+
+Section 14 of the License says when a graphical user interface must show
+it. Larger Works must show it too. The web console and the browser app show
+it in the attribution area of the map.
+
+
+Parts under another licence
+---------------------------
+
+- qgis_plugin/ is the QGIS plugin. It is under the MIT License. See
+  qgis_plugin/netweevil_qgis/LICENSE.
+- crates/transit-network/src/realtime/gtfs-realtime.proto is Copyright 2015
+  The GTFS Specifications Authors. It is under the Apache License 2.0. See
+  the head of the file and LICENSE-APACHE.
+- The feed catalogue (crates/feeds/data/catalog.json.gz) is built from data
+  of other projects. See NOTICE-feed-catalogues.md.
+- Map data and timetables are not part of NetWeevil. Their publishers set
+  their licences.
+
+
+Earlier versions and contributions
+----------------------------------
+
+Every commit of this repository before the commit that added this file was
+published under the MIT License or the Apache License 2.0, at the choice of
+the recipient. The QGIS plugin was published under the MIT License. Those
+versions stay available under those licences. LICENSE-MIT and LICENSE-APACHE
+have the texts.
+
+Contributions of people other than the Initial Developer came in under the
+MIT License and the Apache License 2.0. Their copyright notice is in
+LICENSE-MIT and stays in force for those contributions. CONTRIBUTING.md has
+the terms for new contributions.
