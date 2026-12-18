@@ -62,7 +62,9 @@ of bytes. The smallest budget is `64MB`.
 === "Environment"
 
     ```bash
-    NETWEEVIL_MEMORY_BUDGET=1GB netweevil serve --dataset netherlands
+    NETWEEVIL_MEMORY_BUDGET=1GB netweevil api serve \
+      --dataset netherlands \
+      --default-profile examples/profiles/car_research_v3.yml
     ```
 
     `NETWEEVIL_MEMORY_BUDGET` is the budget of every analysis whose request

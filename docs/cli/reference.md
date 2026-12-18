@@ -2671,6 +2671,8 @@ Options:
           Route under a cost model file (JSON/YAML): rates, tolls, cost zones and the objective. Replaces the `cost_model` of the request
       --out <OUT>
           Result file. The extension selects the format. Omit it to write JSON to the runs directory
+      --memory-budget <SIZE>
+          Memory the analysis may use for its searches, such as `2GB`. Selects the low-memory mode, which works through the request in blocks and gives the same result
   -h, --help
           Print help
 ```
@@ -2719,6 +2721,8 @@ Options:
           Route under a cost model file (JSON/YAML): rates, tolls, cost zones and the objective. Replaces the `cost_model` of the request
       --out <OUT>
           Result file. The extension selects the format. Omit it to write JSON to the runs directory
+      --memory-budget <SIZE>
+          Memory the analysis may use for its searches, such as `2GB`. Selects the low-memory mode, which works through the request in blocks and gives the same result
   -h, --help
           Print help
 ```
@@ -2773,6 +2777,8 @@ Options:
           Route under a cost model file (JSON/YAML): rates, tolls, cost zones and the objective. Replaces the `cost_model` of the request
       --out <OUT>
           Result file. The extension selects the format. Omit it to write JSON to the runs directory
+      --memory-budget <SIZE>
+          Memory the analysis may use for its searches, such as `2GB`. Selects the low-memory mode, which works through the request in blocks and gives the same result
   -h, --help
           Print help
 ```
@@ -2819,6 +2825,8 @@ Options:
           Route under a cost model file (JSON/YAML): rates, tolls, cost zones and the objective. Replaces the `cost_model` of the request
       --out <OUT>
           Result file. The extension selects the format. Omit it to write JSON to the runs directory
+      --memory-budget <SIZE>
+          Memory the analysis may use for its searches, such as `2GB`. Selects the low-memory mode, which works through the request in blocks and gives the same result
   -h, --help
           Print help
 ```

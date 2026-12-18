@@ -41,6 +41,22 @@ All notable changes to NetWeevil are in this file.
   last vertex; an area gives its centre, with a warning.
   `POST /v1/points/read` reads an uploaded file and returns its points, for
   clients that have no GIS reader. See the guide "Points from GIS files".
+- Low-memory mode for the batch analyses. `analyze matrix`, `od`,
+  `accessibility` and `service-area` take `--memory-budget <SIZE>` (`512MB`,
+  `2GB` or a number of bytes, at least `64MB`). Request documents and the
+  HTTP API take the field `memory_budget`, and `NETWEEVIL_MEMORY_BUDGET` sets
+  it for every request that carries none. With a budget the engine works
+  through the request in blocks of neighbouring points and gives the same
+  result. A matrix or OD batch written to a `.csv` file is written block by
+  block, in block order, without route geometry unless the request asks for
+  it; such a matrix can have more than 4,000,000 cells. The budget does not
+  count the mapped network files or a result that is built in one piece. A
+  1000 × 1000 matrix of the Netherlands took 62 s and 1.9 GB of allocated
+  memory with `--memory-budget 1GB`, against 44 s and 5.8 GB in the default
+  mode. See the guide "Low-memory mode".
+- `execute_matrix_blocks` and `execute_od_blocks` hand finished blocks of a
+  matrix or OD batch to a sink. `netweevil_report::MatrixCsvStream` and
+  `OdCsvStream` write them as CSV.
 - QGIS plugin: a progress row below the tabs shows the stage, the amount done,
   the percentage and the elapsed time of the running analysis, then the
   download of the answer. **Cancel** stops the request and asks the API to
