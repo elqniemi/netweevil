@@ -1076,7 +1076,10 @@ pub(crate) fn analyze_matrix(paths: &WorkspacePaths, args: MatrixArgs) -> Result
     args.cost.apply_to(paths, &mut origins.temporal)?;
     inline_cost_model_layers(paths, destinations.temporal.cost_model.as_mut())?;
     if args.memory_budget.is_some() {
+        // The flag stands for the whole request. Set on one side only, a
+        // smaller budget in the other document would still bind.
         origins.temporal.memory_budget = args.memory_budget;
+        destinations.temporal.memory_budget = args.memory_budget;
     }
     let budget = netweevil_query::resolve_budget([
         origins.temporal.memory_budget,
@@ -1135,9 +1138,15 @@ pub(crate) fn analyze_accessibility(paths: &WorkspacePaths, args: AccessibilityA
     if args.memory_budget.is_some() {
         origins.temporal.memory_budget = args.memory_budget;
     }
-    let categories = load_accessibility_categories(&args.destinations, |path| {
+    let mut categories = load_accessibility_categories(&args.destinations, |path| {
         args.points.file(path, args.destinations_layer.as_ref())
     })?;
+    if args.memory_budget.is_some() {
+        // The flag stands for the whole request, as for a matrix.
+        for category in &mut categories {
+            category.destinations.temporal.memory_budget = args.memory_budget;
+        }
+    }
     let request = AccessibilityRequest {
         impedance: match args.impedance {
             ImpedanceArg::TravelTime => netweevil_query::AccessibilityImpedance::TravelTime,
@@ -1163,6 +1172,14 @@ pub(crate) fn analyze_accessibility(paths: &WorkspacePaths, args: AccessibilityA
     })? {
         return Ok(());
     }
+    note_one_piece_result(netweevil_query::resolve_budget(
+        std::iter::once(request.origins.temporal.memory_budget).chain(
+            request
+                .categories
+                .iter()
+                .map(|category| category.destinations.temporal.memory_budget),
+        ),
+    )?);
     let stored = match run_accessibility_analysis(
         paths,
         &args.dataset,
@@ -1216,6 +1233,9 @@ pub(crate) fn analyze_service_area(paths: &WorkspacePaths, args: ServiceAreaArgs
     })? {
         return Ok(());
     }
+    note_one_piece_result(netweevil_query::resolve_budget([request
+        .temporal
+        .memory_budget])?);
     let stored = run_service_area_analysis(
         paths,
         &args.dataset,
@@ -2988,6 +3008,17 @@ fn block_wise_csv(
             );
             None
         }
+    }
+}
+
+/// Says on stderr that an accessibility or service-area run with a memory
+/// budget still builds its result in one piece. These analyses have no
+/// result format that is written block by block.
+fn note_one_piece_result(budget: Option<netweevil_query::MemoryBudget>) {
+    if let Some(budget) = budget {
+        eprintln!(
+            "note: memory budget {budget}: the origins are worked through a few at a time. The result is built in one piece, which the budget does not count."
+        );
     }
 }
 
