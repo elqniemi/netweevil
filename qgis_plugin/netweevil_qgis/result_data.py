@@ -334,6 +334,15 @@ class ServiceAreaLayer:
                 if (feature.get("properties") or {}).get("origin_id") not in [None, ""]
             }
         )
+        # The numbers of origins that reach the features, for a result of the
+        # count mode. More than one gives each number its own colour.
+        self.reach_counts = sorted(
+            {
+                (feature.get("properties") or {}).get("facilities_reachable")
+                for feature in features
+            }
+            - {None}
+        )
         # A band between two limits is drawn with a dashed line.
         self.ring_band = any(
             (feature.get("properties") or {}).get("band_start_limit") is not None

@@ -1129,11 +1129,18 @@ class ResultsMixin:
         base_color = base_colors[threshold_index % len(base_colors)]
         multiple_origins = prepared.origin_ids
         ring_band = prepared.ring_band
+        category_field = "origin_id"
+        category_values = multiple_origins
+        # Count mode: one band per number of facilities that reach it.
+        reach_counts = prepared.reach_counts
+        if len(multiple_origins) <= 1 and len(reach_counts) > 1:
+            category_field = "facilities_reachable"
+            category_values = reach_counts
 
-        if len(multiple_origins) > 1:
+        if len(category_values) > 1:
             categories = []
-            for origin_index, origin_id in enumerate(multiple_origins):
-                color = base_colors[(threshold_index + origin_index) % len(base_colors)]
+            for value_index, value in enumerate(category_values):
+                color = base_colors[(threshold_index + value_index) % len(base_colors)]
                 if geometry_type in ("network", "segment"):
                     symbol = QgsLineSymbol.createSimple(
                         {
@@ -1160,8 +1167,8 @@ class ResultsMixin:
                             "outline_width": "0.7",
                         }
                     )
-                categories.append(QgsRendererCategory(origin_id, symbol, origin_id))
-            renderer = QgsCategorizedSymbolRenderer("origin_id", categories)
+                categories.append(QgsRendererCategory(value, symbol, str(value)))
+            renderer = QgsCategorizedSymbolRenderer(category_field, categories)
             layer.setRenderer(renderer)
         else:
             if geometry_type in ("network", "segment"):

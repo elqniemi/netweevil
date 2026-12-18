@@ -73,7 +73,8 @@ All notable changes to NetWeevil are in this file.
 - Service areas take `multi_origin_mode: count`. The result has one band for
   each number of origins that reach a part of the network, with that number
   in the new `facilities_reachable` column. Parts that only one facility
-  reaches show which facilities cannot close without leaving a gap.
+  reaches show which facilities cannot close without leaving a gap. The QGIS
+  Service Area tab offers it as "Count" and colours the areas by that number.
 
 - Run scenario plans and read their results from the Python package. The QGIS
   Python console can start a plan, check its job and load a comparison layer.

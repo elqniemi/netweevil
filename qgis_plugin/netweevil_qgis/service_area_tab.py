@@ -203,9 +203,12 @@ class ServiceAreaTabMixin:
         self.service_area_multi_origin_mode_combo.addItem("Merge", "merge")
         self.service_area_multi_origin_mode_combo.addItem("Overlap", "overlap")
         self.service_area_multi_origin_mode_combo.addItem("Cut", "cut")
+        self.service_area_multi_origin_mode_combo.addItem("Count", "count")
         self.service_area_multi_origin_mode_combo.setToolTip(
             "How areas from multiple origins combine: merged into one area, "
-            "kept as overlapping per-origin areas, or cut against each other."
+            "kept as overlapping per-origin areas, cut against each other, "
+            "or counted: one area per number of origins that reach it "
+            "(facilities_reachable)."
         )
         self.service_area_direction_combo = QComboBox()
         self.service_area_direction_combo.addItem("Outbound (from origins)", "outbound")
