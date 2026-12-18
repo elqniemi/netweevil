@@ -18,6 +18,10 @@ All notable changes to NetWeevil are in this file.
   fixed speed factors. Timed closures and variable rules still use the wait search.
 - The Lelylijn example resolves both parameter sweeps and allows enough time for
   the baseline journey to Lelystad.
+- Routes on a hierarchy with more than 2^32 arcs in one direction no longer
+  cut off the positions of the arcs when they unpack a route.
+- `cache prune` no longer counts the bundles of a copied or moved workspace as
+  unreferenced.
 
 ### Added
 
@@ -62,8 +66,9 @@ All notable changes to NetWeevil are in this file.
   the Netherlands with `sparse`, 1000 routes used 0.08 GB of heap in place of
   1.3 GB, and an engine with 7.7 GB of files ran 300 routes under a memory
   limit of 760 MiB. See the guide "Continent-scale routing".
-- `profile compile` stores the lower-bound weights of the hierarchy in the
-  compiled profile for a network of 2^26 directed edges or more, or with
+- `profile compile` and the profile compiles of the API store the
+  lower-bound weights of the hierarchy in the compiled profile for a network
+  of 2^26 directed edges or more, or with
   `NETWEEVIL_SEARCH_MEMORY=sparse`. The engine then reads them from the file
   on the first route that a multi-edge turn restriction blocks. Without them
   it builds them in memory, as before. The bundle format version is the same.

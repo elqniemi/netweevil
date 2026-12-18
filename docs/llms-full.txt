@@ -13879,6 +13879,9 @@ Do these steps on the larger machine.
     A profile that an earlier version compiled has no stored weights. Compile
     it again with this command.
 
+    `api serve` and the workspace operations of the API store the weights
+    too when they compile a profile.
+
 3. Copy the `.netweevil` directory of the workspace to the laptop:
 
     ```bash
@@ -13985,6 +13988,8 @@ this on the first route that a multi-edge turn restriction blocks:
 | `auto` | 2^26 directed edges or more | Builds the weights in memory if they need at most half of the memory of the machine. Otherwise it searches without them and logs a warning |
 | `dense` | Any | Builds the weights in memory |
 | `sparse` | Any | Searches without them and logs a warning |
+
+The warning goes to the log. Set `RUST_LOG=warn` to see it on stderr.
 
 The weights need 8 bytes for each arc pair: 0.90 GB for the Netherlands and
 19 to 26 GB for Europe (*est.*).
