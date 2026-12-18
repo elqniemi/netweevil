@@ -116,7 +116,8 @@ class SettingsIoMixin:
             "service_area_denoise": self.service_area_denoise_edit.text().strip(),
             "service_area_min_part_area": self.service_area_min_part_area_edit.text().strip(),
             "service_area_min_hole_area": self.service_area_min_hole_area_edit.text().strip(),
-            "service_area_origins": self.service_area_origins_edit.toPlainText().strip(),
+            "service_area_origins": self.service_area_origins_setting(),
+            "service_area_max_geometry_points": self.service_area_max_geometry_points_edit.text().strip(),
             "service_area_departure_time": self.service_area_departure_time_edit.text().strip(),
             "service_area_scenario": self.service_area_scenario_edit.text().strip(),
             "service_area_holiday_calendar": self.service_area_holiday_calendar_edit.text().strip(),
@@ -475,6 +476,10 @@ class SettingsIoMixin:
             self.read_setting("service_area_direction", "outbound"),
         )
         for key, edit in [
+            (
+                "service_area_max_geometry_points",
+                self.service_area_max_geometry_points_edit,
+            ),
             ("service_area_cell_size", self.service_area_cell_size_edit),
             ("service_area_denoise", self.service_area_denoise_edit),
             ("service_area_min_part_area", self.service_area_min_part_area_edit),

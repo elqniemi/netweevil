@@ -16958,6 +16958,10 @@ folder.
 The connection check uses a short timeout. An API that is not available does
 not stop QGIS for the full analysis timeout.
 
+An analysis that gets no answer within **Timeout seconds** (Settings tab, 30
+by default) fails with a message that names the setting. Raise it for large
+analyses.
+
 ## Tabs
 
 The dock has a connection bar at the top: API URL, **Connect**, a status
@@ -17036,6 +17040,15 @@ different styles.
 
 **Direction** selects outbound areas (travel from the origins) or inbound areas
 (travel to the origins, static only).
+
+The origin list has no length limit. **Add Selected Features** adds a whole
+selection in one step. **Reuse Last Origins** and the saved settings keep
+lists of up to 2,000 origins; a longer list is used for the run and not kept.
+
+**Max geometry points** is the most geometry points the API may return, for
+road and transit service areas (`returns.max_geometry_points`, 1,000,000 by
+default). The API refuses a larger result. Raise the value for many origins or
+long thresholds, or select **Polygon** output to get fewer points.
 
 **Polygon generation** has these fields. The plugin does not send empty
 fields.

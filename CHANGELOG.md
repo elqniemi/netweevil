@@ -18,6 +18,13 @@ All notable changes to NetWeevil are in this file.
 
 ### Added
 
+- QGIS plugin: the Service Area tab takes any number of origins (the limit of
+  500 lines is gone) and has a **Max geometry points** field for
+  `returns.max_geometry_points` of road and transit service areas. **Add
+  Selected Features** adds a large selection in one step. A request that gets
+  no answer in time names the **Timeout seconds** setting. Contributed by
+  Jan Köper (#7).
+
 - Run scenario plans and read their results from the Python package. The QGIS
   Python console can start a plan, check its job and load a comparison layer.
 

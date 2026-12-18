@@ -44,6 +44,7 @@ from qgis.gui import QgsMapLayerComboBox
 from . import planning_model as model
 from .compat import GEOM_POINT, LAYER_FILTER_POINT, MSG_WARNING
 from .constants import SETTINGS_PREFIX
+from .request_errors import request_error_message
 
 NO_FIELD = "(none)"
 JOB_POLL_MS = 700
@@ -139,7 +140,7 @@ class PlanningTabMixin:
             _content_type, body = self.http_post_json(url, payload)
             started = json.loads(body.decode("utf-8"))
         except Exception as exc:
-            self.alert("API request failed: {}".format(exc))
+            self.alert(request_error_message(exc, self.timeout_seconds()))
             return False
         job_id = started.get("job_id") if isinstance(started, dict) else None
         if not job_id:

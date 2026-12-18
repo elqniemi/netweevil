@@ -30,6 +30,7 @@ from .compat import (
     MSG_WARNING,
     vector_temporal_mode_instant,
 )
+from .request_errors import request_error_message
 
 SERVICE_AREA_DIRECT_LOAD_BYTES = 50 * 1024 * 1024
 TEMPORAL_FIELD_CANDIDATES = (
@@ -64,7 +65,7 @@ class ResultsMixin:
                 url, payload, local_output_path
             )
         except Exception as exc:
-            self.alert("API request failed: {}".format(exc))
+            self.alert(request_error_message(exc, self.timeout_seconds()))
             return False
 
         self.log("Saved API response to {}".format(saved_path))

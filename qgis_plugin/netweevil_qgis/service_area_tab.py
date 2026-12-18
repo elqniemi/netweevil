@@ -21,6 +21,12 @@ from qgis.core import QgsCoordinateTransform, QgsProject, QgsWkbTypes
 from .compat import GEOM_POINT
 from .constants import SETTINGS_PREFIX, PickTarget
 
+# The API's own default for `returns.max_geometry_points`.
+DEFAULT_MAX_GEOMETRY_POINTS = 1000000
+# Longer origin lists are not kept for Reuse Last Origins: QGIS writes its
+# settings file on every change, and one long value slows all of them.
+REMEMBERED_ORIGINS_LIMIT = 2000
+
 
 class ServiceAreaTabMixin:
     def _build_service_area_tab(self):
@@ -46,7 +52,6 @@ class ServiceAreaTabMixin:
         self.service_area_origins_edit.setPlaceholderText(
             "origin_a,6.566500,53.219400\norigin_b,6.563600,53.218100"
         )
-        self.service_area_origins_edit.setMaximumBlockCount(500)
         origins_layout.addWidget(self.service_area_origins_edit)
         self.service_area_pick_status_label = QLabel(
             "Pick On Map appends one origin per map click. Selected point features "
@@ -108,6 +113,15 @@ class ServiceAreaTabMixin:
         self.service_area_request_path_edit.setToolTip(
             "Only used by Save Request, to reproduce this analysis outside QGIS."
         )
+        self.service_area_max_geometry_points_edit = QLineEdit(
+            str(DEFAULT_MAX_GEOMETRY_POINTS)
+        )
+        self.service_area_max_geometry_points_edit.setToolTip(
+            "Most geometry points the API may return, for road and transit "
+            "service areas. The API refuses a larger result. Raise it for many "
+            "origins or long thresholds; a large result takes more memory in "
+            "the API and in QGIS."
+        )
         options_form.addRow("Analysis id", self.service_area_analysis_id_edit)
         options_form.addRow("Mode", self.service_area_mode_combo)
         options_form.addRow(
@@ -115,6 +129,9 @@ class ServiceAreaTabMixin:
             self._line_with_browse(
                 self.service_area_output_path_edit, browse_dir=False, save_dialog=True
             ),
+        )
+        options_form.addRow(
+            "Max geometry points", self.service_area_max_geometry_points_edit
         )
         options_form.addRow(
             "Optional request JSON",
@@ -365,6 +382,13 @@ class ServiceAreaTabMixin:
             not is_transit and self.service_area_advanced_toggle.isChecked()
         )
 
+    def service_area_origins_setting(self):
+        """The origin list as the settings keep it: empty when it is long."""
+        text = self.service_area_origins_edit.toPlainText().strip()
+        if text.count("\n") >= REMEMBERED_ORIGINS_LIMIT:
+            return ""
+        return text
+
     def clear_service_area_origins(self):
         self.service_area_origins_edit.clear()
         self.service_area_pick_status_label.setText(
@@ -388,9 +412,20 @@ class ServiceAreaTabMixin:
         return origins
 
     def append_service_area_origin(self, point_id, lon, lat):
-        lines = self.service_area_origins_edit.toPlainText().splitlines()
-        lines.append("{},{:.6f},{:.6f}".format(point_id, lon, lat))
-        self.service_area_origins_edit.setPlainText("\n".join(line for line in lines if line.strip()))
+        self.append_service_area_origins([(point_id, lon, lat)])
+
+    def append_service_area_origins(self, origins):
+        """Append `(id, lon, lat)` origins with one update of the text box."""
+        lines = [
+            line
+            for line in self.service_area_origins_edit.toPlainText().splitlines()
+            if line.strip()
+        ]
+        lines.extend(
+            "{},{:.6f},{:.6f}".format(point_id, lon, lat)
+            for point_id, lon, lat in origins
+        )
+        self.service_area_origins_edit.setPlainText("\n".join(lines))
 
     def add_service_area_origins_from_selected_features(self):
         layer = self.iface.activeLayer()
@@ -407,22 +442,26 @@ class ServiceAreaTabMixin:
 
         try:
             transform = QgsCoordinateTransform(layer.crs(), self.wgs84, QgsProject.instance())
-            added = 0
+            origins = []
             for feature in layer.getSelectedFeatures():
                 point = self.feature_point(feature)
                 wgs84_point = transform.transform(point)
-                self.append_service_area_origin(
-                    self.feature_label(feature, "origin"),
-                    wgs84_point.x(),
-                    wgs84_point.y(),
+                origins.append(
+                    (
+                        self.feature_label(feature, "origin"),
+                        wgs84_point.x(),
+                        wgs84_point.y(),
+                    )
                 )
-                added += 1
         except Exception as exc:
             self.alert("Failed to append selected service-area origins: {}".format(exc))
             return
 
+        # One update for the whole selection: an update for each feature
+        # rewrites the list every time and stops QGIS on a large selection.
+        self.append_service_area_origins(origins)
         self.service_area_pick_status_label.setText(
-            "Added {} origin(s) from '{}'.".format(added, layer.name())
+            "Added {} origin(s) from '{}'.".format(len(origins), layer.name())
         )
 
     def use_route_start_for_service_area(self):
@@ -611,8 +650,19 @@ class ServiceAreaTabMixin:
                 "Departure time as an RFC 3339 timestamp inside the feed's service calendar."
             )
 
+    def service_area_max_geometry_points(self):
+        value = self.parse_int_with_default(
+            self.service_area_max_geometry_points_edit.text(),
+            "Max geometry points",
+            DEFAULT_MAX_GEOMETRY_POINTS,
+        )
+        if value < 1:
+            raise ValueError("Max geometry points must be 1 or more")
+        return value
+
     def build_service_area_transit_returns(self):
         return {
+            "max_geometry_points": self.service_area_max_geometry_points(),
             "include_stops": self.transit_include_stops_check.isChecked()
             if hasattr(self, "transit_include_stops_check")
             else True,
@@ -736,6 +786,7 @@ class ServiceAreaTabMixin:
                 "diagnostics": True,
                 "segments": self.service_area_segments_check.isChecked()
                 or (self.service_area_band_mode_combo.currentData() == "none"),
+                "max_geometry_points": self.service_area_max_geometry_points(),
             },
         }
         simplification_tolerance = self.parse_optional_float(
@@ -847,15 +898,22 @@ class ServiceAreaTabMixin:
 
     def remember_service_area_request(self, request):
         settings = QSettings()
-        origin_lines = [
-            "{id},{lon:.6f},{lat:.6f}".format(**origin) for origin in request.get("origins", [])
-        ]
+        origins = request.get("origins", [])
+        if len(origins) > REMEMBERED_ORIGINS_LIMIT:
+            self.log(
+                "Reuse Last Origins keeps lists of up to {} origins; it still "
+                "has the list before this one.".format(REMEMBERED_ORIGINS_LIMIT)
+            )
+        else:
+            settings.setValue(
+                "{}/service_area_last_origins".format(SETTINGS_PREFIX),
+                "\n".join(
+                    "{id},{lon:.6f},{lat:.6f}".format(**origin) for origin in origins
+                ),
+            )
         threshold_limits = ",".join(
             "{:.6f}".format(threshold["limit"]).rstrip("0").rstrip(".")
             for threshold in request.get("thresholds", [])
-        )
-        settings.setValue(
-            "{}/service_area_last_origins".format(SETTINGS_PREFIX), "\n".join(origin_lines)
         )
         settings.setValue(
             "{}/service_area_last_thresholds".format(SETTINGS_PREFIX), threshold_limits
