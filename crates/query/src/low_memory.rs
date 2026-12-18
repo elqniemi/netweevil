@@ -9,9 +9,18 @@
 //! time. The size of a block and the number of worker threads come from the
 //! budget.
 //!
-//! The budget bounds what an analysis allocates for itself. It does not
-//! count the mapped network files, which the operating system can drop and
-//! read again, or a result that the caller asks for in one piece.
+//! The budget bounds what an analysis allocates for its searches: the
+//! search spaces, route records and rows of a block, or the expansions that
+//! are open at one time. It does not count:
+//!
+//! - the mapped network files, which the operating system can drop and
+//!   read again;
+//! - a result that the caller asks for in one piece. Only a sink
+//!   (`execute_matrix_blocks`, `execute_od_blocks`) takes rows away block
+//!   by block;
+//! - the points of the request and their snap candidates;
+//! - the bands of all origins that a service-area request with merged or
+//!   cut areas combines at the end.
 
 use std::fmt;
 use std::str::FromStr;
@@ -93,7 +102,7 @@ impl fmt::Display for MemoryBudget {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         let (unit, scale) = UNITS
             .into_iter()
-            .find(|(_, scale)| self.0 % scale == 0)
+            .find(|(_, scale)| self.0.is_multiple_of(*scale))
             .expect("every count is a multiple of one byte");
         write!(formatter, "{}{unit}", self.0 / scale)
     }
@@ -252,15 +261,23 @@ pub(crate) fn with_block_bytes<R>(block_bytes: u64, work: impl FnOnce() -> R) ->
     result
 }
 
+/// The block size a test set for this thread with [`with_block_bytes`].
+#[cfg(test)]
+fn test_block_bytes() -> Option<u64> {
+    TEST_BLOCK_BYTES.with(|bytes| bytes.get())
+}
+
+#[cfg(not(test))]
+fn test_block_bytes() -> Option<u64> {
+    None
+}
+
 impl BudgetPlan {
     /// `worker_bytes` is what one worker thread keeps resident for its
     /// search state, whatever the block size.
     pub(crate) fn new(budget: MemoryBudget, worker_bytes: u64) -> Self {
         let block_bytes = budget.bytes() / BLOCK_SHARE;
-        #[cfg(test)]
-        let test_bytes = TEST_BLOCK_BYTES.with(|bytes| bytes.get());
-        #[cfg(not(test))]
-        let test_bytes = None::<u64>;
+        let test_bytes = test_block_bytes();
         let workers = (budget.bytes().saturating_sub(block_bytes) / worker_bytes.max(1)).max(1);
         Self {
             block_bytes: test_bytes.unwrap_or(block_bytes),

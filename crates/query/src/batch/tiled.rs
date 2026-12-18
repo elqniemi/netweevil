@@ -18,16 +18,24 @@ use crate::low_memory::{BudgetPlan, MemoryBudget, tile_keys, tile_order};
 /// 3.9 GB of rows, 2.5 kB a cell.
 const CELL_BYTES: u64 = 2_560;
 
-/// Bytes of one geometry point of a cell: once in the route record and
-/// once in the row.
-const GEOMETRY_POINT_BYTES: u64 = 48;
+/// Bytes of one geometry point of a cell: its coordinates in the route
+/// record and in the row, and the record's path lists.
+const GEOMETRY_POINT_BYTES: f64 = 64.0;
+
+/// Geometry points of a route per metre between its ends as the crow
+/// flies, assumed until the routes of the request tell.
+const PRIOR_POINTS_PER_METRE: f64 = 0.1;
+
+/// Crow-fly metres of routes with geometry that a run must have seen
+/// before their points per metre replace the prior.
+const POINTS_PER_METRE_SAMPLE_M: f64 = 100_000.0;
+
+/// Margin on the points per metre seen so far. The first blocks pair
+/// neighbouring tiles, whose short routes are not those of later blocks.
+const POINTS_PER_METRE_MARGIN: f64 = 1.5;
 
 /// What one worker thread keeps for its searches and their caches.
 const WORKER_BYTES: u64 = 48 << 20;
-
-/// How much smaller the first block of a request with geometry is, before
-/// the size of its routes is known.
-const FIRST_GEOMETRY_BLOCK_DIVISOR: u64 = 16;
 
 /// Bytes the kernel holds per origin and per destination of a block for
 /// their searches of the hierarchy, on a network of `edge_count` directed
@@ -87,13 +95,15 @@ pub(super) struct TiledRows<T> {
     pub(super) ignored: usize,
 }
 
-/// Counts the statuses of the rows of blocks and sizes later blocks from
-/// the geometry of earlier ones.
+/// Counts the statuses of the rows of blocks and learns from the routes of
+/// earlier blocks how much geometry later ones hold.
 struct BlockTally {
     succeeded: usize,
     ignored: usize,
-    cells: u64,
+    /// Geometry points of the routes seen so far, and the metres between
+    /// the ends of those routes as the crow flies.
     geometry_points: u64,
+    crow_fly_m: f64,
 }
 
 impl BlockTally {
@@ -101,35 +111,48 @@ impl BlockTally {
         Self {
             succeeded: 0,
             ignored: 0,
-            cells: 0,
             geometry_points: 0,
+            crow_fly_m: 0.0,
         }
     }
 
-    fn add(&mut self, status: BatchItemStatus, geometry: Option<&Vec<[f64; 3]>>) {
+    /// Counts one row. `ends` are its origin and destination, given when
+    /// the request returns geometry.
+    fn add(
+        &mut self,
+        status: BatchItemStatus,
+        geometry: Option<&Vec<[f64; 3]>>,
+        ends: Option<(&LabeledPoint, &LabeledPoint)>,
+    ) {
         match status {
             BatchItemStatus::Succeeded => self.succeeded += 1,
             BatchItemStatus::Ignored => self.ignored += 1,
             BatchItemStatus::Failed => {}
         }
-        self.cells += 1;
-        self.geometry_points += geometry.map_or(0, Vec::len) as u64;
+        if let (Some(geometry), Some((origin, destination))) = (geometry, ends) {
+            self.geometry_points += geometry.len() as u64;
+            self.crow_fly_m += crow_fly_m(origin, destination);
+        }
     }
 
-    /// What a block costs, from the cells seen so far.
-    fn cost(&self, plan: &BudgetPlan, edge_count: usize, geometry: bool) -> BlockCost {
-        let cell = if self.cells == 0 {
-            CELL_BYTES
-                * if geometry {
-                    FIRST_GEOMETRY_BLOCK_DIVISOR
-                } else {
-                    1
-                }
+    /// Bytes of geometry that a route holds per metre between its ends.
+    /// A long route has about as many points per metre as a short one, so
+    /// the distance tells the size of a route before it is searched.
+    fn geometry_bytes_per_metre(&self) -> f64 {
+        let points = if self.crow_fly_m < POINTS_PER_METRE_SAMPLE_M {
+            PRIOR_POINTS_PER_METRE
         } else {
-            CELL_BYTES + GEOMETRY_POINT_BYTES * self.geometry_points / self.cells
+            self.geometry_points as f64 / self.crow_fly_m * POINTS_PER_METRE_MARGIN
         };
+        GEOMETRY_POINT_BYTES * points
+    }
+
+    /// What a block costs whose routes with geometry span `reach_m` as the
+    /// crow flies; `None` for a request without geometry.
+    fn cost(&self, plan: &BudgetPlan, edge_count: usize, reach_m: Option<f64>) -> BlockCost {
+        let geometry = reach_m.map_or(0.0, |reach_m| self.geometry_bytes_per_metre() * reach_m);
         BlockCost {
-            cell,
+            cell: CELL_BYTES.saturating_add(geometry as u64),
             endpoint: if plan.test_sized {
                 0
             } else {
@@ -137,6 +160,28 @@ impl BlockTally {
             },
         }
     }
+}
+
+fn crow_fly_m(origin: &LabeledPoint, destination: &LabeledPoint) -> f64 {
+    let metres = haversine_meters(origin.lon, origin.lat, destination.lon, destination.lat);
+    if metres.is_finite() { metres } else { 0.0 }
+}
+
+/// The longest distance between two of `points` cannot exceed the diagonal
+/// of their bounding box, in metres.
+fn span_m<'a>(points: impl IntoIterator<Item = &'a LabeledPoint>) -> f64 {
+    let mut min = (f64::INFINITY, f64::INFINITY);
+    let mut max = (f64::NEG_INFINITY, f64::NEG_INFINITY);
+    for point in points {
+        if point.lon.is_finite() && point.lat.is_finite() {
+            min = (min.0.min(point.lon), min.1.min(point.lat));
+            max = (max.0.max(point.lon), max.1.max(point.lat));
+        }
+    }
+    if min.0 > max.0 {
+        return 0.0;
+    }
+    haversine_meters(min.0, min.1, max.0, max.1)
 }
 
 /// Rows and columns of a block of a `rows x columns` matrix that costs at
@@ -183,6 +228,9 @@ pub(super) fn matrix(
         context.returns.geometry,
         netweevil_profile::ReturnGeometry::None
     );
+    // A block may pair the two tiles that lie farthest apart, so every
+    // block is sized for routes that span the whole request.
+    let reach_m = geometry.then(|| span_m(origins.points.iter().chain(&destinations.points)));
     plan.run(|| {
         let stage = progress::stage(context.unit, (rows * columns) as u64);
         let mut collected = sink
@@ -195,7 +243,7 @@ pub(super) fn matrix(
                 rows,
                 columns,
                 plan.block_bytes,
-                tally.cost(&plan, context.topology.edge_count(), geometry),
+                tally.cost(&plan, context.topology.edge_count(), reach_m),
             );
             let block_rows = block_rows.min(rows - next_row);
             let row_block = &row_order[next_row..next_row + block_rows];
@@ -221,8 +269,14 @@ pub(super) fn matrix(
                         )
                     },
                 )?;
-                for cell in &cells {
-                    tally.add(cell.status, cell.geometry.as_ref());
+                for (index, cell) in cells.iter().enumerate() {
+                    let ends = geometry.then(|| {
+                        (
+                            &origins.points[origin_of(index)],
+                            &destinations.points[destination_of(index)],
+                        )
+                    });
+                    tally.add(cell.status, cell.geometry.as_ref(), ends);
                 }
                 stage.advance(cells.len() as u64);
                 match (&mut sink, &mut collected) {
@@ -299,9 +353,15 @@ pub(super) fn od_pairs(
         let mut next = 0;
         while next < count {
             stage.check()?;
-            // The block grows while its pairs and their distinct endpoints
-            // fit; it always takes one pair.
-            let cost = tally.cost(&plan, context.topology.edge_count(), geometry);
+            // The block grows while its pairs, their distinct endpoints and
+            // the geometry of their routes fit; it always takes one pair.
+            let cost = tally.cost(&plan, context.topology.edge_count(), None);
+            let geometry_per_metre = if geometry {
+                tally.geometry_bytes_per_metre()
+            } else {
+                0.0
+            };
+            let mut geometry_bytes = 0.0;
             let mut seen_origins = std::collections::HashSet::<usize>::new();
             let mut seen_destinations = std::collections::HashSet::<usize>::new();
             let mut size = 0;
@@ -315,9 +375,16 @@ pub(super) fn od_pairs(
                             destination.is_some_and(|id| !seen_destinations.contains(id)),
                         );
                 let endpoints = seen_origins.len() + seen_destinations.len() + new_endpoints;
-                if size > 0 && cost.bytes(size + 1, endpoints) > plan.block_bytes {
+                let pair = &document.pairs[index];
+                let pair_geometry =
+                    geometry_per_metre * crow_fly_m(&pair.origin, &pair.destination);
+                let bytes = cost
+                    .bytes(size + 1, endpoints)
+                    .saturating_add((geometry_bytes + pair_geometry) as u64);
+                if size > 0 && bytes > plan.block_bytes {
                     break;
                 }
+                geometry_bytes += pair_geometry;
                 seen_origins.extend(origin.copied());
                 seen_destinations.extend(destination.copied());
                 size += 1;
@@ -329,8 +396,10 @@ pub(super) fn od_pairs(
                 |index| (&origin_refs[block[index]], &destination_refs[block[index]]),
                 |index, route| od_pair_result(&document.pairs[block[index]], route),
             )?;
-            for pair in &pairs {
-                tally.add(pair.status, pair.geometry.as_ref());
+            for (&index, pair) in block.iter().zip(&pairs) {
+                let request = &document.pairs[index];
+                let ends = geometry.then_some((&request.origin, &request.destination));
+                tally.add(pair.status, pair.geometry.as_ref(), ends);
             }
             stage.advance(pairs.len() as u64);
             match (&mut sink, &mut collected) {
@@ -361,7 +430,70 @@ pub(super) fn od_pairs(
 
 #[cfg(test)]
 mod tests {
-    use super::{BlockCost, block_shape};
+    use super::{
+        BlockCost, BlockTally, CELL_BYTES, GEOMETRY_POINT_BYTES, POINTS_PER_METRE_MARGIN,
+        PRIOR_POINTS_PER_METRE, WORKER_BYTES, block_shape, span_m,
+    };
+    use crate::low_memory::BudgetPlan;
+    use crate::{BatchItemStatus, LabeledPoint};
+
+    fn point(lon: f64, lat: f64) -> LabeledPoint {
+        LabeledPoint {
+            id: "p".to_string(),
+            lon,
+            lat,
+            z: None,
+        }
+    }
+
+    #[test]
+    fn blocks_with_geometry_are_sized_by_the_distance_their_routes_span() {
+        let plan = BudgetPlan::new("1GB".parse().unwrap(), WORKER_BYTES);
+        let mut tally = BlockTally::new();
+        // Without geometry a cell costs its record and row.
+        assert_eq!(tally.cost(&plan, 1_000, None).cell, CELL_BYTES);
+        // Before any route is seen the prior sizes a 100 km route.
+        let prior = (GEOMETRY_POINT_BYTES * PRIOR_POINTS_PER_METRE * 100_000.0) as u64;
+        assert_eq!(
+            tally.cost(&plan, 1_000, Some(100_000.0)).cell,
+            CELL_BYTES + prior
+        );
+
+        // One degree of latitude is 111 km, more than the sample the prior
+        // waits for: 500 points on it become the measure, with the margin.
+        let (origin, destination) = (point(5.0, 52.0), point(5.0, 53.0));
+        let route = vec![[0.0; 3]; 500];
+        tally.add(
+            BatchItemStatus::Succeeded,
+            Some(&route),
+            Some((&origin, &destination)),
+        );
+        let metres = span_m([&origin, &destination]);
+        assert!((metres - 111_195.0).abs() < 100.0, "{metres}");
+        let learned = GEOMETRY_POINT_BYTES * 500.0 / metres * POINTS_PER_METRE_MARGIN;
+        assert_eq!(tally.geometry_bytes_per_metre(), learned);
+        assert_eq!(
+            tally.cost(&plan, 1_000, Some(200_000.0)).cell,
+            CELL_BYTES + (learned * 200_000.0) as u64
+        );
+        // A row without geometry counts its status only.
+        tally.add(
+            BatchItemStatus::Ignored,
+            None,
+            Some((&origin, &destination)),
+        );
+        assert_eq!(tally.geometry_bytes_per_metre(), learned);
+        assert_eq!((tally.succeeded, tally.ignored), (1, 1));
+    }
+
+    #[test]
+    fn the_span_of_a_request_is_the_diagonal_of_its_points() {
+        assert_eq!(span_m(std::iter::empty()), 0.0);
+        assert_eq!(span_m([&point(5.0, 52.0)]), 0.0);
+        // Points that are not finite do not widen the box.
+        let points = [point(5.0, 52.0), point(f64::NAN, 80.0), point(5.0, 53.0)];
+        assert!((span_m(&points) - 111_195.0).abs() < 100.0);
+    }
 
     fn cells(rows: usize, columns: usize, cells: u64) -> (usize, usize) {
         let cost = BlockCost {
