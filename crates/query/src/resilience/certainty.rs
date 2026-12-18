@@ -283,8 +283,14 @@ impl CertaintyField {
         self.hazard.get(edge).copied().map_or(0.0, f64::from)
     }
 
-    pub(crate) fn below_floor(&self, edge: usize) -> bool {
-        !self.excluded.is_empty() && self.excluded.contains(&(edge as u32))
+    /// Whether an edge has a hazard: a way is below the reference.
+    pub(crate) fn has_hazard(&self) -> bool {
+        !self.hazard.is_empty()
+    }
+
+    /// The edges of the ways below the floor.
+    pub(crate) fn excluded_edges(&self) -> impl Iterator<Item = &u32> {
+        self.excluded.iter()
     }
 
     fn score_of_way(&self, way: i64) -> f64 {
@@ -391,31 +397,34 @@ pub fn read_score_entries(path: &Path) -> Result<Vec<ScoreEntry>> {
             Document::List(scores) | Document::Object { scores } => scores,
         });
     }
-    let mut lines = text.lines().filter(|line| !line.trim().is_empty());
-    let header = lines
-        .next()
-        .with_context(|| format!("the score file {} is empty", path.display()))?
-        .split(',')
-        .map(|column| column.trim().trim_matches('"').to_lowercase())
+    let mut reader = csv::ReaderBuilder::new()
+        .trim(csv::Trim::All)
+        .flexible(true)
+        .from_reader(text.as_bytes());
+    let header = reader
+        .headers()
+        .with_context(|| format!("reading the header of the score file {}", path.display()))?
+        .iter()
+        // A file from a spreadsheet can start with a byte-order mark.
+        .map(|column| column.trim_start_matches('\u{feff}').to_lowercase())
         .collect::<Vec<_>>();
+    if header.iter().all(String::is_empty) {
+        bail!("the score file {} is empty", path.display());
+    }
     let column = |name: &str| header.iter().position(|column| column == name);
     let score_column = column("score")
         .with_context(|| format!("the score file {} has no `score` column", path.display()))?;
     let (way, structure, name) = (column("way_id"), column("structure_id"), column("name"));
     let (lon, lat, radius) = (column("lon"), column("lat"), column("radius_m"));
     let mut entries = Vec::new();
-    for (number, line) in lines.enumerate() {
-        let fields = line
-            .split(',')
-            .map(|field| field.trim().trim_matches('"'))
-            .collect::<Vec<_>>();
+    for (number, record) in reader.records().enumerate() {
+        let row = || format!("row {} of {}", number + 2, path.display());
+        let record = record.with_context(row)?;
         let field = |column: Option<usize>| {
             column
-                .and_then(|column| fields.get(column))
-                .copied()
+                .and_then(|column| record.get(column))
                 .filter(|value| !value.is_empty())
         };
-        let row = || format!("row {} of {}", number + 2, path.display());
         let number_of = |value: &str| -> Result<f64> {
             value
                 .parse::<f64>()

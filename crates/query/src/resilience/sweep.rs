@@ -1,6 +1,7 @@
 //! The bottleneck sweep: close each bridge and tunnel of a route alone and
 //! route again.
 
+use std::sync::{Mutex, PoisonError};
 use std::time::Instant;
 
 use anyhow::{Result, bail};
@@ -13,7 +14,8 @@ use super::structures::{StructureKind, StructureLimits, structure_lines, structu
 use super::{
     CertaintyOptions, CertaintySummary, ClosureSummary, FoundRoute, Overlay, PairSearch,
     ResilienceAlternatives, ResilienceContext, ResilienceReturns, ResilienceRoute,
-    ResilienceStatus, StructureFeature, closure_summary, describe_route, find_routes, open_pair,
+    ResilienceStatus, StructureFeature, SweepPotentials, closure_summary, describe_route,
+    find_routes, open_pair,
 };
 use crate::*;
 
@@ -291,10 +293,7 @@ fn rerun_one<'a>(
     best_edges: &rustc_hash::FxHashSet<usize>,
     structure_edges: &[u32],
 ) -> Result<Rerun> {
-    if !structure_edges
-        .iter()
-        .any(|&edge| best_edges.contains(&(edge as usize)))
-    {
+    if !uses_any(best_edges, structure_edges) {
         return Ok(Rerun::Unaffected);
     }
     if !pair.attached_to(structure_edges) {
@@ -307,12 +306,103 @@ fn rerun_one<'a>(
         }
     }
     Ok(
-        match open_pair(context, origin, destination, snap, overlay, structure_edges)? {
+        match open_pair(
+            context,
+            origin,
+            destination,
+            snap,
+            overlay,
+            structure_edges,
+            None,
+        )? {
             Some((_, route)) => Rerun::Route(Box::new(route)),
             None => Rerun::NoRoute,
         },
     )
 }
+
+/// The searches of the pairs of a sweep that no task is using.
+///
+/// A search holds what stays the same for a pair: the distances to its
+/// destination, and for large searches an array as long as the network. A
+/// task takes the search of its pair, or opens one, and hands it back. So a
+/// pair is opened about once for each thread that works on it, not once for
+/// each task.
+///
+/// The tasks come in pair order, so the searches of a pair are left behind
+/// when its tasks are done. A task that opens a search drops the one handed
+/// back longest ago if no task took it for a while: the new search then
+/// uses its array again. So a sweep holds about one array for each thread.
+struct PairSearches<'a> {
+    free: Mutex<FreeSearches<'a>>,
+    /// Searches kept at most, and the number of searches handed back after
+    /// which one that was not taken is left behind.
+    keep: usize,
+}
+
+#[derive(Default)]
+struct FreeSearches<'a> {
+    /// Pair, [`Self::given`] at the time, and the search; oldest first.
+    searches: Vec<(usize, u64, PairSearch<'a>)>,
+    /// Searches handed back so far.
+    given: u64,
+}
+
+impl<'a> PairSearches<'a> {
+    fn new() -> Self {
+        Self {
+            free: Mutex::default(),
+            keep: rayon::current_num_threads().max(1),
+        }
+    }
+
+    /// A free search of pair `pair`, the one handed back last.
+    fn take(&self, pair: usize) -> Option<PairSearch<'a>> {
+        let left_behind = {
+            let mut free = self.free.lock().unwrap_or_else(PoisonError::into_inner);
+            if let Some(position) = free.searches.iter().rposition(|entry| entry.0 == pair) {
+                return Some(free.searches.remove(position).2);
+            }
+            let given = free.given;
+            let keep = self.keep as u64;
+            free.searches
+                .first()
+                .is_some_and(|entry| given - entry.1 >= keep)
+                .then(|| free.searches.remove(0))
+        };
+        // Outside the lock: a search hands back a large array.
+        drop(left_behind);
+        None
+    }
+
+    fn give(&self, pair: usize, search: PairSearch<'a>) {
+        let dropped = {
+            let mut free = self.free.lock().unwrap_or_else(PoisonError::into_inner);
+            free.given += 1;
+            let given = free.given;
+            free.searches.push((pair, given, search));
+            (free.searches.len() > self.keep).then(|| free.searches.remove(0))
+        };
+        drop(dropped);
+    }
+}
+
+impl Drop for PairSearches<'_> {
+    fn drop(&mut self) {
+        // The searches hand their arrays back to the pool of the engine. A
+        // sweep had one for each thread; a route needs one.
+        self.free
+            .get_mut()
+            .unwrap_or_else(PoisonError::into_inner)
+            .searches
+            .clear();
+        crate::engine::OVERLAY_SEARCH_CELLS.keep_at_most(RETAINED_SEARCH_ARRAYS);
+    }
+}
+
+/// Arrays of large searches that stay in the pool of the engine after a
+/// sweep, for the route requests that follow.
+const RETAINED_SEARCH_ARRAYS: usize = 2;
 
 /// For each structure of `positions`: the best route of the pair with that
 /// structure closed, or `None` when no route is left. A structure that the
@@ -333,46 +423,71 @@ pub(crate) fn rerun_closures(
         .copied()
         .collect::<rustc_hash::FxHashSet<_>>();
     let stage = progress::stage("closure reruns", positions.len() as u64);
+    let potentials = SweepPotentials::new(context.graph(), overlay);
+    let searches = PairSearches::new();
     positions
         .par_iter()
-        .map_init(
-            || None,
-            |pair: &mut Option<PairSearch<'_>>, &position| -> Result<Option<FoundRoute>> {
-                stage.check()?;
-                if pair.is_none() {
-                    *pair = open_pair(context, origin, destination, snap, overlay, &[])?
-                        .map(|(pair, _)| pair);
-                }
-                let Some(search) = pair.as_mut() else {
-                    return Ok(None);
-                };
-                let rerun = rerun_one(
-                    context,
-                    origin,
-                    destination,
-                    snap,
-                    overlay,
-                    search,
-                    &best_edges,
-                    &context.structures.get(position).edges,
-                )?;
+        .map(|&position| -> Result<Option<FoundRoute>> {
+            stage.check()?;
+            let unaffected = || FoundRoute {
+                origin: best.origin.clone(),
+                destination: best.destination.clone(),
+                path: RoutePath {
+                    edge_indexes: best.path.edge_indexes.clone(),
+                    total_generalized_cost: best.path.total_generalized_cost,
+                },
+                summary: best.summary.clone(),
+            };
+            let structure_edges = &context.structures.get(position).edges;
+            // A structure off the best route needs no search.
+            if !uses_any(&best_edges, structure_edges) {
                 stage.advance(1);
-                Ok(match rerun {
-                    Rerun::Unaffected => Some(FoundRoute {
-                        origin: best.origin.clone(),
-                        destination: best.destination.clone(),
-                        path: RoutePath {
-                            edge_indexes: best.path.edge_indexes.clone(),
-                            total_generalized_cost: best.path.total_generalized_cost,
-                        },
-                        summary: best.summary.clone(),
-                    }),
-                    Rerun::Route(route) => Some(*route),
-                    Rerun::NoRoute => None,
-                })
-            },
-        )
+                return Ok(Some(unaffected()));
+            }
+            let mut search = match searches.take(0) {
+                Some(search) => search,
+                None => {
+                    let opened = open_pair(
+                        context,
+                        origin,
+                        destination,
+                        snap,
+                        overlay,
+                        &[],
+                        potentials.as_ref(),
+                    )?;
+                    match opened {
+                        Some((search, _)) => search,
+                        None => return Ok(None),
+                    }
+                }
+            };
+            let rerun = rerun_one(
+                context,
+                origin,
+                destination,
+                snap,
+                overlay,
+                &mut search,
+                &best_edges,
+                structure_edges,
+            );
+            searches.give(0, search);
+            stage.advance(1);
+            Ok(match rerun? {
+                Rerun::Unaffected => Some(unaffected()),
+                Rerun::Route(route) => Some(*route),
+                Rerun::NoRoute => None,
+            })
+        })
         .collect()
+}
+
+/// Whether a route with the edges `route_edges` uses one of `edges`.
+fn uses_any(route_edges: &rustc_hash::FxHashSet<usize>, edges: &[u32]) -> bool {
+    edges
+        .iter()
+        .any(|&edge| route_edges.contains(&(edge as usize)))
 }
 
 /// The baseline of one pair.
@@ -382,6 +497,8 @@ struct Baseline {
     /// Candidate structures with the ranks of the routes that use each and
     /// the distance along the best route.
     candidates: Vec<(u32, Vec<u32>, Option<f64>)>,
+    /// Warnings of the snap of the pair.
+    warnings: Vec<String>,
 }
 
 /// Runs a bottleneck sweep.
@@ -417,11 +534,7 @@ pub fn execute_bottlenecks(
     });
     let prepared = Instant::now();
 
-    let alternatives = match request.candidates {
-        BottleneckCandidates::AllRoutes => request.alternatives.clone(),
-        // The routes after the best one are reported, not needed.
-        _ => request.alternatives.clone(),
-    };
+    let alternatives = &request.alternatives;
     let stage = progress::stage("baseline routes", pairs.len() as u64);
     let baselines = pairs
         .par_iter()
@@ -433,7 +546,7 @@ pub fn execute_bottlenecks(
                 destination,
                 &request.snap,
                 &overlay,
-                &alternatives,
+                alternatives,
             )?;
             stage.advance(1);
             let Some(set) = set else {
@@ -481,6 +594,7 @@ pub fn execute_bottlenecks(
                 .collect();
             let best_edges = set.routes[0].1.path.edge_indexes.iter().copied().collect();
             Ok(Some(Baseline {
+                warnings: set.pair.warnings,
                 routes: set.routes,
                 best_edges,
                 candidates,
@@ -488,6 +602,12 @@ pub fn execute_bottlenecks(
         })
         .collect::<Result<Vec<_>>>()?;
     drop(stage);
+    // A point is in many pairs: its warning is given once.
+    for warning in baselines.iter().flatten().flat_map(|pair| &pair.warnings) {
+        if !warnings.contains(warning) {
+            warnings.push(warning.clone());
+        }
+    }
     let baseline_done = Instant::now();
 
     // One task for each pair and candidate, in pair order, so that a worker
@@ -507,71 +627,74 @@ pub fn execute_bottlenecks(
     let task_count = tasks.len();
     let request_progress = progress::current();
     let stage = progress::stage("closure reruns", task_count as u64);
+    let potentials = SweepPotentials::new(context.graph(), &overlay);
+    let searches = PairSearches::new();
     let reruns = tasks
         .par_iter()
-        .map_init(
-            || None,
-            |state: &mut Option<(usize, Option<PairSearch<'_>>)>,
-             &(pair_index, candidate)|
-             -> Result<RowOutcome> {
-                stage.check()?;
-                // The searches check the progress of their thread, so that a
-                // long one stops when the request is cancelled.
-                let mut task = || -> Result<RowOutcome> {
-                    let (_, origin, destination) = &pairs[pair_index];
-                    let baseline = baselines[pair_index].as_ref().expect("task of a baseline");
-                    let structure = context.structures.get(baseline.candidates[candidate].0);
-                    // A structure off the best route needs no search.
-                    if !structure
-                        .edges
-                        .iter()
-                        .any(|&edge| baseline.best_edges.contains(&(edge as usize)))
-                    {
-                        stage.advance(1);
-                        return Ok(RowOutcome::Unaffected);
-                    }
-                    if state.as_ref().is_none_or(|(known, _)| *known != pair_index) {
-                        *state = Some((
-                            pair_index,
-                            open_pair(context, origin, destination, &request.snap, &overlay, &[])?
-                                .map(|(pair, _)| pair),
-                        ));
-                    }
-                    let Some((_, Some(search))) = state.as_mut() else {
-                        return Ok(RowOutcome::NoRoute);
-                    };
-                    let rerun = rerun_one(
-                        context,
-                        origin,
-                        destination,
-                        &request.snap,
-                        &overlay,
-                        search,
-                        &baseline.best_edges,
-                        &structure.edges,
-                    )?;
+        .map(|&(pair_index, candidate)| -> Result<RowOutcome> {
+            stage.check()?;
+            // The searches check the progress of their thread, so that a
+            // long one stops when the request is cancelled.
+            let task = || -> Result<RowOutcome> {
+                let (_, origin, destination) = &pairs[pair_index];
+                let baseline = baselines[pair_index].as_ref().expect("task of a baseline");
+                let structure = context.structures.get(baseline.candidates[candidate].0);
+                // A structure off the best route needs no search.
+                if !uses_any(&baseline.best_edges, &structure.edges) {
                     stage.advance(1);
-                    Ok(match rerun {
-                        Rerun::Unaffected => RowOutcome::Unaffected,
-                        Rerun::NoRoute => RowOutcome::NoRoute,
-                        Rerun::Route(route) => RowOutcome::Route {
-                            travel_time_s: route.summary.total_travel_time_s,
-                            distance_m: route.summary.total_distance_m,
-                            certainty: overlay.certainty.as_ref().map(|field| {
-                                let (certainty, lowest, _) =
-                                    field.of_path(context, &route.path.edge_indexes);
-                                (certainty, lowest)
-                            }),
-                        },
-                    })
-                };
-                match &request_progress {
-                    Some(progress) => progress::scope(progress, &mut task),
-                    None => task(),
+                    return Ok(RowOutcome::Unaffected);
                 }
-            },
-        )
+                let mut search = match searches.take(pair_index) {
+                    Some(search) => search,
+                    None => {
+                        let opened = open_pair(
+                            context,
+                            origin,
+                            destination,
+                            &request.snap,
+                            &overlay,
+                            &[],
+                            potentials.as_ref(),
+                        )?;
+                        match opened {
+                            Some((search, _)) => search,
+                            None => return Ok(RowOutcome::NoRoute),
+                        }
+                    }
+                };
+                let rerun = rerun_one(
+                    context,
+                    origin,
+                    destination,
+                    &request.snap,
+                    &overlay,
+                    &mut search,
+                    &baseline.best_edges,
+                    &structure.edges,
+                );
+                searches.give(pair_index, search);
+                stage.advance(1);
+                Ok(match rerun? {
+                    Rerun::Unaffected => RowOutcome::Unaffected,
+                    Rerun::NoRoute => RowOutcome::NoRoute,
+                    Rerun::Route(route) => RowOutcome::Route {
+                        travel_time_s: route.summary.total_travel_time_s,
+                        distance_m: route.summary.total_distance_m,
+                        certainty: overlay.certainty.as_ref().map(|field| {
+                            let (certainty, lowest, _) =
+                                field.of_path(context, &route.path.edge_indexes);
+                            (certainty, lowest)
+                        }),
+                    },
+                })
+            };
+            match &request_progress {
+                Some(progress) => progress::scope(progress, task),
+                None => task(),
+            }
+        })
         .collect::<Result<Vec<_>>>()?;
+    drop(searches);
     drop(stage);
     let rerun_done = Instant::now();
 

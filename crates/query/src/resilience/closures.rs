@@ -55,7 +55,8 @@ pub struct StructureSelector {
     #[serde(default)]
     pub scope: StructureScope,
     /// Structures within this distance of a route, in metres. Structures on
-    /// a route match too.
+    /// a route match too. The routes are those of `scope`: the best route
+    /// for `best_route`, every route of the request otherwise.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub within_m: Option<f64>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -105,17 +106,28 @@ impl StructureSelector {
         near: Option<&NearRoutes>,
         structure: &Structure,
     ) -> bool {
-        let on_scope = match self.scope {
-            StructureScope::All => true,
-            StructureScope::BestRoute => routes.is_some_and(|routes| routes.contains(&0)),
-            StructureScope::Routes => routes.is_some(),
-        };
+        let on_best = routes.is_some_and(|routes| routes.contains(&0));
         match near {
             // With a distance, the scope says which routes the distance is
-            // measured from only in so far as the caller passed them.
-            Some(near) => routes.is_some() || near.contains(structure),
-            None => on_scope,
+            // measured from: `near` holds those routes.
+            Some(near) => {
+                let on_measured = match self.scope {
+                    StructureScope::BestRoute => on_best,
+                    StructureScope::All | StructureScope::Routes => routes.is_some(),
+                };
+                on_measured || near.contains(structure)
+            }
+            None => match self.scope {
+                StructureScope::All => true,
+                StructureScope::BestRoute => on_best,
+                StructureScope::Routes => routes.is_some(),
+            },
         }
+    }
+
+    /// Whether `within_m` is measured from the route of rank `rank`.
+    pub(crate) fn measures_from(&self, rank: usize) -> bool {
+        self.scope != StructureScope::BestRoute || rank == 0
     }
 
     /// The part of the selector that does not depend on routes.

@@ -17338,7 +17338,7 @@ components:
           enum: [all, best_route, routes]
           default: all
           description: '`best_route` and `routes` need the routes of a request (`route` of a structures request).'
-        within_m: {type: number, description: Also the structures within this distance of the routes.}
+        within_m: {type: number, description: 'Also the structures within this distance, in metres, of the best route (with `scope: best_route`) or of every route of the request.'}
         ids: {type: array, items: {type: string}}
         way_ids: {type: array, items: {type: integer, format: int64}}
         kinds: {type: array, items: {type: string, enum: [bridge, tunnel]}}

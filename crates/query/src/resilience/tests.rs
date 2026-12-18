@@ -20,7 +20,18 @@ fn way(block: u32) -> i64 {
 /// (`100 + block`) in both directions; `flags` gives the edge flags of a
 /// block.
 fn grid_with(flags: impl Fn(u32) -> u32) -> (TopologyBundle, CompiledProfileBundle) {
-    let nodes = (0..GRID * GRID)
+    grid_and_pieces(flags, &[])
+}
+
+/// The grid of [`grid_with`] and, for each of `pieces`, ten short two-way
+/// streets in a row from a point (in grid steps) to the right. A street
+/// joins the row to a node of the grid, and the profile cannot use it: the
+/// row is part of the network, and cut off for the profile.
+fn grid_and_pieces(
+    flags: impl Fn(u32) -> u32,
+    pieces: &[((f64, f64), u32)],
+) -> (TopologyBundle, CompiledProfileBundle) {
+    let mut nodes = (0..GRID * GRID)
         .map(|id| {
             (
                 6.0 + f64::from(id % GRID) * STEP_DEG,
@@ -48,7 +59,42 @@ fn grid_with(flags: impl Fn(u32) -> u32) -> (TopologyBundle, CompiledProfileBund
             block += 1;
         }
     }
-    (topology("resilience-grid", &nodes, &edges), metrics(&costs))
+    let mut closed = Vec::new();
+    for (piece, &((x, y), joins)) in pieces.iter().enumerate() {
+        let first = nodes.len() as u32;
+        nodes.extend((0..=10).map(|step| {
+            (
+                6.0 + (x + 0.05 * f64::from(step)) * STEP_DEG,
+                53.0 + y * STEP_DEG,
+            )
+        }));
+        let streets = (0..10)
+            .map(|step| (first + step, first + step + 1, true))
+            .chain([(first, joins, false)]);
+        for (street, (a, b, open)) in streets.enumerate() {
+            for (from, to) in [(a, b), (b, a)] {
+                if !open {
+                    closed.push(edges.len());
+                }
+                edges.push(DirectedEdge {
+                    source_direction: if from < to { 1 } else { -1 },
+                    ..edge(
+                        edges.len() as u32,
+                        from,
+                        to,
+                        900 + (piece * 20 + street) as i64,
+                        4,
+                    )
+                });
+                costs.push(3.0);
+            }
+        }
+    }
+    let mut metrics = metrics(&costs);
+    for edge in closed {
+        set_edge_cost(&mut metrics, edge, None);
+    }
+    (topology("resilience-grid", &nodes, &edges), metrics)
 }
 
 /// Every fourth block is a bridge and every seventh a tunnel.
@@ -663,6 +709,21 @@ fn a_score_file_reads_as_json_or_csv() {
     assert_eq!(entries[0].way_id, Some(101));
     assert_eq!(entries[1].structure_id.as_deref(), Some("bridge-105"));
     assert_eq!(entries[1].score, 0.6);
+    // As a spreadsheet writes it: a byte-order mark, quotes, a comma in a
+    // name, an empty line and a point.
+    let csv = write_temp_file(
+        "resilience-scores-quoted.csv",
+        "\u{feff}\"Name\",\"lon\",\"lat\",\"radius_m\",\"score\"\r\n\"Brücke, Nord\",,,,0.7\r\n\r\n,6.5,53.25,40,0.9\r\n",
+    );
+    let entries = read_score_entries(&csv).expect("quoted csv reads");
+    assert_eq!(entries.len(), 2);
+    assert_eq!(entries[0].name.as_deref(), Some("Brücke, Nord"));
+    assert_eq!(entries[0].score, 0.7);
+    let point = entries[1].point.as_ref().expect("a point");
+    assert_eq!((point.lon, point.lat, point.radius_m), (6.5, 53.25, 40.0));
+    let csv = write_temp_file("resilience-scores-bad.csv", "way_id,score\n101,high\n");
+    let error = read_score_entries(&csv).expect_err("a score that is no number");
+    assert!(format!("{error:#}").contains("row 2"), "{error:#}");
     let json = write_temp_file(
         "resilience-scores.json",
         r#"{"scores": [{"way_id": 101, "score": 0.8}]}"#,
@@ -712,4 +773,376 @@ fn a_vehicle_of_the_request_only_adds_limits() {
             .overlay(&ClosureSet::default(), Some(&vehicle(2.5)), None)
             .is_err()
     );
+}
+
+/// A result as JSON without its timings.
+fn without_timings(result: &impl serde::Serialize) -> serde_json::Value {
+    fn strip(value: &mut serde_json::Value) {
+        match value {
+            serde_json::Value::Object(fields) => {
+                fields.remove("timings");
+                fields.values_mut().for_each(strip);
+            }
+            serde_json::Value::Array(items) => items.iter_mut().for_each(strip),
+            _ => {}
+        }
+    }
+    let mut value = serde_json::to_value(result).expect("a result is JSON");
+    strip(&mut value);
+    value
+}
+
+#[test]
+fn a_search_that_moves_to_the_cells_gives_the_routes_of_the_maps() {
+    let (topology, metrics) = grid();
+    // No turn 0 -> 1 -> 2 -> 8, so that some states are inside a
+    // restriction and stay in the maps.
+    let topology = with_no_turn(topology, 1, &[0, 4, 10]);
+    let engine = cch_engine(topology, &metrics);
+    let context = ResilienceContext::new(&engine, None);
+    let scores = json!([
+        {"way_id": way(0), "score": 0.5},
+        {"way_id": way(7), "score": 0.7},
+        {"way_id": way(20), "score": 0.6},
+        {"way_id": way(31), "score": 0.9},
+    ]);
+    let structure = context.structures().structures()[0].id.clone();
+    let routes = [
+        json!({"alternatives": {"max_routes": 4, "max_shared_share": 0.8}}),
+        json!({
+            "alternatives": {"max_routes": 4, "max_shared_share": 0.8},
+            "closures": {"way_ids": [way(2), way(13)], "structure_ids": [structure]},
+        }),
+        json!({
+            "alternatives": {"max_routes": 3, "max_shared_share": 0.9},
+            "certainty": {"scores": scores, "time_per_halving_s": 30.0},
+        }),
+        json!({
+            "alternatives": {"max_routes": 5, "method": "tradeoff"},
+            "certainty": {"scores": scores},
+        }),
+        json!({"certainty": {"scores": scores, "min_score": 0.65}}),
+    ];
+    let sweep: BottleneckRequest = serde_json::from_value(json!({
+        "analysis_id": "sweep",
+        "origins": [grid_point("o0", 0.0, 0.0), grid_point("o1", 5.0, 0.0)],
+        "destinations": [grid_point("d0", 5.0, 5.0), grid_point("d1", 0.0, 4.0)],
+        "snap": {"max_distance_m": 150.0},
+        "alternatives": {"max_routes": 2},
+        "candidates": "selection",
+    }))
+    .expect("sweep request parses");
+    let run = || {
+        let mut results = routes
+            .iter()
+            .map(|request| {
+                let result = execute_resilience_route(&context, &route_request(request.clone()))
+                    .expect("routes");
+                assert_eq!(result.status, ResilienceStatus::Ok);
+                without_timings(&result)
+            })
+            .collect::<Vec<_>>();
+        results.push(without_timings(
+            &execute_bottlenecks(&context, &sweep).expect("sweep"),
+        ));
+        results
+    };
+    // The grid is far below the number of labels at which a search moves.
+    let in_maps = run();
+    // At once, after the seeds, and in the middle of a search.
+    for labels in [0, 1, 4, 13, 40] {
+        let in_cells = crate::engine::with_overlay_map_labels(labels, run);
+        for (index, (cells, maps)) in in_cells.iter().zip(&in_maps).enumerate() {
+            assert_eq!(cells, maps, "request {index}, moved at {labels} labels");
+        }
+    }
+}
+
+#[test]
+fn the_cells_of_a_search_serve_the_next_destination() {
+    let (topology, metrics) = grid();
+    let engine = cch_engine(topology, &metrics);
+    let context = ResilienceContext::new(&engine, None);
+    let request = |x: f64, y: f64| {
+        route_request(json!({
+            "destination": grid_point("d", x, y),
+            "alternatives": {"max_routes": 3, "max_shared_share": 0.9},
+        }))
+    };
+    let places = [(5.0, 5.0), (0.0, 5.0), (3.0, 2.0), (5.0, 0.0), (5.0, 5.0)];
+    let in_maps = places
+        .iter()
+        .map(|&(x, y)| {
+            without_timings(&execute_resilience_route(&context, &request(x, y)).unwrap())
+        })
+        .collect::<Vec<_>>();
+    // One search after the other on this thread: each takes the cells that
+    // the one before handed back, with its labels and potentials in them.
+    let in_cells = crate::engine::with_overlay_map_labels(2, || {
+        places
+            .iter()
+            .map(|&(x, y)| {
+                without_timings(&execute_resilience_route(&context, &request(x, y)).unwrap())
+            })
+            .collect::<Vec<_>>()
+    });
+    assert_eq!(in_cells, in_maps);
+}
+
+#[test]
+fn a_point_next_to_a_cut_off_piece_of_road_snaps_to_the_network() {
+    // A row of streets beyond each of two corners of the grid, which the
+    // profile cannot leave. A point next to a row has all its nearest roads
+    // on the row.
+    let pieces = [((5.1, 5.3), GRID * GRID - 1), ((-0.6, -0.3), 0)];
+    let (topology, metrics) = grid_and_pieces(structure_flags, &pieces);
+    let engine = cch_engine(topology, &metrics);
+    let context = ResilienceContext::new(&engine, None);
+    let (plain_topology, plain_metrics) = grid();
+    let plain_engine = cch_engine(plain_topology, &plain_metrics);
+    let plain = ResilienceContext::new(&plain_engine, None);
+
+    let near_far_piece = grid_point("d", 5.35, 5.32);
+    let near_near_piece = grid_point("o", -0.35, -0.32);
+    for (origin, destination, moved) in [
+        (grid_point("o", 0.0, 0.0), near_far_piece.clone(), vec!["d"]),
+        (
+            near_near_piece.clone(),
+            grid_point("d", 5.0, 5.0),
+            vec!["o"],
+        ),
+        (
+            near_near_piece.clone(),
+            near_far_piece.clone(),
+            vec!["o", "d"],
+        ),
+    ] {
+        let request = json!({"origin": origin, "destination": destination});
+        let result = execute_resilience_route(&context, &route_request(request)).expect("routes");
+        let label = format!("{} to {}", origin.id, destination.id);
+        // The route of the grid between the corners that the points are at.
+        let expected = execute_resilience_route(&plain, &route_request(json!({}))).unwrap();
+        assert_eq!(
+            best(&result).travel_time_s,
+            best(&expected).travel_time_s,
+            "{label}"
+        );
+        assert_eq!(
+            result.warnings.len(),
+            moved.len(),
+            "{label}: {:?}",
+            result.warnings
+        );
+        for (warning, id) in result.warnings.iter().zip(&moved) {
+            assert!(warning.contains(&format!("'{id}'")), "{label}: {warning}");
+            assert!(warning.contains("cut off"), "{label}: {warning}");
+        }
+    }
+
+    // Both points on the same row: that is a route, not a cut-off end.
+    let on_piece = execute_resilience_route(
+        &context,
+        &route_request(json!({
+            "origin": grid_point("o", 5.15, 5.31),
+            "destination": grid_point("d", 5.45, 5.31),
+        })),
+    )
+    .expect("routes");
+    assert_eq!(on_piece.status, ResilienceStatus::Ok);
+    assert!(on_piece.warnings.is_empty(), "{:?}", on_piece.warnings);
+    assert!(best(&on_piece).distance_m < 30);
+
+    // A sweep gives the warning of a point once for all its pairs.
+    let sweep: BottleneckRequest = serde_json::from_value(json!({
+        "analysis_id": "sweep",
+        "origins": [grid_point("o0", 0.0, 0.0), grid_point("o1", 5.0, 0.0)],
+        "destinations": [near_far_piece],
+        "snap": {"max_distance_m": 150.0},
+    }))
+    .expect("sweep request parses");
+    let result = execute_bottlenecks(&context, &sweep).expect("sweep");
+    assert!(
+        result
+            .pairs
+            .iter()
+            .all(|pair| pair.status == ResilienceStatus::Ok)
+    );
+    assert_eq!(result.warnings.len(), 1, "{:?}", result.warnings);
+}
+
+#[test]
+fn the_potentials_of_an_overlay_are_the_costs_that_are_left() {
+    let (topology, metrics) = grid();
+    let engine = cch_engine(topology, &metrics);
+    let context = ResilienceContext::new(&engine, None);
+    let graph = context.graph();
+    let edge_count = graph.edge_costs.len();
+    let closed = |edge: usize| edge % 5 == 2;
+    let extra = |edge: usize| {
+        if edge.is_multiple_of(3) {
+            2.5 + (edge % 7) as f64
+        } else {
+            0.0
+        }
+    };
+    // The second seed is a closed edge, which no route ends on.
+    let seeds = [(edge_count - 1, -1.5), (7, 0.0), (40, -0.25)];
+    assert!(!closed(edge_count - 1) && closed(7) && !closed(40));
+    let potentials = overlay_potentials(graph, &seeds, closed, extra).expect("potentials");
+    assert_eq!(potentials.len(), edge_count);
+    let mut plain = OverlaySearch::new(graph, &seeds, None).expect("a search");
+    let mut sharp = OverlaySearch::new(graph, &seeds, Some(potentials.clone())).expect("a search");
+
+    // A search that closes more edges and adds more cost than the
+    // potentials know.
+    let closed_more = |edge: usize| closed(edge) || edge % 11 == 4;
+    let extra_more = |edge: usize| extra(edge) + if edge % 4 == 1 { 1.25 } else { 0.0 };
+    let (mut with_a_way, mut cut_off, mut detours) = (0, 0, 0);
+    for edge in (0..edge_count).filter(|&edge| !closed(edge)) {
+        let start = [(edge, 0.0)];
+        let cost = |search: &mut OverlaySearch<'_>, more: bool| {
+            let path = if more {
+                search.route(&start, closed_more, extra_more, f64::INFINITY)
+            } else {
+                search.route(&start, closed, extra, f64::INFINITY)
+            };
+            path.expect("a search")
+                .map(|path| path.total_generalized_cost)
+        };
+        // The cost of a route from the edge has the extra cost of the edge.
+        match cost(&mut plain, false) {
+            Some(total) => {
+                let left = total - extra(edge);
+                assert!(
+                    potentials[edge] <= left && potentials[edge] > left - 1e-6,
+                    "edge {edge}: potential {} with {left} left",
+                    potentials[edge]
+                );
+                with_a_way += 1;
+            }
+            None => {
+                assert!(potentials[edge].is_infinite(), "edge {edge}");
+                cut_off += 1;
+            }
+        }
+        assert_eq!(
+            cost(&mut sharp, false),
+            cost(&mut plain, false),
+            "edge {edge}"
+        );
+        let more = cost(&mut plain, true);
+        assert_eq!(cost(&mut sharp, true), more, "edge {edge} with more closed");
+        if more != cost(&mut plain, false) {
+            detours += 1;
+        }
+    }
+    assert!(
+        with_a_way >= 80 && cut_off == 0,
+        "{with_a_way} edges with a way, {cut_off} without"
+    );
+    assert!(detours >= 20, "{detours} edges with another cost");
+}
+
+#[test]
+fn sweep_rows_under_closures_and_scores_equal_a_full_rerun() {
+    let (topology, metrics) = grid();
+    let engine = cch_engine(topology, &metrics);
+    let context = ResilienceContext::new(&engine, None);
+    let origins = [(0.0, 0.0), (5.0, 0.0), (0.0, 5.0), (5.0, 5.0), (2.0, 3.0)];
+    let destinations = [(5.0, 4.0), (1.0, 5.0), (4.0, 0.0), (0.0, 2.0), (3.0, 3.0)];
+    let points = |prefix: &str, places: &[(f64, f64)]| {
+        places
+            .iter()
+            .enumerate()
+            .map(|(index, &(x, y))| grid_point(&format!("{prefix}{index}"), x, y))
+            .collect::<Vec<_>>()
+    };
+    // A bridge and a street are closed for every rerun, and every third
+    // street has a score.
+    let (closed_structure, closed_way) = ("bridge-101", way(12));
+    let time_per_halving_s = 20.0;
+    let certainty = json!({
+        "time_per_halving_s": time_per_halving_s,
+        "scores": (0..60)
+            .step_by(3)
+            .map(|block| json!({"way_id": way(block), "score": 0.55 + 0.05 * f64::from(block % 8)}))
+            .collect::<Vec<_>>(),
+    });
+    // What a search adds up: the time and the cost of the certainty.
+    let cost = |time_s: f64, certainty: Option<f64>| {
+        time_s - time_per_halving_s * certainty.expect("a certainty").log2()
+    };
+    for candidates in ["best_route", "selection"] {
+        let request: BottleneckRequest = serde_json::from_value(json!({
+            "analysis_id": "sweep",
+            "origins": points("o", &origins),
+            "destinations": points("d", &destinations),
+            "snap": {"max_distance_m": 150.0},
+            "candidates": candidates,
+            "closures": {"structure_ids": [closed_structure], "way_ids": [closed_way]},
+            "certainty": certainty,
+        }))
+        .expect("sweep request parses");
+        let result = execute_bottlenecks(&context, &request).expect("sweep");
+        assert_eq!(result.pairs.len(), 25);
+        let (mut detours, mut longer) = (0, 0);
+        for row in &result.rows {
+            let pair = result
+                .pairs
+                .iter()
+                .find(|pair| pair.pair_id == row.pair_id)
+                .expect("the pair of the row");
+            let origin = request
+                .origins
+                .iter()
+                .find(|point| point.id == pair.origin_id)
+                .expect("origin");
+            let destination = request
+                .destinations
+                .iter()
+                .find(|point| point.id == pair.destination_id)
+                .expect("destination");
+            let label = format!("{candidates} {} {}", row.pair_id, row.structure_id);
+            assert_ne!(row.structure_id, closed_structure, "{label}");
+            let rerun = execute_resilience_route(
+                &context,
+                &route_request(json!({
+                    "origin": origin,
+                    "destination": destination,
+                    "closures": {
+                        "structure_ids": [closed_structure, row.structure_id],
+                        "way_ids": [closed_way],
+                    },
+                    "certainty": certainty,
+                })),
+            )
+            .expect("rerun");
+            if row.outcome == BottleneckOutcome::NoRoute {
+                assert_eq!(rerun.status, ResilienceStatus::NoRoute, "{label}");
+                continue;
+            }
+            // Two routes of the same cost may differ in time, so the cost
+            // is what must agree.
+            let route = best(&rerun);
+            let (row_cost, rerun_cost) = (
+                cost(row.travel_time_s.expect("a time"), row.certainty),
+                cost(route.travel_time_s, route.certainty),
+            );
+            assert!(
+                (row_cost - rerun_cost).abs() < 1e-6,
+                "{label}: cost {row_cost} is not the {rerun_cost} of a rerun"
+            );
+            if row.outcome == BottleneckOutcome::Detour {
+                detours += 1;
+                let base = &pair.routes[0];
+                let base_cost = cost(base.travel_time_s, base.certainty);
+                assert!(row_cost >= base_cost - 1e-6, "{label}");
+                if row_cost > base_cost + 1e-6 {
+                    longer += 1;
+                }
+            }
+        }
+        assert!(detours > 20, "{candidates}: {detours} detours were tested");
+        assert!(longer > 10, "{candidates}: {longer} detours cost more");
+    }
 }

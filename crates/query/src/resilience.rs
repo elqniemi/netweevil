@@ -7,7 +7,9 @@
 //! costs of the routing graph, with closed edges left out and with an extra
 //! cost on scored edges, and it is directed by the lower-bound distances of
 //! the hierarchy ([`OverlaySearch`]). No hierarchy is customized for a
-//! closure, so a closure costs nothing to apply.
+//! closure, so a closure costs nothing to apply. The reruns of a sweep under
+//! closures or scores are directed by the distances to the destination with
+//! them applied ([`SweepPotentials`]).
 
 mod certainty;
 mod closures;
@@ -15,7 +17,7 @@ mod output;
 mod structures;
 mod sweep;
 
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::time::Instant;
 
 use anyhow::{Result, bail};
@@ -403,17 +405,44 @@ pub(crate) struct Overlay {
     /// profile can.
     pub(crate) vehicle_closed: FxHashSet<u32>,
     pub(crate) certainty: Option<CertaintyField>,
+    /// One bit for each edge: set for the edges of `closures`, of
+    /// `vehicle_closed` and below the floor of `certainty`. A search asks
+    /// for every edge that it looks at. Empty when no edge is closed.
+    closed_bits: Vec<u64>,
 }
 
 impl Overlay {
+    fn new(
+        closures: ResolvedClosures,
+        vehicle_closed: FxHashSet<u32>,
+        certainty: Option<CertaintyField>,
+        edge_count: usize,
+    ) -> Self {
+        let mut closed_bits = Vec::new();
+        let edges = closures
+            .edges
+            .iter()
+            .chain(&vehicle_closed)
+            .chain(certainty.iter().flat_map(CertaintyField::excluded_edges));
+        for &edge in edges {
+            if closed_bits.is_empty() {
+                closed_bits = vec![0_u64; edge_count.div_ceil(64)];
+            }
+            closed_bits[edge as usize / 64] |= 1 << (edge % 64);
+        }
+        Self {
+            closures,
+            vehicle_closed,
+            certainty,
+            closed_bits,
+        }
+    }
+
+    #[inline]
     pub(crate) fn closed(&self, edge: usize) -> bool {
-        let edge = edge as u32;
-        self.closures.edges.contains(&edge)
-            || self.vehicle_closed.contains(&edge)
-            || self
-                .certainty
-                .as_ref()
-                .is_some_and(|field| field.below_floor(edge as usize))
+        self.closed_bits
+            .get(edge / 64)
+            .is_some_and(|word| word & (1 << (edge % 64)) != 0)
     }
 
     /// The extra cost of `edge` with `weight` units of cost for each unit
@@ -427,6 +456,110 @@ impl Overlay {
 
     pub(crate) fn weight(&self) -> f64 {
         self.certainty.as_ref().map_or(0.0, |field| field.weight)
+    }
+
+    /// Whether a search under the overlay differs from one on the network
+    /// of the profile: an edge is closed or costs more.
+    fn changes_costs(&self) -> bool {
+        !self.closed_bits.is_empty()
+            || self
+                .certainty
+                .as_ref()
+                .is_some_and(|field| field.weight > 0.0 && field.has_hazard())
+    }
+}
+
+/// Bytes of the potentials of the largest network that a sweep makes
+/// [`SweepPotentials`] for: eight million edges.
+const SWEEP_POTENTIAL_BYTES: usize = 64 << 20;
+
+/// Bytes of the potentials that a sweep keeps for destinations that no
+/// search is using.
+const KEPT_SWEEP_POTENTIAL_BYTES: usize = 512 << 20;
+
+/// The potentials of [`overlay_potentials`] for the destinations of the
+/// reruns of a sweep, under the overlay of the sweep.
+///
+/// The lower bounds of the hierarchy do not know the closures and the
+/// scores of a request. With a closed bridge that costs two hours, each
+/// rerun looks at every road within two hours of the best route. These
+/// potentials know them, so a rerun looks at the roads around its own
+/// detour. One table serves every rerun to the same destination
+/// attachment, of every pair.
+pub(crate) struct SweepPotentials<'o> {
+    overlay: &'o Overlay,
+    /// Seeds and their table; the one asked for last is last. A table is
+    /// made by the first search that asks for it. `None` in it: the request
+    /// was cancelled meanwhile.
+    kept: Mutex<Vec<(SeedKey, SharedPotentials)>>,
+    keep: usize,
+}
+
+/// Destination seeds, in edge order, with the bits of their adjustments.
+type SeedKey = Vec<(usize, u64)>;
+type SharedPotentials = Arc<OnceLock<Option<Arc<[f64]>>>>;
+
+impl<'o> SweepPotentials<'o> {
+    /// `None` when the lower bounds of the hierarchy are as good, because
+    /// the overlay closes nothing and adds no cost, and for a network whose
+    /// tables would be too large.
+    pub(crate) fn new(graph: &RoutingGraph, overlay: &'o Overlay) -> Option<Self> {
+        let bytes = std::mem::size_of_val(&graph.edge_costs[..]);
+        if bytes == 0 || bytes > SWEEP_POTENTIAL_BYTES || !overlay.changes_costs() {
+            return None;
+        }
+        Some(Self {
+            overlay,
+            kept: Mutex::default(),
+            keep: (KEPT_SWEEP_POTENTIAL_BYTES / bytes).max(1),
+        })
+    }
+
+    /// The potentials to `destination_seeds`.
+    fn to(&self, graph: &RoutingGraph, destination_seeds: &[(usize, f64)]) -> Result<Arc<[f64]>> {
+        let mut key = destination_seeds
+            .iter()
+            .map(|&(edge, adjustment)| (edge, adjustment.to_bits()))
+            .collect::<SeedKey>();
+        key.sort_unstable();
+        key.dedup();
+        let (shared, left_behind) = {
+            let mut kept = self.kept.lock().unwrap_or_else(PoisonError::into_inner);
+            match kept.iter().position(|(known, _)| *known == key) {
+                Some(position) => {
+                    let entry = kept.remove(position);
+                    let shared = entry.1.clone();
+                    kept.push(entry);
+                    (shared, None)
+                }
+                None => {
+                    let shared = SharedPotentials::default();
+                    kept.push((key, shared.clone()));
+                    let left_behind = (kept.len() > self.keep).then(|| kept.remove(0));
+                    (shared, left_behind)
+                }
+            }
+        };
+        // Outside the lock: a table is large.
+        drop(left_behind);
+        let overlay = self.overlay;
+        let weight = overlay.weight();
+        let potentials = shared.get_or_init(|| {
+            overlay_potentials(
+                graph,
+                destination_seeds,
+                |edge| overlay.closed(edge),
+                |edge| overlay.extra(edge, weight),
+            )
+            .ok()
+        });
+        match potentials {
+            Some(potentials) => Ok(potentials.clone()),
+            None => {
+                netweevil_core::progress::check_cancelled()?;
+                bail!("the request was cancelled")
+            }
+        }
     }
 }
 
@@ -503,11 +636,12 @@ impl<'a> ResilienceContext<'a> {
         let certainty = certainty
             .map(|options| CertaintyField::resolve(self, options))
             .transpose()?;
-        Ok(Overlay {
+        Ok(Overlay::new(
             closures,
             vehicle_closed,
             certainty,
-        })
+            self.topology().edge_count(),
+        ))
     }
 
     /// Whether the profile, with the vehicle of the request, can use
@@ -569,41 +703,163 @@ const MAX_ATTACHMENTS: usize = 8;
 /// Edges that [`PairSearch::destination_cut_off`] visits at most.
 const CUT_OFF_PROBE_EDGES: usize = 4096;
 
+/// The edges from which `edges` can be reached (`forward` false), or that
+/// can be reached from `edges` (`forward` true), over edges that are not
+/// `closed`, when they are at most [`CUT_OFF_PROBE_EDGES`]: a piece of road
+/// that ends nearby. `None` for a larger piece. Turn restrictions are left
+/// out, which only makes the piece larger.
+fn cut_off_piece(
+    graph: &RoutingGraph,
+    edges: &[usize],
+    forward: bool,
+    closed: &dyn Fn(usize) -> bool,
+) -> Option<FxHashSet<usize>> {
+    let mut visited = FxHashSet::default();
+    let mut queue = Vec::new();
+    for &edge in edges {
+        if !closed(edge) && visited.insert(edge) {
+            queue.push(edge);
+        }
+    }
+    while let Some(edge) = queue.pop() {
+        let range = if forward {
+            graph.transition_range(edge)
+        } else {
+            graph.reverse_transition_range(edge)
+        };
+        for slot in range {
+            let next = if forward {
+                graph.transition_edges[slot]
+            } else {
+                graph.reverse_transition_edges[slot]
+            } as usize;
+            if closed(next) || !visited.insert(next) {
+                continue;
+            }
+            if visited.len() > CUT_OFF_PROBE_EDGES {
+                return None;
+            }
+            queue.push(next);
+        }
+    }
+    Some(visited)
+}
+
 /// Whether the closed edges cut the destination off from the origin within
 /// a few edges: every way into the edges of the destination ends nearby, and
 /// the origin is not inside. A search for such a pair would visit the whole
 /// network before it gives up, so this looks backwards from the destination
-/// first, over at most [`CUT_OFF_PROBE_EDGES`] edges. Turn restrictions are
-/// left out, which only makes the visited set larger.
+/// first.
 fn destination_cut_off(
     graph: &RoutingGraph,
     origin_seeds: &[(usize, f64)],
     destination_edges: &[usize],
     closed: &dyn Fn(usize) -> bool,
 ) -> bool {
-    let mut visited = FxHashSet::default();
-    let mut queue = Vec::new();
-    for &edge in destination_edges {
-        if !closed(edge) && visited.insert(edge) {
-            queue.push(edge);
-        }
-    }
-    while let Some(edge) = queue.pop() {
-        for slot in graph.reverse_transition_range(edge) {
-            let previous = graph.reverse_transition_edges[slot] as usize;
-            if closed(previous) || !visited.insert(previous) {
-                continue;
-            }
-            if visited.len() > CUT_OFF_PROBE_EDGES {
-                return false;
-            }
-            queue.push(previous);
-        }
-    }
-    !origin_seeds
-        .iter()
-        .any(|&(edge, _)| !closed(edge) && visited.contains(&edge))
+    cut_off_piece(graph, destination_edges, false, closed).is_some_and(|piece| {
+        !origin_seeds
+            .iter()
+            .any(|&(edge, _)| !closed(edge) && piece.contains(&edge))
+    })
 }
+
+/// Snaps the two points of a pair to roads from which the other end can be
+/// reached at all.
+///
+/// With main roads only, or for a vehicle that a city centre is closed to,
+/// the roads nearest to a point can be a piece that is cut off from the
+/// rest: every candidate of the snap is on it, and the pair would have no
+/// route. Such a piece is left out and the point snapped again, to the
+/// nearest road outside it, at most [`CUT_OFF_ROUNDS`] times and within the
+/// snap distance of the request.
+///
+/// A piece counts when the profile cuts it off, not when a closure of the
+/// request does: a point behind a closed bridge has no route, and it stays
+/// where it is. `closed` only keeps candidates off closed edges.
+///
+/// Returns the candidates of the origin and of the destination, and whether
+/// each of them was moved off a piece.
+fn snap_pair(
+    context: &ResilienceContext<'_>,
+    origin: &LabeledPoint,
+    destination: &LabeledPoint,
+    snap: &SnapOptions,
+    closed: &dyn Fn(usize) -> bool,
+) -> (
+    Result<Vec<SnappedPoint>>,
+    Result<Vec<SnappedPoint>>,
+    [bool; 2],
+) {
+    let graph = context.graph();
+    let mut pieces = [FxHashSet::default(), FxHashSet::default()];
+    let snapped = |point: &LabeledPoint, is_origin: bool, piece: &FxHashSet<usize>| {
+        snap_candidates_excluding(context.topology(), graph, point, snap, is_origin, &|edge| {
+            closed(edge) || piece.contains(&edge)
+        })
+    };
+    let seed_edges = |candidates: &[SnappedPoint], is_origin: bool| {
+        candidates
+            .iter()
+            .flat_map(|candidate| {
+                if is_origin {
+                    origin_edge_seeds(graph, candidate)
+                } else {
+                    destination_edge_seeds(graph, candidate)
+                }
+            })
+            .map(|(edge, _)| edge)
+            .collect::<Vec<_>>()
+    };
+    let mut origins = snapped(origin, true, &pieces[0]);
+    let mut destinations = snapped(destination, false, &pieces[1]);
+    // An end with no other road in reach keeps its candidates.
+    let mut fixed = [false, false];
+    for _ in 0..CUT_OFF_ROUNDS {
+        let (Ok(from), Ok(to)) = (&origins, &destinations) else {
+            break;
+        };
+        let (from_edges, to_edges) = (seed_edges(from, true), seed_edges(to, false));
+        // On the network of the profile: without the closures of the
+        // request, and without the edges that the profile cannot use.
+        let unused = |edge: usize| !graph.edge_costs[edge].is_finite();
+        let ahead = (!fixed[0])
+            .then(|| cut_off_piece(graph, &from_edges, true, &unused))
+            .flatten()
+            .filter(|piece| !to_edges.iter().any(|edge| piece.contains(edge)));
+        let behind = (!fixed[1])
+            .then(|| cut_off_piece(graph, &to_edges, false, &unused))
+            .flatten()
+            .filter(|piece| !from_edges.iter().any(|edge| piece.contains(edge)));
+        // On a small network the rest of the network is a piece too: the
+        // smaller of two pieces is the one that is cut off.
+        let (end, piece) = match (ahead, behind) {
+            (None, None) => break,
+            (Some(ahead), None) => (0, ahead),
+            (None, Some(behind)) => (1, behind),
+            (Some(ahead), Some(behind)) if ahead.len() <= behind.len() => (0, ahead),
+            (Some(_), Some(behind)) => (1, behind),
+        };
+        let mut left_out = pieces[end].clone();
+        left_out.extend(piece);
+        let (point, candidates) = if end == 0 {
+            (origin, &mut origins)
+        } else {
+            (destination, &mut destinations)
+        };
+        match snapped(point, end == 0, &left_out) {
+            Ok(moved) => {
+                *candidates = Ok(moved);
+                pieces[end] = left_out;
+            }
+            Err(_) => fixed[end] = true,
+        }
+    }
+    let moved = [!pieces[0].is_empty(), !pieces[1].is_empty()];
+    (origins, destinations, moved)
+}
+
+/// Times that [`snap_pair`] leaves a cut-off piece out and snaps again.
+const CUT_OFF_ROUNDS: usize = 6;
 
 /// The search state of one origin and destination attachment: what stays
 /// the same when more edges are closed.
@@ -618,6 +874,9 @@ pub(crate) struct PairSearch<'a> {
     attachment_edges: Vec<u32>,
     search: OverlaySearch<'a>,
     pub(crate) searches: usize,
+    /// What a reader of the result must know about how the pair was
+    /// snapped.
+    pub(crate) warnings: Vec<String>,
 }
 
 impl<'a> PairSearch<'a> {
@@ -626,6 +885,7 @@ impl<'a> PairSearch<'a> {
         origins: Vec<SnappedPoint>,
         mut destinations: Vec<SnappedPoint>,
         closed: &dyn Fn(usize) -> bool,
+        potentials: Option<&SweepPotentials<'_>>,
     ) -> Result<Option<Self>> {
         let graph = context.graph();
         // A destination behind the origin on the same edge would be
@@ -655,7 +915,13 @@ impl<'a> PairSearch<'a> {
         if destination_cut_off(graph, &origin_seeds, &destination_edges, closed) {
             return Ok(None);
         }
-        let Some(search) = OverlaySearch::new(graph, &destination_seeds) else {
+        let exact = match potentials {
+            Some(potentials) if graph.acceleration.is_some() => {
+                Some(potentials.to(graph, &destination_seeds)?)
+            }
+            _ => None,
+        };
+        let Some(search) = OverlaySearch::new(graph, &destination_seeds, exact) else {
             bail!(
                 "this analysis needs the hierarchy of the dataset and its lower-bound weights; \
                  compile the profile again with `netweevil profile compile`"
@@ -675,6 +941,7 @@ impl<'a> PairSearch<'a> {
             attachment_edges,
             search,
             searches: 0,
+            warnings: Vec::new(),
         }))
     }
 
@@ -689,8 +956,8 @@ impl<'a> PairSearch<'a> {
     /// added to the cost of entering an edge.
     pub(crate) fn route(
         &mut self,
-        closed: &dyn Fn(usize) -> bool,
-        extra: &dyn Fn(usize) -> f64,
+        closed: &impl Fn(usize) -> bool,
+        extra: &impl Fn(usize) -> f64,
     ) -> Result<Option<FoundRoute>> {
         if destination_cut_off(
             self.context.graph(),
@@ -762,6 +1029,11 @@ impl<'a> PairSearch<'a> {
 /// Snaps both points of a pair, leaving out the closed edges, and finds the
 /// first pair of attachments with a route under `overlay`. Returns the
 /// search of that pair and its best route.
+///
+/// With `potentials`, which are those of `overlay`, the search uses them.
+/// It is then for searches that close the edges of `overlay` and add its
+/// extra costs, or more: not for a search with another weight of the
+/// scores.
 pub(crate) fn open_pair<'a>(
     context: &'a ResilienceContext<'a>,
     origin: &LabeledPoint,
@@ -769,36 +1041,25 @@ pub(crate) fn open_pair<'a>(
     snap: &SnapOptions,
     overlay: &Overlay,
     also_closed: &[u32],
+    potentials: Option<&SweepPotentials<'_>>,
 ) -> Result<Option<(PairSearch<'a>, FoundRoute)>> {
+    debug_assert!(potentials.is_none_or(|potentials| std::ptr::eq(potentials.overlay, overlay)));
     let closed =
         |edge: usize| overlay.closed(edge) || also_closed.binary_search(&(edge as u32)).is_ok();
     let weight = overlay.weight();
     let extra = |edge: usize| overlay.extra(edge, weight);
-    let snapped = |point: &LabeledPoint, is_origin: bool| {
-        snap_candidates_excluding(
-            context.topology(),
-            context.graph(),
-            point,
-            snap,
-            is_origin,
-            &closed,
-        )
-        .map(attachments)
-    };
+    let (origins, destinations, moved) = snap_pair(context, origin, destination, snap, &closed);
     // A point with no road in reach is an error of the request; a point
     // whose roads are all closed has no route.
-    let origins = match snapped(origin, true) {
-        Ok(found) => found,
-        Err(error) if overlay.closures.edges.is_empty() && also_closed.is_empty() => {
-            return Err(error);
-        }
+    let unclosed = overlay.closures.edges.is_empty() && also_closed.is_empty();
+    let origins = match origins {
+        Ok(found) => attachments(found),
+        Err(error) if unclosed => return Err(error),
         Err(_) => return Ok(None),
     };
-    let destinations = match snapped(destination, false) {
-        Ok(found) => found,
-        Err(error) if overlay.closures.edges.is_empty() && also_closed.is_empty() => {
-            return Err(error);
-        }
+    let destinations = match destinations {
+        Ok(found) => attachments(found),
+        Err(error) if unclosed => return Err(error),
         Err(_) => return Ok(None),
     };
     // Pieces of road that are cut off from the other end are left out: with
@@ -833,11 +1094,22 @@ pub(crate) fn open_pair<'a>(
                 origin.candidates.clone(),
                 destination.candidates.clone(),
                 &closed,
+                potentials,
             )?
             else {
                 continue;
             };
             if let Some(route) = pair.route(&closed, &extra)? {
+                for (moved, end) in moved.into_iter().zip([&route.origin, &route.destination]) {
+                    if moved {
+                        pair.warnings.push(format!(
+                            "the roads nearest to '{}' are cut off from the rest of the network \
+                             for this profile; the route uses the nearest road that is not, \
+                             {:.0} m from the point",
+                            end.point_id, end.snap_distance_m
+                        ));
+                    }
+                }
                 return Ok(Some((pair, route)));
             }
         }
@@ -874,7 +1146,7 @@ pub(crate) fn find_routes<'a>(
     alternatives: &ResilienceAlternatives,
 ) -> Result<Option<RouteSet<'a>>> {
     alternatives.validate()?;
-    let Some((mut pair, best)) = open_pair(context, origin, destination, snap, overlay, &[])?
+    let Some((mut pair, best)) = open_pair(context, origin, destination, snap, overlay, &[], None)?
     else {
         return Ok(None);
     };
@@ -897,14 +1169,20 @@ pub(crate) fn find_routes<'a>(
                         .sum::<f64>()
             };
             let limit = cost(&best).max(1.0) * alternatives.max_cost_ratio;
+            // The factor of each edge of a route found. A search asks for
+            // every edge that it looks at and nearly all have none, so one
+            // bit for each edge says whether the map has the edge.
             let mut multiplier = rustc_hash::FxHashMap::<usize, f64>::default();
+            let mut penalized = vec![0_u64; graph.edge_costs.len().div_ceil(64)];
             let penalize = |multiplier: &mut rustc_hash::FxHashMap<usize, f64>,
+                            penalized: &mut [u64],
                             route: &FoundRoute| {
                 for &edge in &route.path.edge_indexes {
                     *multiplier.entry(edge).or_insert(1.0) *= alternatives.penalty_factor;
+                    penalized[edge / 64] |= 1 << (edge % 64);
                 }
             };
-            penalize(&mut multiplier, &best);
+            penalize(&mut multiplier, &mut penalized, &best);
             let mut used = vec![
                 best.path
                     .edge_indexes
@@ -920,15 +1198,17 @@ pub(crate) fn find_routes<'a>(
                 attempts += 1;
                 netweevil_core::progress::check_cancelled()?;
                 let extra = |edge: usize| {
-                    let penalty = multiplier
-                        .get(&edge)
-                        .map_or(0.0, |factor| (factor - 1.0) * graph.edge_costs[edge]);
+                    let penalty = if penalized[edge / 64] & (1 << (edge % 64)) == 0 {
+                        0.0
+                    } else {
+                        (multiplier[&edge] - 1.0) * graph.edge_costs[edge]
+                    };
                     overlay.extra(edge, weight) + penalty
                 };
                 let Some(candidate) = pair.route(&closed, &extra)? else {
                     break;
                 };
-                penalize(&mut multiplier, &candidate);
+                penalize(&mut multiplier, &mut penalized, &candidate);
                 let different = used.iter().all(|other| {
                     shared_share(topology, &candidate.path.edge_indexes, other)
                         <= alternatives.max_shared_share
@@ -1180,6 +1460,7 @@ pub fn execute_resilience_route(
             ));
         }
         result.timings.searches = set.pair.searches;
+        result.warnings.extend(set.pair.warnings.iter().cloned());
     }
     if request.returns.structures
         && let Some(warning) = context.structure_warning()
@@ -1241,7 +1522,9 @@ pub fn execute_structures(
                     position_m.insert(structure, distance_m);
                 }
             }
-            route_edges.extend(route.path.edge_indexes.iter().copied());
+            if request.select.measures_from(rank) {
+                route_edges.extend(route.path.edge_indexes.iter().copied());
+            }
         }
     }
     let near = request
@@ -1342,7 +1625,7 @@ pub fn execute_structures(
             closures: closure_summary(context, &overlay),
             certainty: overlay.certainty.as_ref().map(CertaintyField::summary),
             timings: ResilienceTimings::default(),
-            warnings: Vec::new(),
+            warnings: set.pair.warnings.clone(),
         };
         for (rank, (role, found)) in set.routes.iter().enumerate() {
             let earlier = set.routes[..rank]
