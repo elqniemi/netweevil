@@ -17334,9 +17334,7 @@ folder.
 The connection check uses a short timeout. An API that is not available does
 not stop QGIS for the full analysis timeout.
 
-An analysis that gets no answer within **Timeout seconds** (Settings tab, 30
-by default) fails with a message that names the setting. Raise it for large
-analyses.
+The **Timeout seconds** setting applies to analyses. See [Timeout](#timeout).
 
 ## Tabs
 
@@ -17364,6 +17362,68 @@ them between sessions. They show in red when they are on. The plugin asks for
 confirmation before it sends a request with them. The plugin saves all other
 connection and analysis settings between sessions.
 
+## Progress and Cancel
+
+The plugin sends each request from a background thread. You can use QGIS
+while the API calculates, while the answer downloads and while the plugin
+reads the answer.
+
+The progress row is below the tabs. It has a bar, a text and a **Cancel**
+button.
+
+- While the API calculates, the text shows the analysis, the stage, the
+  amount that is done and the time since the start. An example is
+  `Matrix: matrix rows, 1,200 of 5,000 (24.0 %) · 12 s`.
+- While the answer downloads, the text shows the downloaded size. The bar
+  starts again at zero for the download.
+- Then the text shows `reading the result` and `loading the layers`.
+- After the request, the text shows how the request ended and how long it
+  took.
+
+One analysis runs at a time. The run buttons are off until it ends.
+
+**Cancel** stops the running request. The plugin asks the API to stop the
+analysis and closes the connection. The plugin loads no result.
+
+The plugin also cancels the running request when you close the dock or turn
+off the plugin.
+
+QGIS makes the layers of a result in the window thread. For a large result,
+the window can stop for a short time while the text shows
+`loading the layers`.
+
+A running simulation shows its progress in the same row. Use the controls of
+the Simulation tab to pause or cancel a simulation.
+
+### Older API versions
+
+The plugin works with an API that has no progress endpoint (`/v1/progress`).
+
+- The bar shows that work is in progress, without an amount.
+- The text shows `waiting for the server` and the time since the start.
+- **Cancel** closes the connection. Such an API can continue the analysis to
+  its end.
+
+### Timeout
+
+**Timeout seconds** (Settings tab, 30 by default) is the longest time without
+a sign of life from the API. These are the signs of life:
+
+- The API accepts the connection.
+- A part of the answer arrives.
+- The API answers a progress request with the state of this analysis.
+
+An analysis that reports progress can run longer than the timeout. An API that
+reports no progress has the full timeout to answer. This applies to an older
+API. Raise the value for a long analysis on such an API.
+
+A request that gets no sign of life within the timeout fails with a message
+that names the setting.
+
+Vehicle routing and location-allocation run as jobs on the API. A job can run
+for any length of time. The request fails when the plugin cannot read the
+state of the job for the timeout.
+
 ## Workflows
 
 ### Route
@@ -17371,8 +17431,11 @@ connection and analysis settings between sessions.
 1. In the Route tab, click **Pick On Map** under Start.
 2. Click the map. Click the button again to stop picking.
 3. Do steps 1 and 2 for End.
-4. Optional: click **From Selected Feature** to use a selected point of the
-   active layer.
+4. Optional: click **From Selected Feature** to use the selected feature of
+   the active layer. Click **From Layer or File...** to use the first feature
+   of a layer or file. **Start + End From Layer or File...** sets the two
+   points in one step. See
+   [Points from layers and files](#points-from-layers-and-files).
 5. Click **Run Route**.
 
 The plugin loads the route as a group of layers and tables: the route, segment
@@ -17395,7 +17458,8 @@ Start the API with one or more `--transit-feed <feed_id>` options.
 
 1. In the Transit tab, select a loaded feed.
 2. Type a departure time, for example `2026-05-11T08:30:00+02:00`.
-3. Pick an origin and a destination on the map, or use selected features.
+3. Pick an origin and a destination on the map, or use a selected feature, a
+   layer or a file. The buttons are the same as in the Route tab.
 4. Optional: change the modes and the access and transfer limits in
    **Modes and Limits**.
 5. Click **Run Transit Route**.
@@ -17407,7 +17471,8 @@ different styles.
 ### Service area
 
 1. In the Service Area tab, add origins with **Pick On Map**,
-   **Add Selected Features**, **Use Route Start** or **Use Route Start + End**.
+   **Add Selected Features**, **Add From Layer or File...**,
+   **Use Route Start** or **Use Route Start + End**.
 2. Type the thresholds, for example `300, 600`.
 3. Select the unit: **Distance (m)** or **Travel time (s)**.
 4. Select the street network options, or set **Mode** to **Transit feed**. The
@@ -17418,7 +17483,8 @@ different styles.
 (travel to the origins, static only).
 
 The origin list has no length limit. **Add Selected Features** adds a whole
-selection in one step. **Reuse Last Origins** and the saved settings keep
+selection in one step. **Add From Layer or File...** adds all features of a
+layer or file in one step. **Reuse Last Origins** and the saved settings keep
 lists of up to 2,000 origins; a longer list is used for the run and not kept.
 
 **Max geometry points** is the most geometry points the API may return, for
@@ -17441,8 +17507,11 @@ The plugin loads the result as layers grouped by threshold and geometry type.
 1. In the Trip tab, add 2 to 2000 stops. Use one of these methods:
     - **Pick On Map**. Each click adds a stop until you click the button again.
     - **Add Selected Features**.
+    - **Add From Layer or File...**. The plugin adds nothing if the stops do
+      not all fit in the limit of 2000.
     - **Use Route Start + End**.
-    - Set **Source** to a loaded point layer.
+    - Set **Source** to **Layer or file**. The plugin then reads the stops
+      from the layer for each run.
 2. Select a mode: round trip, fixed start or end, fixed endpoints, or open.
 3. Type a departure time in seconds or as `H:MM[:SS]`.
 4. Type a default service time.
@@ -17464,9 +17533,9 @@ method, proof flags, costs and times.
 
 ### Vehicle routing
 
-1. In the Vehicle Routing tab, select the depot layer and the job layer. Both
-   are point layers of the project. The vehicles start and end at the first
-   depot.
+1. In the Vehicle Routing tab, select the depot layer and the job layer. Each
+   is a layer of the project, or a file that you open with **File...**. The
+   vehicles start and end at the first depot.
 2. Optional: select the fields with the delivery amount, the service time and
    the time window of each job. The plugin selects fields with the names
    `delivery`, `service_s`, `earliest_s` and `latest_s`.
@@ -17491,7 +17560,8 @@ cost need a `cost_model` on each vehicle type.
 ### Location-allocation
 
 1. In the Location-Allocation tab, select the demand layer and its weight
-   field.
+   field. The layer is a layer of the project, or a file that you open with
+   **File...**.
 2. Select the candidate layer, or turn on **Use the demand points as
    candidates**. The capacity and fixed cost fields are optional.
 3. Select the problem: p-median, maximal coverage, p-center, set covering, or
@@ -17518,9 +17588,19 @@ plugin saves the response JSON to the response path of the tab.
 
 ### OD and matrix
 
-- OD: set **Pairs file** to a CSV or JSON pairs document. Click **Run OD**.
-- Matrix: make origins and destinations from loaded point layers or from CSV
-  or JSON files. Click **Run Matrix**.
+- OD: set **Source** to **Pairs file (CSV or JSON)** and set **Pairs file** to
+  a pairs document. Or set **Source** to **Lines of a layer or file** and
+  select a line layer. Click **Run OD**.
+- Matrix: set the **Source** of the origins and of the destinations. **Layer
+  or file read by QGIS** takes a layer of the project or a file that you open
+  with **File...**. **Point-set CSV or JSON file** takes a file in the format
+  below. Click **Run Matrix**.
+
+With **Lines of a layer or file**, each line is one pair. The pair goes from
+the first vertex of the line to the last vertex. The plugin skips features
+that are not lines. **ID field** gives the id of each pair. The plugin does
+not make pairs from two point layers that have the same ids. Use a pairs file
+for such data.
 
 OD CSV files use the columns `id,source_lon,source_lat,target_lon,target_lat`.
 The columns `source_z,target_z` are optional. Point CSV files use `id,lon,lat`.
@@ -17530,7 +17610,9 @@ The plugin reads CSV files and sends their contents to the API as JSON.
 ### Simulation
 
 1. Add one or more fleets: profile, agent count, origin and destination
-   distributions, departure curve and behavior.
+   distributions, departure curve and behavior. The distribution **Weighted
+   points from a layer or file** reads the points of a layer of the project,
+   or of a file that you open with **File...**.
 2. Optional: add polygon zones (no access, speed or capacity factors, high
    traffic, spawn or attract).
 3. Click **Run Simulation**.
@@ -17548,6 +17630,123 @@ The plugin reads CSV files and sends their contents to the API as JSON.
 
 The plugin reads API result JSON, GeoJSON, CLI result JSON and run manifests
 with a status of succeeded.
+
+## Points from layers and files
+
+Each tab that takes points can read them from a layer of the project or from
+a file. QGIS opens the file. The plugin does not add the file to the project
+and does not send the file to the API.
+
+| Tab | Points | Control |
+|---|---|---|
+| Route | Start, End | **From Layer or File...**, **Start + End From Layer or File...** |
+| Transit | Origin, Destination | **From Layer or File...**, **Origin + Destination From Layer or File...** |
+| Service Area | Origins | **Add From Layer or File...** |
+| Trip | Stops | **Add From Layer or File...**, or **Source** set to **Layer or file** |
+| OD / Matrix | Matrix origins and destinations | Layer list with **File...** |
+| OD / Matrix | OD pairs | **Source** set to **Lines of a layer or file** |
+| Vehicle Routing | Depots and jobs | Layer list with **File...** |
+| Location-Allocation | Demand points and candidates | Layer list with **File...** |
+| Simulation | Weighted origin and destination points | Layer list with **File...** |
+
+The Route tab has no input for via points.
+
+### Select the source
+
+A button with the text **From Layer or File...** opens a dialog with these
+inputs:
+
+- **Layer**: a layer of the project that has a geometry. The dialog starts
+  with the active layer.
+- **File...**: opens a file and adds it to the layer list of the dialog.
+- **ID field**: the field with the id of each point. `(auto)` uses the first
+  of the fields `id`, `name`, `label` and `fid` that has a value. Upper case
+  and lower case are the same in these names.
+- **Use selected features only**: this is on when the layer has selected
+  features.
+
+The tabs with a layer list have the same **File...** button next to the list.
+The Simulation tab uses the selected features of a layer that has a selection.
+
+The buttons use the features as follows:
+
+- A route or transit point comes from the first feature.
+- **Start + End From Layer or File...** uses the first feature and the last
+  feature. If the source has only one line, the plugin uses the two ends of
+  the line.
+- **Add From Layer or File...** adds all features to the end of the list.
+- **From Selected Feature** and **Add Selected Features** use the selected
+  features of the active layer without a dialog.
+
+A feature without an id gets an id from its feature number. In the origin
+list, the stop list and the OD pairs, the plugin adds a number to an id that
+is there already, for example `depot_2`.
+
+### File formats
+
+**File...** opens the vector formats that QGIS reads through OGR. Examples are
+GeoPackage, GeoJSON, Shapefile, FlatGeobuf and KML.
+
+- If a file has more than one layer with a geometry, the plugin asks which
+  layer to use.
+- A file layer stays in its layer list until you open a different file in
+  that list. The plugin does not open the file again in the next QGIS
+  session. It saves only the folder of the file.
+
+The plugin reads CSV files (`.csv`, `.tsv`, `.txt`) as follows:
+
+- The first row has the column names.
+- The delimiter is a comma, a semicolon, a tab or a vertical bar.
+- The coordinate columns have the names `lon` and `lat`, `longitude` and
+  `latitude`, `x` and `y`, or `easting` and `northing`. The names `lng`,
+  `long`, `xcoord`, `x_coord`, `ycoord` and `y_coord` are also possible.
+- If there are no coordinate columns, the plugin reads a WKT column with the
+  name `wkt`, `geom`, `geometry`, `the_geom`, `wkt_geom` or `geom_wkt`. All
+  rows must have the same kind of geometry as the first row: points, lines or
+  polygons. The plugin skips the other rows.
+- A number can have a decimal comma if the delimiter is not a comma.
+- The other columns are fields. You can select one of them as the ID field.
+- The plugin skips rows without coordinates that it can read.
+
+### Coordinate reference systems
+
+The plugin transforms the points from the CRS of the layer to WGS84
+(EPSG:4326).
+
+Some files do not name a CRS. An example is a CSV file with the columns `x`
+and `y`.
+
+- If all coordinates fit longitude and latitude in degrees, the plugin reads
+  them as EPSG:4326. The message of the load says so.
+- If not, the plugin asks you for the CRS, for example `EPSG:3067`.
+
+CSV columns with the names `lon`, `lng`, `long` or `longitude` and `lat` or
+`latitude` are always EPSG:4326.
+
+### Lines and polygons
+
+The layer lists show all layers that have a geometry. A feature that is not
+one point gives one point:
+
+- A line or a polygon gives a point that is on it. If QGIS finds no such
+  point, the plugin uses the centroid.
+- A multi-point with more than one point gives its first point.
+
+The plugin tells you how many features it reduced to one point. It also tells
+you how many features it skipped because they have no geometry that it can
+use. The message is in the status text of the tab when you set a point or add
+points to a list. It is in the log when the plugin reads a layer for a run.
+
+### Large layers
+
+The plugin reads the features in the QGIS window thread. For 5,000 features
+or more, it shows a dialog with the progress and a **Cancel** button if the
+read takes longer than a moment. You cannot use the QGIS window during the
+read.
+
+The plugin writes all points to a list in one step. The origin list of the
+Service Area tab has no length limit. The saved settings keep lists of up to
+2,000 origins. A trip has at most 2000 stops.
 
 ## Notes
 
