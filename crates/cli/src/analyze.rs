@@ -296,6 +296,11 @@ pub(crate) struct OdArgs {
     /// JSON to the runs directory.
     #[arg(long)]
     out: Option<PathBuf>,
+    /// Memory the analysis may use for its searches, such as `2GB`. Selects
+    /// the low-memory mode, which works through the request in blocks and
+    /// gives the same result.
+    #[arg(long, value_name = "SIZE")]
+    memory_budget: Option<netweevil_query::MemoryBudget>,
 }
 
 #[derive(Args, Debug)]
@@ -329,6 +334,11 @@ pub(crate) struct MatrixArgs {
     /// JSON to the runs directory.
     #[arg(long)]
     out: Option<PathBuf>,
+    /// Memory the analysis may use for its searches, such as `2GB`. Selects
+    /// the low-memory mode, which works through the request in blocks and
+    /// gives the same result.
+    #[arg(long, value_name = "SIZE")]
+    memory_budget: Option<netweevil_query::MemoryBudget>,
 }
 
 #[derive(Args, Debug)]
@@ -373,6 +383,11 @@ pub(crate) struct AccessibilityArgs {
     /// JSON to the runs directory.
     #[arg(long)]
     out: Option<PathBuf>,
+    /// Memory the analysis may use for its searches, such as `2GB`. Selects
+    /// the low-memory mode, which works through the request in blocks and
+    /// gives the same result.
+    #[arg(long, value_name = "SIZE")]
+    memory_budget: Option<netweevil_query::MemoryBudget>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
@@ -410,6 +425,11 @@ pub(crate) struct ServiceAreaArgs {
     /// JSON to the runs directory.
     #[arg(long)]
     out: Option<PathBuf>,
+    /// Memory the analysis may use for its searches, such as `2GB`. Selects
+    /// the low-memory mode, which works through the request in blocks and
+    /// gives the same result.
+    #[arg(long, value_name = "SIZE")]
+    memory_budget: Option<netweevil_query::MemoryBudget>,
 }
 
 /// How the GIS point files of a command are read (GeoPackage, GeoJSON,
@@ -1003,6 +1023,9 @@ pub(crate) fn analyze_od(paths: &WorkspacePaths, args: OdArgs) -> Result<()> {
     let mut request = load_od_pairs_from(&pairs)?;
     args.temporal.apply_to(&mut request.temporal)?;
     args.cost.apply_to(paths, &mut request.temporal)?;
+    if args.memory_budget.is_some() {
+        request.temporal.memory_budget = args.memory_budget;
+    }
     if args.out.as_deref().is_some_and(output_needs_geometry)
         && matches!(request.returns.geometry, ReturnGeometry::None)
     {
@@ -1051,6 +1074,9 @@ pub(crate) fn analyze_matrix(paths: &WorkspacePaths, args: MatrixArgs) -> Result
     apply_matrix_temporal_overrides(&args.temporal, &mut origins, &mut destinations)?;
     args.cost.apply_to(paths, &mut origins.temporal)?;
     inline_cost_model_layers(paths, destinations.temporal.cost_model.as_mut())?;
+    if args.memory_budget.is_some() {
+        origins.temporal.memory_budget = args.memory_budget;
+    }
     if args.out.as_deref().is_some_and(output_needs_geometry) {
         if matches!(origins.returns.geometry, ReturnGeometry::None) {
             origins.returns.geometry = ReturnGeometry::Full;
@@ -1101,6 +1127,9 @@ pub(crate) fn analyze_accessibility(paths: &WorkspacePaths, args: AccessibilityA
     let mut origins = load_point_set_from(&origins)?;
     args.temporal.apply_to(&mut origins.temporal)?;
     args.cost.apply_to(paths, &mut origins.temporal)?;
+    if args.memory_budget.is_some() {
+        origins.temporal.memory_budget = args.memory_budget;
+    }
     let categories = load_accessibility_categories(&args.destinations, |path| {
         args.points.file(path, args.destinations_layer.as_ref())
     })?;
@@ -1164,6 +1193,9 @@ pub(crate) fn analyze_service_area(paths: &WorkspacePaths, args: ServiceAreaArgs
     };
     args.temporal.apply_to(&mut request.temporal)?;
     args.cost.apply_to(paths, &mut request.temporal)?;
+    if args.memory_budget.is_some() {
+        request.temporal.memory_budget = args.memory_budget;
+    }
     if args.out.as_deref().is_some_and(output_needs_geometry) {
         request.returns.geometry = true;
     }
@@ -1959,15 +1991,39 @@ pub(crate) fn run_matrix_analysis(
     } else {
         engine_description_for_temporal_options(&prepared, &destinations.temporal)
     };
-    let result = prepared
-        .execute_matrix(&origins, &destinations)
-        .with_context(|| {
-            format!(
-                "executing matrix from '{}' to '{}'",
-                origins_path.display(),
-                destinations_path.display()
-            )
-        })?;
+    // In the low-memory mode a CSV result is written block by block, so the
+    // matrix is never held in one piece.
+    let budget = netweevil_query::resolve_budget([
+        origins.temporal.memory_budget,
+        destinations.temporal.memory_budget,
+    ])?;
+    let stream_to = out.as_deref().filter(|path| {
+        budget.is_some()
+            && path
+                .extension()
+                .is_some_and(|extension| extension.eq_ignore_ascii_case("csv"))
+    });
+    let result = match stream_to {
+        Some(path) => {
+            let mut stream =
+                netweevil_report::MatrixCsvStream::create(path, &origins, &destinations)?;
+            let result = prepared
+                .execute_matrix_blocks(&origins, &destinations, &mut |block| {
+                    stream.write_block(block)
+                })
+                .and_then(|result| stream.finish().map(|()| result));
+            result
+        }
+        None => prepared.execute_matrix(&origins, &destinations),
+    }
+    .with_context(|| {
+        format!(
+            "executing matrix from '{}' to '{}'",
+            origins_path.display(),
+            destinations_path.display()
+        )
+    })?;
+    let streamed = stream_to.is_some();
     store_matrix_run(
         paths,
         dataset_id,
@@ -1980,6 +2036,7 @@ pub(crate) fn run_matrix_analysis(
         &compiled_manifest,
         engine,
         out,
+        streamed,
     )
 }
 
@@ -2447,6 +2504,8 @@ fn store_matrix_run(
     compiled_manifest: &CompiledProfileManifest,
     engine: EngineDescription,
     out: Option<PathBuf>,
+    // The result file was written block by block while the matrix ran.
+    written: bool,
 ) -> Result<StoredRun> {
     let mut manifest = new_run_manifest(
         RunKind::Matrix,
@@ -2490,7 +2549,9 @@ fn store_matrix_run(
             .runs_dir
             .join(format!("{}-result.json", manifest.run_id))
     });
-    write_matrix_result(&result_path, origins, destinations, result)?;
+    if !written {
+        write_matrix_result(&result_path, origins, destinations, result)?;
+    }
     manifest.result_path = Some(result_path.display().to_string());
     let manifest_path = write_run_manifest(paths, &manifest)?;
     Ok(StoredRun {

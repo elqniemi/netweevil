@@ -117,7 +117,7 @@ pub(super) fn component_arrow_arrays<'a>(
         .collect()
 }
 
-fn push_csv_row(output: &mut String, row: &[String]) {
+pub(super) fn push_csv_row(output: &mut String, row: &[String]) {
     let escaped = row
         .iter()
         .map(|value| csv_escape(value))

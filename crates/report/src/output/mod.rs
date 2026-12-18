@@ -22,6 +22,7 @@ mod service_area_sequence;
 
 use betweenness::{write_betweenness_csv, write_betweenness_geojson, write_betweenness_gpkg};
 use common::ensure_parent_dir;
+pub use matrix::MatrixCsvStream;
 use matrix::{
     write_matrix_csv, write_matrix_geojson, write_matrix_geoparquet, write_matrix_gpkg,
     write_matrix_parquet,
