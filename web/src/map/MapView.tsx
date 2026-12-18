@@ -1,3 +1,4 @@
+import { attributionHtml } from "../../../frontend/src/workspace/attribution";
 import { tintLandmarks } from "../../../frontend/src/workspace/cartography";
 import maplibregl, { type ExpressionSpecification, type GeoJSONSource, type Map as MapLibreMap, type MapLayerMouseEvent, type MapMouseEvent, type MapTouchEvent, type StyleSpecification } from "maplibre-gl";
 import "maplibre-gl/dist/maplibre-gl.css";
@@ -277,7 +278,7 @@ export function MapView() {
       style: basemapStyle(resolvedBasemap(initial)),
       center: initial.viewport.center ?? [6.5665, 53.2194],
       zoom: initial.viewport.zoom ?? 11,
-      attributionControl: { compact: true },
+      attributionControl: { compact: true, customAttribution: attributionHtml(import.meta.env.BASE_URL) },
       fadeDuration: 0,
     });
     map.addControl(new maplibregl.NavigationControl({ showCompass: false }), "top-right");

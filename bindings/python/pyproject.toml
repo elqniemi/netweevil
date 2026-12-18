@@ -7,7 +7,7 @@ name = "netweevil"
 description = "Python bindings of the NetWeevil routing engine and client of its API"
 readme = "README.md"
 requires-python = ">=3.9"
-license = "MIT OR Apache-2.0"
+license = "CPAL-1.0"
 dynamic = ["version"]
 dependencies = ["numpy>=1.22"]
 classifiers = [

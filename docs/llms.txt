@@ -83,3 +83,4 @@ All pages in one file: [llms-full.txt](https://elqniemi.github.io/netweevil/llms
 - [Hong Kong tutorial](https://elqniemi.github.io/netweevil/guides/hong-kong-tutorial/): This tutorial imports a full Hong Kong example:
 - [Contributing](https://elqniemi.github.io/netweevil/project/contributing/)
 - [Roadmap](https://elqniemi.github.io/netweevil/project/roadmap/): This page lists improvements that the maintainers plan. The list has no order of priority and no dates. To work on an item, open an issue first.
+- [Licence](https://elqniemi.github.io/netweevil/project/license/): NetWeevil is available under the Common Public Attribution License 1.0 (CPAL-1.0). Copyright (c) 2026 Elmeri Niemi.

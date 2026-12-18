@@ -1,3 +1,4 @@
+import { attributionHtml } from "../workspace/attribution";
 import { tintLandmarks } from "../workspace/cartography";
 import { useEffect, useMemo, useRef, useState } from "react";
 import maplibregl, { type Map as MapLibreMap, type MapMouseEvent } from "maplibre-gl";
@@ -556,7 +557,7 @@ export function MapView({ service }: Props) {
       style: basemapStyle(basemap),
       center: [6.57, 53.22],
       zoom: 11,
-      attributionControl: { compact: true },
+      attributionControl: { compact: true, customAttribution: attributionHtml(import.meta.env.BASE_URL) },
       // Smooth playback and drag handling matter more than tile fidelity here.
       fadeDuration: 0,
     });

@@ -1,7 +1,7 @@
 ---
 name: netweevil
 description: Run street routing and network analysis on local OpenStreetMap data with NetWeevil - routes, turn-by-turn directions, travel-time matrices, service areas (isochrones), accessibility counts, public transport trips from GTFS, stop-order optimisation, fleet routing (VRP), facility site selection, demand points from census polygons, H3 cell summaries and traffic simulation. Use when the user asks how far or how long between coordinates, what is reachable within a time, which site serves demand best, or wants to import OSM or GTFS data, and a `netweevil` MCP server or the `netweevil` command is available.
-license: MIT OR Apache-2.0
+license: CPAL-1.0
 compatibility: Needs the `netweevil` executable (or its MCP server) and a workspace with an imported dataset. No internet access is needed after the import.
 metadata:
   version: "1"
