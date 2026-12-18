@@ -28,14 +28,16 @@ fn router_operations() -> BTreeSet<String> {
     let planner = PLANNER_SOURCE
         .find("\nfn kind_of(")
         .expect("the planner routes come first");
-    let edits = EDITS_SOURCE
+    // A Windows checkout can have CRLF line endings.
+    let edits_source = EDITS_SOURCE.replace("\r\n", "\n");
+    let edits = edits_source
         .find("\n}\n")
         .expect("the edit routes come first");
     let body = format!(
         "{}{}{}",
         &body[..end],
         &PLANNER_SOURCE[..planner],
-        &EDITS_SOURCE[..edits]
+        &edits_source[..edits]
     );
     let mut operations = BTreeSet::new();
     for segment in body.split(".route(").skip(1) {
