@@ -597,7 +597,7 @@ impl<'a> OverlaySearch<'a> {
             .is_some_and(|state| state.score < best_cost)
         {
             settled = settled.wrapping_add(1);
-            if settled % 16_384 == 0 {
+            if settled.is_multiple_of(16_384) {
                 netweevil_core::progress::check_cancelled()?;
             }
             let State {

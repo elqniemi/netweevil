@@ -17625,6 +17625,9 @@ components:
         road_class: {type: string}
         max_weight_t: {type: number}
         max_height_m: {type: number}
+        max_width_m: {type: number}
+        max_length_m: {type: number}
+        max_axle_load_t: {type: number}
         on_routes: {type: array, items: {type: integer}}
         position_m: {type: number}
         score: {type: number}

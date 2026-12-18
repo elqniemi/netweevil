@@ -82,7 +82,7 @@ Usage: netweevil dataset import [OPTIONS] --name <NAME> <SOURCES>...
 
 Arguments:
   <SOURCES>...
-          OSM `.osm.pbf` extract, an Overture transportation GeoParquet file, or a directory of Overture parquet files
+          OSM `.osm.pbf` extracts, an Overture transportation GeoParquet file, a directory of Overture parquet files, or GeoPackages. Several OSM extracts become one dataset
 
 Options:
       --name <NAME>
@@ -134,6 +134,11 @@ Options:
 
       --skip-memory-check
           Import an OSM extract even when it is estimated to need more memory than this machine has. Without this flag such an import stops before it starts and reports both numbers
+
+      --road-classes <CLASSES>
+          Keep only these road classes of an OSM extract, separated by commas: `motorway`, `trunk`, `primary`, `secondary`, `tertiary`, `residential`, `service`, `track`, `path`, `ferry`. A class includes its link roads. Without this flag the import keeps every class
+          
+          [possible values: motorway, trunk, primary, secondary, tertiary, residential, service, track, path, ferry]
 
   -h, --help
           Print help (see a summary with '-h')
@@ -2496,6 +2501,9 @@ Commands:
   service-area-sequence  Calculate one service area for each departure time in a series
   betweenness            Count how many shortest paths use each edge
   scenario-batch         Route one request under each scenario and compare the results
+  resilient-route        Route with closed roads and certainty scores, and find clearly different alternatives
+  bottlenecks            Close each bridge and tunnel of a route in turn and report the extra travel time, for one pair or for many
+  structures             List the bridges and tunnels of a network as map features with a status
   transit-route          Find a public transit journey in an imported GTFS feed
   transit-batch          Find a public transit journey for each request in a batch file
   trip                   Put stops in the best visiting order and route the legs
@@ -2924,6 +2932,76 @@ Options:
       --request <REQUEST>    Scenario batch request (JSON or YAML)
       --out <OUT>            Result file (JSON). Omit it to write to the runs directory
   -h, --help                 Print help
+```
+
+#### `netweevil analyze resilient-route` { #netweevil-analyze-resilient-route }
+
+```text
+Route with closed roads and certainty scores, and find clearly different alternatives
+
+Usage: netweevil analyze resilient-route [OPTIONS] --dataset <DATASET> --profile <PROFILE> --request <REQUEST>
+
+Options:
+      --dataset <DATASET>           Id of an imported dataset
+      --output <OUTPUT>             Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
+      --profile <PROFILE>           Routing profile file (YAML or TOML)
+      --progress <PROGRESS>         Progress line of long analyses on stderr: `auto` shows it on a terminal, `on` always [default: auto] [possible values: auto, on, off]
+      --request <REQUEST>           Request file (JSON or YAML)
+      --close <SPEC>                Close a road: `structure:<id>`, `way:<OSM way id>`, `name:<road name or number>` or `point:<lon>,<lat>[,<radius m>]`. Repeat it for more
+      --closures <FILE>             File with a closure set (JSON or YAML), as the `closures` field of a request
+      --scores <FILE>               File with certainty scores: JSON (a list of entries) or CSV with a `score` column and `way_id`, `structure_id`, `name` or `lon` and `lat`
+      --time-per-halving <SECONDS>  Cost (seconds for a fastest profile) that a route accepts to avoid halving its certainty
+      --min-score <SCORE>           Do not use ways with a score below this value
+      --default-score <SCORE>       Score of a way without an entry
+      --routes <N>                  Number of routes, the best one included. Replaces `alternatives.max_routes` of the request
+      --out <OUT>                   Result file: `.json` or `.geojson`. Repeat it for both. Without it the JSON result goes to stdout
+  -h, --help                        Print help
+```
+
+#### `netweevil analyze bottlenecks` { #netweevil-analyze-bottlenecks }
+
+```text
+Close each bridge and tunnel of a route in turn and report the extra travel time, for one pair or for many
+
+Usage: netweevil analyze bottlenecks [OPTIONS] --dataset <DATASET> --profile <PROFILE> --request <REQUEST>
+
+Options:
+      --dataset <DATASET>           Id of an imported dataset
+      --output <OUTPUT>             Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
+      --profile <PROFILE>           Routing profile file (YAML or TOML)
+      --progress <PROGRESS>         Progress line of long analyses on stderr: `auto` shows it on a terminal, `on` always [default: auto] [possible values: auto, on, off]
+      --request <REQUEST>           Request file (JSON or YAML)
+      --close <SPEC>                Close a road: `structure:<id>`, `way:<OSM way id>`, `name:<road name or number>` or `point:<lon>,<lat>[,<radius m>]`. Repeat it for more
+      --closures <FILE>             File with a closure set (JSON or YAML), as the `closures` field of a request
+      --scores <FILE>               File with certainty scores: JSON (a list of entries) or CSV with a `score` column and `way_id`, `structure_id`, `name` or `lon` and `lat`
+      --time-per-halving <SECONDS>  Cost (seconds for a fastest profile) that a route accepts to avoid halving its certainty
+      --min-score <SCORE>           Do not use ways with a score below this value
+      --default-score <SCORE>       Score of a way without an entry
+      --out <OUT>                   Result file: `.json`, `.csv` or `.geojson`. Repeat it for more than one. Without it the JSON result goes to stdout
+  -h, --help                        Print help
+```
+
+#### `netweevil analyze structures` { #netweevil-analyze-structures }
+
+```text
+List the bridges and tunnels of a network as map features with a status
+
+Usage: netweevil analyze structures [OPTIONS] --dataset <DATASET> --profile <PROFILE>
+
+Options:
+      --dataset <DATASET>           Id of an imported dataset
+      --output <OUTPUT>             Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
+      --profile <PROFILE>           Routing profile file (YAML or TOML)
+      --progress <PROGRESS>         Progress line of long analyses on stderr: `auto` shows it on a terminal, `on` always [default: auto] [possible values: auto, on, off]
+      --request <REQUEST>           Request file (JSON or YAML). Without it: every structure of the network
+      --close <SPEC>                Close a road: `structure:<id>`, `way:<OSM way id>`, `name:<road name or number>` or `point:<lon>,<lat>[,<radius m>]`. Repeat it for more
+      --closures <FILE>             File with a closure set (JSON or YAML), as the `closures` field of a request
+      --scores <FILE>               File with certainty scores: JSON (a list of entries) or CSV with a `score` column and `way_id`, `structure_id`, `name` or `lon` and `lat`
+      --time-per-halving <SECONDS>  Cost (seconds for a fastest profile) that a route accepts to avoid halving its certainty
+      --min-score <SCORE>           Do not use ways with a score below this value
+      --default-score <SCORE>       Score of a way without an entry
+      --out <OUT>                   Result file: `.geojson` or `.json`. Repeat it for both. Without it the GeoJSON goes to stdout
+  -h, --help                        Print help
 ```
 
 #### `netweevil analyze transit-route` { #netweevil-analyze-transit-route }

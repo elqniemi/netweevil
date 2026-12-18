@@ -259,12 +259,14 @@ impl StructureIndex {
     /// Every OSM way of the network, ascending.
     pub fn way_ids(&self) -> impl Iterator<Item = i64> + '_ {
         let mut previous = None;
-        self.way_edges.iter().filter_map(move |&(way, _)| {
-            (previous != Some(way)).then(|| {
+        self.way_edges
+            .iter()
+            .map(|&(way, _)| way)
+            .filter(move |&way| {
+                let first = previous != Some(way);
                 previous = Some(way);
-                way
+                first
             })
-        })
     }
 
     /// The structures in path order that `edge_indexes` passes, each once,
