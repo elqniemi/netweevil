@@ -57,8 +57,8 @@ impl Index<usize> for SparseEdgeValues {
 
 /// Collects the best label per reached edge during one expansion.
 pub(crate) struct EdgeLabelBuilder {
-    /// Position of each reached edge in ; []
-    /// for every other edge.
+    /// Position of each reached edge in `reached_edges`; `NO_POSITION` for
+    /// every other edge.
     positions: LinkArray,
     pub(crate) reached_edges: Vec<u32>,
     before: Vec<f64>,
