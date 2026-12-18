@@ -121,6 +121,7 @@ nav:
           - Regions and elevation: guides/regions-and-elevation.md
           - Terrain: guides/terrain.md
           - Datasets: guides/datasets.md
+          - Continent-scale routing: guides/continent-scale.md
           - H3 cells: guides/h3-cells.md
           - Demand data: guides/demand-data.md
       - Research:

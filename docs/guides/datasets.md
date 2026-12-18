@@ -112,6 +112,7 @@ does not download it again.
 | `--dem-vertical-datum` | none | Vertical datum label |
 | `--compact[=MODE]` | off | Remove shape nodes. `tolerance` (the default mode) or `junction`. See [Compact a dataset](#compact-a-dataset) |
 | `--tolerance-m` | 1.0 | Tolerance of `--compact` in metres, from 0 to 100 |
+| `--skip-memory-check` | off | Import an OSM extract although it is estimated to need more memory than the machine has. See [Continent-scale routing](continent-scale.md#the-memory-check) |
 
 Each import assigns IANA time zones. Boundaries add driving sides, border
 crossings and regional profile rules. A DEM adds grades, elevation profiles
