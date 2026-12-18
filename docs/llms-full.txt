@@ -14295,7 +14295,7 @@ roads meet and removes the shape nodes between them. See
 | `profile compile` | 2.7 s | 1.0 GB |
 
 The dataset has 1,629,269 nodes, 3,015,432 directed edges and 74,971 bridges
-and tunnels. Its files take 1.0 GB. The import of the Netherlands alone with
+and tunnels. Its files take 1.2 GB. The import of the Netherlands alone with
 the same options takes 29 s and 0.7 GB.
 
 An import without `--road-classes` reads every road. It was not run for this
@@ -14522,6 +14522,7 @@ and the searches of one pair share the distances to the destination.
 
 The command shows a progress line. `POST /v1/resilience/bottlenecks` takes the
 `X-NetWeevil-Progress` header. See [Progress and cancellation](progress.md).
+A sweep of 15,188 rows that was cancelled after 5 s stopped in less than 0.1 s.
 
 ## Structures
 
@@ -14594,7 +14595,7 @@ netweevil analyze bottlenecks --dataset nl_de_pl \
 
 | Request | Rows | Time | Peak memory |
 | --- | --- | --- | --- |
-| 6 origins, 6 destinations | 15,188 | 23 s | 1.9 GB |
+| 6 origins, 6 destinations | 15,188 | 23 s (28 s for a running API) | 1.9 GB |
 | 10 origins, 10 destinations | 37,627 | 47 s | 2.1 GB |
 
 The table has one row for each pair and structure. `pairs` of the result has
@@ -14602,9 +14603,8 @@ the routes of each pair, the count of structures that leave no route and the
 worst structure. A request has at most 400 pairs.
 
 A pair without a route has the status `no_route` and no rows. In the run of
-10 by 10, the ten pairs to the centre of Lublin have none: no main road that
-the vehicle can use is within 2 km of the point. `analyze route` gives the
-same answer for them.
+10 by 10, the ten pairs to the centre of Lublin have none. `analyze route` finds no
+route for them either. The reason was not looked into.
 
 To close a fixed list of structures in turn, use `candidates: selection` with
 `select.ids`.
@@ -14696,7 +14696,7 @@ The file scores 123 structures of the five routes: most between 0.95 and
 | `fastest` | 1,230 km | 20.8 h | 0.08 | 0.60 |
 | `between` | 1,343 km | 23.0 h | 0.36 | 0.75 |
 | `between` | 1,371 km | 24.0 h | 0.56 | 0.80 |
-| `between` | 1,445 km | 25.4 h | 0.92 | 0.956 |
+| `between` | 1,445 km | 25.4 h | 0.91 | 0.956 |
 | `most_certain` | 1,462 km | 26.8 h | 1.00 | 1.0 |
 
 Each route of the set is the best one for some value of

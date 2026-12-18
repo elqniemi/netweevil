@@ -290,6 +290,7 @@ and the searches of one pair share the distances to the destination.
 
 The command shows a progress line. `POST /v1/resilience/bottlenecks` takes the
 `X-NetWeevil-Progress` header. See [Progress and cancellation](progress.md).
+A sweep of 15,188 rows that was cancelled after 5 s stopped in less than 0.1 s.
 
 ## Structures
 
@@ -362,7 +363,7 @@ netweevil analyze bottlenecks --dataset nl_de_pl \
 
 | Request | Rows | Time | Peak memory |
 | --- | --- | --- | --- |
-| 6 origins, 6 destinations | 15,188 | 23 s | 1.9 GB |
+| 6 origins, 6 destinations | 15,188 | 23 s (28 s for a running API) | 1.9 GB |
 | 10 origins, 10 destinations | 37,627 | 47 s | 2.1 GB |
 
 The table has one row for each pair and structure. `pairs` of the result has
