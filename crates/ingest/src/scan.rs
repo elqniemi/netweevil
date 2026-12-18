@@ -1,6 +1,7 @@
 use netweevil_core::{
-    AccessMask, FeatureAttributeTable, HighwayClass, NO_FEATURE_ROW, RoadClass, SmoothnessClass,
-    SurfaceClass, TemporalRule, TemporalRuleSet, VehicleRestriction,
+    AccessMask, EDGE_FLAG_BRIDGE, EDGE_FLAG_TUNNEL, FeatureAttributeTable, HighwayClass,
+    NO_FEATURE_ROW, RoadClass, SmoothnessClass, SurfaceClass, TemporalRule, TemporalRuleSet,
+    VehicleRestriction,
 };
 use rustc_hash::{FxHashMap, FxHashSet};
 use serde::{Deserialize, Serialize};
@@ -204,9 +205,20 @@ pub(crate) struct ScanOutput {
 /// Whether OSM tags put a way on a bridge or in a tunnel. Building passages
 /// run at ground level.
 pub(crate) fn is_structure_way(tags: &osmpbfreader::Tags) -> bool {
+    structure_flags(tags) != 0
+}
+
+/// The edge flags of a way on a bridge ([`EDGE_FLAG_BRIDGE`]) or in a tunnel
+/// ([`EDGE_FLAG_TUNNEL`]); zero for other ways.
+pub(crate) fn structure_flags(tags: &osmpbfreader::Tags) -> u32 {
     let value = |key: &str| tags.get(key).map(|value| value.as_str());
-    value("bridge").is_some_and(|bridge| bridge != "no")
-        || value("tunnel").is_some_and(|tunnel| tunnel != "no" && tunnel != "building_passage")
+    if value("bridge").is_some_and(|bridge| bridge != "no") {
+        EDGE_FLAG_BRIDGE
+    } else if value("tunnel").is_some_and(|tunnel| tunnel != "no" && tunnel != "building_passage") {
+        EDGE_FLAG_TUNNEL
+    } else {
+        0
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -264,8 +276,8 @@ pub(crate) fn pending_osm_way(
         reverse_conditional_access: access.reverse.conditional_access,
         is_toll: classify_toll(tags),
         is_roundabout: tag(tags, "junction") == Some("roundabout"),
-        forward_extra_flags: access.forward.flags,
-        reverse_extra_flags: access.reverse.flags,
+        forward_extra_flags: access.forward.flags | structure_flags(tags),
+        reverse_extra_flags: access.reverse.flags | structure_flags(tags),
         forward_max_speed_kph: speed_lanes.forward_max_speed_kph,
         reverse_max_speed_kph: speed_lanes.reverse_max_speed_kph,
         forward_lanes: speed_lanes.forward_lanes,

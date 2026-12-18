@@ -1,0 +1,9 @@
+{
+  "structure_ids": ["bridge-143581562"],
+  "way_ids": [102783703],
+  "names": [],
+  "points": [{"lon": 6.16449, "lat": 52.23083, "radius_m": 50}],
+  "lines": [{"points": [[20.1828, 52.060], [20.1828, 52.075]], "buffer_m": 30}],
+  "polygons": [],
+  "rules": [{"kinds": ["tunnel"], "road_classes": ["motorway"], "min_length_m": 2000}]
+}

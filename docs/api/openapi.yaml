@@ -1483,6 +1483,313 @@ paths:
         '503':
           $ref: '#/components/responses/SetupMode'
 
+  /v1/resilience/routes:
+    post:
+      tags: [Network analysis]
+      operationId: resilienceRoutes
+      summary: Route with closures, certainty scores and clearly different alternatives
+      description: |
+        Finds the best route of a pair and up to 15 alternatives. The request
+        can close roads (by structure id, OSM way id, road name, point, line,
+        area or rule) and can give certainty scores. The current closures and
+        scores of the service apply too, unless `current` is `false`.
+
+        Nothing is prepared for a closure. The search leaves the closed edges
+        out, so a rerun after a closure costs one search.
+
+        With `alternatives.method: penalty` (the default) each alternative
+        shares at most `max_shared_share` of its length with each route before
+        it and costs at most `max_cost_ratio` times the best route. With
+        `tradeoff` the result is the fastest route, the most certain route
+        and routes between them.
+      parameters:
+        - $ref: '#/components/parameters/Format'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ResilienceRouteExecutionRequest'
+            example:
+              profile_id: truck_heavy_60t_v1
+              request:
+                route_id: rotterdam_warsaw
+                origin: {id: rotterdam, lon: 4.4777, lat: 51.9244}
+                destination: {id: warsaw, lon: 21.0122, lat: 52.2297}
+                snap: {max_distance_m: 2000.0}
+                alternatives: {max_routes: 5}
+                closures:
+                  structure_ids: [bridge-143581562]
+      responses:
+        '200':
+          description: |
+            The routes. The GeoJSON variant has one `LineString` feature for
+            each route.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ResilienceRouteResponse'
+            application/geo+json:
+              schema:
+                $ref: '#/components/schemas/GeoJsonFeatureCollection'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '415':
+          $ref: '#/components/responses/UnsupportedMediaType'
+        '422':
+          $ref: '#/components/responses/UnprocessableBody'
+        '500':
+          $ref: '#/components/responses/InternalError'
+        '503':
+          $ref: '#/components/responses/SetupMode'
+
+  /v1/resilience/bottlenecks:
+    post:
+      tags: [Network analysis]
+      operationId: resilienceBottlenecks
+      summary: Close each bridge and tunnel of a route in turn and route again
+      description: |
+        For each pair of the request, finds the best route, closes each
+        candidate structure alone and routes again. The result has one row
+        for each pair and structure: the new time and distance and the
+        difference, or `no_route`. A row equals a route request with that one
+        closure.
+
+        `candidates` chooses the structures: those of the best route
+        (`best_route`), those of the best route and its alternatives
+        (`all_routes`), or those that `select` matches (`selection`). A
+        structure that is not on the best route of a pair gives the outcome
+        `unaffected` without a search.
+
+        Give one pair (`origin`, `destination`), a table (`origins`,
+        `destinations`) or a list (`pairs`): at most 400 pairs. The request
+        accepts the `X-NetWeevil-Progress` header.
+      parameters:
+        - name: format
+          in: query
+          description: |
+            `geojson` gives one point feature for each row. `csv` gives the
+            table. Other values, or no value, give the JSON envelope.
+          schema:
+            type: string
+            enum: [json, geojson, csv]
+            default: json
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/BottleneckExecutionRequest'
+            example:
+              profile_id: truck_heavy_60t_v1
+              request:
+                analysis_id: rotterdam_warsaw_bottlenecks
+                origin: {id: rotterdam, lon: 4.4777, lat: 51.9244}
+                destination: {id: warsaw, lon: 21.0122, lat: 52.2297}
+                snap: {max_distance_m: 2000.0}
+      responses:
+        '200':
+          description: The table of the sweep.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BottleneckResponse'
+            application/geo+json:
+              schema:
+                $ref: '#/components/schemas/GeoJsonFeatureCollection'
+            text/csv:
+              schema:
+                type: string
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '415':
+          $ref: '#/components/responses/UnsupportedMediaType'
+        '422':
+          $ref: '#/components/responses/UnprocessableBody'
+        '500':
+          $ref: '#/components/responses/InternalError'
+        '503':
+          $ref: '#/components/responses/SetupMode'
+
+  /v1/resilience/structures:
+    post:
+      tags: [Network analysis]
+      operationId: resilienceStructures
+      summary: List bridges and tunnels with their status
+      description: |
+        Lists the bridges and tunnels that `select` matches. Each has an id
+        that stays the same between imports of the same OSM data
+        (`bridge-<lowest way id>` or `tunnel-<lowest way id>`), its name, road
+        number, way ids, length, road class, the weight and height limits
+        that OSM gives, and a status: `open`, `closed` (by a closure),
+        `not_passable` (a limit excludes the vehicle) or `no_access` (the
+        profile cannot use it).
+
+        With `route`, `select.scope` and `select.within_m` choose structures
+        on or near the routes of that request, and `detour: true` adds the
+        extra time of closing each structure of the best route.
+      parameters:
+        - $ref: '#/components/parameters/Format'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/StructuresExecutionRequest'
+            example:
+              profile_id: truck_heavy_60t_v1
+              request:
+                select:
+                  road_classes: [motorway, trunk]
+                  min_length_m: 200
+                  bbox: [13.0, 52.2, 13.8, 52.7]
+      responses:
+        '200':
+          description: |
+            The structures. The GeoJSON variant has one `MultiLineString`
+            feature for each structure and loads in QGIS as it is.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/StructuresResponse'
+            application/geo+json:
+              schema:
+                $ref: '#/components/schemas/GeoJsonFeatureCollection'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '415':
+          $ref: '#/components/responses/UnsupportedMediaType'
+        '422':
+          $ref: '#/components/responses/UnprocessableBody'
+        '500':
+          $ref: '#/components/responses/InternalError'
+        '503':
+          $ref: '#/components/responses/SetupMode'
+
+  /v1/resilience/closures:
+    get:
+      tags: [Network analysis]
+      operationId: listCurrentClosures
+      summary: List the current closures and scores
+      description: |
+        Gives the closure set and the certainty scores that the service adds
+        to each request of `/v1/resilience`. The service keeps them in memory
+        for each dataset. They end with the process.
+      responses:
+        '200':
+          description: The current state.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ResilienceCurrentState'
+        '503':
+          $ref: '#/components/responses/SetupMode'
+    post:
+      tags: [Network analysis]
+      operationId: changeCurrentClosures
+      summary: Close or reopen roads
+      description: |
+        Adds the entries of `close` to the current closure set and takes the
+        entries of `reopen` out. An entry of `reopen` is written as it was
+        added. `replace: true` empties the set first. The change applies to
+        the next request. No engine is built for it.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ClosureChange'
+            example:
+              close:
+                structure_ids: [bridge-143581562]
+                points: [{lon: 14.5772, lat: 52.3154, radius_m: 50}]
+      responses:
+        '200':
+          description: The current state after the change.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ResilienceCurrentState'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '415':
+          $ref: '#/components/responses/UnsupportedMediaType'
+        '422':
+          $ref: '#/components/responses/UnprocessableBody'
+        '503':
+          $ref: '#/components/responses/SetupMode'
+    delete:
+      tags: [Network analysis]
+      operationId: clearCurrentClosures
+      summary: Reopen every road
+      description: Empties the current closure set. The scores stay.
+      responses:
+        '200':
+          description: The current state after the change.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ResilienceCurrentState'
+        '503':
+          $ref: '#/components/responses/SetupMode'
+
+  /v1/resilience/certainty:
+    post:
+      tags: [Network analysis]
+      operationId: setCurrentCertainty
+      summary: Set the current certainty scores
+      description: |
+        Replaces the current certainty scores of the service with the body:
+        all scores in one call. A request of `/v1/resilience` without
+        `certainty` then runs with them.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CertaintyOptions'
+            example:
+              default_score: 0.99
+              time_per_halving_s: 7200
+              scores:
+                - {structure_id: bridge-143581562, score: 0.6}
+                - {way_id: 154768012, score: 0.8}
+      responses:
+        '200':
+          description: The revision of the current state and the count of scores.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CertaintyAccepted'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '415':
+          $ref: '#/components/responses/UnsupportedMediaType'
+        '422':
+          $ref: '#/components/responses/UnprocessableBody'
+        '503':
+          $ref: '#/components/responses/SetupMode'
+    delete:
+      tags: [Network analysis]
+      operationId: clearCurrentCertainty
+      summary: Remove the current certainty scores
+      description: Removes the current scores. The closures stay.
+      responses:
+        '200':
+          description: The revision of the current state.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CertaintyAccepted'
+        '503':
+          $ref: '#/components/responses/SetupMode'
+
   /v1/scenario-batch:
     post:
       tags: [Network analysis]
@@ -17006,3 +17313,355 @@ components:
               type: string
               enum: [origin, destination]
               default: origin
+    ClosurePoint:
+      type: object
+      required: [lon, lat]
+      properties:
+        lon: {type: number}
+        lat: {type: number}
+        radius_m: {type: number, default: 25, description: Every edge within this distance matches.}
+    ClosureLine:
+      type: object
+      required: [points]
+      properties:
+        points:
+          type: array
+          description: The line as `[lon, lat]` points.
+          items: {type: array, items: {type: number}, minItems: 2, maxItems: 2}
+        buffer_m: {type: number, default: 25, description: Every edge within this distance of the line matches.}
+    StructureSelector:
+      type: object
+      description: Chooses bridges and tunnels. A structure must match every member that is given.
+      properties:
+        scope:
+          type: string
+          enum: [all, best_route, routes]
+          default: all
+          description: '`best_route` and `routes` need the routes of a request (`route` of a structures request).'
+        within_m: {type: number, description: 'Also the structures within this distance, in metres, of the best route (with `scope: best_route`) or of every route of the request.'}
+        ids: {type: array, items: {type: string}}
+        way_ids: {type: array, items: {type: integer, format: int64}}
+        kinds: {type: array, items: {type: string, enum: [bridge, tunnel]}}
+        road_classes: {type: array, items: {type: string}}
+        min_length_m: {type: number}
+        max_length_m: {type: number}
+        bbox:
+          type: array
+          description: '`[west, south, east, north]`. The middle of the structure decides.'
+          items: {type: number}
+          minItems: 4
+          maxItems: 4
+        polygon:
+          type: array
+          description: GeoJSON polygon coordinates. The middle of the structure decides.
+          items: {type: array, items: {type: array, items: {type: number}}}
+        weight_limit_below_t: {type: number, description: Structures with an OSM weight limit below this value.}
+        height_limit_below_m: {type: number, description: Structures with an OSM height limit below this value.}
+        name: {type: string, description: Part of the name or the road number. Case is ignored.}
+        statuses: {type: array, items: {type: string, enum: [open, closed, not_passable, no_access]}}
+    ClosureSet:
+      type: object
+      description: Closed roads. Both travel directions of a matched road are closed.
+      properties:
+        structure_ids: {type: array, items: {type: string}, description: Ids from the structure inventory.}
+        way_ids: {type: array, items: {type: integer, format: int64}, description: OSM way ids.}
+        names: {type: array, items: {type: string}, description: Road names or road numbers. Case is ignored.}
+        points: {type: array, items: {$ref: '#/components/schemas/ClosurePoint'}}
+        lines: {type: array, items: {$ref: '#/components/schemas/ClosureLine'}}
+        polygons:
+          type: array
+          description: GeoJSON polygon coordinates. Every edge that touches a polygon is closed.
+          items: {type: array, items: {type: array, items: {type: array, items: {type: number}}}}
+        rules:
+          type: array
+          description: Every structure that a selector matches is closed. `scope` and `within_m` are not for rules.
+          items: {$ref: '#/components/schemas/StructureSelector'}
+    ScoreEntry:
+      type: object
+      description: The score of the ways that one key matches. Give exactly one key.
+      required: [score]
+      properties:
+        score: {type: number, exclusiveMinimum: 0, maximum: 1}
+        way_id: {type: integer, format: int64}
+        structure_id: {type: string}
+        name: {type: string}
+        point: {$ref: '#/components/schemas/ClosurePoint'}
+        line: {$ref: '#/components/schemas/ClosureLine'}
+        polygon: {type: array, items: {type: array, items: {type: array, items: {type: number}}}}
+    CertaintyOptions:
+      type: object
+      description: |
+        Certainty scores of road sections (OSM ways). The lowest score of the
+        entries that match a way applies. Scores count relative to the best
+        score of the request. The certainty of a route is the product, over
+        its ways, of the relative score, with the used share of the way as
+        the exponent.
+      properties:
+        scores: {type: array, items: {$ref: '#/components/schemas/ScoreEntry'}}
+        default_score: {type: number, default: 1, description: Score of a way without an entry.}
+        time_per_halving_s:
+          type: number
+          default: 0
+          description: |
+            The trade-off: the cost (seconds for a fastest profile) that a
+            route accepts to avoid a halving of its certainty. `0` reports
+            certainty and does not change the routes.
+        min_score: {type: number, description: The floor. Ways with a score below it are closed.}
+    ResilienceAlternatives:
+      type: object
+      properties:
+        max_routes: {type: integer, minimum: 1, maximum: 16, default: 1}
+        method: {type: string, enum: [penalty, tradeoff], default: penalty}
+        max_cost_ratio: {type: number, default: 1.35, description: An alternative costs at most this many times the best route.}
+        max_shared_share: {type: number, default: 0.5, description: Largest share of its length that an alternative has in common with a route before it.}
+        penalty_factor: {type: number, default: 1.4, description: Cost factor of the edges of the routes found so far in the next search.}
+        max_search_attempts: {type: integer, default: 16}
+    ResilienceRouteRequest:
+      type: object
+      required: [route_id, origin, destination]
+      properties:
+        route_id: {type: string}
+        origin: {$ref: '#/components/schemas/LabeledPoint'}
+        destination: {$ref: '#/components/schemas/LabeledPoint'}
+        snap: {$ref: '#/components/schemas/SnapOptions'}
+        vehicle:
+          description: A vehicle with more limits than that of the profile. It closes the edges that it cannot use.
+          $ref: '#/components/schemas/VehicleParams'
+        alternatives: {$ref: '#/components/schemas/ResilienceAlternatives'}
+        closures: {$ref: '#/components/schemas/ClosureSet'}
+        certainty: {$ref: '#/components/schemas/CertaintyOptions'}
+        returns:
+          type: object
+          properties:
+            geometry: {type: boolean, default: true}
+            structures: {type: boolean, default: false, description: Adds the structure ids of each route.}
+    ResilienceRouteExecutionRequest:
+      type: object
+      required: [request]
+      properties:
+        profile_id: {type: string}
+        current: {type: boolean, default: true, description: '`false` leaves the current closures and scores of the service out.'}
+        request: {$ref: '#/components/schemas/ResilienceRouteRequest'}
+    ResilienceRoute:
+      type: object
+      properties:
+        rank: {type: integer}
+        role: {type: string, enum: [best, alternative, fastest, most_certain, between]}
+        travel_time_s: {type: number}
+        distance_m: {type: integer}
+        generalized_cost: {type: number}
+        extra_time_s: {type: number, description: Travel time above that of the first route.}
+        shared_share: {type: number, description: Largest share of its length in common with a route of a lower rank.}
+        certainty: {type: number, description: Present with certainty scores.}
+        lowest_score: {type: number}
+        weakest_section:
+          type: object
+          description: The first way of the route with its lowest score, when that is below the best score.
+          properties:
+            way_id: {type: integer, format: int64}
+            score: {type: number}
+            name: {type: string}
+            structure_id: {type: string}
+            lon: {type: number}
+            lat: {type: number}
+            position_m: {type: number}
+        structure_count: {type: integer}
+        structure_ids: {type: array, items: {type: string}}
+        geometry: {type: array, items: {type: array, items: {type: number}}}
+    ResilienceRouteResult:
+      type: object
+      properties:
+        route_id: {type: string}
+        status: {type: string, enum: [ok, no_route]}
+        origin: {$ref: '#/components/schemas/SnappedPoint'}
+        destination: {$ref: '#/components/schemas/SnappedPoint'}
+        routes: {type: array, items: {$ref: '#/components/schemas/ResilienceRoute'}}
+        closures:
+          type: object
+          properties:
+            closed_edge_count: {type: integer}
+            closed_structure_ids: {type: array, items: {type: string}}
+            unmatched: {type: array, items: {type: string}, description: Entries of the closure set that match no road.}
+        certainty:
+          type: object
+          properties:
+            scored_way_count: {type: integer}
+            reference_score: {type: number}
+            default_score: {type: number}
+            excluded_way_count: {type: integer}
+            unmatched: {type: array, items: {type: string}}
+        timings:
+          type: object
+          properties:
+            prepare_ms: {type: number}
+            search_ms: {type: number}
+            total_ms: {type: number}
+            searches: {type: integer}
+        warnings: {type: array, items: {type: string}}
+    ResilienceRouteResponse:
+      type: object
+      properties:
+        service: {$ref: '#/components/schemas/ExecutionContext'}
+        result: {$ref: '#/components/schemas/ResilienceRouteResult'}
+    BottleneckRequest:
+      type: object
+      required: [analysis_id]
+      properties:
+        analysis_id: {type: string}
+        origin: {$ref: '#/components/schemas/LabeledPoint'}
+        destination: {$ref: '#/components/schemas/LabeledPoint'}
+        origins: {type: array, items: {$ref: '#/components/schemas/LabeledPoint'}}
+        destinations: {type: array, items: {$ref: '#/components/schemas/LabeledPoint'}}
+        pairs:
+          type: array
+          items:
+            type: object
+            required: [origin, destination]
+            properties:
+              id: {type: string}
+              origin: {$ref: '#/components/schemas/LabeledPoint'}
+              destination: {$ref: '#/components/schemas/LabeledPoint'}
+        snap: {$ref: '#/components/schemas/SnapOptions'}
+        vehicle: {$ref: '#/components/schemas/VehicleParams'}
+        closures: {$ref: '#/components/schemas/ClosureSet'}
+        certainty: {$ref: '#/components/schemas/CertaintyOptions'}
+        alternatives: {$ref: '#/components/schemas/ResilienceAlternatives'}
+        candidates: {type: string, enum: [best_route, all_routes, selection], default: best_route}
+        select: {$ref: '#/components/schemas/StructureSelector'}
+        returns:
+          type: object
+          properties:
+            geometry: {type: boolean, default: true}
+            structures: {type: boolean, default: false}
+    BottleneckExecutionRequest:
+      type: object
+      required: [request]
+      properties:
+        profile_id: {type: string}
+        current: {type: boolean, default: true}
+        request: {$ref: '#/components/schemas/BottleneckRequest'}
+    BottleneckRow:
+      type: object
+      properties:
+        pair_id: {type: string}
+        structure_id: {type: string}
+        kind: {type: string, enum: [bridge, tunnel]}
+        name: {type: string}
+        ref: {type: string}
+        way_ids: {type: array, items: {type: integer, format: int64}}
+        length_m: {type: number}
+        road_class: {type: string}
+        on_routes: {type: array, items: {type: integer}, description: Ranks of the routes of the pair that use the structure.}
+        position_m: {type: number, description: Distance along the best route.}
+        outcome: {type: string, enum: [detour, no_route, unaffected]}
+        travel_time_s: {type: number}
+        distance_m: {type: integer}
+        extra_time_s: {type: number}
+        extra_distance_m: {type: integer}
+        certainty: {type: number}
+        lowest_score: {type: number}
+        lon: {type: number}
+        lat: {type: number}
+    BottleneckResult:
+      type: object
+      properties:
+        analysis_id: {type: string}
+        pairs:
+          type: array
+          items:
+            type: object
+            properties:
+              pair_id: {type: string}
+              origin_id: {type: string}
+              destination_id: {type: string}
+              status: {type: string, enum: [ok, no_route]}
+              routes: {type: array, items: {$ref: '#/components/schemas/ResilienceRoute'}}
+              candidate_count: {type: integer}
+              no_route_count: {type: integer}
+              worst_structure_id: {type: string}
+              worst_extra_time_s: {type: number}
+        rows: {type: array, items: {$ref: '#/components/schemas/BottleneckRow'}}
+        structures: {type: array, items: {$ref: '#/components/schemas/StructureFeature'}}
+        rerun_count: {type: integer, description: Searches that the rows needed.}
+        timings:
+          type: object
+          properties:
+            prepare_ms: {type: number}
+            baseline_ms: {type: number}
+            rerun_ms: {type: number}
+            total_ms: {type: number}
+        warnings: {type: array, items: {type: string}}
+    BottleneckResponse:
+      type: object
+      properties:
+        service: {$ref: '#/components/schemas/ExecutionContext'}
+        result: {$ref: '#/components/schemas/BottleneckResult'}
+    StructuresRequest:
+      type: object
+      properties:
+        select: {$ref: '#/components/schemas/StructureSelector'}
+        route: {$ref: '#/components/schemas/ResilienceRouteRequest'}
+        closures: {$ref: '#/components/schemas/ClosureSet'}
+        vehicle: {$ref: '#/components/schemas/VehicleParams'}
+        detour: {type: boolean, default: false, description: Adds `extra_time_s` for the structures of the best route. Needs `route`.}
+        limit: {type: integer, description: Largest count of structures in the answer.}
+    StructuresExecutionRequest:
+      type: object
+      required: [request]
+      properties:
+        profile_id: {type: string}
+        current: {type: boolean, default: true}
+        request: {$ref: '#/components/schemas/StructuresRequest'}
+    StructureFeature:
+      type: object
+      properties:
+        id: {type: string}
+        kind: {type: string, enum: [bridge, tunnel]}
+        status: {type: string, enum: [open, closed, not_passable, no_access]}
+        name: {type: string}
+        ref: {type: string}
+        way_ids: {type: array, items: {type: integer, format: int64}}
+        length_m: {type: number}
+        road_class: {type: string}
+        max_weight_t: {type: number}
+        max_height_m: {type: number}
+        max_width_m: {type: number}
+        max_length_m: {type: number}
+        max_axle_load_t: {type: number}
+        on_routes: {type: array, items: {type: integer}}
+        position_m: {type: number}
+        score: {type: number}
+        extra_time_s: {type: number}
+        route_left: {type: boolean, description: '`false` when closing the structure leaves no route.'}
+        lon: {type: number}
+        lat: {type: number}
+        lines: {type: array, items: {type: array, items: {type: array, items: {type: number}}}}
+    StructuresResponse:
+      type: object
+      properties:
+        service: {$ref: '#/components/schemas/ExecutionContext'}
+        result:
+          type: object
+          properties:
+            total: {type: integer, description: Structures of the network.}
+            matched: {type: integer}
+            structures: {type: array, items: {$ref: '#/components/schemas/StructureFeature'}}
+            route: {$ref: '#/components/schemas/ResilienceRouteResult'}
+            warnings: {type: array, items: {type: string}}
+    ClosureChange:
+      type: object
+      properties:
+        close: {$ref: '#/components/schemas/ClosureSet'}
+        reopen: {$ref: '#/components/schemas/ClosureSet'}
+        replace: {type: boolean, default: false}
+    ResilienceCurrentState:
+      type: object
+      properties:
+        revision: {type: integer, description: Goes up with each change.}
+        closures: {$ref: '#/components/schemas/ClosureSet'}
+        certainty: {$ref: '#/components/schemas/CertaintyOptions'}
+    CertaintyAccepted:
+      type: object
+      properties:
+        revision: {type: integer}
+        score_count: {type: integer}

@@ -57,6 +57,10 @@ pub struct DatasetManifest {
     /// dataset that keeps every source node. Updates apply it again.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub compaction: Option<DatasetCompaction>,
+    /// Road classes that the import kept (`--road-classes`); empty for a
+    /// dataset with every class.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub road_classes: Vec<netweevil_core::RoadClass>,
 }
 
 /// How compaction reduces a network.

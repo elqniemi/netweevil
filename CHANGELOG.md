@@ -6,6 +6,9 @@ All notable changes to NetWeevil are in this file.
 
 ### Fixed
 
+- Web console: a reload restores the saved state again: the tool, the points,
+  the form values and the width of the sidebar. Since the change to design
+  tokens the console started from its defaults on every load.
 - QGIS plugin: QGIS no longer freezes while an analysis runs (#8). Requests,
   downloads and the reading of results run on a background thread. One
   analysis runs at a time and the run buttons are disabled until it ends.
@@ -25,6 +28,46 @@ All notable changes to NetWeevil are in this file.
 
 ### Added
 
+- Routes on a network with closed roads, for the planning of a heavy
+  transport. `analyze resilient-route` finds the best route and up to 15
+  alternatives that share little of their length. A closure set closes roads
+  by structure, OSM way, name, point, line, area or rule (`closures` in the
+  request, `--close` and `--closures`). Nothing is built for a closure, so a
+  rerun costs the searches only.
+  `analyze bottlenecks` closes each bridge and tunnel of the best route in
+  turn and reports the extra time, the extra distance or `no_route` for each,
+  for one pair or for every pair of a list of origins and destinations, up to
+  400 pairs. `analyze structures` writes the bridges and tunnels as GeoJSON
+  with a status (`open`, `closed`, `not_passable`, `no_access`) and the limits
+  of OSM; a selector picks them by route, distance to a route, kind, road
+  class, length, limit, area, name or status.
+  Certainty scores (`certainty` in the request, `--scores`) give each route
+  the product of the relative scores of its ways. `time_per_halving_s` weighs
+  it against the cost of the route, `min_score` closes the ways below a
+  floor, and `alternatives.method: tradeoff` gives the fastest route, the
+  most certain route and routes between them.
+  The HTTP API has the analyses as `POST /v1/resilience/routes`,
+  `/v1/resilience/bottlenecks` and `/v1/resilience/structures`, and keeps a
+  closure set and a set of scores for the requests that follow
+  (`/v1/resilience/closures`, `/v1/resilience/certainty`). The web console
+  has a **Bottlenecks** tool.
+  When the roads nearest to a point are a piece that the profile cannot
+  leave, these analyses use the nearest road within the snap distance that
+  is not cut off, and the result has a warning.
+  On the roads from motorway to secondary of the Netherlands, Germany and
+  Poland, five routes from Rotterdam to Warsaw took 2.3 s in a running API
+  and 2.8 to 3.0 s after a closure. The sweep of the 546 structures of the
+  best route took 1.8 s, and the sweep of 100 pairs 36 to 44 s. See the guide
+  "Heavy transport".
+- `dataset import` takes several OSM extracts and makes one dataset of them.
+  `--road-classes` keeps only the named road classes and their link roads
+  while it reads, and the memory estimate follows it. The edges of bridge and
+  tunnel ways carry a flag each; a dataset that an older version imported has
+  none, and the analyses above then find no structures. `dataset update` does
+  not take a dataset of several extracts or with `--road-classes`.
+- The profile `examples/profiles/truck_heavy_60t_v1.yml`: the truck profile
+  with a vehicle of 60 t and 4.20 m height. `examples/heavy-transport/` has
+  the requests of the guide.
 - Progress and cancellation for long analyses. An analysis request with the
   header `X-NetWeevil-Progress: <token>` reports its stage, its count and its
   elapsed time on `GET /v1/progress/{token}`. `DELETE /v1/progress/{token}`

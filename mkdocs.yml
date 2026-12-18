@@ -124,6 +124,7 @@ nav:
           - Terrain: guides/terrain.md
           - Datasets: guides/datasets.md
           - Continent-scale routing: guides/continent-scale.md
+          - Heavy transport: guides/heavy-transport.md
           - H3 cells: guides/h3-cells.md
           - Demand data: guides/demand-data.md
           - Points from GIS files: guides/point-files.md

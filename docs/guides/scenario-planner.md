@@ -661,6 +661,10 @@ netweevil scenario convert base.yml --variant more_cars.yml --out plan.json
   same options, or a plan with one `route` analysis for each request.
 - `analyze location-allocation` uses `--network-scenario`. Its `--scenario`
   names a demand scenario.
+- A scenario builds its network before the first request. To close a bridge
+  and route again at once, or to close each bridge of a route in turn, use
+  the closures of [Heavy transport](heavy-transport.md#close-roads). They need
+  no scenario and no build.
 
 ## Related pages
 

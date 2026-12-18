@@ -1,0 +1,30 @@
+{
+  "select": {
+    "scope": "routes",
+    "within_m": 5000,
+    "min_length_m": 100,
+    "road_classes": [
+      "motorway",
+      "trunk"
+    ]
+  },
+  "route": {
+    "route_id": "rotterdam_warsaw",
+    "origin": {
+      "id": "rotterdam",
+      "lon": 4.4777,
+      "lat": 51.9244
+    },
+    "destination": {
+      "id": "warsaw",
+      "lon": 21.0122,
+      "lat": 52.2297
+    },
+    "snap": {
+      "max_distance_m": 2000.0
+    },
+    "alternatives": {
+      "max_routes": 5
+    }
+  }
+}

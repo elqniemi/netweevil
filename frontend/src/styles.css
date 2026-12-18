@@ -3541,6 +3541,64 @@ details.points[open] > summary.points-head::after {
   gap: var(--space-3);
 }
 
+/* Bottlenecks. */
+
+.resilience-panel {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+}
+
+.resilience-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-variant-numeric: tabular-nums;
+}
+
+.resilience-table th,
+.resilience-table td {
+  text-align: left;
+  padding: var(--space-1) var(--space-2);
+  border-bottom: 1px solid var(--border);
+}
+
+.resilience-closed {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+}
+
+.resilience-closed li {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.resilience-chart {
+  max-width: 320px;
+}
+
+.resilience-chart line {
+  stroke: var(--border);
+}
+
+.resilience-chart text {
+  font-size: 9px;
+  fill: var(--text-3);
+}
+
+.resilience-chart circle {
+  fill: var(--text-3);
+}
+
+.resilience-chart circle.is-best {
+  fill: var(--accent);
+}
+
 /* Cells. */
 
 .cells-panel {

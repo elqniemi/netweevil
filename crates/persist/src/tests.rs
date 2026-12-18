@@ -619,6 +619,7 @@ fn prune_keeps_the_newest_compile_and_referenced_bundles() {
             last_update: None,
             change_files: Vec::new(),
             compaction: None,
+            road_classes: Vec::new(),
         },
     )
     .expect("dataset manifest");

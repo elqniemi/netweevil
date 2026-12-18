@@ -102,7 +102,7 @@ does not download it again.
 
 | Flag | Default | Meaning |
 | --- | --- | --- |
-| `<SOURCES>...` | required | OSM extract, Overture GeoParquet file or directory, or GeoPackages |
+| `<SOURCES>...` | required | One or more OSM extracts, an Overture GeoParquet file or directory, or GeoPackages |
 | `--name` | required | Id of the new dataset |
 | `--format` | from the path | `osm-pbf`, `overture` or `gpkg` |
 | `--mapping` | none | GeoPackage field and semantic mapping (YAML or JSON) |
@@ -112,11 +112,46 @@ does not download it again.
 | `--dem-vertical-datum` | none | Vertical datum label |
 | `--compact[=MODE]` | off | Remove shape nodes. `tolerance` (the default mode) or `junction`. See [Compact a dataset](#compact-a-dataset) |
 | `--tolerance-m` | 1.0 | Tolerance of `--compact` in metres, from 0 to 100 |
+| `--road-classes` | all | OSM only. Import only the ways of these road classes, with their links: a comma-separated list of `motorway`, `trunk`, `primary`, `secondary`, `tertiary`, `residential`, `service`, `track`, `path` and `ferry`. See [Import several extracts and only the main roads](#import-several-extracts-and-only-the-main-roads) |
 | `--skip-memory-check` | off | Import an OSM extract although it is estimated to need more memory than the machine has. See [Continent-scale routing](continent-scale.md#the-memory-check) |
 
 Each import assigns IANA time zones. Boundaries add driving sides, border
 crossings and regional profile rules. A DEM adds grades, elevation profiles
 and `/v1/height`.
+
+### Import several extracts and only the main roads
+
+`dataset import` takes several OSM extracts and makes one dataset of them. The
+extracts must not overlap: an object that two extracts contain is imported
+twice. Country extracts of Geofabrik do not overlap. Roads that cross a
+border connect, because both extracts have the node at the border with the
+same id.
+
+`--road-classes` keeps the ways of the given road classes and leaves the
+others out. A link road (`motorway_link`) belongs to the class of its road.
+No `osmium` step is needed.
+
+```bash
+netweevil dataset import \
+  datasets/netherlands-latest.osm.pbf \
+  datasets/germany-latest.osm.pbf \
+  datasets/poland-latest.osm.pbf \
+  --name nl_de_pl \
+  --road-classes motorway,trunk,primary,secondary \
+  --compact=junction
+```
+
+This import of 8.4 GB of extracts takes 2 minutes and 2.0 GB of memory. See
+[Heavy transport](heavy-transport.md#build-the-network).
+
+- The memory check counts the classes of `--road-classes`. Its estimate for a
+  filter is rough, because the share of each class differs between regions.
+- A point snaps to the roads that the dataset has. With main roads only, use a
+  larger `snap.max_distance_m` (2,000 m in the guide).
+- Short pieces of main road that only smaller roads connect are cut off from
+  the rest of the network.
+- `dataset update` does not take a dataset of several extracts or with
+  `--road-classes`. Import it again.
 
 ### What an OSM import reads
 

@@ -23,6 +23,12 @@ pub const EDGE_FLAG_DELETED: u32 = 1 << 5;
 /// The edge has an entry in [`TopologyEdgeLayers::junctions`]. No dataset has
 /// it; the networks of scenarios do.
 pub const EDGE_FLAG_JUNCTION_CONTROL: u32 = 1 << 6;
+/// The edge is on a bridge (OSM `bridge=*` other than `no`). Datasets
+/// imported before this flag existed have it on no edge.
+pub const EDGE_FLAG_BRIDGE: u32 = 1 << 7;
+/// The edge is in a tunnel (OSM `tunnel=*` other than `no` and
+/// `building_passage`).
+pub const EDGE_FLAG_TUNNEL: u32 = 1 << 8;
 
 #[derive(
     Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, Default,

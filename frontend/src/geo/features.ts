@@ -10,6 +10,7 @@
 import { DEFAULT_MAP_STYLE, type MapStyle } from "../state/store";
 import { transitTimeContext, type TransitTimeContext } from "../api/time";
 import { getMapTone } from "./tone";
+import { resilienceStyle } from "../tools/resilience";
 
 export type Position = number[];
 
@@ -461,6 +462,7 @@ export function styleFeatures(collection: FeatureCollection, ctx: StyleContext):
   const thresholdLimits = Array.from(
     new Set(features.map((f) => f.properties.threshold_limit).filter(isNumber) as number[]),
   ).sort((a, b) => a - b);
+  const extraTimeRange = range("extra_time_s", (f) => f.properties._kind === "resilience_structures");
   const occupancyRange = range("congestion_level");
   const loadRange = range("congestion_share");
   const multi = (ctx.runCount ?? 1) > 1;
@@ -616,6 +618,15 @@ export function styleFeatures(collection: FeatureCollection, ctx: StyleContext):
     } else if (kind === "destinations") {
       color = PALETTE.blue;
       radius = 5;
+    } else if (kind === "resilience_routes" || kind === "resilience_structures") {
+      // Bottlenecks: routes, and structures by status, score or extra time.
+      const palette = { open: PALETTE.green, closed: PALETTE.crimson, blocked: PALETTE.ochre, route: PALETTE.blue, alternative: PALETTE.violet, ramp: heatRamp };
+      const chosen = resilienceStyle(p, palette, String(p._color_by ?? "status"), Number.isFinite(extraTimeRange.max) ? extraTimeRange.max : 0);
+      color = chosen.color;
+      width = chosen.width;
+      opacity = chosen.opacity;
+      radius = chosen.radius;
+      sort = chosen.sort;
     } else if (geomType === "LineString" || geomType === "MultiLineString") {
       // Main route lines (route, directions, waypoint legs, scenario routes).
       color = multi ? runHue : PALETTE.crimson;
@@ -641,7 +652,7 @@ export function styleFeatures(collection: FeatureCollection, ctx: StyleContext):
     if (!isBand && isLine) {
       width *= style.lineScale;
       opacity *= style.lineOpacity;
-      if (style.lineColor && kind !== "snap_link" && kind !== "off_network_connection") color = style.lineColor;
+      if (style.lineColor && kind !== "snap_link" && kind !== "off_network_connection" && kind !== "resilience_structures") color = style.lineColor;
     } else if (geomType === "Point") {
       radius *= style.pointScale;
       if (style.pointColor) color = style.pointColor;

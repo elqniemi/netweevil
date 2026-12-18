@@ -10,7 +10,7 @@
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use anyhow::{Result, bail};
-use netweevil_core::{MemoryLimit, SourceFormat};
+use netweevil_core::{MemoryLimit, RoadClass, SourceFormat};
 
 use crate::compact::CompactionMode;
 
@@ -54,10 +54,12 @@ pub fn estimate_import_memory(
     source_bytes: u64,
     format: SourceFormat,
     compaction: Option<CompactionMode>,
+    road_classes: &[RoadClass],
 ) -> Option<MemoryEstimate> {
     if format != SourceFormat::OsmPbf {
         return None;
     }
+    let share = road_class_share_percent(road_classes);
     let (low, high) = match compaction {
         Some(CompactionMode::Junction) => (PBF_JUNCTION_LOW_PERCENT, PBF_JUNCTION_HIGH_PERCENT),
         // Removal within a tolerance keeps more nodes than junctions; how
@@ -66,7 +68,7 @@ pub fn estimate_import_memory(
         None => (PBF_LOW_PERCENT, PBF_HIGH_PERCENT),
     };
     let scaled = |percent: u64| {
-        let bytes = u128::from(source_bytes) * u128::from(percent) / 100;
+        let bytes = u128::from(source_bytes) * u128::from(percent) / 100 * share / 100;
         BASE_BYTES.saturating_add(u64::try_from(bytes).unwrap_or(u64::MAX))
     };
     Some(MemoryEstimate {
@@ -74,6 +76,49 @@ pub fn estimate_import_memory(
         high_bytes: scaled(high),
     })
 }
+
+/// The share of the memory of a complete import that an import of only
+/// `road_classes` needs, in percent; 100 without a filter.
+///
+/// Measured for one choice only: motorway, trunk, primary and secondary
+/// with `--compact=junction`. Above the base, the Netherlands (1.4 GB)
+/// peaks at 0.37 bytes per byte of extract and the Netherlands, Germany and
+/// Poland together (8.4 GB) at 0.21. The floor and the figures of those four
+/// classes sum to 14 percent, which puts both imports between the low and
+/// the high estimate. The figures of the other classes are not measured:
+/// they divide the rest by a rough share of the ways of each class. The
+/// floor is for what does not shrink with the roads, such as the decode
+/// buffers of the scan. `docs/guides/heavy-transport.md` has the measured
+/// imports.
+fn road_class_share_percent(road_classes: &[RoadClass]) -> u128 {
+    if road_classes.is_empty() {
+        return 100;
+    }
+    let share = |class: &RoadClass| -> u128 {
+        match class {
+            RoadClass::Motorway => 1,
+            RoadClass::Trunk => 1,
+            RoadClass::Primary => 2,
+            RoadClass::Secondary => 4,
+            RoadClass::Tertiary => 6,
+            RoadClass::Residential => 28,
+            RoadClass::Service => 20,
+            RoadClass::Track => 12,
+            RoadClass::Path => 19,
+            RoadClass::Ferry | RoadClass::Unknown => 1,
+        }
+    };
+    let mut seen = Vec::new();
+    for class in road_classes {
+        if !seen.contains(&class) {
+            seen.push(class);
+        }
+    }
+    (ROAD_CLASS_FLOOR_PERCENT + seen.into_iter().map(share).sum::<u128>()).min(100)
+}
+
+/// See [`road_class_share_percent`].
+const ROAD_CLASS_FLOOR_PERCENT: u128 = 6;
 
 static CHECK: AtomicBool = AtomicBool::new(true);
 
@@ -216,7 +261,7 @@ mod tests {
     #[test]
     fn estimates_grow_with_the_extract_and_shrink_with_compaction() {
         let estimate = |bytes, compaction| {
-            estimate_import_memory(bytes, SourceFormat::OsmPbf, compaction).expect("estimate")
+            estimate_import_memory(bytes, SourceFormat::OsmPbf, compaction, &[]).expect("estimate")
         };
         let plain = estimate(30 * GB, None);
         assert!(plain.low_bytes > 55 * GB && plain.low_bytes < 65 * GB);
@@ -230,14 +275,70 @@ mod tests {
         assert_eq!(estimate(0, None).low_bytes, BASE_BYTES);
         assert_eq!(estimate(u64::MAX, None).high_bytes, u64::MAX);
         for format in [SourceFormat::OvertureParquet, SourceFormat::GeoPackage] {
-            assert_eq!(estimate_import_memory(GB, format, None), None);
+            assert_eq!(estimate_import_memory(GB, format, None, &[]), None);
         }
+    }
+
+    /// The measured imports of main roads with `--compact=junction` lie
+    /// between the low and the high estimate: 0.72 GB for the Netherlands
+    /// (1.4 GB of extract) and 1.99 GB for the Netherlands, Germany and
+    /// Poland (8.4 GB).
+    #[test]
+    fn the_estimate_follows_a_road_class_filter() {
+        let main_roads = [
+            RoadClass::Motorway,
+            RoadClass::Trunk,
+            RoadClass::Primary,
+            RoadClass::Secondary,
+        ];
+        let estimate = |bytes: u64, classes: &[RoadClass]| {
+            estimate_import_memory(
+                bytes,
+                SourceFormat::OsmPbf,
+                Some(CompactionMode::Junction),
+                classes,
+            )
+            .expect("estimate")
+        };
+        for (source_bytes, peak_bytes) in
+            [(1_400_000_000, 724_492_000), (8_400_000_000, 1_987_044_000)]
+        {
+            let filtered = estimate(source_bytes, &main_roads);
+            assert!(filtered.low_bytes < peak_bytes, "{source_bytes}");
+            assert!(filtered.high_bytes > peak_bytes, "{source_bytes}");
+            let complete = estimate(source_bytes, &[]);
+            assert!(filtered.high_bytes < complete.low_bytes);
+        }
+        // More classes need more memory, a class twice counts once, and
+        // every class together is a complete import.
+        let two = estimate(8 * GB, &main_roads[..2]);
+        assert!(two.low_bytes < estimate(8 * GB, &main_roads).low_bytes);
+        assert_eq!(
+            two,
+            estimate(
+                8 * GB,
+                &[RoadClass::Trunk, RoadClass::Motorway, RoadClass::Trunk]
+            )
+        );
+        let all = [
+            RoadClass::Motorway,
+            RoadClass::Trunk,
+            RoadClass::Primary,
+            RoadClass::Secondary,
+            RoadClass::Tertiary,
+            RoadClass::Residential,
+            RoadClass::Service,
+            RoadClass::Track,
+            RoadClass::Path,
+            RoadClass::Ferry,
+        ];
+        assert_eq!(estimate(8 * GB, &all), estimate(8 * GB, &[]));
     }
 
     #[test]
     fn an_import_that_cannot_fit_is_refused_with_both_numbers() {
         let estimate =
-            estimate_import_memory(30 * GB, SourceFormat::OsmPbf, None).expect("estimate");
+            estimate_import_memory(30 * GB, SourceFormat::OsmPbf, None, &[]).expect("estimate");
         let laptop = MemoryLimit {
             bytes: 16 * GB,
             control_group: false,

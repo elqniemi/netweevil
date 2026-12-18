@@ -16,6 +16,7 @@ export type ToolId =
   | "service_area"
   | "service_area_sequence"
   | "betweenness"
+  | "bottlenecks"
   | "scenario_batch"
   | "transit_route"
   | "transit_directions"
@@ -418,6 +419,7 @@ const initialState: AppState = {
 // Declared before `state` because loadPersisted runs at module evaluation.
 const PERSIST_KEY = "netweevil-console-v2";
 const LEGACY_KEY = "netweevil-console-v1";
+export const SIDEBAR_WIDTH = { min: 320, max: 720, default: 384 };
 let persistTimer: number | null = null;
 
 let state: AppState = loadPersisted(initialState);
@@ -489,8 +491,6 @@ export function persistedInputs(s: Pick<AppState, "points" | "routes" | "activeR
   if (s.routes.length <= PERSIST_POINT_LIMIT) return { points, routes: s.routes, activeRoute: s.activeRoute };
   return { points, routes: [emptyRoute()], activeRoute: 0 };
 }
-
-export const SIDEBAR_WIDTH = { min: 320, max: 720, default: 384 };
 
 export function clampSidebarWidth(value: unknown): number {
   const width = typeof value === "number" && Number.isFinite(value) ? value : SIDEBAR_WIDTH.default;

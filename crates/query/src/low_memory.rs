@@ -383,6 +383,7 @@ pub(crate) fn release_search_scratch(edge_count: usize) {
     }
     crate::engine::ACCELERATION_SEARCH_SCRATCH.release();
     crate::engine::EDGE_SEARCH_SCRATCH.release();
+    crate::engine::OVERLAY_SEARCH_CELLS.release();
     crate::engine::RESTRICTED_SEARCH_SCRATCH.release();
     crate::engine::SINGLE_SOURCE_SEARCH_SCRATCH.release();
     crate::service_area::PHAST_SCRATCH.release();

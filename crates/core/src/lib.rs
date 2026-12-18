@@ -52,14 +52,15 @@ pub use extension::{
     AddedEdge, AddedNode, AdjacencyRows, EdgeMeasures, LONG_EDGE_M, TopologyExtension,
 };
 pub use graph::{
-    AccessMask, ConnectedComponentKind, ConnectedComponentsMeta, DirectedEdge, EDGE_FLAG_DELETED,
-    EDGE_FLAG_INFERRED_BICYCLE_CONTRAFLOW, EDGE_FLAG_INFERRED_FOOT_REVERSE_ONEWAY,
-    EDGE_FLAG_JUNCTION_CONTROL, EDGE_FLAG_ROUNDABOUT, EDGE_FLAG_TARGET_TRAFFIC_SIGNAL,
-    EDGE_FLAG_TEMPORAL_MATERIALIZED_DIRECTION, EdgeBasedTopology, EdgeId, EdgeProfileAttributes,
-    HighwayClass, NodeId, NodeSpatialIndex, RoadClass, RoutingEdge, SmoothnessClass,
-    SpatialIndexCell, SurfaceClass, TOPOLOGY_BUNDLE_SCHEMA_VERSION, TopologyBounds, TopologyBundle,
-    TopologyBundleMeta, TopologyEdgeLayers, TopologyNode, TurnRestriction,
-    TurnRestrictionCondition, TurnRestrictionKind,
+    AccessMask, ConnectedComponentKind, ConnectedComponentsMeta, DirectedEdge, EDGE_FLAG_BRIDGE,
+    EDGE_FLAG_DELETED, EDGE_FLAG_INFERRED_BICYCLE_CONTRAFLOW,
+    EDGE_FLAG_INFERRED_FOOT_REVERSE_ONEWAY, EDGE_FLAG_JUNCTION_CONTROL, EDGE_FLAG_ROUNDABOUT,
+    EDGE_FLAG_TARGET_TRAFFIC_SIGNAL, EDGE_FLAG_TEMPORAL_MATERIALIZED_DIRECTION, EDGE_FLAG_TUNNEL,
+    EdgeBasedTopology, EdgeId, EdgeProfileAttributes, HighwayClass, NodeId, NodeSpatialIndex,
+    RoadClass, RoutingEdge, SmoothnessClass, SpatialIndexCell, SurfaceClass,
+    TOPOLOGY_BUNDLE_SCHEMA_VERSION, TopologyBounds, TopologyBundle, TopologyBundleMeta,
+    TopologyEdgeLayers, TopologyNode, TurnRestriction, TurnRestrictionCondition,
+    TurnRestrictionKind,
 };
 pub use guidance::{EDGE_NAME_BUNDLE_SCHEMA_VERSION, EdgeGuidance, EdgeNameBundle};
 pub use hierarchy_extension::{ArcWeightColumns, HierarchyExtension};

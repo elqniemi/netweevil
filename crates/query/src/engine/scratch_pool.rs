@@ -39,6 +39,35 @@ impl<T: Default> ScratchPool<T> {
         result
     }
 
+    /// Takes one scratch value out of the pool, or a new one when the pool
+    /// is empty, for a search that keeps it longer than one call.
+    pub(crate) fn take(&self) -> Box<T> {
+        self.free
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .pop()
+            .unwrap_or_default()
+    }
+
+    /// Hands back a value of [`Self::take`].
+    pub(crate) fn give(&self, scratch: Box<T>) {
+        self.free
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(scratch);
+    }
+
+    /// Drops the values that no search is using, except the `count` handed
+    /// back last.
+    pub(crate) fn keep_at_most(&self, count: usize) {
+        let dropped = {
+            let mut free = self.free.lock().unwrap_or_else(PoisonError::into_inner);
+            let excess = free.len().saturating_sub(count);
+            free.drain(..excess).collect::<Vec<_>>()
+        };
+        drop(dropped);
+    }
+
     /// Drops the values that no search is using. A pooled label array
     /// keeps every page that a search has written, so over a long run on a
     /// large network each value grows towards its full array. The

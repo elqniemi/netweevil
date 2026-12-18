@@ -382,6 +382,43 @@ impl OsmSource for PbfFile {
     }
 }
 
+/// Several extracts read as one source, one after the other. OSM ids are
+/// the same in every extract, so an object that two extracts hold (a way
+/// that crosses their border, a node on it) is read twice and the readers
+/// keep its last version.
+pub(crate) struct PbfSet(pub(crate) Vec<PbfFile>);
+
+impl OsmSource for PbfSet {
+    fn read_pass<T, E, M>(
+        &mut self,
+        kind: ObjectKind,
+        extract: E,
+        mut merge: M,
+        progress: &mut dyn FnMut(f64),
+    ) -> Result<()>
+    where
+        T: Send,
+        E: Fn(&mut dyn Iterator<Item = OsmObj>) -> T + Sync,
+        M: FnMut(T),
+    {
+        let total = self
+            .0
+            .iter()
+            .map(|file| file.fingerprint.size)
+            .sum::<u64>()
+            .max(1) as f64;
+        let mut before = 0.0;
+        for file in &mut self.0 {
+            let share = file.fingerprint.size as f64 / total;
+            file.read_pass(kind, &extract, &mut merge, &mut |fraction| {
+                progress(before + share * fraction)
+            })?;
+            before += share;
+        }
+        Ok(())
+    }
+}
+
 /// Objects held in memory, read in blocks of a few objects so tests cover
 /// the per-block merge.
 #[cfg(test)]

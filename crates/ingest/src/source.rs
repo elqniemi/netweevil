@@ -12,10 +12,10 @@
 //! topology a full import of the changed extract would build.
 
 use std::collections::{BTreeMap, HashMap};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
-use netweevil_core::{CacheBundleId, TemporalRuleSet, TopologyBundle};
+use netweevil_core::{CacheBundleId, RoadClass, TemporalRuleSet, TopologyBundle};
 use netweevil_persist::{
     SOURCE_SNAPSHOT_SCHEMA_VERSION, SourceSnapshot, write_source_snapshot_bundle,
 };
@@ -32,7 +32,7 @@ use crate::guidance::{JunctionNodeTags, junction_node_tags};
 use crate::heap::release_freed;
 use crate::import::{DatasetImportProgress, DatasetImportStage, PercentReporter, emit_progress};
 use crate::osm_change::{ChangeAction, OsmChange};
-use crate::pbf::{IdIndex, ObjectKind, OsmSource, PbfFile, PbfFingerprint};
+use crate::pbf::{IdIndex, ObjectKind, OsmSource, PbfFile, PbfFingerprint, PbfSet};
 use crate::restrictions::{TurnRestrictionCandidate, ViaSpec, parse_turn_restriction_relation};
 use crate::scan::{
     NodeCoords, ObjectCounts, PendingWay, RuleSetInterner, ScanOutput, is_structure_way,
@@ -262,12 +262,39 @@ impl OsmSourceState {
         Self::scan_source(PbfFile::open(source_path)?, progress)
     }
 
+    /// Reads several OSM PBF extracts into one state, as [`Self::scan_pbf`]
+    /// reads one. With `road_classes`, ways of other road classes are not
+    /// routable. The state of several extracts, and that of a filtered
+    /// one, names no base extract: change files cannot be applied to it.
+    pub(crate) fn scan_pbf_files(
+        source_paths: &[PathBuf],
+        road_classes: Option<&[RoadClass]>,
+        progress: &mut impl FnMut(DatasetImportProgress),
+    ) -> Result<Self> {
+        let files = source_paths
+            .iter()
+            .map(|path| PbfFile::open(path))
+            .collect::<Result<Vec<_>>>()?;
+        let base =
+            (files.len() == 1 && road_classes.is_none()).then(|| files[0].fingerprint().clone());
+        Self::scan_with_progress(PbfSet(files), road_classes, base, progress)
+    }
+
     /// [`Self::scan_pbf`] of an opened extract, a file or bytes in memory.
     pub(crate) fn scan_source(
-        mut pbf: PbfFile,
+        pbf: PbfFile,
         progress: &mut impl FnMut(DatasetImportProgress),
     ) -> Result<Self> {
         let base = pbf.fingerprint().clone();
+        Self::scan_with_progress(pbf, None, Some(base), progress)
+    }
+
+    fn scan_with_progress(
+        mut pbf: impl OsmSource,
+        road_classes: Option<&[RoadClass]>,
+        base: Option<PbfFingerprint>,
+        progress: &mut impl FnMut(DatasetImportProgress),
+    ) -> Result<Self> {
         let mut reporter = PercentReporter::starting_at_zero();
         emit_progress(
             progress,
@@ -284,8 +311,8 @@ impl OsmSourceState {
                 |percent| format!("Scanning OSM objects {percent:.0}%"),
             );
         };
-        let (mut state, conditionals) = Self::scan(&mut pbf, &mut report)?;
-        state.base = Some(base);
+        let (mut state, conditionals) = Self::scan(&mut pbf, road_classes, &mut report)?;
+        state.base = base;
         emit_progress(
             progress,
             DatasetImportStage::ScanRoutableObjects,
@@ -311,13 +338,14 @@ impl OsmSourceState {
     #[cfg(test)]
     pub(crate) fn from_objects(objects: impl IntoIterator<Item = OsmObj>) -> Self {
         let mut source = crate::pbf::ObjectList(objects.into_iter().collect());
-        Self::scan(&mut source, &mut |_| {})
+        Self::scan(&mut source, None, &mut |_| {})
             .expect("objects scan")
             .0
     }
 
     fn scan(
         source: &mut impl OsmSource,
+        road_classes: Option<&[RoadClass]>,
         progress: &mut dyn FnMut(f64),
     ) -> Result<(Self, ConditionalCounts)> {
         let mut state = Self::default();
@@ -349,7 +377,7 @@ impl OsmSourceState {
         let mut conditionals = ConditionalCounts::default();
         source.read_pass(
             ObjectKind::Way,
-            |objects| classify_ways(objects, &members),
+            |objects| classify_ways(objects, &members, road_classes),
             |block| {
                 state.counts.ways += block.ways.len() as u64;
                 conditionals += block.conditionals;
@@ -1277,7 +1305,11 @@ impl Serialize for StoredAttributes<'_> {
 
 /// Classifies one block of ways, with rule sets numbered within the block.
 /// Keeps node lists of non-routable ways only for admin `members`.
-fn classify_ways(objects: &mut dyn Iterator<Item = OsmObj>, members: &IdIndex) -> WayBlock {
+fn classify_ways(
+    objects: &mut dyn Iterator<Item = OsmObj>,
+    members: &IdIndex,
+    road_classes: Option<&[RoadClass]>,
+) -> WayBlock {
     let mut block = WayBlock::default();
     for object in objects {
         let OsmObj::Way(way) = object else {
@@ -1286,13 +1318,24 @@ fn classify_ways(objects: &mut dyn Iterator<Item = OsmObj>, members: &IdIndex) -
         let id = way.id.0;
         let node_ids = way.nodes.iter().map(|node| node.0).collect::<Vec<_>>();
         let member_nodes = members.contains(id).then(|| node_ids.clone());
-        let classified = match pending_osm_way(
-            id,
-            node_ids,
-            &way.tags,
-            &mut block.rule_sets,
-            &mut block.conditionals,
-        ) {
+        // A way of a road class that the import leaves out is read as a way
+        // that is not routable, before its tags are classified further.
+        let wanted = road_classes.is_none_or(|classes| {
+            crate::classify::classify_way(&way.tags)
+                .is_some_and(|(road_class, _)| classes.contains(&road_class))
+        });
+        let classified = match wanted
+            .then(|| {
+                pending_osm_way(
+                    id,
+                    node_ids,
+                    &way.tags,
+                    &mut block.rule_sets,
+                    &mut block.conditionals,
+                )
+            })
+            .flatten()
+        {
             Some(pending) => ClassifiedWay::Routable {
                 way: pending,
                 structure: is_structure_way(&way.tags),

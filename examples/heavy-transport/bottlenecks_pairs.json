@@ -1,0 +1,70 @@
+{
+  "analysis_id": "ports_to_poland",
+  "origins": [
+    {
+      "id": "rotterdam",
+      "lon": 4.4777,
+      "lat": 51.9244
+    },
+    {
+      "id": "amsterdam",
+      "lon": 4.9041,
+      "lat": 52.3676
+    },
+    {
+      "id": "eindhoven",
+      "lon": 5.4697,
+      "lat": 51.4416
+    },
+    {
+      "id": "duisburg",
+      "lon": 6.7623,
+      "lat": 51.4344
+    },
+    {
+      "id": "hamburg",
+      "lon": 9.9937,
+      "lat": 53.5511
+    },
+    {
+      "id": "bremerhaven",
+      "lon": 8.5809,
+      "lat": 53.5396
+    }
+  ],
+  "destinations": [
+    {
+      "id": "warsaw",
+      "lon": 21.0122,
+      "lat": 52.2297
+    },
+    {
+      "id": "lodz",
+      "lon": 19.456,
+      "lat": 51.7592
+    },
+    {
+      "id": "poznan",
+      "lon": 16.9252,
+      "lat": 52.4064
+    },
+    {
+      "id": "gdansk",
+      "lon": 18.6466,
+      "lat": 54.352
+    },
+    {
+      "id": "krakow",
+      "lon": 19.945,
+      "lat": 50.0647
+    },
+    {
+      "id": "wroclaw",
+      "lon": 17.0385,
+      "lat": 51.1079
+    }
+  ],
+  "snap": {
+    "max_distance_m": 2000.0
+  }
+}
