@@ -9,6 +9,7 @@ use rayon::prelude::*;
 
 mod inbound;
 mod labels;
+mod merged;
 mod seeded;
 use labels::{EdgeLabelBuilder, SparseEdgeValues};
 use rustc_hash::FxHashMap;
@@ -286,6 +287,11 @@ pub(crate) fn execute_service_area_with_graph(
             request.multi_origin_mode,
             ServiceAreaMultiOriginMode::Overlap
         );
+    // With merged areas the low-memory mode folds each origin's bands into
+    // the union as they are built, and keeps no bands either.
+    let merged_bands = (budget.is_some()
+        && matches!(request.multi_origin_mode, ServiceAreaMultiOriginMode::Merge))
+    .then(|| std::sync::Mutex::new(merged::MergedBands::default()));
     let mut origin_areas = Vec::with_capacity(request.origins.len());
     if let Some(budget) = budget {
         // Low-memory mode: the origins that share a snap are one group. The
@@ -364,6 +370,12 @@ pub(crate) fn execute_service_area_with_graph(
                                 service_area_band_output(topology, metrics, request, &areas.bands)?;
                         }
                         areas.bands = Vec::new();
+                    }
+                    if let Some(merged_bands) = &merged_bands {
+                        merged_bands
+                            .lock()
+                            .unwrap_or_else(std::sync::PoisonError::into_inner)
+                            .add(index, std::mem::take(&mut areas.bands));
                     }
                     Ok(areas)
                 })
@@ -484,7 +496,13 @@ pub(crate) fn execute_service_area_with_graph(
     } else {
         let origin_bands = match request.multi_origin_mode {
             ServiceAreaMultiOriginMode::Overlap => origin_bands,
-            ServiceAreaMultiOriginMode::Merge => merge_service_area_bands(origin_bands),
+            ServiceAreaMultiOriginMode::Merge => match merged_bands {
+                Some(merged_bands) => merged_bands
+                    .into_inner()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .finish(),
+                None => merge_service_area_bands(origin_bands),
+            },
             ServiceAreaMultiOriginMode::Cut => cut_service_area_bands(origin_bands),
         };
         if matches!(request.multi_origin_mode, ServiceAreaMultiOriginMode::Merge)
