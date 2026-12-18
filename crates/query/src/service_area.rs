@@ -343,7 +343,7 @@ pub(crate) fn execute_service_area_with_graph(
                     .map(ServiceAreaOriginExpansion::heap_bytes)
                     .sum(),
             );
-            group
+            let group_areas = group
                 .iter()
                 .map(|&index| {
                     let _origin_done = UnitDone(&stage);
@@ -379,7 +379,11 @@ pub(crate) fn execute_service_area_with_graph(
                     }
                     Ok(areas)
                 })
-                .collect::<Vec<Result<OriginAreas>>>()
+                .collect::<Vec<Result<OriginAreas>>>();
+            if (position + 1).is_multiple_of(crate::low_memory::SCRATCH_RELEASE_INTERVAL) {
+                crate::low_memory::release_search_scratch(topology.edge_count());
+            }
+            group_areas
         });
         stage.check()?;
         let mut by_origin = (0..request.origins.len()).map(|_| None).collect::<Vec<_>>();

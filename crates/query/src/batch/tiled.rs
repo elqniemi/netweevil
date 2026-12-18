@@ -10,7 +10,7 @@
 //! cell has the result the default mode gives it.
 
 use super::*;
-use crate::low_memory::{BudgetPlan, MemoryBudget, tile_keys, tile_order};
+use crate::low_memory::{BudgetPlan, MemoryBudget, release_search_scratch, tile_keys, tile_order};
 
 /// Bytes one cell without geometry holds while its block is computed: the
 /// route record of the kernel and the result row built from it. A
@@ -296,6 +296,7 @@ pub(super) fn matrix(
                     }
                     (None, None) => unreachable!("rows are collected without a sink"),
                 }
+                release_search_scratch(context.topology.edge_count());
             }
             next_row += block_rows;
         }
@@ -414,6 +415,7 @@ pub(super) fn od_pairs(
                 }
                 (None, None) => unreachable!("rows are collected without a sink"),
             }
+            release_search_scratch(context.topology.edge_count());
             next += size;
         }
         Ok(TiledRows {

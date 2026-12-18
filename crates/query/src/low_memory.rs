@@ -354,6 +354,39 @@ impl BudgetPlan {
     }
 }
 
+/// The number of origin groups that an accessibility or service-area run
+/// works through between two calls of [`release_search_scratch`].
+pub(crate) const SCRATCH_RELEASE_INTERVAL: usize = 32;
+
+/// The smallest label array that [`release_search_scratch`] drops. The
+/// system allocator gives an allocation above this size its own zeroed
+/// mapping and unmaps it when it is freed (32 MB is the largest threshold
+/// glibc grows to). It serves a smaller one from its free lists and writes
+/// the zeros itself, so dropping a small array and allocating it again
+/// would make every page of it resident: more than the pages it kept.
+const RELEASED_ARRAY_BYTES: u64 = 32 << 20;
+
+/// Drops the pooled scratch of the searches that the batch analyses run, on
+/// a network of `edge_count` directed edges that is large enough for it.
+///
+/// A label array has an entry per edge and keeps every page that a search
+/// has written. Over a request that covers a large network each array grows
+/// towards its full size, 24 bytes an edge and worker for the searches of
+/// a matrix, which no block size accounts for. Dropped between blocks, the
+/// arrays hold the pages of one block's searches. A value that a running
+/// search uses stays.
+pub(crate) fn release_search_scratch(edge_count: usize) {
+    // The smallest label array has four bytes an edge.
+    if 4 * edge_count as u64 <= RELEASED_ARRAY_BYTES {
+        return;
+    }
+    crate::engine::ACCELERATION_SEARCH_SCRATCH.release();
+    crate::engine::EDGE_SEARCH_SCRATCH.release();
+    crate::engine::RESTRICTED_SEARCH_SCRATCH.release();
+    crate::engine::SINGLE_SOURCE_SEARCH_SCRATCH.release();
+    crate::service_area::PHAST_SCRATCH.release();
+}
+
 /// What one worker thread keeps resident for the searches of service-area
 /// expansions on a network of `edge_count` directed edges: the position
 /// index of the label builder (four bytes an edge) and the pages its search

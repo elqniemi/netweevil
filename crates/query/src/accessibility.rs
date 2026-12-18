@@ -247,7 +247,7 @@ pub(crate) fn execute_accessibility_with_graph(
             if let Ok(expansion) = &expansion {
                 pass.resize(expansion.heap_bytes());
             }
-            group
+            let group_rows = group
                 .iter()
                 .map(|&index| {
                     let rows = match &expansion {
@@ -259,7 +259,11 @@ pub(crate) fn execute_accessibility_with_graph(
                     stage.advance(1);
                     rows
                 })
-                .collect::<Vec<_>>()
+                .collect::<Vec<_>>();
+            if (position + 1).is_multiple_of(crate::low_memory::SCRATCH_RELEASE_INTERVAL) {
+                crate::low_memory::release_search_scratch(topology.edge_count());
+            }
+            group_rows
         });
         stage.check()?;
         let mut by_origin = (0..request.origins.points.len())
