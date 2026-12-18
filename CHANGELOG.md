@@ -6,6 +6,9 @@ All notable changes to NetWeevil are in this file.
 
 ### Fixed
 
+- QGIS plugin: QGIS no longer freezes while an analysis runs (#8). Requests,
+  downloads and the reading of results run on a background thread. One
+  analysis runs at a time and the run buttons are disabled until it ends.
 - Transit routes now prefer fewer transfers at equal door-to-door times.
   When those also tie, depart-after searches prefer a shorter final street
   leg and arrive-by searches prefer a shorter initial street leg.
@@ -38,6 +41,29 @@ All notable changes to NetWeevil are in this file.
   last vertex; an area gives its centre, with a warning.
   `POST /v1/points/read` reads an uploaded file and returns its points, for
   clients that have no GIS reader. See the guide "Points from GIS files".
+- QGIS plugin: a progress row below the tabs shows the stage, the amount done,
+  the percentage and the elapsed time of the running analysis, then the
+  download of the answer. **Cancel** stops the request and asks the API to
+  stop the analysis. With an API that has no progress endpoint, the bar shows
+  work in progress without an amount.
+- QGIS plugin: every tab that takes points reads them from a layer of the
+  project or from a file that QGIS opens (GeoPackage, GeoJSON, Shapefile,
+  FlatGeobuf, KML, CSV with coordinate or WKT columns). The file is not added
+  to the project. An ID field can be chosen. Lines and polygons give one point
+  each, and the plugin says how many features it reduced or skipped.
+- QGIS plugin: OD pairs can come from the lines of a layer or file. Each line
+  is one pair from its first vertex to its last vertex.
+- Web console: a progress bar shows the stage, the amount done, the share and
+  the elapsed time of a running analysis. **Cancel** and the Escape key ask
+  the API to stop it. The progress polls are not part of the performance
+  readout.
+- Web console: the analysis forms load their points from GeoJSON, CSV,
+  GeoPackage and GeoParquet files through `POST /v1/points/read`: single
+  points, start and end pairs from two files matched by id or by order, the
+  stops of a route with waypoints, and the tables of the vehicle routing and
+  location-allocation forms.
+- Browser app: points come from GeoPackage and GeoParquet files too, and
+  routes can be loaded from a file.
 - QGIS plugin: the Service Area tab takes any number of origins (the limit of
   500 lines is gone) and has a **Max geometry points** field for
   `returns.max_geometry_points` of road and transit service areas. **Add
@@ -743,6 +769,15 @@ All notable changes to NetWeevil are in this file.
   (matrix, OD, service area, accessibility, batches, map matching, vehicle
   routing, location-allocation and scenario batches). The limit was 2 MB,
   which a service area of about 30,000 origins reached.
+- QGIS plugin: **Timeout seconds** is now the longest time without a sign of
+  life from the API. An analysis that reports progress can run longer. An API
+  that reports no progress has this long to answer.
+- QGIS plugin: layer lists for points show every layer with a geometry, not
+  only point layers. Ids added to the origin list and the stop list are made
+  unique.
+- QGIS plugin: the log shows at most 500 messages of one result.
+- Browser app: the progress bar shows from the start of a run, with the
+  elapsed time.
 - `dataset import` from OSM needs about a third of the memory and less time.
   The Netherlands extract peaks at 3.6 GB instead of 11.1 GB and takes 237 s
   instead of 334 s. The bundles are the same. Topology, names and elevation
