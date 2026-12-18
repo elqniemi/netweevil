@@ -20,6 +20,7 @@ use axum::Json;
 use axum::body::{Body, Bytes, HttpBody};
 use axum::extract::{Path as AxumPath, Request, State};
 use axum::http::HeaderMap;
+use axum::http::header::CONTENT_LENGTH;
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 use futures_util::Stream;
@@ -265,7 +266,12 @@ pub(crate) async fn tracked(
     };
     let response = REQUEST_PROGRESS.scope(Arc::clone(&progress), work).await;
     if response.status().is_success() {
-        if response.body().size_hint().exact().is_some() {
+        // An answer of a known length is computed. Its body can still be a
+        // stream of parts, and the server stops reading such a stream at the
+        // declared length, before the stream says that it ended.
+        if response.body().size_hint().exact().is_some()
+            || response.headers().contains_key(CONTENT_LENGTH)
+        {
             running.end(ProgressState::Done);
             return response;
         }
@@ -516,6 +522,15 @@ mod tests {
             Body::from_stream(blocks).into_response()
         }
 
+        /// A computed answer in two parts, with its length declared.
+        async fn parts() -> Response {
+            let blocks = futures_util::stream::iter([
+                Ok::<_, std::io::Error>(Bytes::from_static(b"one")),
+                Ok(Bytes::from_static(b"two")),
+            ]);
+            ([(CONTENT_LENGTH, "6")], Body::from_stream(blocks)).into_response()
+        }
+
         fn router() -> (Router, Arc<tokio::sync::Notify>) {
             let unique = std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
@@ -531,6 +546,7 @@ mod tests {
                 .route("/count", post(count_all))
                 .route("/fail", post(fail))
                 .route("/stream", post(stream).with_state(Arc::clone(&gate)))
+                .route("/parts", post(parts))
                 .layer(tracked)
                 .route(
                     "/v1/progress/{token}",
@@ -666,6 +682,20 @@ mod tests {
             assert_eq!(&body[..], b"onetwo");
             let (_, record) = progress_of(&router, "run-00000005").await;
             assert_eq!(record["state"], "done");
+        }
+
+        #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+        async fn an_answer_in_parts_with_a_length_is_done_when_it_is_sent() {
+            let (router, _) = router();
+            let call = request(Method::POST, "/parts", Some("run-00000006"));
+            let response = router.clone().oneshot(call).await.unwrap();
+            assert_eq!(response.status(), StatusCode::OK);
+            // A server reads such a body up to its length and drops it, so
+            // the end of the stream is not what ends the record.
+            drop(response);
+            let (_, record) = progress_of(&router, "run-00000006").await;
+            assert_eq!(record["state"], "done");
+            assert_eq!(record["cancel_requested"], false);
         }
     }
 }

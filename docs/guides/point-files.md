@@ -51,7 +51,7 @@ origins with `--origins`; they replace the origins of the request file.
 ```bash
 netweevil analyze matrix \
   --dataset groningen \
-  --profile examples/profiles/car.yml \
+  --profile examples/profiles/car_research_v1.yml \
   --origins city.gpkg --origins-layer homes \
   --destinations city.gpkg --destinations-layer shops \
   --id-column name \
@@ -59,13 +59,13 @@ netweevil analyze matrix \
 
 netweevil analyze service-area \
   --dataset groningen \
-  --profile examples/profiles/car.yml \
+  --profile examples/profiles/car_research_v1.yml \
   --request reach.json \
   --origins stops.geojson
 
 netweevil analyze od \
   --dataset groningen \
-  --profile examples/profiles/car.yml \
+  --profile examples/profiles/car_research_v1.yml \
   --pairs trips.gpkg --pairs-layer trips
 ```
 
@@ -102,7 +102,7 @@ A service-area request with origins from a GeoPackage layer:
 {
   "analysis_id": "stops-10-min",
   "origins_file": {"path": "city.gpkg", "layer": "stops", "id_column": "name"},
-  "thresholds": [{"limit": 600}]
+  "thresholds": [{"limit": 600, "metric": "travel_time_s"}]
 }
 ```
 

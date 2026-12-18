@@ -28,16 +28,16 @@ All notable changes to NetWeevil are in this file.
   `netweevil_core::progress`. See the guide "Progress and cancellation".
 - Points of an analysis from GIS files. `analyze od`, `matrix`,
   `accessibility` and `service-area` read their points from GeoJSON, CSV,
-  GeoPackage and GeoParquet files (`--pairs`, `--origins`, `--destinations`,
-  with `--origins-layer`, `--destinations-layer`, `--pairs-layer`,
-  `--id-column` and `--crs`). Request documents of the command line name a
-  file in place of a point list: `origins_file`, `destinations_file`,
-  `points_file`, `stops_file`, `waypoints_file`, `origin_file`,
-  `destination_file` and `pairs_file`. A file in another coordinate system is
-  reprojected. A line gives a pair from its first to its last vertex; an area
-  gives its centre, with a warning. `POST /v1/points/read` reads an uploaded
-  file and returns its points, for clients that have no GIS reader. See the
-  guide "Points from GIS files".
+  GeoPackage and GeoParquet files (`--pairs`, `--origins`, `--destinations`
+  and `--destination`, with `--origins-layer`, `--destinations-layer`,
+  `--pairs-layer`, `--id-column` and `--crs`). Request documents of the
+  command line name a file in place of a point list: `origins_file`,
+  `destinations_file`, `points_file`, `stops_file`, `waypoints_file`,
+  `origin_file`, `destination_file` and `pairs_file`. A file in another
+  coordinate system is reprojected. A line gives a pair from its first to its
+  last vertex; an area gives its centre, with a warning.
+  `POST /v1/points/read` reads an uploaded file and returns its points, for
+  clients that have no GIS reader. See the guide "Points from GIS files".
 - QGIS plugin: the Service Area tab takes any number of origins (the limit of
   500 lines is gone) and has a **Max geometry points** field for
   `returns.max_geometry_points` of road and transit service areas. **Add
