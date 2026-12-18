@@ -1,6 +1,6 @@
 # Progress and cancellation
 
-Long analyses report their progress. A matrix reports its rows, an OD batch
+Long analyses report their progress. A matrix reports its cells, an OD batch
 its pairs, a service-area request its origins. You can read the progress on
 the command line, over HTTP, in the web console and in the QGIS plugin, and
 you can stop an analysis that runs.
@@ -11,7 +11,7 @@ The commands under `analyze`, `plan` and `experiment` show one progress line
 on stderr while an analysis runs:
 
 ```text
-matrix rows: 1250 of 5000 (25.0%), 0:30 elapsed, about 1:00 left
+matrix cells: 6250000 of 25000000 (25.0%), 0:30 elapsed, about 1:00 left
 ```
 
 The time left comes from the pace of the stage so far. While the command
@@ -52,9 +52,9 @@ curl -s http://127.0.0.1:8080/v1/progress/run-4f2a9c1e
 {
   "id": "run-4f2a9c1e",
   "state": "running",
-  "stage": "matrix rows",
-  "done": 120,
-  "total": 5000,
+  "stage": "matrix cells",
+  "done": 600000,
+  "total": 25000000,
   "percent": 2.4,
   "elapsed_s": 3.21,
   "cancel_requested": false
@@ -71,6 +71,26 @@ curl -s http://127.0.0.1:8080/v1/progress/run-4f2a9c1e
 
 An analysis can have several stages, one after the other. The count starts
 again with each stage.
+
+### Stages
+
+| Analysis | Stages, in order |
+| --- | --- |
+| Matrix, OD batch | `snap points`, `endpoint searches`, `matrix cells` or `od pairs`, `result rows` |
+| Matrix under a cost model | `endpoint totals`, `matrix rows`, `matrix cells` |
+| Sparse matrix | `matrix columns`, `matrix rows`, `matrix cells`. With a time limit also `time limit sample`, `candidate columns`, `candidate rows` |
+| Accessibility | `accessibility origins`, `accessibility rows` |
+| Service area | `service areas`, `service area bands`, `service area features` |
+| Service-area sequence | `frames` |
+| Betweenness | `betweenness origins` |
+| Barebones route batch | `routes` |
+| Trip | `trip legs` |
+| Scenario batch | `scenario analyses` |
+| Transit service area | `service areas`, `street isochrones` |
+| Transit stop costs, transfer tables | `transit points`, `transfer stops` |
+
+The names are for people. Show them; do not make a program depend on them.
+A single route, a locate request and other short requests report no stage.
 
 The answer is status `404` when the service does not know the token. The
 request has not arrived yet, or it ended more than 60 seconds ago. A service
