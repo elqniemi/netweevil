@@ -473,6 +473,9 @@ pub enum ServiceAreaMultiOriginMode {
     Merge,
     Overlap,
     Cut,
+    /// One band per number of origins that reach a span, with that number
+    /// in `facilities_reachable`.
+    Count,
 }
 
 /// `outbound` covers what the origins reach; `inbound` covers every position

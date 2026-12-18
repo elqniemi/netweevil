@@ -11394,7 +11394,7 @@ components:
       default: overlap
     ServiceAreaMultiOriginMode:
       type: string
-      enum: [merge, overlap, cut]
+      enum: [merge, overlap, cut, count]
       default: merge
     ServiceAreaPolygonOptions:
       type: object
@@ -11491,7 +11491,7 @@ components:
           properties:
             facilities_reachable:
               type: [integer, 'null']
-              description: How many origins reach this feature, when the result counts them.
+              description: How many origins reach this feature. Set with `multi_origin_mode` `count`.
             geometry_type:
               type: string
               enum: [network, polygon, segment]

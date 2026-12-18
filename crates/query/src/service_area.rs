@@ -474,6 +474,7 @@ pub(crate) fn execute_service_area_with_graph(
         ServiceAreaMultiOriginMode::Overlap => origin_bands,
         ServiceAreaMultiOriginMode::Merge => merge_service_area_bands(origin_bands),
         ServiceAreaMultiOriginMode::Cut => cut_service_area_bands(origin_bands),
+        ServiceAreaMultiOriginMode::Count => count_service_area_bands(origin_bands),
     };
     if matches!(request.multi_origin_mode, ServiceAreaMultiOriginMode::Merge)
         && processed_origin_count > 1
@@ -481,6 +482,14 @@ pub(crate) fn execute_service_area_with_graph(
     {
         warnings.push(
             "Merged multi-origin service-area segments omit cumulative component vectors because the union has no single origin path; use multi_origin_mode=overlap or cut for path-owned labels."
+                .to_string(),
+        );
+    }
+    if matches!(request.multi_origin_mode, ServiceAreaMultiOriginMode::Count)
+        && !metrics.components.is_empty()
+    {
+        warnings.push(
+            "Counted service-area segments omit cumulative component vectors because a counted span has no single origin path; use multi_origin_mode=overlap or cut for path-owned labels."
                 .to_string(),
         );
     }
@@ -2135,6 +2144,123 @@ fn cut_service_area_bands(bands: Vec<ServiceAreaOriginBand>) -> Vec<ServiceAreaO
     }
 
     cut
+}
+
+/// Splits the reachable spans of all origins wherever the reach of one
+/// origin starts or ends, and puts each piece into one band per number of
+/// origins that reach it. A piece takes the lowest cost of those origins.
+/// It has no single origin path, so it has no component vectors.
+fn count_service_area_bands(bands: Vec<ServiceAreaOriginBand>) -> Vec<ServiceAreaOriginBand> {
+    const EPSILON: f64 = 1e-9;
+    let mut groups = BTreeMap::<
+        (
+            Option<String>,
+            Option<String>,
+            u64,
+            ServiceAreaThresholdMetric,
+        ),
+        Vec<ServiceAreaOriginBand>,
+    >::new();
+    for band in bands {
+        let key = (
+            band.threshold_id.clone(),
+            band.band_start_limit
+                .map(f64::to_bits)
+                .map(|bits| bits.to_string()),
+            band.threshold_limit.to_bits(),
+            band.threshold_metric,
+        );
+        groups.entry(key).or_default().push(band);
+    }
+
+    let mut counted = Vec::new();
+    for group in groups.into_values() {
+        let fallback_used = group.iter().any(|band| band.fallback_used);
+        let mut spans_by_edge = BTreeMap::<usize, Vec<(&str, &ReachableEdgeInterval)>>::new();
+        for band in &group {
+            for span in &band.segments {
+                spans_by_edge
+                    .entry(span.edge_index)
+                    .or_default()
+                    .push((band.origin_id.as_str(), span));
+            }
+        }
+
+        let mut pieces_by_count = BTreeMap::<u32, Vec<ReachableEdgeInterval>>::new();
+        for (edge_index, spans) in spans_by_edge {
+            let mut breaks = spans
+                .iter()
+                .flat_map(|(_, span)| [span.start_fraction, span.end_fraction])
+                .collect::<Vec<_>>();
+            breaks.sort_by(f64::total_cmp);
+            breaks.dedup_by(|next, previous| *next - *previous <= EPSILON);
+            for pair in breaks.windows(2) {
+                let (start, end) = (pair[0], pair[1]);
+                let covering = spans
+                    .iter()
+                    .filter(|(_, span)| {
+                        span.start_fraction <= start + EPSILON && span.end_fraction >= end - EPSILON
+                    })
+                    .collect::<Vec<_>>();
+                let count = covering
+                    .iter()
+                    .map(|(origin_id, _)| *origin_id)
+                    .collect::<std::collections::BTreeSet<_>>()
+                    .len() as u32;
+                if count == 0 {
+                    continue;
+                }
+                let lowest_cost = |fraction: f64| {
+                    covering
+                        .iter()
+                        .map(|(_, span)| span_cost_at(span, fraction))
+                        .fold(f64::INFINITY, f64::min)
+                };
+                pieces_by_count
+                    .entry(count)
+                    .or_default()
+                    .push(ReachableEdgeInterval {
+                        edge_index,
+                        start_fraction: start,
+                        end_fraction: end,
+                        start_cost: lowest_cost(start),
+                        end_cost: lowest_cost(end),
+                        midpoint_cost: lowest_cost((start + end) / 2.0),
+                        start_components: BTreeMap::new(),
+                        end_components: BTreeMap::new(),
+                    });
+            }
+        }
+
+        let first = &group[0];
+        counted.extend(
+            pieces_by_count
+                .into_iter()
+                .map(|(count, pieces)| ServiceAreaOriginBand {
+                    origin_id: String::new(),
+                    facilities_reachable: Some(count),
+                    origin_component_id: None,
+                    fallback_used,
+                    origin_hop_distance_m: None,
+                    threshold_id: first.threshold_id.clone(),
+                    band_start_limit: first.band_start_limit,
+                    threshold_limit: first.threshold_limit,
+                    threshold_metric: first.threshold_metric,
+                    segments: normalize_service_area_segments(pieces),
+                }),
+        );
+    }
+
+    counted
+}
+
+/// The cost at `fraction` of the edge, linear between the ends of the span.
+fn span_cost_at(span: &ReachableEdgeInterval, fraction: f64) -> f64 {
+    let length = span.end_fraction - span.start_fraction;
+    if length <= 0.0 {
+        return span.start_cost;
+    }
+    span.start_cost + (span.end_cost - span.start_cost) * (fraction - span.start_fraction) / length
 }
 
 fn build_service_area_features(

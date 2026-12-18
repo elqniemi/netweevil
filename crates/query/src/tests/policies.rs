@@ -747,6 +747,41 @@ fn merges_multi_origin_service_areas() {
     assert_eq!(result.processed_origin_count, 2);
 }
 
+/// Within 15 s, origin_a reaches edge 0 (100 m) and the first quarter of
+/// edge 1 (50 m); origin_b, at the start of edge 1, reaches its first three
+/// quarters (150 m). Only the first quarter of edge 1 is reached by both.
+#[test]
+fn counts_the_origins_that_reach_each_service_area_span() {
+    let mut request = service_area(
+        "service-area-count",
+        vec![point("origin_a", 6.0, 53.0), point("origin_b", 6.001, 53.0)],
+        vec![travel_time_threshold("fifteen_s", 15.0)],
+    );
+    request.multi_origin_mode = ServiceAreaMultiOriginMode::Count;
+
+    let result = linear_service_area(&request);
+
+    let counted = result
+        .features
+        .iter()
+        .map(|feature| {
+            (
+                feature.facilities_reachable,
+                feature.origin_id.clone(),
+                feature.reachable_network_length_m.map(f64::round),
+                feature.reachable_edge_count,
+            )
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(
+        counted,
+        vec![
+            (Some(1), None, Some(200.0), Some(2)),
+            (Some(2), None, Some(50.0), Some(1)),
+        ]
+    );
+}
+
 #[test]
 fn emits_service_area_polygon_output() {
     let mut request = service_area(

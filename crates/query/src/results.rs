@@ -17,7 +17,8 @@ pub enum ServiceAreaGeometryType {
 pub struct ServiceAreaFeature {
     #[serde(default)]
     pub origin_id: Option<String>,
-    /// How many origins reach this feature, when the result counts them.
+    /// How many origins reach this feature. Set with
+    /// `multi_origin_mode: count`.
     #[serde(default)]
     pub facilities_reachable: Option<u32>,
     #[serde(default)]

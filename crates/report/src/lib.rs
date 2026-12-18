@@ -767,6 +767,7 @@ fn service_area_multi_origin_mode_name(mode: ServiceAreaMultiOriginMode) -> &'st
         ServiceAreaMultiOriginMode::Merge => "merge",
         ServiceAreaMultiOriginMode::Overlap => "overlap",
         ServiceAreaMultiOriginMode::Cut => "cut",
+        ServiceAreaMultiOriginMode::Count => "count",
     }
 }
 
