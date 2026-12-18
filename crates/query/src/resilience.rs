@@ -560,11 +560,50 @@ fn attachments(candidates: Vec<SnappedPoint>) -> Vec<Attachment> {
     groups
 }
 
-/// Attachments of one end that a search tries, nearest first.
-const MAX_ATTACHMENTS: usize = 4;
+/// Attachments of one end that a search tries, nearest first: every
+/// candidate of the snap. With main roads only, the nearest roads are often
+/// short pieces that lead nowhere; a pair with such a piece is given up
+/// after a few edges (see [`destination_cut_off`]).
+const MAX_ATTACHMENTS: usize = 8;
 
 /// Edges that [`PairSearch::destination_cut_off`] visits at most.
 const CUT_OFF_PROBE_EDGES: usize = 4096;
+
+/// Whether the closed edges cut the destination off from the origin within
+/// a few edges: every way into the edges of the destination ends nearby, and
+/// the origin is not inside. A search for such a pair would visit the whole
+/// network before it gives up, so this looks backwards from the destination
+/// first, over at most [`CUT_OFF_PROBE_EDGES`] edges. Turn restrictions are
+/// left out, which only makes the visited set larger.
+fn destination_cut_off(
+    graph: &RoutingGraph,
+    origin_seeds: &[(usize, f64)],
+    destination_edges: &[usize],
+    closed: &dyn Fn(usize) -> bool,
+) -> bool {
+    let mut visited = FxHashSet::default();
+    let mut queue = Vec::new();
+    for &edge in destination_edges {
+        if !closed(edge) && visited.insert(edge) {
+            queue.push(edge);
+        }
+    }
+    while let Some(edge) = queue.pop() {
+        for slot in graph.reverse_transition_range(edge) {
+            let previous = graph.reverse_transition_edges[slot] as usize;
+            if closed(previous) || !visited.insert(previous) {
+                continue;
+            }
+            if visited.len() > CUT_OFF_PROBE_EDGES {
+                return false;
+            }
+            queue.push(previous);
+        }
+    }
+    !origin_seeds
+        .iter()
+        .any(|&(edge, _)| !closed(edge) && visited.contains(&edge))
+}
 
 /// The search state of one origin and destination attachment: what stays
 /// the same when more edges are closed.
@@ -586,6 +625,7 @@ impl<'a> PairSearch<'a> {
         context: &'a ResilienceContext<'a>,
         origins: Vec<SnappedPoint>,
         mut destinations: Vec<SnappedPoint>,
+        closed: &dyn Fn(usize) -> bool,
     ) -> Result<Option<Self>> {
         let graph = context.graph();
         // A destination behind the origin on the same edge would be
@@ -607,6 +647,14 @@ impl<'a> PairSearch<'a> {
             .iter()
             .flat_map(|destination| destination_edge_seeds(graph, destination))
             .collect::<Vec<_>>();
+        let destination_edges = destination_seeds
+            .iter()
+            .map(|&(edge, _)| edge)
+            .collect::<Vec<_>>();
+        // Before the backward search, which is the costly part.
+        if destination_cut_off(graph, &origin_seeds, &destination_edges, closed) {
+            return Ok(None);
+        }
         let Some(search) = OverlaySearch::new(graph, &destination_seeds) else {
             bail!(
                 "this analysis needs the hierarchy of the dataset and its lower-bound weights; \
@@ -618,7 +666,6 @@ impl<'a> PairSearch<'a> {
             .chain(&destination_seeds)
             .map(|&(edge, _)| edge as u32)
             .collect();
-        let destination_edges = destination_seeds.iter().map(|&(edge, _)| edge).collect();
         Ok(Some(Self {
             context,
             origins,
@@ -638,40 +685,6 @@ impl<'a> PairSearch<'a> {
             .any(|edge| edges.binary_search(edge).is_ok())
     }
 
-    /// Whether the closed edges cut the destination off from the origin
-    /// within a few edges: every way into the edges of the destination is
-    /// closed nearby, and the origin is not inside. A search for such a
-    /// pair would visit the whole network before it gives up, so this looks
-    /// backwards from the destination first, over at most
-    /// [`CUT_OFF_PROBE_EDGES`] edges. Turn restrictions are left out, which
-    /// only makes the visited set larger.
-    fn destination_cut_off(&self, closed: &dyn Fn(usize) -> bool) -> bool {
-        let graph = self.context.graph();
-        let mut visited = FxHashSet::default();
-        let mut queue = Vec::new();
-        for &edge in &self.destination_edges {
-            if !closed(edge) && visited.insert(edge) {
-                queue.push(edge);
-            }
-        }
-        while let Some(edge) = queue.pop() {
-            for slot in graph.reverse_transition_range(edge) {
-                let previous = graph.reverse_transition_edges[slot] as usize;
-                if closed(previous) || !visited.insert(previous) {
-                    continue;
-                }
-                if visited.len() > CUT_OFF_PROBE_EDGES {
-                    return false;
-                }
-                queue.push(previous);
-            }
-        }
-        !self
-            .origin_seeds
-            .iter()
-            .any(|&(edge, _)| !closed(edge) && visited.contains(&edge))
-    }
-
     /// The cheapest route with the edges of `closed` left out and `extra`
     /// added to the cost of entering an edge.
     pub(crate) fn route(
@@ -679,7 +692,12 @@ impl<'a> PairSearch<'a> {
         closed: &dyn Fn(usize) -> bool,
         extra: &dyn Fn(usize) -> f64,
     ) -> Result<Option<FoundRoute>> {
-        if self.destination_cut_off(closed) {
+        if destination_cut_off(
+            self.context.graph(),
+            &self.origin_seeds,
+            &self.destination_edges,
+            closed,
+        ) {
             return Ok(None);
         }
         self.searches += 1;
@@ -788,9 +806,14 @@ pub(crate) fn open_pair<'a>(
     // such pieces. The first origin attachment in a component that a
     // destination attachment is in too decides the component.
     let component = |attachment: &Attachment| {
-        attachment.candidates[0]
-            .snapped_edge_id
-            .and_then(|edge| context.topology().edge_component_id(edge))
+        let candidate = &attachment.candidates[0];
+        match candidate.snapped_edge_id {
+            Some(edge) => context.topology().edge_component_id(edge),
+            // A point at a junction snaps to the node.
+            None => context
+                .topology()
+                .node_component_id(candidate.snapped_node_id),
+        }
     };
     let shared = origins.iter().map(component).find(|origin| {
         origin.is_some()
@@ -800,7 +823,7 @@ pub(crate) fn open_pair<'a>(
     });
     let in_shared = |attachment: &&Attachment| match shared {
         Some(shared) => component(attachment) == shared,
-        // Without component ids, or with points snapped to nodes.
+        // Without component ids.
         None => true,
     };
     for origin in origins.iter().filter(in_shared).take(MAX_ATTACHMENTS) {
@@ -809,6 +832,7 @@ pub(crate) fn open_pair<'a>(
                 context,
                 origin.candidates.clone(),
                 destination.candidates.clone(),
+                &closed,
             )?
             else {
                 continue;
