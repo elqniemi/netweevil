@@ -602,7 +602,7 @@ impl<'a> PairSearch<'a> {
             .iter()
             .flat_map(|destination| destination_edge_seeds(graph, destination))
             .collect::<Vec<_>>();
-        let Some(search) = OverlaySearch::new(context.topology(), graph, &destination_seeds) else {
+        let Some(search) = OverlaySearch::new(graph, &destination_seeds) else {
             bail!(
                 "this analysis needs the hierarchy of the dataset and its lower-bound weights; \
                  compile the profile again with `netweevil profile compile`"

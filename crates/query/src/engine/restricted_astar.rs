@@ -511,7 +511,6 @@ pub(crate) fn restricted_astar_route(
 /// for every search. The backward search space and the potentials are kept
 /// between the searches: they depend on the destination only.
 pub(crate) struct OverlaySearch<'a> {
-    topology: &'a TopologyBundle,
     routing_graph: &'a RoutingGraph,
     acceleration: &'a AccelerationGraph,
     weights: &'a LowerBoundWeights,
@@ -522,7 +521,6 @@ pub(crate) struct OverlaySearch<'a> {
 impl<'a> OverlaySearch<'a> {
     /// `None` when the graph has no hierarchy or no lower-bound weights.
     pub(crate) fn new(
-        topology: &'a TopologyBundle,
         routing_graph: &'a RoutingGraph,
         destination_seeds: &[(usize, f64)],
     ) -> Option<Self> {
@@ -538,7 +536,6 @@ impl<'a> OverlaySearch<'a> {
                 .or_insert(adjustment);
         }
         Some(Self {
-            topology,
             routing_graph,
             acceleration,
             weights,
@@ -681,10 +678,5 @@ impl<'a> OverlaySearch<'a> {
             edge_indexes,
             total_generalized_cost: best_cost,
         }))
-    }
-
-    /// The topology of the search.
-    pub(crate) fn topology(&self) -> &'a TopologyBundle {
-        self.topology
     }
 }
