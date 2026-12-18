@@ -500,3 +500,188 @@ pub(crate) fn restricted_astar_route(
         }))
     })
 }
+
+/// Exact shortest paths to one set of destination seeds on a network whose
+/// edges are closed or cost more than in the compiled profile, one search
+/// after the other.
+///
+/// The potential is the lower-bound distance to the destination seeds, as in
+/// [`restricted_astar_route`]. A closed edge removes paths and an extra cost
+/// raises them, so the potential stays a lower bound and stays consistent
+/// for every search. The backward search space and the potentials are kept
+/// between the searches: they depend on the destination only.
+pub(crate) struct OverlaySearch<'a> {
+    routing_graph: &'a RoutingGraph,
+    acceleration: &'a AccelerationGraph,
+    weights: &'a LowerBoundWeights,
+    destination_adjustments: FxHashMap<usize, f64>,
+    scratch: AStarScratch,
+}
+
+impl<'a> OverlaySearch<'a> {
+    /// `None` when the graph has no hierarchy or no lower-bound weights.
+    pub(crate) fn new(
+        routing_graph: &'a RoutingGraph,
+        destination_seeds: &[(usize, f64)],
+    ) -> Option<Self> {
+        let acceleration = routing_graph.acceleration.as_deref()?;
+        let weights = lower_bound_weights(routing_graph)?;
+        let mut scratch = AStarScratch::default();
+        scratch.search_backward(acceleration, weights, destination_seeds);
+        let mut destination_adjustments = FxHashMap::<usize, f64>::default();
+        for &(edge, adjustment) in destination_seeds {
+            destination_adjustments
+                .entry(edge)
+                .and_modify(|known| *known = known.min(adjustment))
+                .or_insert(adjustment);
+        }
+        Some(Self {
+            routing_graph,
+            acceleration,
+            weights,
+            destination_adjustments,
+            scratch,
+        })
+    }
+
+    /// The cheapest path from `origin_seeds` that uses no edge for which
+    /// `closed` holds, when entering an edge costs `extra` of it on top of
+    /// its compiled cost (`extra` is never negative). `None` when there is
+    /// no path, or none below `upper_bound`. The cost of the path includes
+    /// the extra costs.
+    pub(crate) fn route(
+        &mut self,
+        origin_seeds: &[(usize, f64)],
+        closed: &dyn Fn(usize) -> bool,
+        extra: &dyn Fn(usize) -> f64,
+        upper_bound: f64,
+    ) -> Result<Option<RoutePath>> {
+        let routing_graph = self.routing_graph;
+        let scratch = &mut self.scratch;
+        clear_map(&mut scratch.dist);
+        clear_map(&mut scratch.previous);
+        clear_heap(&mut scratch.heap);
+        for &(edge_index, cost) in origin_seeds {
+            if closed(edge_index) {
+                continue;
+            }
+            let cost = cost + extra(edge_index);
+            let potential = scratch.potential(self.acceleration, self.weights, edge_index as u32);
+            if !cost.is_finite() || !potential.is_finite() {
+                continue;
+            }
+            let automaton_state = routing_graph.automaton.transition(0, edge_index);
+            let key = SearchStateKey {
+                edge_index,
+                automaton_state,
+            };
+            if scratch.dist.get(&key).is_some_and(|&known| known <= cost) {
+                continue;
+            }
+            scratch.dist.insert(key, cost);
+            scratch.previous.insert(key, None);
+            scratch.heap.push(State {
+                edge_index,
+                automaton_state,
+                cost,
+                score: cost + potential,
+            });
+        }
+
+        let mut best_cost = upper_bound;
+        let mut best_state = None;
+        let mut settled = 0_u32;
+        while scratch
+            .heap
+            .peek()
+            .is_some_and(|state| state.score < best_cost)
+        {
+            settled = settled.wrapping_add(1);
+            if settled.is_multiple_of(16_384) {
+                netweevil_core::progress::check_cancelled()?;
+            }
+            let State {
+                edge_index,
+                automaton_state,
+                cost,
+                ..
+            } = scratch.heap.pop().expect("peeked state");
+            let key = SearchStateKey {
+                edge_index,
+                automaton_state,
+            };
+            if cost > scratch.dist[&key] {
+                continue;
+            }
+            if let Some(&adjustment) = self.destination_adjustments.get(&edge_index)
+                && cost + adjustment < best_cost
+            {
+                best_cost = cost + adjustment;
+                best_state = Some(key);
+            }
+            for transition_index in routing_graph.transition_range(edge_index) {
+                let next_edge = routing_graph.transition_edges[transition_index] as usize;
+                if closed(next_edge)
+                    || routing_graph
+                        .automaton
+                        .prohibited_sequence_len(automaton_state, next_edge)
+                        .is_some()
+                {
+                    continue;
+                }
+                let next_cost =
+                    cost + routing_graph.transition_costs[transition_index] + extra(next_edge);
+                let next_automaton_state = routing_graph
+                    .automaton
+                    .transition(automaton_state, next_edge);
+                let next_key = SearchStateKey {
+                    edge_index: next_edge,
+                    automaton_state: next_automaton_state,
+                };
+                if next_cost + f64::EPSILON
+                    >= scratch
+                        .dist
+                        .get(&next_key)
+                        .copied()
+                        .unwrap_or(f64::INFINITY)
+                {
+                    continue;
+                }
+                let potential =
+                    scratch.potential(self.acceleration, self.weights, next_edge as u32);
+                if !potential.is_finite() {
+                    continue;
+                }
+                scratch.dist.insert(next_key, next_cost);
+                scratch.previous.insert(next_key, Some(key));
+                scratch.heap.push(State {
+                    edge_index: next_edge,
+                    automaton_state: next_automaton_state,
+                    cost: next_cost,
+                    score: next_cost + potential,
+                });
+            }
+        }
+
+        let Some(mut cursor) = best_state else {
+            return Ok(None);
+        };
+        let mut edge_indexes = Vec::new();
+        loop {
+            edge_indexes.push(cursor.edge_index);
+            let previous = scratch
+                .previous
+                .get(&cursor)
+                .context("failed to reconstruct the route path")?;
+            let Some(previous) = previous else {
+                break;
+            };
+            cursor = *previous;
+        }
+        edge_indexes.reverse();
+        Ok(Some(RoutePath {
+            edge_indexes,
+            total_generalized_cost: best_cost,
+        }))
+    }
+}

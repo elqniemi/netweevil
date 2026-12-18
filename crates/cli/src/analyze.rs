@@ -80,6 +80,15 @@ pub(crate) enum AnalyzeCommand {
     Betweenness(BetweennessArgs),
     /// Route one request under each scenario and compare the results.
     ScenarioBatch(ScenarioBatchArgs),
+    /// Route with closed roads and certainty scores, and find clearly
+    /// different alternatives.
+    ResilientRoute(resilience::ResilientRouteArgs),
+    /// Close each bridge and tunnel of a route in turn and report the extra
+    /// travel time, for one pair or for many.
+    Bottlenecks(resilience::BottlenecksArgs),
+    /// List the bridges and tunnels of a network as map features with a
+    /// status.
+    Structures(resilience::StructuresArgs),
     /// Find a public transit journey in an imported GTFS feed.
     TransitRoute(TransitRouteArgs),
     /// Find a public transit journey for each request in a batch file.
@@ -3160,8 +3169,10 @@ fn csv_escape(value: &str) -> String {
 mod barebones;
 mod location_allocation;
 mod point_file;
+mod resilience;
 pub(crate) use location_allocation::analyze_location_allocation;
 pub(crate) use point_file::GIS_READERS as GIS_POINT_FILE_READERS;
+pub(crate) use resilience::{analyze_bottlenecks, analyze_resilient_route, analyze_structures};
 mod vrp;
 pub(crate) use vrp::{analyze_vrp, read_fleet};
 

@@ -4236,6 +4236,11 @@ Each search attempt is a full route query without acceleration. Long routes
 can need many attempts, so the limit keeps the cost bounded. See
 `examples/requests/route_alternatives.json`.
 
+On a long route these alternatives are slow and often near copies of the best
+route. `analyze resilient-route` and `POST /v1/resilience/routes` find routes
+that share at most a given part of their length, and take closed roads and
+certainty scores. See [Heavy transport](heavy-transport.md#alternatives).
+
 ## Avoid locations, areas and features
 
 Route, directions, waypoints, OD, matrix, accessibility, service-area,
@@ -6115,6 +6120,10 @@ netweevil scenario convert base.yml --variant more_cars.yml --out plan.json
   same options, or a plan with one `route` analysis for each request.
 - `analyze location-allocation` uses `--network-scenario`. Its `--scenario`
   names a demand scenario.
+- A scenario builds its network before the first request. To close a bridge
+  and route again at once, or to close each bridge of a route in turn, use
+  the closures of [Heavy transport](heavy-transport.md#close-roads). They need
+  no scenario and no build.
 
 ## Related pages
 
@@ -13020,7 +13029,7 @@ does not download it again.
 
 | Flag | Default | Meaning |
 | --- | --- | --- |
-| `<SOURCES>...` | required | OSM extract, Overture GeoParquet file or directory, or GeoPackages |
+| `<SOURCES>...` | required | One or more OSM extracts, an Overture GeoParquet file or directory, or GeoPackages |
 | `--name` | required | Id of the new dataset |
 | `--format` | from the path | `osm-pbf`, `overture` or `gpkg` |
 | `--mapping` | none | GeoPackage field and semantic mapping (YAML or JSON) |
@@ -13030,11 +13039,46 @@ does not download it again.
 | `--dem-vertical-datum` | none | Vertical datum label |
 | `--compact[=MODE]` | off | Remove shape nodes. `tolerance` (the default mode) or `junction`. See [Compact a dataset](#compact-a-dataset) |
 | `--tolerance-m` | 1.0 | Tolerance of `--compact` in metres, from 0 to 100 |
+| `--road-classes` | all | OSM only. Import only the ways of these road classes, with their links: a comma-separated list of `motorway`, `trunk`, `primary`, `secondary`, `tertiary`, `residential`, `service`, `track`, `path` and `ferry`. See [Import several extracts and only the main roads](#import-several-extracts-and-only-the-main-roads) |
 | `--skip-memory-check` | off | Import an OSM extract although it is estimated to need more memory than the machine has. See [Continent-scale routing](continent-scale.md#the-memory-check) |
 
 Each import assigns IANA time zones. Boundaries add driving sides, border
 crossings and regional profile rules. A DEM adds grades, elevation profiles
 and `/v1/height`.
+
+### Import several extracts and only the main roads
+
+`dataset import` takes several OSM extracts and makes one dataset of them. The
+extracts must not overlap: an object that two extracts contain is imported
+twice. Country extracts of Geofabrik do not overlap. Roads that cross a
+border connect, because both extracts have the node at the border with the
+same id.
+
+`--road-classes` keeps the ways of the given road classes and leaves the
+others out. A link road (`motorway_link`) belongs to the class of its road.
+No `osmium` step is needed.
+
+```bash
+netweevil dataset import \
+  datasets/netherlands-latest.osm.pbf \
+  datasets/germany-latest.osm.pbf \
+  datasets/poland-latest.osm.pbf \
+  --name nl_de_pl \
+  --road-classes motorway,trunk,primary,secondary \
+  --compact=junction
+```
+
+This import of 8.4 GB of extracts takes 2 minutes and 2.0 GB of memory. See
+[Heavy transport](heavy-transport.md#build-the-network).
+
+- The memory check counts the classes of `--road-classes`. Its estimate for a
+  filter is rough, because the share of each class differs between regions.
+- A point snaps to the roads that the dataset has. With main roads only, use a
+  larger `snap.max_distance_m` (2,000 m in the guide).
+- Short pieces of main road that only smaller roads connect are cut off from
+  the rest of the network.
+- `dataset update` does not take a dataset of several extracts or with
+  `--road-classes`. Import it again.
 
 ### What an OSM import reads
 
@@ -14183,6 +14227,579 @@ a service area request with 3 origins (245,042 values) on the Netherlands.
   optimization use arrays with one entry for each edge for each request.
   They were not measured for this guide.
 - **Other systems.** The memory check works on Linux only.
+
+<!-- netweevil-docs-page: guides/heavy-transport.md | Heavy transport -->
+
+# Heavy transport
+
+This guide plans the route of a heavy road transport: a vehicle of 60 t and
+4.20 m height from Rotterdam to Warsaw. It builds one network from the OSM
+extracts of the Netherlands, Germany and Poland, finds clearly different
+routes, closes roads and routes again, and finds the bridges and tunnels that
+the routes depend on.
+
+The result is a plan to check, not a permit. Read
+[What the data does not know](#what-the-data-does-not-know) before you use a
+route.
+
+All times in this guide are measured on one machine with 16 cores, with the
+files in the page cache. Times of the CLI include the start of the process
+and the load of the dataset. Sizes are in decimal units: 1 GB is 10^9 bytes.
+
+## Prerequisites
+
+- The NetWeevil executable. See [Installation](../getting-started/installation.md).
+- The OSM extracts. `netweevil dataset fetch` downloads them from Geofabrik
+  (1.4 GB, 4.9 GB and 2.1 GB):
+
+    ```bash
+    netweevil dataset fetch europe/netherlands
+    netweevil dataset fetch europe/germany
+    netweevil dataset fetch europe/poland
+    ```
+
+- 3 GB of free memory and 10 GB of disk for the extracts and the dataset.
+
+The example files are in `examples/heavy-transport/`.
+
+## Build the network
+
+1. Import the three extracts as one dataset with the roads from motorway to
+   secondary, and their links:
+
+    ```bash
+    netweevil dataset import \
+      datasets/netherlands-latest.osm.pbf \
+      datasets/germany-latest.osm.pbf \
+      datasets/poland-latest.osm.pbf \
+      --name nl_de_pl \
+      --road-classes motorway,trunk,primary,secondary \
+      --compact=junction
+    ```
+
+2. Compile the profile of the vehicle:
+
+    ```bash
+    netweevil profile compile --dataset nl_de_pl \
+      --profile examples/profiles/truck_heavy_60t_v1.yml
+    ```
+
+No `osmium` step is needed. `--road-classes` leaves the other roads out while
+the import reads the extracts. `--compact=junction` keeps the nodes where
+roads meet and removes the shape nodes between them. See
+[Compact a dataset](datasets.md#compact-a-dataset).
+
+| Step | Time | Peak memory |
+| --- | --- | --- |
+| `dataset import` (8.4 GB of extracts) | 2 min 5 s | 2.0 GB |
+| `profile compile` | 2.7 s | 1.0 GB |
+
+The dataset has 1,629,269 nodes, 3,015,432 directed edges and 74,971 bridges
+and tunnels. Its files take 1.2 GB. The import of the Netherlands alone with
+the same options takes 29 s and 0.7 GB.
+
+An import without `--road-classes` reads every road. It was not run for this
+guide. [Continent-scale routing](continent-scale.md#prepare-the-data-set)
+gives its memory: 11 to 24 GB for these extracts with `--compact=junction`.
+
+## The vehicle
+
+`examples/profiles/truck_heavy_60t_v1.yml` is the truck profile with this
+vehicle:
+
+```yaml
+vehicle:
+  height_m: 4.2
+  weight_t: 60.0
+```
+
+The compile leaves out every road with an OSM limit that the vehicle passes:
+`maxweight` below 60 t, `maxheight` below 4.20 m, and the access rules for
+heavy goods vehicles. Add `width_m`, `length_m` and `axle_load_t` to use the
+OSM limits for them too. See [Vehicle dimensions](routing.md#vehicle-dimensions-weight-and-hazardous-goods).
+
+A request can carry a `vehicle` with more limits than that of the profile. The
+roads that it cannot use are closed for that request. A vehicle with fewer
+limits needs its own profile.
+
+### Check on real limits
+
+Two limits of the dataset, each routed with the 40 t, 4.00 m profile
+`truck_hgv_v1.yml` and with the 60 t, 4.20 m profile:
+
+| Limit in OSM | 40 t, 4.00 m | 60 t, 4.20 m |
+| --- | --- | --- |
+| Zeelandbrug (N256), `maxweight` 50 t. Zierikzee to Goes | 22.9 km, over the bridge | 50.2 km, not over the bridge |
+| Elbtunnel (A 7, Hamburg), `maxheight` 4.0 m. Waltershof to Bahrenfeld | 24.6 km, through the tunnel | 31.2 km, not through the tunnel |
+
+Of the 74,971 structures, 2,027 have a weight or height limit in OSM. For the
+60 t vehicle 1,712 structures are `not_passable`.
+
+### What the data does not know
+
+- Most bridges have no limit in OSM. 97 % of the structures of this dataset
+  have none. No limit in the data does not mean that the bridge carries 60 t.
+- OSM limits are the signed limits for normal traffic. A permit for an
+  exceptional transport follows the load rating of each structure, which OSM
+  does not have.
+- OSM has no turning radius, no swept path, no clearance under signs and
+  cables, and no road works.
+- The network has the roads from motorway to secondary. A site on a smaller
+  road is not in it. A point snaps to the nearest main road within
+  `snap.max_distance_m`.
+- The data is as old as the extract.
+
+Use the routes to find what to check with the road authorities. The
+[certainty scores](#certainty-scores) are the place for what you learn from
+them.
+
+## Alternatives
+
+`analyze resilient-route` finds the best route and alternatives that share
+little of their length.
+
+```bash
+netweevil analyze resilient-route --dataset nl_de_pl \
+  --profile examples/profiles/truck_heavy_60t_v1.yml \
+  --request examples/heavy-transport/route_alternatives.json \
+  --out routes.json --out routes.geojson
+```
+
+```json
+{
+  "route_id": "rotterdam_warsaw",
+  "origin": {"id": "rotterdam", "lon": 4.4777, "lat": 51.9244},
+  "destination": {"id": "warsaw", "lon": 21.0122, "lat": 52.2297},
+  "snap": {"max_distance_m": 2000.0},
+  "alternatives": {"max_routes": 5}
+}
+```
+
+| Route | Distance | Time | Shared with an earlier route |
+| --- | --- | --- | --- |
+| best | 1,230 km | 20.8 h | |
+| alternative 1 | 1,360 km | 22.3 h | 49 % |
+| alternative 2 | 1,423 km | 25.0 h | 5 % |
+| alternative 3 | 1,441 km | 25.5 h | 25 % |
+| alternative 4 | 1,627 km | 27.7 h | 8 % |
+
+The command takes 6 to 8 s for five routes and 2 s for one route. The same
+request to a running API takes 5.2 s for five routes, 2.2 s for three and
+0.02 s for one.
+
+The engine finds an alternative with a search in which the roads of the
+routes so far cost more. It keeps the result when it differs enough.
+
+| Field of `alternatives` | Default | Meaning |
+| --- | --- | --- |
+| `max_routes` | 1 | Number of routes, the best one included. At most 16 |
+| `method` | `penalty` | `penalty`, or `tradeoff` for [time against certainty](#time-against-certainty) |
+| `max_shared_share` | 0.5 | Largest share of its length that an alternative has in common with each route before it |
+| `max_cost_ratio` | 1.35 | Largest cost of an alternative relative to the best route |
+| `penalty_factor` | 1.4 | Cost factor of the roads of the routes so far in the next search |
+| `max_search_attempts` | 16 | Upper limit of searches |
+
+`shared_share` of a route is its largest share with a route of a lower rank.
+The alternatives of `analyze route` are another method. For this pair they
+take 19 s and find one alternative. See
+[Alternative routes](routing.md#alternative-routes).
+
+## Close roads
+
+A closure set names closed roads. Both travel directions are closed.
+
+```json
+"closures": {
+  "structure_ids": ["bridge-143581562"],
+  "way_ids": [102783703],
+  "names": ["A 12"],
+  "points": [{"lon": 6.16449, "lat": 52.23083, "radius_m": 50}],
+  "lines": [{"points": [[20.1828, 52.060], [20.1828, 52.075]], "buffer_m": 30}],
+  "polygons": [[[[14.5, 52.2], [14.7, 52.2], [14.7, 52.4], [14.5, 52.4], [14.5, 52.2]]]],
+  "rules": [{"kinds": ["tunnel"], "road_classes": ["motorway"], "min_length_m": 2000}]
+}
+```
+
+| Field | Closes |
+| --- | --- |
+| `structure_ids` | The bridges and tunnels with these ids. See [Structures](#structures) |
+| `way_ids` | The OSM ways with these ids |
+| `names` | The roads with this name or road number. Case is ignored |
+| `points` | Every road within `radius_m` of the point (default 25 m) |
+| `lines` | Every road within `buffer_m` of the line (default 25 m) |
+| `polygons` | Every road that touches the area. GeoJSON polygon coordinates |
+| `rules` | Every structure that a [selector](#select-structures) matches |
+
+The result lists the closed structures and the entries that match no road
+(`closures.unmatched`).
+
+Give the set in the request, in a file, or on the command line:
+
+```bash
+netweevil analyze resilient-route --dataset nl_de_pl \
+  --profile examples/profiles/truck_heavy_60t_v1.yml \
+  --request examples/heavy-transport/route_alternatives.json \
+  --close structure:bridge-143581562 \
+  --closures examples/heavy-transport/closures.json \
+  --out routes_closed.json
+```
+
+`--close` takes `structure:<id>`, `way:<id>`, `name:<name>` and
+`point:<lon>,<lat>[,<radius m>]`.
+
+Nothing is built for a closure. The search leaves the closed roads out. So
+the time of a rerun is the time of the routes:
+
+| Rerun with the A 12 bridge over the Oder closed | CLI | Running API |
+| --- | --- | --- |
+| Best route | 2.9 s | 0.7 s |
+| Best route and four alternatives | 7 to 9 s | 5.9 s |
+
+The times of the CLI are the same for a closure by way id, structure id,
+name, point, line, area and rule. With the bridge closed the best route takes
+23.0 h in place of 20.8 h.
+
+## Bottlenecks
+
+`analyze bottlenecks` finds the best route, closes each bridge and tunnel of
+it alone, and routes again each time.
+
+```bash
+netweevil analyze bottlenecks --dataset nl_de_pl \
+  --profile examples/profiles/truck_heavy_60t_v1.yml \
+  --request examples/heavy-transport/bottlenecks.json \
+  --out bottlenecks.json --out bottlenecks.csv --out bottlenecks.geojson
+```
+
+The result has one row for each structure:
+
+| Field | Meaning |
+| --- | --- |
+| `pair_id` | The pair of the row |
+| `structure_id`, `kind`, `name`, `ref`, `way_ids`, `length_m`, `road_class` | The structure |
+| `on_routes` | Ranks of the routes that use it. 0 is the best route |
+| `position_m` | Distance along the best route |
+| `outcome` | `detour`, `no_route`, or `unaffected` when the best route does not use it |
+| `travel_time_s`, `distance_m` | The best route with the structure closed |
+| `extra_time_s`, `extra_distance_m` | The difference to the best route |
+| `certainty`, `lowest_score` | With [certainty scores](#certainty-scores) |
+| `lon`, `lat` | The middle of the structure |
+
+The best route from Rotterdam to Warsaw has 546 structures. The worst are:
+
+| Structure | Road | At | Extra time | Extra distance |
+| --- | --- | --- | --- | --- |
+| `bridge-143581562` (553 m, over the Oder) | A 12 | 757 km | 135 min | 112 km |
+| `bridge-1493215132` | A2 | 988 km | 83 min | 40 km |
+| `bridge-1267988410` | A2 | 889 km | 60 min | 23 km |
+| `bridge-115577606` | A2 | 1,118 km | 55 min | 36 km |
+
+106 of the 546 structures cost 30 minutes or more. 13 cost less than one
+minute. A motorway bridge between two junctions costs the detour between the
+junctions, so the bridges of one section have the same extra time.
+
+| Sweep | Rows | Searches | Time | Peak memory |
+| --- | --- | --- | --- | --- |
+| Best route | 546 | 546 | 4 s (1.8 s for a running API) | 1.7 GB |
+| Best route and four alternatives (`candidates: all_routes`) | 2,346 | 546 | 8 s | 1.8 GB |
+| With scores and `time_per_halving_s: 7200` | 450 | 450 | 65 s | 3.9 GB |
+
+Each row is the result of a route request with that one closure. A test
+compares each row with such a request and with an exact search on the network
+without the structure. The sweep uses two shortcuts that keep this: a
+structure that the best route does not use leaves the best route as it is,
+and the searches of one pair share the distances to the destination.
+
+| Field of the request | Default | Meaning |
+| --- | --- | --- |
+| `origin`, `destination` | | One pair |
+| `origins`, `destinations` | | Every origin with every destination. See [Many pairs](#many-pairs) |
+| `pairs` | | A list of `{id?, origin, destination}` |
+| `candidates` | `best_route` | `best_route`, `all_routes`, or `selection` for the structures that `select` matches |
+| `select` | all | A [selector](#select-structures). It narrows the candidates |
+| `alternatives` | one route | As for a route. The routes of each pair are in the result |
+| `closures`, `certainty`, `vehicle`, `snap` | | As for a route |
+
+The command shows a progress line. `POST /v1/resilience/bottlenecks` takes the
+`X-NetWeevil-Progress` header. See [Progress and cancellation](progress.md).
+A sweep of 15,188 rows that was cancelled after 5 s stopped in less than 0.1 s.
+
+## Structures
+
+A structure is a bridge or a tunnel: the roads with the OSM tag `bridge` or
+`tunnel` that touch each other. The two carriageways of a motorway are two
+structures. The id of a structure is `bridge-` or `tunnel-` and its lowest
+OSM way id. The id stays the same between imports as long as that way stays.
+
+`analyze structures` writes them as GeoJSON:
+
+```bash
+netweevil analyze structures --dataset nl_de_pl \
+  --profile examples/profiles/truck_heavy_60t_v1.yml \
+  --request examples/heavy-transport/structures_near_routes.json \
+  --out structures.geojson
+```
+
+Each feature is a `MultiLineString` with these properties: `id`, `kind`,
+`status`, `name`, `ref`, `way_ids`, `length_m`, `road_class`, the limits of
+OSM (`max_weight_t`, `max_height_m`, `max_width_m`, `max_length_m`,
+`max_axle_load_t`), `on_routes`, `position_m`, `score`, and with
+`detour: true` the `extra_time_s` of closing it. Lists are text with commas.
+The file loads in QGIS as it is: add it as a vector layer and style it by
+`status`.
+
+| Status | Meaning |
+| --- | --- |
+| `open` | The profile can use it |
+| `closed` | A closure of the request or of the API closes it |
+| `not_passable` | A limit excludes the vehicle |
+| `no_access` | The profile cannot use it for another reason |
+
+### Select structures
+
+| Field of `select` | Meaning |
+| --- | --- |
+| `scope` | `all` (default), `best_route` or `routes`: on the routes of `route` |
+| `within_m` | Also the structures within this distance of those routes |
+| `ids`, `way_ids` | These structures |
+| `kinds` | `bridge`, `tunnel` |
+| `road_classes` | For example `motorway`, `trunk` |
+| `min_length_m`, `max_length_m` | By length |
+| `bbox` | `[west, south, east, north]` |
+| `polygon` | GeoJSON polygon coordinates |
+| `weight_limit_below_t`, `height_limit_below_m` | With an OSM limit below the value |
+| `name` | Part of the name or road number |
+| `statuses` | With one of these statuses |
+
+`scope` and `within_m` need a `route` in the request: a route request as in
+[Alternatives](#alternatives). The same selector is a closure rule
+(`closures.rules`) and the `select` of a sweep.
+
+| Request | Structures | Time |
+| --- | --- | --- |
+| Every structure of the network | 74,971 (27 MB of GeoJSON) | 2.2 s |
+| With a height limit below 4.20 m | 536 | 0.5 s |
+| Motorway and trunk, 100 m or more, within 5 km of five routes | 1,260 | 7.4 s |
+| On the best route, with `detour: true` | 546 | 9.1 s |
+
+## Many pairs
+
+Give `origins` and `destinations` for one table of every pair:
+
+```bash
+netweevil analyze bottlenecks --dataset nl_de_pl \
+  --profile examples/profiles/truck_heavy_60t_v1.yml \
+  --request examples/heavy-transport/bottlenecks_pairs.json \
+  --out pairs.json --out pairs.csv
+```
+
+| Request | Rows | Time | Peak memory |
+| --- | --- | --- | --- |
+| 6 origins, 6 destinations | 15,188 | 23 s (28 s for a running API) | 1.9 GB |
+| 10 origins, 10 destinations | 37,627 | 47 s | 2.1 GB |
+
+The table has one row for each pair and structure. `pairs` of the result has
+the routes of each pair, the count of structures that leave no route and the
+worst structure. A request has at most 400 pairs.
+
+A pair without a route has the status `no_route` and no rows. In the run of
+10 by 10, the ten pairs to the centre of Lublin have none. `analyze route` finds no
+route for them either. The reason was not looked into.
+
+To close a fixed list of structures in turn, use `candidates: selection` with
+`select.ids`.
+
+## Certainty scores
+
+A certainty score says how sure you are that the vehicle can use a section
+of road: a number above 0 and at most 1. You supply the scores. NetWeevil has
+none of its own.
+
+```json
+"certainty": {
+  "default_score": 1.0,
+  "time_per_halving_s": 7200,
+  "min_score": 0.5,
+  "scores": [
+    {"structure_id": "bridge-143581562", "score": 0.6},
+    {"way_id": 102783703, "score": 0.8},
+    {"name": "A 12", "score": 0.95},
+    {"point": {"lon": 6.16449, "lat": 52.23083, "radius_m": 50}, "score": 0.85}
+  ]
+}
+```
+
+A score entry has one key: `way_id`, `structure_id`, `name`, `point`, `line`
+or `polygon`, as in a [closure set](#close-roads). `--scores` reads a file:
+JSON with a list of entries, or CSV with a `score` column and one of `way_id`,
+`structure_id`, `name`, or `lon` and `lat` (and `radius_m`).
+
+### What the certainty of a route is
+
+- A section is an OSM way. An entry scores every way that it matches. When
+  several entries match a way, the lowest score applies. A way without an
+  entry has `default_score`.
+- Scores count relative to the best score of the request, the reference.
+- The certainty of a route is the product of `score / reference` over the
+  ways of the route. A way that the route uses in part counts in part: the
+  used share of its length is the exponent.
+
+So a route on ways with the best score has certainty 1. If every way has the
+same score, every route has certainty 1 and the routes are those of a request
+without scores. A test checks this.
+
+The product is the chance that every section holds, if the scores are
+chances and the sections fail apart from each other. That is the question of
+a transport: one section that fails stops it. The rule also makes the search
+exact: the logarithm of a product is a sum, so the engine adds
+`-ln(score / reference)` of each section to the cost of the route. A lowest
+score along the route ("the weakest link") cannot be added up in this way and
+does not tell a route with one weak bridge from a route with ten. Each route
+reports it as `lowest_score`, with the section in `weakest_section`.
+
+The relative rule has a cost: a route does not get worse when every score
+falls by the same factor. A long route through unscored roads counts as
+certain as a short one. Set `default_score` below the best score to make
+each unscored way count.
+
+### The two parameters
+
+| Field | Default | Meaning |
+| --- | --- | --- |
+| `time_per_halving_s` | 0 | The trade-off. The cost that a route accepts to avoid a halving of its certainty. The cost is in the unit of the profile: seconds for a profile that minimizes time. `0` reports certainty and leaves the routes as they are |
+| `min_score` | none | The floor. Ways with a score below it are closed |
+
+The CLI flags are `--time-per-halving`, `--min-score` and `--default-score`.
+
+### Time against certainty
+
+`alternatives.method: tradeoff` gives the fastest route, the most certain
+route and routes between them:
+
+```bash
+netweevil analyze resilient-route --dataset nl_de_pl \
+  --profile examples/profiles/truck_heavy_60t_v1.yml \
+  --request examples/heavy-transport/route_tradeoff.json \
+  --scores examples/heavy-transport/scores_made_up.csv \
+  --out tradeoff.json --out tradeoff.geojson
+```
+
+!!! warning
+    The scores of `scores_made_up.csv` are made up for this guide. They do
+    not describe the real bridges.
+
+The file scores 123 structures of the five routes: most between 0.95 and
+1.0, the Oder bridge of the A 12 at 0.60 and three others at 0.75 to 0.85.
+
+| Route | Distance | Time | Certainty | Lowest score |
+| --- | --- | --- | --- | --- |
+| `fastest` | 1,230 km | 20.8 h | 0.08 | 0.60 |
+| `between` | 1,343 km | 23.0 h | 0.36 | 0.75 |
+| `between` | 1,371 km | 24.0 h | 0.56 | 0.80 |
+| `between` | 1,445 km | 25.4 h | 0.91 | 0.956 |
+| `most_certain` | 1,462 km | 26.8 h | 1.00 | 1.0 |
+
+Each route of the set is the best one for some value of
+`time_per_halving_s`. The routes share much of their length: they differ
+where the scores differ. The command takes 8 s.
+
+With `time_per_halving_s: 7200` and the default method, the best route takes
+25.3 h with certainty 0.91, in place of 20.8 h with 0.08. With
+`min_score: 0.7` the Oder bridge is closed and the best route takes 23.0 h.
+
+Scores change nothing in the dataset. A rerun with other scores costs what a
+rerun with a closure costs: 7 to 11 s for five routes in the CLI.
+
+## Use the API
+
+Start the API on the dataset:
+
+```bash
+netweevil api serve --dataset nl_de_pl \
+  --default-profile examples/profiles/truck_heavy_60t_v1.yml
+```
+
+| Request | Use |
+| --- | --- |
+| `POST /v1/resilience/routes` | The best route and alternatives |
+| `POST /v1/resilience/bottlenecks` | The sweep. `?format=csv` gives the table |
+| `POST /v1/resilience/structures` | The structures |
+| `GET`, `POST`, `DELETE /v1/resilience/closures` | The current closures: list, close and reopen, reopen all |
+| `POST`, `DELETE /v1/resilience/certainty` | The current scores: set all of them in one call, remove them |
+
+The three analyses take `?format=geojson`. The body is
+`{"profile_id": ..., "request": ...}` with the request of the CLI.
+
+```bash
+curl -X POST 'http://127.0.0.1:8080/v1/resilience/routes?format=geojson' \
+  -H 'content-type: application/json' \
+  --data @examples/heavy-transport/api_routes.json
+```
+
+### Close roads while the API runs
+
+The API keeps one closure set and one set of scores for the loaded dataset.
+Each request of `/v1/resilience` runs with them. `"current": false` in the
+body leaves them out.
+
+```bash
+curl -X POST http://127.0.0.1:8080/v1/resilience/closures \
+  -H 'content-type: application/json' \
+  --data @examples/heavy-transport/api_close.json
+```
+
+```json
+{"close": {"structure_ids": ["bridge-143581562"]}}
+```
+
+`close` and `reopen` take a closure set. An entry of `reopen` is written as
+it was added. The answer is the current state with a `revision`. The call
+takes 2 ms: it builds nothing. The next request of five routes takes 5.9 s.
+
+`POST /v1/resilience/certainty` takes the `certainty` object and replaces the
+current scores. A request with its own `certainty` uses that in place of
+them.
+
+The current closures and scores are in memory. They end when the API stops.
+`/v1/route` and the other analyses do not use them. For those, use
+[live traffic](traffic.md) or a [scenario](scenario-planner.md).
+
+### Web console
+
+The **Bottlenecks** tool of the web console shows the routes, the structures
+by status and the table by extra time. A click on a structure closes it or
+opens it again and runs the sweep again. See
+[Web console](../tools/web-console.md#bottlenecks).
+
+## Limits
+
+- Read [What the data does not know](#what-the-data-does-not-know).
+- The routes use the static cost of the profile. A departure time, traffic
+  and a scenario of the planner do not apply to these analyses.
+- A rerun of five routes takes 5 to 9 s. One search for an alternative takes
+  about a second on this network, and the searches run one after another.
+  The best route alone takes 0.02 to 0.7 s in a running API.
+- The first request after the start of the API takes 2 s more. It builds the
+  table of lower bounds that directs the searches. The CLI builds it in each
+  run.
+- A sweep with a trade-off (`time_per_halving_s` above 0) is slow: 65 s for
+  450 structures. The scores make the lower bounds less sharp.
+- A closure by point, line or area closes every road that it matches, also
+  the road under a bridge.
+- A structure is what OSM tags as `bridge` or `tunnel`. A bridge that is
+  mapped in several pieces that do not touch is several structures. A
+  dataset that an older version imported has no structures: import it again.
+- `dataset update` does not take a dataset of several extracts or with
+  `--road-classes`.
+- The vehicle of a request can only add limits to that of the profile.
+
+## Related pages
+
+- [Routing](routing.md): the route request, vehicle dimensions and avoid
+  areas.
+- [Datasets](datasets.md#import-several-extracts-and-only-the-main-roads).
+- [Scenario planner](scenario-planner.md): changes that every analysis uses.
+- [Progress and cancellation](progress.md).
 
 <!-- netweevil-docs-page: guides/h3-cells.md | H3 cells -->
 
@@ -17542,6 +18159,33 @@ status line. The **Traffic** option under Time has the values auto,
 historical, exact time-dependent (routes only) and off. It applies to requests
 with a departure time.
 
+### Bottlenecks
+
+The **Bottlenecks** tool runs `POST /v1/resilience/bottlenecks` for the placed
+start and end points. See [Heavy transport](../guides/heavy-transport.md).
+
+1. Place a start and an end. Each more pair of points is one more pair of the
+   sweep.
+2. Set the number of routes and click **Run bottleneck sweep**.
+3. The map shows the best route, the alternatives and the bridges and tunnels
+   of the sweep. A structure is green when it is open, red when it is closed
+   and ochre when the vehicle cannot use it or when no route is left without
+   it. **Colour structures by** changes the colour of open structures to the
+   certainty score or to the extra time.
+4. The result panel lists the routes with time, distance, certainty and the
+   weakest section, and the structures by extra time, longest first.
+5. Click a structure on the map, or **Close** in the table. The console sends
+   `POST /v1/resilience/closures` and runs the sweep again. **Reopen** opens a
+   structure again.
+
+The closures are those of the API: every client of the same API sees them.
+The scores of the form go with the request. Without scores in the form, the
+sweep uses the scores of `POST /v1/resilience/certainty`.
+
+The view does not draw closures by point, line or area and does not edit
+scores on the map. Send those with the API or the CLI. The table shows the
+first 60 rows; the **Table** tab has all of them.
+
 ### Heights
 
 The heights tool reads the DEM of the dataset with `POST /v1/height`. It
@@ -19442,7 +20086,7 @@ Usage: netweevil dataset import [OPTIONS] --name <NAME> <SOURCES>...
 
 Arguments:
   <SOURCES>...
-          OSM `.osm.pbf` extract, an Overture transportation GeoParquet file, or a directory of Overture parquet files
+          OSM `.osm.pbf` extracts, an Overture transportation GeoParquet file, a directory of Overture parquet files, or GeoPackages. Several OSM extracts become one dataset
 
 Options:
       --name <NAME>
@@ -19494,6 +20138,11 @@ Options:
 
       --skip-memory-check
           Import an OSM extract even when it is estimated to need more memory than this machine has. Without this flag such an import stops before it starts and reports both numbers
+
+      --road-classes <CLASSES>
+          Keep only these road classes of an OSM extract, separated by commas: `motorway`, `trunk`, `primary`, `secondary`, `tertiary`, `residential`, `service`, `track`, `path`, `ferry`. A class includes its link roads. Without this flag the import keeps every class
+
+          [possible values: motorway, trunk, primary, secondary, tertiary, residential, service, track, path, ferry]
 
   -h, --help
           Print help (see a summary with '-h')
@@ -21856,6 +22505,9 @@ Commands:
   service-area-sequence  Calculate one service area for each departure time in a series
   betweenness            Count how many shortest paths use each edge
   scenario-batch         Route one request under each scenario and compare the results
+  resilient-route        Route with closed roads and certainty scores, and find clearly different alternatives
+  bottlenecks            Close each bridge and tunnel of a route in turn and report the extra travel time, for one pair or for many
+  structures             List the bridges and tunnels of a network as map features with a status
   transit-route          Find a public transit journey in an imported GTFS feed
   transit-batch          Find a public transit journey for each request in a batch file
   trip                   Put stops in the best visiting order and route the legs
@@ -22284,6 +22936,76 @@ Options:
       --request <REQUEST>    Scenario batch request (JSON or YAML)
       --out <OUT>            Result file (JSON). Omit it to write to the runs directory
   -h, --help                 Print help
+```
+
+#### `netweevil analyze resilient-route`
+
+```text
+Route with closed roads and certainty scores, and find clearly different alternatives
+
+Usage: netweevil analyze resilient-route [OPTIONS] --dataset <DATASET> --profile <PROFILE> --request <REQUEST>
+
+Options:
+      --dataset <DATASET>           Id of an imported dataset
+      --output <OUTPUT>             Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
+      --profile <PROFILE>           Routing profile file (YAML or TOML)
+      --progress <PROGRESS>         Progress line of long analyses on stderr: `auto` shows it on a terminal, `on` always [default: auto] [possible values: auto, on, off]
+      --request <REQUEST>           Request file (JSON or YAML)
+      --close <SPEC>                Close a road: `structure:<id>`, `way:<OSM way id>`, `name:<road name or number>` or `point:<lon>,<lat>[,<radius m>]`. Repeat it for more
+      --closures <FILE>             File with a closure set (JSON or YAML), as the `closures` field of a request
+      --scores <FILE>               File with certainty scores: JSON (a list of entries) or CSV with a `score` column and `way_id`, `structure_id`, `name` or `lon` and `lat`
+      --time-per-halving <SECONDS>  Cost (seconds for a fastest profile) that a route accepts to avoid halving its certainty
+      --min-score <SCORE>           Do not use ways with a score below this value
+      --default-score <SCORE>       Score of a way without an entry
+      --routes <N>                  Number of routes, the best one included. Replaces `alternatives.max_routes` of the request
+      --out <OUT>                   Result file: `.json` or `.geojson`. Repeat it for both. Without it the JSON result goes to stdout
+  -h, --help                        Print help
+```
+
+#### `netweevil analyze bottlenecks`
+
+```text
+Close each bridge and tunnel of a route in turn and report the extra travel time, for one pair or for many
+
+Usage: netweevil analyze bottlenecks [OPTIONS] --dataset <DATASET> --profile <PROFILE> --request <REQUEST>
+
+Options:
+      --dataset <DATASET>           Id of an imported dataset
+      --output <OUTPUT>             Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
+      --profile <PROFILE>           Routing profile file (YAML or TOML)
+      --progress <PROGRESS>         Progress line of long analyses on stderr: `auto` shows it on a terminal, `on` always [default: auto] [possible values: auto, on, off]
+      --request <REQUEST>           Request file (JSON or YAML)
+      --close <SPEC>                Close a road: `structure:<id>`, `way:<OSM way id>`, `name:<road name or number>` or `point:<lon>,<lat>[,<radius m>]`. Repeat it for more
+      --closures <FILE>             File with a closure set (JSON or YAML), as the `closures` field of a request
+      --scores <FILE>               File with certainty scores: JSON (a list of entries) or CSV with a `score` column and `way_id`, `structure_id`, `name` or `lon` and `lat`
+      --time-per-halving <SECONDS>  Cost (seconds for a fastest profile) that a route accepts to avoid halving its certainty
+      --min-score <SCORE>           Do not use ways with a score below this value
+      --default-score <SCORE>       Score of a way without an entry
+      --out <OUT>                   Result file: `.json`, `.csv` or `.geojson`. Repeat it for more than one. Without it the JSON result goes to stdout
+  -h, --help                        Print help
+```
+
+#### `netweevil analyze structures`
+
+```text
+List the bridges and tunnels of a network as map features with a status
+
+Usage: netweevil analyze structures [OPTIONS] --dataset <DATASET> --profile <PROFILE>
+
+Options:
+      --dataset <DATASET>           Id of an imported dataset
+      --output <OUTPUT>             Output on stdout: `text`, or `json` for one JSON document when the command ends [default: text] [possible values: text, json]
+      --profile <PROFILE>           Routing profile file (YAML or TOML)
+      --progress <PROGRESS>         Progress line of long analyses on stderr: `auto` shows it on a terminal, `on` always [default: auto] [possible values: auto, on, off]
+      --request <REQUEST>           Request file (JSON or YAML). Without it: every structure of the network
+      --close <SPEC>                Close a road: `structure:<id>`, `way:<OSM way id>`, `name:<road name or number>` or `point:<lon>,<lat>[,<radius m>]`. Repeat it for more
+      --closures <FILE>             File with a closure set (JSON or YAML), as the `closures` field of a request
+      --scores <FILE>               File with certainty scores: JSON (a list of entries) or CSV with a `score` column and `way_id`, `structure_id`, `name` or `lon` and `lat`
+      --time-per-halving <SECONDS>  Cost (seconds for a fastest profile) that a route accepts to avoid halving its certainty
+      --min-score <SCORE>           Do not use ways with a score below this value
+      --default-score <SCORE>       Score of a way without an entry
+      --out <OUT>                   Result file: `.geojson` or `.json`. Repeat it for both. Without it the GeoJSON goes to stdout
+  -h, --help                        Print help
 ```
 
 #### `netweevil analyze transit-route`

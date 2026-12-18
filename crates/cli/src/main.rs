@@ -207,6 +207,9 @@ fn run(cli: Cli) -> Result<()> {
             }
             AnalyzeCommand::Betweenness(args) => analyze_betweenness(&paths, args),
             AnalyzeCommand::ScenarioBatch(args) => analyze_scenario_batch(&paths, args),
+            AnalyzeCommand::ResilientRoute(args) => analyze::analyze_resilient_route(&paths, args),
+            AnalyzeCommand::Bottlenecks(args) => analyze::analyze_bottlenecks(&paths, args),
+            AnalyzeCommand::Structures(args) => analyze::analyze_structures(&paths, args),
             AnalyzeCommand::TransitRoute(args) => analyze_transit_route(&paths, args),
             AnalyzeCommand::TransitBatch(args) => analyze_transit_batch(&paths, args),
             AnalyzeCommand::Trip(args) => analyze_trip(&paths, args),

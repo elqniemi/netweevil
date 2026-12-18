@@ -114,6 +114,7 @@ pub(crate) fn dataset_fetch(paths: &WorkspacePaths, args: DatasetFetchArgs) -> R
                 compact: None,
                 tolerance_m: netweevil_ingest::DEFAULT_COMPACTION_TOLERANCE_M,
                 skip_memory_check: false,
+                road_classes: Vec::new(),
             },
         )?;
     }

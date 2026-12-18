@@ -86,8 +86,9 @@ pub(crate) fn dataset_restore(paths: &WorkspacePaths, dataset: &str, state: u32)
 
 #[derive(Args, Debug)]
 pub(crate) struct DatasetImportArgs {
-    /// OSM `.osm.pbf` extract, an Overture transportation GeoParquet file,
-    /// or a directory of Overture parquet files.
+    /// OSM `.osm.pbf` extracts, an Overture transportation GeoParquet file,
+    /// a directory of Overture parquet files, or GeoPackages. Several OSM
+    /// extracts become one dataset.
     #[arg(required = true, num_args = 1..)]
     sources: Vec<PathBuf>,
     /// Id of the new dataset.
@@ -139,6 +140,44 @@ pub(crate) struct DatasetImportArgs {
     /// it starts and reports both numbers.
     #[arg(long)]
     skip_memory_check: bool,
+    /// Keep only these road classes of an OSM extract, separated by commas:
+    /// `motorway`, `trunk`, `primary`, `secondary`, `tertiary`,
+    /// `residential`, `service`, `track`, `path`, `ferry`. A class includes
+    /// its link roads. Without this flag the import keeps every class.
+    #[arg(long, value_delimiter = ',', value_name = "CLASSES")]
+    road_classes: Vec<RoadClassArg>,
+}
+
+/// A road class on the command line.
+#[derive(clap::ValueEnum, Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum RoadClassArg {
+    Motorway,
+    Trunk,
+    Primary,
+    Secondary,
+    Tertiary,
+    Residential,
+    Service,
+    Track,
+    Path,
+    Ferry,
+}
+
+impl From<RoadClassArg> for netweevil_core::RoadClass {
+    fn from(value: RoadClassArg) -> Self {
+        match value {
+            RoadClassArg::Motorway => Self::Motorway,
+            RoadClassArg::Trunk => Self::Trunk,
+            RoadClassArg::Primary => Self::Primary,
+            RoadClassArg::Secondary => Self::Secondary,
+            RoadClassArg::Tertiary => Self::Tertiary,
+            RoadClassArg::Residential => Self::Residential,
+            RoadClassArg::Service => Self::Service,
+            RoadClassArg::Track => Self::Track,
+            RoadClassArg::Path => Self::Path,
+            RoadClassArg::Ferry => Self::Ferry,
+        }
+    }
 }
 
 /// Compaction mode on the command line.
@@ -284,6 +323,7 @@ pub(crate) fn dataset_import(paths: &WorkspacePaths, args: DatasetImportArgs) ->
                 tolerance_m: args.tolerance_m,
                 mode: mode.into(),
             }),
+            road_classes: args.road_classes.into_iter().map(Into::into).collect(),
         },
         |event| render_import_progress(&event, &mut progress_line_len),
     )?;

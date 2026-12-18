@@ -16,6 +16,7 @@ export type ToolId =
   | "service_area"
   | "service_area_sequence"
   | "betweenness"
+  | "bottlenecks"
   | "scenario_batch"
   | "transit_route"
   | "transit_directions"

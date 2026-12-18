@@ -715,6 +715,7 @@ pub(crate) async fn import_dataset_handler(
                     admin_boundaries,
                     dem,
                     compaction,
+                    road_classes: Vec::new(),
                 },
                 |event| job.progress(event.stage.label(), &event.message, event.stage_percent),
             )?;
