@@ -6,6 +6,9 @@ All notable changes to NetWeevil are in this file.
 
 ### Fixed
 
+- Web console: a reload restores the saved state again: the tool, the points,
+  the form values and the width of the sidebar. Since the change to design
+  tokens the console started from its defaults on every load.
 - QGIS plugin: QGIS no longer freezes while an analysis runs (#8). Requests,
   downloads and the reading of results run on a background thread. One
   analysis runs at a time and the run buttons are disabled until it ends.
