@@ -1026,7 +1026,8 @@ pub(crate) fn analyze_od(paths: &WorkspacePaths, args: OdArgs) -> Result<()> {
     if args.memory_budget.is_some() {
         request.temporal.memory_budget = args.memory_budget;
     }
-    if args.out.as_deref().is_some_and(output_needs_geometry)
+    let budget = netweevil_query::resolve_budget([request.temporal.memory_budget])?;
+    if output_forces_geometry(args.out.as_deref(), budget)
         && matches!(request.returns.geometry, ReturnGeometry::None)
     {
         request.returns.geometry = ReturnGeometry::Full;
@@ -1077,7 +1078,11 @@ pub(crate) fn analyze_matrix(paths: &WorkspacePaths, args: MatrixArgs) -> Result
     if args.memory_budget.is_some() {
         origins.temporal.memory_budget = args.memory_budget;
     }
-    if args.out.as_deref().is_some_and(output_needs_geometry) {
+    let budget = netweevil_query::resolve_budget([
+        origins.temporal.memory_budget,
+        destinations.temporal.memory_budget,
+    ])?;
+    if output_forces_geometry(args.out.as_deref(), budget) {
         if matches!(origins.returns.geometry, ReturnGeometry::None) {
             origins.returns.geometry = ReturnGeometry::Full;
         }
@@ -1944,16 +1949,32 @@ pub(crate) fn run_od_analysis(
     mut request: netweevil_query::OdPairsDocument,
     out: Option<PathBuf>,
 ) -> Result<StoredRun> {
-    if out.as_deref().is_some_and(output_needs_geometry)
+    let budget = netweevil_query::resolve_budget([request.temporal.memory_budget])?;
+    if output_forces_geometry(out.as_deref(), budget)
         && matches!(request.returns.geometry, ReturnGeometry::None)
     {
         request.returns.geometry = ReturnGeometry::Full;
     }
     let (prepared, compiled_manifest) = prepared_engine(paths, dataset_id, profile)?;
     let engine = engine_description_for_temporal_options(&prepared, &request.temporal);
-    let result = prepared
-        .execute_od(&request)
-        .with_context(|| format!("executing OD pairs from '{}'", pairs_path.display()))?;
+    // In the low-memory mode a CSV result is written block by block, so the
+    // pairs are never held in one piece.
+    let stream_to = block_wise_csv(
+        out.as_deref(),
+        budget,
+        request.temporal.cost_model.is_some(),
+    );
+    let result = match stream_to {
+        Some(path) => {
+            let mut stream = netweevil_report::OdCsvStream::create(path, &request)?;
+            prepared
+                .execute_od_blocks(&request, &mut |block| stream.write_block(block))
+                .and_then(|result| stream.finish().map(|()| result))
+        }
+        None => prepared.execute_od(&request),
+    }
+    .with_context(|| format!("executing OD pairs from '{}'", pairs_path.display()))?;
+    let streamed = stream_to.is_some();
     store_od_run(
         paths,
         dataset_id,
@@ -1964,6 +1985,7 @@ pub(crate) fn run_od_analysis(
         &compiled_manifest,
         engine,
         out,
+        streamed,
     )
 }
 
@@ -1977,7 +1999,11 @@ pub(crate) fn run_matrix_analysis(
     mut destinations: netweevil_query::PointSetDocument,
     out: Option<PathBuf>,
 ) -> Result<StoredRun> {
-    if out.as_deref().is_some_and(output_needs_geometry) {
+    let budget = netweevil_query::resolve_budget([
+        origins.temporal.memory_budget,
+        destinations.temporal.memory_budget,
+    ])?;
+    if output_forces_geometry(out.as_deref(), budget) {
         if matches!(origins.returns.geometry, ReturnGeometry::None) {
             origins.returns.geometry = ReturnGeometry::Full;
         }
@@ -1993,26 +2019,20 @@ pub(crate) fn run_matrix_analysis(
     };
     // In the low-memory mode a CSV result is written block by block, so the
     // matrix is never held in one piece.
-    let budget = netweevil_query::resolve_budget([
-        origins.temporal.memory_budget,
-        destinations.temporal.memory_budget,
-    ])?;
-    let stream_to = out.as_deref().filter(|path| {
-        budget.is_some()
-            && path
-                .extension()
-                .is_some_and(|extension| extension.eq_ignore_ascii_case("csv"))
-    });
+    let stream_to = block_wise_csv(
+        out.as_deref(),
+        budget,
+        origins.temporal.cost_model.is_some() || destinations.temporal.cost_model.is_some(),
+    );
     let result = match stream_to {
         Some(path) => {
             let mut stream =
                 netweevil_report::MatrixCsvStream::create(path, &origins, &destinations)?;
-            let result = prepared
+            prepared
                 .execute_matrix_blocks(&origins, &destinations, &mut |block| {
                     stream.write_block(block)
                 })
-                .and_then(|result| stream.finish().map(|()| result));
-            result
+                .and_then(|result| stream.finish().map(|()| result))
         }
         None => prepared.execute_matrix(&origins, &destinations),
     }
@@ -2453,6 +2473,8 @@ fn store_od_run(
     compiled_manifest: &CompiledProfileManifest,
     engine: EngineDescription,
     out: Option<PathBuf>,
+    // The result file was written block by block while the batch ran.
+    written: bool,
 ) -> Result<StoredRun> {
     let mut manifest = new_run_manifest(
         RunKind::Od,
@@ -2477,7 +2499,9 @@ fn store_od_run(
             .runs_dir
             .join(format!("{}-result.json", manifest.run_id))
     });
-    write_od_result(&result_path, request, result)?;
+    if !written {
+        write_od_result(&result_path, request, result)?;
+    }
     manifest.result_path = Some(result_path.display().to_string());
     let manifest_path = write_run_manifest(paths, &manifest)?;
     Ok(StoredRun {
@@ -2916,6 +2940,55 @@ fn engine_description_for_route_batch(
         description.acceleration = "mixed_cch_static+exact_temporal";
     }
     description
+}
+
+fn is_csv(path: &Path) -> bool {
+    path.extension()
+        .is_some_and(|extension| extension.eq_ignore_ascii_case("csv"))
+}
+
+/// Whether the result file makes a matrix or OD request return route
+/// geometry that it did not ask for. A CSV file written under a memory
+/// budget does not: a route line per row would be most of a large file, so
+/// its geometry column holds the straight line between the points unless
+/// the request sets `returns.geometry`.
+fn output_forces_geometry(
+    out: Option<&Path>,
+    budget: Option<netweevil_query::MemoryBudget>,
+) -> bool {
+    out.is_some_and(|path| output_needs_geometry(path) && !(budget.is_some() && is_csv(path)))
+}
+
+/// The file that a matrix or OD batch under a memory budget writes block by
+/// block: a CSV file, unless the request has a cost model, whose money is
+/// added to a finished result. Says on stderr what the budget means for the
+/// chosen file.
+fn block_wise_csv(
+    out: Option<&Path>,
+    budget: Option<netweevil_query::MemoryBudget>,
+    cost_model: bool,
+) -> Option<&Path> {
+    let budget = budget?;
+    match out {
+        Some(path) if is_csv(path) && !cost_model => {
+            eprintln!(
+                "note: memory budget {budget}: the rows are written block by block, in block order. They have route geometry only if the request sets returns.geometry."
+            );
+            Some(path)
+        }
+        Some(path) if is_csv(path) => {
+            eprintln!(
+                "note: memory budget {budget}: a request with a cost model builds its result in one piece, which the budget does not count."
+            );
+            None
+        }
+        _ => {
+            eprintln!(
+                "note: memory budget {budget}: this result format is built in one piece, which the budget does not count. Write a .csv file to have the rows written block by block."
+            );
+            None
+        }
+    }
 }
 
 fn output_needs_geometry(path: &Path) -> bool {
